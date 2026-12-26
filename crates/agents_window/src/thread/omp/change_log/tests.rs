@@ -244,11 +244,11 @@ async fn changes_of_a_background_subagent_are_read_after_the_turn(cx: &mut TestA
             agent.update(
                 &session_id(),
                 json!({"sessionUpdate": "tool_call", "toolCallId": "task", "name": "task",
-                    "title": "task", "kind": "other", "status": "completed",
-                    "rawOutput": {"details": {
-                        "async": {"state": "running", "jobId": "Scout", "type": "task"},
-                        "progress": [{"id": "Scout", "status": "running"}],
-                    }}}),
+                "title": "task", "kind": "other", "status": "completed",
+                "rawOutput": {"details": {
+                    "async": {"state": "running", "jobId": "Scout", "type": "task"},
+                    "progress": [{"id": "Scout", "status": "running"}],
+                }}}),
             );
             agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
         }

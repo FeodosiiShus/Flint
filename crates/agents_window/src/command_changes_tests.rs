@@ -523,7 +523,9 @@ async fn commands_of_a_subagent_in_its_own_worktree_change_files(cx: &mut TestAp
         .await;
     let committed = [("a.rs", "one\n".to_string())];
     let dot_git = worktree.join(".git");
-    checkout.fs.set_head_and_index_for_repo(&dot_git, &committed);
+    checkout
+        .fs
+        .set_head_and_index_for_repo(&dot_git, &committed);
     checkout.fs.set_head_for_repo(&dot_git, &committed, "first");
     for harness in [Harness::ClaudeCode, Harness::Codex] {
         checkout
