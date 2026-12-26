@@ -78,10 +78,29 @@ fn bare_paths(text: &str) -> impl Iterator<Item = &str> {
         })
 }
 
+/// Whether a text can name a file at all. An answer is asked this for every piece of it that
+/// arrives, so prose is not read as Markdown a second time.
+fn may_name_files(text: &str) -> bool {
+    text.contains("![")
+        || text.match_indices('.').any(|(dot, _)| {
+            let after = text.get(dot + 1..).unwrap_or_default();
+            let length = after
+                .find(|character: char| !character.is_ascii_alphanumeric())
+                .unwrap_or(after.len());
+            length > 0
+                && after.get(..length).is_some_and(|extension| {
+                    is_handed_over(Path::new(&format!("file.{extension}")))
+                })
+        })
+}
+
 /// The files an answer names in its text: its links and pictures, and the paths it writes out.
 /// Code blocks are left alone.
 pub(super) fn files_in_text(text: &str, directory: &Path) -> Vec<AgentFile> {
     let mut files = Vec::new();
+    if !may_name_files(text) {
+        return files;
+    }
     let mut in_code_block = false;
     let mut in_link = 0_usize;
     for event in TextMergeStream::new(Parser::new(text)) {
