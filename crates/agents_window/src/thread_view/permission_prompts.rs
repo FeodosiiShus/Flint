@@ -8,15 +8,21 @@ use std::{
     rc::Rc,
 };
 
-use agent_client_protocol_schema::v1::PermissionOptionKind;
+use agent_client_protocol_schema::v1::{PermissionOptionKind, ToolKind};
 use gpui::{
-    Action, AnyElement, App, Bounds, Context, Entity, Pixels, ScrollHandle, actions, canvas,
+    Action, AnyElement, App, Bounds, ClickEvent, Context, Entity, FontWeight, Pixels, Role,
+    ScrollHandle, actions, canvas,
 };
 use theme::ActiveTheme as _;
-use ui::{KeyBinding, TintColor, Tooltip, prelude::*};
+use ui::{
+    ButtonCommon as _, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, KeyBinding, Tooltip, prelude::*,
+};
 
-use super::{elicitation_card::request_actions, named};
-use crate::thread::{AgentThread, PendingPermission, kiro::ConsentScope};
+use super::named;
+use crate::{
+    text_style::{AgentText, StyledAgentText as _},
+    thread::{AgentThread, PendingPermission, kiro::ConsentScope},
+};
 
 actions!(
     agents_window,
@@ -68,17 +74,6 @@ impl PermissionPrompts {
             .entry(request_key(permission))
             .or_default()
             .clone()
-    }
-
-    pub(super) fn asked_by(thread: &AgentThread, permission: &PendingPermission) -> SharedString {
-        let asker: SharedString = match &permission.child_session {
-            None => thread.harness.name().into(),
-            Some(child_session) => thread.children.get(child_session).map_or_else(
-                || "A subagent asks".into(),
-                |child| format!("Asked by the {} subagent", child.label()).into(),
-            ),
-        };
-        format!("{asker} · Permission").into()
     }
 
     /// Forgets where the answers were before the transcript draws them again.
@@ -244,22 +239,20 @@ impl PermissionPrompts {
             let option_id = option.option_id.clone();
             let prompts = this.downgrade();
             let id = permission_option_id(index, option_index);
-            let button = Button::new(id.clone(), option.name.clone())
-                .style(if is_primary {
-                    ButtonStyle::Tinted(TintColor::Accent)
-                } else if is_refusing {
-                    ButtonStyle::OutlinedGhost
-                } else {
-                    ButtonStyle::Outlined
-                })
-                .size(ButtonSize::Medium)
-                .truncate(true)
-                .key_binding(
-                    action
-                        .filter(|_| has_key)
-                        .map(|action| KeyBinding::for_action(action, cx).size(rems(0.75))),
-                )
-                .on_click(move |_, _, cx| {
+            let weight = if is_primary {
+                AnswerWeight::Primary
+            } else if is_refusing {
+                AnswerWeight::Refusing
+            } else {
+                AnswerWeight::Other
+            };
+            let button = answer_button(
+                id.clone(),
+                option.name.clone().into(),
+                weight,
+                action.filter(|_| has_key),
+                None,
+                move |_, _, cx| {
                     prompts
                         .update(cx, |this, cx| {
                             let scope = this.consent_scope;
@@ -273,32 +266,31 @@ impl PermissionPrompts {
                             });
                         })
                         .ok();
-                });
+                },
+                cx,
+            );
             let button = named(id, button).max_w_full();
             if is_refusing {
                 let is_first_refusal = refusing.is_empty();
                 let button = if refusals_first {
                     button
                 } else {
-                    button.when(is_first_refusal, |button| button.ml_3())
+                    button.when(is_first_refusal, |button| button.ml_1())
                 };
                 refusing.push(button);
             } else if is_primary {
                 accepting.insert(0, button);
             } else {
                 let begins_after_refusals = refusals_first && accepting.is_empty();
-                accepting.push(button.when(begins_after_refusals, |button| button.ml_3()));
+                accepting.push(button.when(begins_after_refusals, |button| button.ml_1()));
             }
         }
         let v_flex = v_flex()
             .w_full()
             .min_w_0()
-            .p_2p5()
             .gap_2()
-            .border_t_1()
-            .border_color(cx.theme().colors().border_variant.opacity(0.6))
             .children(Self::render_consent(this, index, permission, cx));
-        let actions = request_actions();
+        let actions = answer_row();
         if refusals_first {
             v_flex.child(actions.children(refusing).children(accepting))
         } else {
@@ -337,7 +329,6 @@ impl PermissionPrompts {
             h_flex()
                 .w_full()
                 .min_w_0()
-                .px_1()
                 .gap_2()
                 .child(div().flex_1().min_w_0().children(subject.map(|subject| {
                     Label::new(subject)
@@ -387,6 +378,149 @@ impl PermissionPrompts {
                 .ok();
         })
     }
+}
+
+/// How much an answer stands out in its row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AnswerWeight {
+    Primary,
+    Other,
+    Refusing,
+}
+
+pub(super) fn answer_row() -> Div {
+    h_flex().w_full().min_w_0().flex_wrap().gap_2()
+}
+
+/// An answer to a question of the agent. Only the primary one is filled and shows its key; the
+/// others say theirs on hover.
+pub(super) fn answer_button(
+    id: SharedString,
+    name: SharedString,
+    weight: AnswerWeight,
+    action: Option<&dyn Action>,
+    description: Option<SharedString>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    if weight != AnswerWeight::Primary {
+        let tooltip_action = action.map(|action| action.boxed_clone());
+        let tooltip_name = description.clone().unwrap_or_else(|| name.clone());
+        return Button::new(id, name)
+            .style(if weight == AnswerWeight::Refusing {
+                ButtonStyle::Subtle
+            } else {
+                ButtonStyle::Filled
+            })
+            .when(weight == AnswerWeight::Refusing, |button| {
+                button.color(Color::Muted)
+            })
+            .size(ButtonSize::Medium)
+            .truncate(true)
+            .when(
+                tooltip_action.is_some() || description.is_some(),
+                |button| match tooltip_action {
+                    Some(action) => button.tooltip(move |_, cx| {
+                        Tooltip::for_action(tooltip_name.clone(), action.as_ref(), cx)
+                    }),
+                    None => button.tooltip(Tooltip::text(tooltip_name)),
+                },
+            )
+            .on_click(on_click)
+            .into_any_element();
+    }
+    let on_accent = Color::Custom(gpui::white().opacity(0.7));
+    h_flex()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(name.clone())
+        .max_w_full()
+        .min_w_0()
+        .h(ButtonSize::Medium.rems())
+        .px_2()
+        .gap_2()
+        .rounded(GLASS_RADIUS_SMALL)
+        .bg(cx.theme().colors().text_accent)
+        .cursor_pointer()
+        .hover(|style| style.opacity(0.9))
+        .child(
+            div().min_w_0().child(
+                Label::new(name)
+                    .color(Color::Custom(gpui::white()))
+                    .truncate(),
+            ),
+        )
+        .children(action.map(|action| {
+            KeyBinding::for_action(action, cx)
+                .size(rems(0.75))
+                .color(on_accent)
+        }))
+        .when_some(description, |this, description| {
+            this.tooltip(Tooltip::text(description))
+        })
+        .on_click(on_click)
+        .into_any_element()
+}
+
+/// What `asker` wants to do with a tool of this kind, as the title of the question.
+pub(super) fn wants_to(asker: &str, kind: Option<ToolKind>) -> SharedString {
+    let deed = match kind {
+        Some(ToolKind::Execute) => "run a command",
+        Some(ToolKind::Edit) => "edit a file",
+        Some(ToolKind::Delete) => "delete a file",
+        Some(ToolKind::Move) => "move a file",
+        Some(ToolKind::Read) => "read a file",
+        Some(ToolKind::Search) => "search the code",
+        Some(ToolKind::Fetch) => "open a page",
+        Some(ToolKind::SwitchMode) => "start on its plan",
+        _ => "use a tool",
+    };
+    format!("{asker} wants to {deed}").into()
+}
+
+pub(super) fn question_title(thread: &AgentThread, permission: &PendingPermission) -> SharedString {
+    let asker: SharedString = match &permission.child_session {
+        None => thread.harness.name().into(),
+        Some(child_session) => thread.children.get(child_session).map_or_else(
+            || "A subagent".into(),
+            |child| format!("The {} subagent", child.label()).into(),
+        ),
+    };
+    let kind = thread.permission_tool(permission).map(|tool| tool.kind);
+    wants_to(&asker, kind)
+}
+
+/// The first line of a question: the warning sign and what is asked.
+pub(super) fn question_header(title: SharedString, trailing: Option<AnyElement>) -> Div {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .child(
+            Icon::new(IconName::Warning)
+                .size(IconSize::Small)
+                .color(Color::Warning),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .debug_selector(|| "question-title".into())
+                .child(Label::new(title).weight(FontWeight::MEDIUM).truncate()),
+        )
+        .children(trailing)
+}
+
+/// What is asked about, when the call has nothing else to show for it.
+pub(super) fn command_box(text: SharedString, cx: &App) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .p_2p5()
+        .rounded(GLASS_RADIUS_MEDIUM)
+        .bg(ui::flat_card_fill(cx))
+        .agent_text(AgentText::Code, cx)
+        .child(text)
 }
 
 fn next_scope(scope: ConsentScope) -> ConsentScope {
