@@ -193,7 +193,6 @@ impl Render for PictureViewer {
                 div()
                     .debug_selector(move || number)
                     .size_full()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .children(self.view.clone()),
             )
             .child(

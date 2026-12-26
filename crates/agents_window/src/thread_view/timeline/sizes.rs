@@ -49,7 +49,14 @@ impl Timeline {
         let is_typing = matches!(thread.status, ThreadStatus::Working { .. })
             && row + 1 == thread.shown_entries().len();
         let files: Vec<AgentFile> = match thread.shown_entries().get(row) {
-            Some(ThreadEntry::Assistant { .. }) if !is_typing => thread.answer_files(row).to_vec(),
+            Some(ThreadEntry::Assistant { text, .. }) if !is_typing => {
+                let mut files = thread.answer_files(row).to_vec();
+                // Only a text with a dot can name a file.
+                if text.contains('.') {
+                    files.extend(file_cards::files_in_text(text, &thread.directory));
+                }
+                files
+            }
             Some(ThreadEntry::Tool(tool))
                 if !matches!(
                     tool.status,

@@ -4,8 +4,8 @@ use std::{
 };
 
 use gpui::{
-    Entity, EntityId, EventEmitter, FocusHandle, Focusable, Image, ObjectFit, Subscription, Task,
-    img,
+    Entity, EntityId, EventEmitter, FocusHandle, Focusable, Image, MouseButton, ObjectFit,
+    Subscription, Task, img,
 };
 use project::{ImageItem, Project, image_store::ImageItemEvent};
 use ui::prelude::*;
@@ -103,12 +103,22 @@ impl Render for ImageView {
             .items_center()
             .justify_center()
             .overflow_hidden()
-            .child(
-                picture
-                    .size_full()
+            .map(|this| {
+                let preview = picture
                     .object_fit(ObjectFit::Contain)
-                    .debug_selector(|| "image-preview".into()),
-            )
+                    .debug_selector(|| "image-preview".into());
+                if !self.is_bare {
+                    return this.child(preview.size_full());
+                }
+                // No larger than the picture, so that a click beside it is one on what is below.
+                this.child(
+                    div()
+                        .max_w_full()
+                        .max_h_full()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(preview.max_w_full().max_h_full()),
+                )
+            })
     }
 }
 

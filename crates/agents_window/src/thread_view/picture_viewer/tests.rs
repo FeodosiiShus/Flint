@@ -143,3 +143,58 @@ async fn a_picture_file_written_again_is_read_again(cx: &mut TestAppContext) {
     std::fs::write(&path, picture(30)).expect("the picture is written again");
     assert_eq!(width(cx), Some(30));
 }
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(width, height)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("a png can be written");
+    bytes.into_inner()
+}
+
+fn click(cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>) {
+    cx.simulate_click(position, gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn preview(cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+    draw(cx);
+    draw(cx);
+    cx.debug_bounds("image-preview")
+        .expect("the picture is shown")
+}
+
+#[gpui::test]
+async fn a_small_picture_keeps_its_size_and_a_click_beside_a_picture_closes(
+    cx: &mut TestAppContext,
+) {
+    let app_state = window::init(cx);
+    cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+    let (view, mut cx) = window::open(app_state, Vec::new(), seeing_agent(), cx);
+    let cx = &mut cx;
+    paste(cx, &png(40, 20));
+    paste(cx, &png(4000, 500));
+    let text = window::prompt_text(&view, cx);
+
+    click_painted("attached-image-1", cx);
+    let small = preview(cx);
+    assert!(small.size.width <= px(40.) && small.size.height <= px(20.));
+    click(cx, small.center());
+    assert!(painted(cx, "picture-viewer"));
+    click(cx, gpui::point(small.right() + px(20.), small.center().y));
+    assert!(!painted(cx, "picture-viewer"));
+    cx.simulate_input("a");
+
+    click_painted("attached-image-2", cx);
+    let wide = preview(cx);
+    let viewport = cx.update(|window, _| window.viewport_size());
+    assert!(wide.size.width < viewport.width);
+    click(cx, gpui::point(wide.center().x, wide.top() - px(20.)));
+    assert!(!painted(cx, "picture-viewer"));
+    cx.simulate_input("b");
+
+    click_painted("attached-image-2", cx);
+    click_painted("picture-viewer-close", cx);
+    cx.simulate_input("c");
+    assert_eq!(window::prompt_text(&view, cx), format!("{text}abc"));
+}

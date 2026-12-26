@@ -599,3 +599,23 @@ async fn a_picture_whose_frame_was_let_go_keeps_its_place(cx: &mut TestAppContex
     assert_bounds(cx, "tool-shot0-file-0-thumbnail-ready");
     assert_eq!(assert_bounds(cx, "tool-shot0-file-0").size, place);
 }
+
+#[gpui::test]
+async fn a_picture_an_answer_only_names_has_its_place_when_it_is_jumped_to(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    write(&app_state, Path::new("/code/app/tall.png"), &tall_png()).await;
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    launcher.agent().update(
+        "session-1",
+        says(json!({"type": "text", "text": "![tall](tall.png)\n\n"})),
+    );
+    launcher
+        .agent()
+        .update("session-1", finished_tool("next", json!({})));
+    launcher.agent().update("session-1", long_text());
+    cx.run_until_parked();
+    assert!(is_read(Path::new("/code/app/tall.png"), cx));
+}
