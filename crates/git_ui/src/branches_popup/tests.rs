@@ -4114,7 +4114,19 @@ async fn the_branches_popover_fades_in_and_takes_text_from_its_first_frame(
     let fixture = Fixture::open(cx, "/project", |_, _| {}).await;
     let workspace = fixture.workspace.downgrade();
     let repository = fixture.repository;
-    cx.update(|cx| ui::enable_surface_motion(true, cx));
+    cx.update(|cx| {
+        ui::enable_surface_motion(true, cx);
+        // The smooth caret of the search field runs on the real clock.
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .editor
+                    .cursor_animation
+                    .get_or_insert_default()
+                    .enabled = Some(false);
+            });
+        });
+    });
     let (host, cx) = cx.add_window_view(|window, cx| {
         let host = PopoverHost(popover(workspace, Some(repository), window, cx));
         window.focus(&host.0.focus_handle(cx), cx);
@@ -4122,7 +4134,8 @@ async fn the_branches_popover_fades_in_and_takes_text_from_its_first_frame(
     });
     cx.run_until_parked();
 
-    ui::assert_glass_fades_in(cx, |cx| cx.simulate_input("ma"));
+    ui::assert_fades_in(cx, |cx| cx.simulate_input("ma"));
+    ui::assert_stands_still(cx);
     assert!(cx.update(|window, cx| {
         host.read(cx)
             .0

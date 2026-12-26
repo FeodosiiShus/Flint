@@ -23,39 +23,51 @@ pub fn surfaces_move(cx: &App) -> bool {
         && !cx.reduce_motion()
 }
 
-/// Asserts that the glass of the surface just opened fades in from nothing, that
-/// `while_entering` can use it meanwhile, and that no frame is asked for once it stands.
+/// Asserts that the surface just opened fades in from nothing, that
+/// `while_entering` can use it meanwhile.
 #[cfg(any(test, feature = "test-support"))]
-pub fn assert_glass_fades_in(
+pub fn assert_fades_in(
     cx: &mut gpui::VisualTestContext,
     while_entering: impl FnOnce(&mut gpui::VisualTestContext),
 ) {
-    fn glass(cx: &mut gpui::VisualTestContext) -> f32 {
+    // How much of the window is painted: a surface that fades in adds its fills bit by bit.
+    fn ink(cx: &mut gpui::VisualTestContext) -> f32 {
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
-            window
+            let fills: f32 = window
+                .painted_quads()
+                .iter()
+                .filter_map(|quad| quad.background.as_solid())
+                .map(|color| color.a)
+                .sum();
+            let glass: f32 = window
                 .painted_backdrops()
-                .into_iter()
+                .iter()
                 .map(|backdrop| backdrop.opacity)
-                .sum()
+                .sum();
+            fills + glass
         })
     }
-    fn next_frame(cx: &mut gpui::VisualTestContext) -> usize {
-        let requested = cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-        requested
-    }
-
-    let entering = glass(cx);
+    let entering = ink(cx);
     while_entering(cx);
     cx.executor().advance_clock(Duration::from_millis(400));
     cx.run_until_parked();
-    let settled = glass(cx);
+    let settled = ink(cx);
     assert!(
         settled - entering > 0.5,
         "it does not pop in: {entering} then {settled}"
     );
+}
+
+/// Asserts that the window asks for no more frames.
+#[cfg(any(test, feature = "test-support"))]
+pub fn assert_stands_still(cx: &mut gpui::VisualTestContext) {
+    let next_frame = |cx: &mut gpui::VisualTestContext| {
+        let requested = cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        requested
+    };
     next_frame(cx);
     assert_eq!(next_frame(cx), 0, "it stands still");
 }

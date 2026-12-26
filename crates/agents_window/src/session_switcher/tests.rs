@@ -419,6 +419,7 @@ async fn the_switcher_fades_in_and_steps_from_its_first_frame(cx: &mut TestAppCo
 
     hold_control(&mut window);
     window.press("ctrl-tab");
-    ui::assert_glass_fades_in(&mut window.cx, |cx| cx.simulate_keystrokes("ctrl-tab"));
+    // The sessions behind it keep their indicators turning, so the window never stands still.
+    ui::assert_fades_in(&mut window.cx, |cx| cx.simulate_keystrokes("ctrl-tab"));
     assert_eq!(window.active(), Some(first));
 }

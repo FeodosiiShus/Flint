@@ -266,7 +266,8 @@ mod tests {
         });
         cx.run_until_parked();
 
-        ui::assert_glass_fades_in(cx, |_| {});
+        ui::assert_fades_in(cx, |_| {});
+        ui::assert_stands_still(cx);
         cx.simulate_keystrokes("enter");
         assert_eq!(answer.try_recv().ok().flatten(), Some(0));
     }

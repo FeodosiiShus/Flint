@@ -695,6 +695,7 @@ mod tests {
         });
         let (_, cx) =
             cx.add_window_view(|_, cx| FilterPopup::new(Vec::new(), None, None, px(200.), cx));
-        ui::assert_glass_fades_in(cx, |_| {});
+        ui::assert_fades_in(cx, |_| {});
+        ui::assert_stands_still(cx);
     }
 }

@@ -469,7 +469,8 @@ async fn the_card_fades_in_and_takes_keys_from_its_first_frame(cx: &mut TestAppC
     cx.update(|_, cx| ui::enable_surface_motion(true, cx));
     run_command("/model", cx);
 
-    ui::assert_glass_fades_in(cx, |cx| cx.simulate_keystrokes("right"));
+    ui::assert_fades_in(cx, |cx| cx.simulate_keystrokes("right"));
+    ui::assert_stands_still(cx);
     assert_eq!(provider(&view, cx), Some("Anthropic"));
 }
 
