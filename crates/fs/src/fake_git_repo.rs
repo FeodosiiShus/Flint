@@ -97,6 +97,8 @@ pub struct FakeGitRepositoryState {
     pub tags: Vec<Tag>,
     pub upstreams: HashMap<String, Upstream>,
     pub recent_branches: Vec<String>,
+    /// Line counts to report instead of the fake's own, which count whole files.
+    pub diff_stat_overrides: HashMap<RepoPath, git::status::DiffStat>,
     pub ref_histories: HashMap<String, Vec<CommitSummary>>,
     pub merge_conflicts: HashMap<String, Vec<(RepoPath, FakeConflictStages)>>,
     pub rebase_conflicts: HashMap<String, Vec<(RepoPath, FakeConflictStages)>>,
@@ -151,6 +153,7 @@ impl FakeGitRepositoryState {
             tags: Vec::new(),
             upstreams: Default::default(),
             recent_branches: Vec::new(),
+            diff_stat_overrides: HashMap::default(),
             ref_histories: Default::default(),
             merge_conflicts: Default::default(),
             rebase_conflicts: Default::default(),
@@ -4147,6 +4150,11 @@ impl GitRepository for FakeGitRepository {
                         ));
                     }
                     _ => {}
+                }
+            }
+            for (path, stat) in &mut entries {
+                if let Some(replacement) = state.diff_stat_overrides.get(path) {
+                    *stat = *replacement;
                 }
             }
             entries.sort_by(|(a, _), (b, _)| a.cmp(b));
