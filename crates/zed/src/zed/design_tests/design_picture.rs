@@ -241,7 +241,10 @@ async fn insert_web_app(cx: &mut TestAppContext, fs: &Arc<FakeFs>) {
     }
     head.push((changed[0].into(), BUTTON_BEFORE.into()));
     head.push((changed[1].into(), numbered(".old", 4)));
-    head.push((changed[3].into(), "# Variables\n\n- `--gap`\n- `--corner`\n".into()));
+    head.push((
+        changed[3].into(),
+        "# Variables\n\n- `--gap`\n- `--corner`\n".into(),
+    ));
     head.push((
         "packages/ui/src/old-button.css".into(),
         numbered(".gone", 37),
@@ -325,11 +328,9 @@ fn report_problems(project: &mut Project) {
         ..Default::default()
     })
     .collect();
-    let lsp_store = project
-        .workspace
-        .read_with(&project.cx, |workspace, cx| {
-            workspace.project().read(cx).lsp_store()
-        });
+    let lsp_store = project.workspace.read_with(&project.cx, |workspace, cx| {
+        workspace.project().read(cx).lsp_store()
+    });
     lsp_store.update(&mut project.cx, |lsp_store, cx| {
         lsp_store
             .update_diagnostics(
@@ -521,7 +522,10 @@ fn pair(design: &image::RgbaImage, window: &image::RgbaImage, limit: u32) -> ima
 
 fn stacked(parts: &[image::RgbaImage], name: &str) {
     let width = parts.iter().map(|part| part.width()).max().unwrap_or(1);
-    let height = parts.iter().map(|part| part.height() + 3 * GAP).sum::<u32>();
+    let height = parts
+        .iter()
+        .map(|part| part.height() + 3 * GAP)
+        .sum::<u32>();
     let mut sheet = image::RgbaImage::from_pixel(width, height, SEPARATOR);
     let mut top = 0;
     for part in parts {
@@ -612,10 +616,10 @@ fn draws_the_windows_of_the_design_pictures() {
             .await;
         let worktree =
             project::Project::test(fs.clone(), [Path::new(WORKTREE_ROOT)], &mut project.cx).await;
-        let worktree = multi_workspace(&mut project).update_in(
-            &mut project.cx,
-            |multi_workspace, window, cx| multi_workspace.test_add_workspace(worktree, window, cx),
-        );
+        let worktree = multi_workspace(&mut project)
+            .update_in(&mut project.cx, |multi_workspace, window, cx| {
+                multi_workspace.test_add_workspace(worktree, window, cx)
+            });
         settle(&mut project);
         let agent = add_terminal_tab(&mut project, &worktree);
         simulate_terminal_command(&mut project, &agent, "omp", "π ⠙ Fix login");
@@ -639,7 +643,12 @@ fn draws_the_windows_of_the_design_pictures() {
             open_file(&mut project, file, line).await;
         }
         preview_file(&mut project, "packages/ui/package.json").await;
-        open_file(&mut project, ".agents/skills/css-best-practices/SKILL.md", 13).await;
+        open_file(
+            &mut project,
+            ".agents/skills/css-best-practices/SKILL.md",
+            13,
+        )
+        .await;
         leave(&mut project);
         settle(&mut project);
         let editor = save(&mut project.cx, "editor");
@@ -686,7 +695,7 @@ fn draws_the_windows_of_the_design_pictures() {
 
         let code_window = project.cx.update(|window, _| window.window_handle());
         let agents_window = TestAppContext::update(&mut project.cx, |cx| {
-            agents_window::test_support::open_with_conversation(code_window, cx)
+            agents_window::test_support::open_design_conversation(code_window, cx)
         })
         .expect("the agents window opens");
         let mut agents = VisualTestContext::from_window(agents_window, &project.cx);
