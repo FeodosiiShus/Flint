@@ -859,7 +859,7 @@ async fn changes_panel_is_wide_readable_and_scrolls_long_diffs(cx: &mut TestAppC
 
     let inspector_bounds = assert_bounds(cx, "agents-inspector");
     assert!(inspector_bounds.size.width.as_f32() >= 560.);
-    assert!(inspector_bounds.size.width.as_f32() <= INSPECTOR_WIDTH);
+    assert!(inspector_bounds.size.width.as_f32() <= 1400.);
     let card0 = assert_bounds(cx, "inspector-change-card-0");
     assert!(card0.size.width.as_f32() > 380.);
     assert!(card0.right() <= inspector_bounds.right());

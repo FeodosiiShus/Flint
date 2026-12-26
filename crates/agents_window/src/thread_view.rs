@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1168 lines")
+    expect(file_too_long, reason = "at most 1151 lines")
 )]
 use std::{cell::Cell, rc::Rc};
 
@@ -48,7 +48,8 @@ mod pulse;
 mod row_menu;
 mod session_controls;
 mod side_panel;
-pub(crate) use side_panel::browse_files_button;
+use side_panel::SidePanel;
+pub(crate) use side_panel::{PanelSize, ToggleReviewExpanded, browse_files_button, expand_button};
 mod steps;
 mod suggestions;
 pub(crate) use suggestions::{Completes, Completion, EarlyKey};
@@ -212,6 +213,7 @@ pub struct ThreadView {
     _read_folder: Task<()>,
     _inspector_events: Option<Subscription>,
     pub(crate) review_open: bool,
+    side_panel: SidePanel,
     review_presence: SurfacePresence,
     room: Rc<Cell<Pixels>>,
     conversation_covered: bool,
@@ -363,6 +365,7 @@ impl ThreadView {
             _read_folder: read_folder,
             _inspector_events: None,
             review_open: false,
+            side_panel: SidePanel::default(),
             review_presence: SurfacePresence::new(),
             room: Rc::default(),
             conversation_covered: false,
@@ -651,6 +654,9 @@ impl ThreadView {
                     open_in_editor::show_file_in_editor(path.clone(), window, cx);
                 }
                 InspectorEvent::Close => this.toggle_review(&ToggleReview, window, cx),
+                InspectorEvent::ToggleExpanded => {
+                    this.toggle_expanded(&ToggleReviewExpanded, window, cx)
+                }
             },
         ));
         if let Some(folder) = self.folder.take() {
@@ -699,34 +705,6 @@ impl ThreadView {
         window.defer(cx, |window, _| window.refresh());
     }
 
-    /// Tells the view how wide it is about to be drawn. Measured, it is only known afterwards, and
-    /// the panel would have the width of the last frame.
-    pub(crate) fn set_room(&self, room: Pixels) {
-        self.room.set(room);
-    }
-
-    fn measure_room(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let room = self.room.clone();
-        let view = cx.weak_entity();
-        let review_open = self.review_open;
-        canvas(
-            move |bounds, window, cx| {
-                let has_changed = (room.get() - bounds.size.width).abs() >= px(1.);
-                if has_changed {
-                    room.set(bounds.size.width);
-                }
-                if has_changed && review_open {
-                    window.defer(cx, move |_, cx| {
-                        view.update(cx, |_, cx| cx.notify()).ok();
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full()
-    }
-
     pub fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(inspector) = self.inspector(window, cx) {
             inspector.read(cx).open_terminal(cx);
@@ -761,7 +739,7 @@ impl Render for ThreadView {
         };
         let column_gap = IslandMetrics::current(cx).column_gap;
         let room = self.room.get();
-        let placement = self.placement(room, window, cx);
+        let placement = self.placement(room, cx);
         #[cfg(test)]
         if self.review_open {
             self.placements.push(placement);
@@ -771,11 +749,12 @@ impl Render for ThreadView {
         let awaits_answer = !thread.permissions.is_empty() || !thread.elicitations.is_empty();
         let review_open = self.review_panel().is_some() && !(covers && awaits_answer);
         let covered = review_open && covers;
+        let expand_button = self.expand_button_state(room, cx);
         self.cover_conversation(covered, window, cx);
         let panel_width = placement.width(room);
         if let Some(inspector) = self.review_panel().filter(|_| review_open).cloned() {
             inspector.update(cx, |inspector, cx| {
-                inspector.place(panel_width, covered, cx)
+                inspector.place(panel_width, covered, expand_button, cx)
             });
         }
         self.review_presence
@@ -790,6 +769,7 @@ impl Render for ThreadView {
                     .map(|slot| {
                         if review_open {
                             slot.flex_none()
+                                .relative()
                                 .w(panel_width)
                                 .debug_selector(|| "review-slot".into())
                         } else {
@@ -805,11 +785,14 @@ impl Render for ThreadView {
                             .cached(StyleRefinement::default().size_full()),
                         cx,
                     ))
+                    .children(self.panel_handle(review_open && !covered, cx))
             });
         h_flex()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::stop))
             .on_action(cx.listener(Self::toggle_review))
+            .on_action(cx.listener(Self::toggle_expanded))
+            .on_drag_move(cx.listener(Self::drag_panel_edge))
             .on_action(cx.listener(|this, _: &AllowOnce, _, cx| {
                 this.answer_permission(PermissionOptionKind::AllowOnce, cx)
             }))

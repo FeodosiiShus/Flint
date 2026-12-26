@@ -200,7 +200,9 @@ Limits: videos don't play in the conversation itself, and pictures larger than 3
 
 ### Review the changes
 
-`⇧⌘R` opens a panel with the changed files, whole diffs included, and the files of the session's folder. **Browse Files** in the session's header opens the panel with the folder's tree, and closes the panel when the tree is already on screen. `A` stands for an added file, `M` for a changed one and `D` for a deleted one. Open files and folders are read again after each command of the agent, and when you come back to the window, the session or the panel.
+`⇧⌘R` opens a panel with the changed files, whole diffs included, and the files of the session's folder. **Browse Files** in the session's header opens the panel with the folder's tree, and closes the panel when the tree is already on screen. Drag the edge between the conversation and the panel to make it wider or narrower, and double-click it for the default width. The width is the same for every session and is kept when you quit. The maximize button beside the panel's tabs, or `⌥⇧⌘R`, gives the panel the whole room of the session, and again brings the conversation back. A window too narrow for both shows the panel over the conversation and has no such button.
+
+`A` stands for an added file, `M` for a changed one and `D` for a deleted one. Open files and folders are read again after each command of the agent, and when you come back to the window, the session or the panel.
 
 - To find a file, click the plus sign beside the tabs and type a part of its name or path. `↑` and `↓` choose a file, `Enter` opens it and `Esc` clears the field. Clicking a row chooses it too, and an open search finds files that came or went when the folder is read again. The panel tells you when a search leaves files out: it shows the best 200 matches and stops after 20,000 files and folders.
 - Right-click a changed file, a row of the Files Changed list or a row of the tree to reveal it in Finder or to copy its path. Files can also be opened there, in the panel or in Flint.
@@ -228,6 +230,7 @@ Limits: videos don't play in the conversation itself, and pictures larger than 3
 | `Esc` in a question | Return to the message field          |
 | `Esc`, `⌘.`       | Stop the agent                          |
 | `⇧⌘R`             | Review the changes                      |
+| `⌥⇧⌘R`            | Expand the changes panel, or restore it |
 
 ## Agents in the terminal
 

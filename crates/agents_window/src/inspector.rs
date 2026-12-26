@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2238 lines")
+    expect(file_too_long, reason = "at most 2208 lines")
 )]
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -39,18 +39,17 @@ use crate::{
     text_style::AgentText,
     thread::{AgentThread, DiffLine, DiffState, FileDiff, FileKind, ThreadEntry, ThreadEvent},
     thread_view::{
-        KnownCounts, PreparedDiff, TextMetrics, change_name, copyable, files_changed_label,
-        line_counts, named, relative_path, render_diff, sum_of_counts,
+        KnownCounts, PreparedDiff, TextMetrics, change_name, copyable, expand_button,
+        files_changed_label, line_counts, named, relative_path, render_diff, sum_of_counts,
     },
 };
 
 mod media;
+mod placement;
 #[cfg(test)]
 mod tests;
 
-pub const INSPECTOR_WIDTH: f32 = 640.;
 pub(crate) const INSPECTOR_MIN_WIDTH: f32 = 360.;
-const INSPECTOR_WIDTH_FRACTION: f32 = 0.44;
 const TREE_WIDTH: f32 = 180.;
 /// How much of a narrow panel the tree takes once it was asked for.
 const TREE_MAX_FRACTION: f32 = 0.5;
@@ -74,12 +73,9 @@ const MAX_FILTER_RESULTS: usize = 200;
 const SKIPPED_DIRECTORIES: &[&str] = &[".git", "node_modules", "target"];
 const HIDDEN_ENTRIES: &[&str] = &[".git"];
 
-pub(crate) fn panel_width(viewport_width: Pixels) -> Pixels {
-    px((viewport_width.as_f32() * INSPECTOR_WIDTH_FRACTION)
-        .clamp(INSPECTOR_MIN_WIDTH, INSPECTOR_WIDTH))
-}
-
 pub enum InspectorEvent {
+    /// The button that expands the panel was clicked.
+    ToggleExpanded,
     OpenInFlint(PathBuf),
     Close,
 }
@@ -234,6 +230,8 @@ pub struct Inspector {
     tree_requested: bool,
     placed_width: Option<Pixels>,
     covers_conversation: bool,
+    /// See [`ThreadView::expand_button_state`](crate::thread_view::ThreadView).
+    expand_button: Option<bool>,
     /// The lines of the tree, until something they are made of changes.
     tree_rows: Option<Rc<[TreeRow]>>,
     diff_scrolls: HashMap<PathBuf, ScrollHandle>,
@@ -311,6 +309,7 @@ impl Inspector {
             tree_requested: false,
             placed_width: None,
             covers_conversation: false,
+            expand_button: None,
             tree_rows: None,
             diff_scrolls: HashMap::default(),
             #[cfg(test)]
@@ -386,39 +385,6 @@ impl Inspector {
         self.prepared_diffs
             .insert(path.to_path_buf(), prepared.clone());
         prepared
-    }
-
-    pub(crate) fn request_tree(&mut self, cx: &mut Context<Self>) {
-        self.tree_requested = true;
-        cx.notify();
-    }
-
-    pub(crate) fn forget_tree_request(&mut self) {
-        self.tree_requested = false;
-    }
-
-    /// Whether a panel of `width` shows the tree.
-    pub(crate) fn shows_tree(&self, width: Pixels) -> bool {
-        self.tree_requested || width >= px(TREE_VISIBLE_MIN_WIDTH)
-    }
-
-    pub(crate) fn place(
-        &mut self,
-        width: Pixels,
-        covers_conversation: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self.placed_width == Some(width) && self.covers_conversation == covers_conversation {
-            return;
-        }
-        self.placed_width = Some(width);
-        self.covers_conversation = covers_conversation;
-        cx.notify();
-    }
-
-    fn width(&self, window: &Window) -> Pixels {
-        self.placed_width
-            .unwrap_or_else(|| panel_width(window.viewport_size().width))
     }
 
     /// Takes the focus from a part of the panel that goes, so that the keys keep working.
@@ -1160,6 +1126,10 @@ impl Inspector {
                             ),
                     ),
             )
+            .children(self.expand_button.map(|expanded| {
+                let listener = cx.listener(|_, _, _, cx| cx.emit(InspectorEvent::ToggleExpanded));
+                expand_button(expanded, listener)
+            }))
             .when(self.covers_conversation, |this| {
                 this.child(named(
                     "inspector-close",

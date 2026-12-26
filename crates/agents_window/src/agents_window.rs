@@ -6,7 +6,7 @@
 )]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 7757 lines")
+    expect(file_too_long, reason = "at most 7752 lines")
 )]
 mod acp;
 mod adapter_install;
@@ -64,8 +64,8 @@ use theme::ActiveTheme as _;
 use ui::{
     ActivityIndicatorKind, AgentThreadStatus, CloseButton, CloseButtonSize, ContextMenu,
     ContextMenuEntry, GLASS_RADIUS_MEDIUM, Indicator, IslandMetrics, PanelEdge, PopoverMenu,
-    PopoverMenuHandle, SurfaceMotion, SurfacePresence, ToolbarWidgetColors, Tooltip, prelude::*,
-    utils::TRAFFIC_LIGHT_PADDING,
+    PopoverMenuHandle, ResizeHandle, SurfaceMotion, SurfacePresence, ToolbarWidgetColors, Tooltip,
+    prelude::*, utils::TRAFFIC_LIGHT_PADDING,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -103,7 +103,7 @@ use thread_view::attachments::{
 };
 use thread_view::composer::ComposerDraft;
 use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
-use thread_view::{KnownCounts, ThreadView, browse_files_button};
+use thread_view::{KnownCounts, PanelSize, ThreadView, ToggleReviewExpanded, browse_files_button};
 use usage::{CommandRunner, SystemCommandRunner, UsageEnvironment, UsageMonitor, UsageSources};
 use worktree::{CheckoutChoice, FolderWorktreeFormBackend, WorktreeEntry};
 
@@ -153,9 +153,6 @@ const MIN_SIDEBAR_WIDTH: Pixels = px(200.);
 const MAX_SIDEBAR_WIDTH: Pixels = px(480.);
 /// What the sidebar leaves for the session beside it.
 const MIN_CONTENT_WIDTH: Pixels = px(360.);
-const SIDEBAR_RESIZE_HANDLE_WIDTH: Pixels = px(6.);
-const SIDEBAR_DIVIDER_WIDTH: Pixels = px(2.);
-const SIDEBAR_DIVIDER_END_INSET: Pixels = px(12.);
 /// How long the sidebar's width rests before it is saved.
 const SIDEBAR_WIDTH_SAVE_DELAY: Duration = Duration::from_millis(300);
 /// How long the user stops typing or moving around before what they left is saved.
@@ -866,6 +863,7 @@ pub struct AgentsWindow {
     title_row: Entity<AgentsTitleRow>,
     /// The width the user dragged the sidebar to, or `None` for the default.
     sidebar_width: Option<Pixels>,
+    panel_size: Entity<PanelSize>,
     sidebar_hidden: bool,
     sidebar_presence: SurfacePresence,
     /// Whether the hidden sidebar has a session that finished, failed or waits for the user.
@@ -1140,6 +1138,7 @@ impl AgentsWindow {
             content,
             title_row,
             sidebar_width: remembered_sidebar.width,
+            panel_size: cx.new(|cx| PanelSize::load(cx)),
             sidebar_hidden: remembered_sidebar.hidden,
             sidebar_presence: SurfacePresence::new(),
             hidden_sidebar_wants_attention: false,
@@ -4005,6 +4004,21 @@ impl AgentsWindow {
     }
 
     /// Reached while the keyboard is outside the session, as in the sidebar.
+    fn toggle_review_expanded(
+        &mut self,
+        action: &ToggleReviewExpanded,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = self.active_session() {
+            session
+                .view
+                .clone()
+                .update(cx, |view, cx| view.toggle_expanded(action, window, cx));
+        }
+    }
+
+    /// Reached while the keyboard is outside the session, as in the sidebar.
     fn stop_turn(&mut self, _: &StopTurn, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(session) = self.active_session()
             && session.thread.read(cx).status.is_running()
@@ -5217,6 +5231,9 @@ impl AgentsWindow {
                 cx,
             )
         });
+        view.update(cx, |view, cx| {
+            view.share_panel_size(self.panel_size.clone(), cx)
+        });
         let composer = view.read(cx).composer().clone();
         let harness = new_session.harness;
         let agents_window = cx.weak_entity();
@@ -6283,47 +6300,30 @@ impl AgentsWindow {
 
     /// Lies in the gap between the islands, so it takes no room from them.
     fn render_sidebar_resize_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let accent = cx.theme().colors().text_accent;
-        let group = SharedString::new_static("agents-sidebar-resize-handle");
         let gap = IslandMetrics::current(cx).column_gap;
+        let handle = ResizeHandle::between_columns("agents-sidebar-resize-handle")
+            .debug_selector(|| "agents-sidebar-resize-handle".into())
+            .on_drag(DraggedAgentsSidebar, |dragged, _, _, cx| {
+                cx.stop_propagation();
+                cx.new(|_| dragged.clone())
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, _, cx| {
+                    if event.click_count == 2 {
+                        this.set_sidebar_width(None, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            );
         deferred(
             div()
-                .id("agents-sidebar-resize-handle")
-                .debug_selector(|| "agents-sidebar-resize-handle".into())
-                .group(group.clone())
                 .absolute()
                 .top_0()
-                .right(-(gap + SIDEBAR_RESIZE_HANDLE_WIDTH) / 2.)
+                .right(-(gap + ResizeHandle::GRAB_WIDTH) / 2.)
                 .h_full()
-                .w(SIDEBAR_RESIZE_HANDLE_WIDTH)
-                .cursor_col_resize()
-                .occlude()
-                .on_drag(DraggedAgentsSidebar, |dragged, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.new(|_| dragged.clone())
-                })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, event: &MouseUpEvent, _, cx| {
-                        if event.click_count == 2 {
-                            this.set_sidebar_width(None, cx);
-                            cx.stop_propagation();
-                        }
-                    }),
-                )
-                .child(
-                    div()
-                        .id("agents-sidebar-divider")
-                        .absolute()
-                        .top(SIDEBAR_DIVIDER_END_INSET)
-                        .bottom(SIDEBAR_DIVIDER_END_INSET)
-                        .left((SIDEBAR_RESIZE_HANDLE_WIDTH - SIDEBAR_DIVIDER_WIDTH) / 2.)
-                        .w(SIDEBAR_DIVIDER_WIDTH)
-                        .rounded_full()
-                        .group_hover(group.clone(), move |style| style.bg(accent))
-                        .group_active(group, move |style| style.bg(accent)),
-                ),
+                .child(handle),
         )
     }
 
@@ -6474,7 +6474,7 @@ impl AgentsWindow {
             session.map_or(0, |session| session.thread.read(cx).changed_file_count());
         let review_open = session.is_some_and(|session| session.view.read(cx).review_open);
         let room = self.content_width(window, cx);
-        let files_shown = session.is_some_and(|it| it.view.read(cx).shows_files(room, window, cx));
+        let files_shown = session.is_some_and(|it| it.view.read(cx).shows_files(room, cx));
         let review_label = if changed_files == 0 {
             String::new()
         } else {
@@ -7493,6 +7493,7 @@ impl Render for AgentsWindow {
             .on_action(cx.listener(Self::toggle_session_switcher))
             .on_action(cx.listener(Self::rename_selected_session))
             .on_action(cx.listener(Self::toggle_review))
+            .on_action(cx.listener(Self::toggle_review_expanded))
             .on_action(cx.listener(Self::stop_turn))
             .on_key_down(cx.listener(Self::type_ahead))
             .when(self.session_load.is_some(), |this| {
