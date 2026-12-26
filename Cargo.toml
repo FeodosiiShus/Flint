@@ -674,7 +674,7 @@ unicode-bidi = { version = "0.3.18", default-features = false, features = [
     "hardcoded-data",
 ] }
 url = "2.2"
-wgpu = "29.0.4"
+wgpu = "31.0.1"
 urlencoding = "2.1.2"
 usvg = { version = "0.51.0", default-features = false }
 uuid = { version = "1.1.2", features = ["v4", "v5", "v7", "serde"] }
