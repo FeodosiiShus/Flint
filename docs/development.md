@@ -90,6 +90,7 @@ exec bash script/check-static
 | --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
 | [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu |
 | [`mutants.yml`](../.github/workflows/mutants.yml)         | On pull requests that change Rust code                             | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
+| [`coverage.yml`](../.github/workflows/coverage.yml)       | Every Sunday on `main`, or by hand                                 | Reports [where tests are missing the most](#find-code-without-tests)                                                    |
 | [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The macOS tests, the app, and a test of that app, on one Mac runner                                                     |
 | [`measure-main.yml`](../.github/workflows/measure-main.yml) | On every push to `main` | Measures the speed of `main`, for pull requests to compare with |
 | [`warm-cache.yml`](../.github/workflows/warm-cache.yml)   | Twice a week, and when dependencies or toolchains change on `main` | Fills the build caches that pull requests use                                                                           |
@@ -165,6 +166,27 @@ script/ci-mutants local <crate> --file 'crates/<crate>/src/<file>.rs' --limit 20
 ```
 
 The first form takes the lines that differ from `origin/main`, the second a whole file. Both work in a temporary copy, so you can go on editing. A small crate needs some seconds for each change, a large one a minute or more.
+
+### Find code without tests
+
+"Coverage" runs all tests once a week and records which lines they run. The number itself says little, so the report is a list of functions, the most dangerous first. A function is higher on it when:
+
+- more of its lines never run;
+- it was changed in more commits of the last 90 days;
+- it writes files, Git repositories, worktrees, agent sessions or the database, above all in the lines that never run;
+- mutants [survived](#find-weak-tests) in it in recent pull requests: its lines run, but nothing checks what they do.
+
+Code that only draws is lower. To see the list of one crate, with the lines that never run:
+
+```sh
+script/weak-spots list <crate>
+```
+
+It takes the newest report of `main` and needs `gh auth login`. Functions that moved since then are shown where they are now. The summary of the run has the list for the whole app. To measure again, start the workflow with `gh workflow run coverage.yml`.
+
+- The tests run on Linux. Code that only exists on macOS is counted separately and is not on the list, whether it has tests or not.
+- A line that runs isn't always checked. Break it and see if a test fails before you rely on it.
+- User data is recognized by the names of the functions that write it, such as `atomic_write`. Add new ones to `USER_DATA` in [`script/weak-spots`](../script/weak-spots).
 
 ### Check the tests of a crate
 

@@ -187,3 +187,12 @@ jobs:
         with:
           path: ${{ runner.temp }}/mutant-results.json
           key: mutant-results-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # The weekly list of weak spots counts the changes that survived.
+      - name: Keep the results for the coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mutant-results
+          path: ${{ runner.temp }}/mutant-results.json
+          retention-days: 14
+          overwrite: true

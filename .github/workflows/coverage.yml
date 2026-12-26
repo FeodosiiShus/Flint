@@ -1,0 +1,157 @@
+name: Coverage
+
+# A report on main, not a check of pull requests: it says where tests are missing the most.
+on:
+  schedule:
+    - cron: "23 2 * * 0"
+  workflow_dispatch:
+  # Only to show that a change to this workflow works.
+  pull_request:
+    paths:
+      - .github/workflows/coverage.yml
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Plan coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Reading the manifests works with any version, and the runner already has this one.
+      RUSTUP_TOOLCHAIN: stable
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      # The same shards as for the tests of a pull request that affects everything.
+      - name: Split the tests
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/plan"
+          script/weak-spots timings --output "${RUNNER_TEMP}/plan/test-timings.json"
+          script/ci-plan plan --timings "${RUNNER_TEMP}/plan/test-timings.json" \
+            --output "${RUNNER_TEMP}/plan/plan.json" >> "$GITHUB_OUTPUT"
+
+  measure:
+    name: Coverage (${{ matrix.shard.name }})
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      # The runners are shared with the checks that pull requests wait for.
+      max-parallel: 3
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      # Only reads the cache of the ordinary tests, so it takes no space from other caches.
+      # Coverage changes just the crates of this workspace, which are never in it.
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-tests
+          test-environment: "true"
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Install the LLVM tools
+        run: env --unset=RUSTUP_TOOLCHAIN rustup component add llvm-tools
+
+      - name: Configure git identity
+        run: |
+          git config --global user.name "Flint CI"
+          git config --global user.email "flint-ci@users.noreply.github.com"
+
+      - name: Run the tests with coverage
+        env:
+          SHARD_PACKAGES: ${{ matrix.shard.packages }}
+          SHARD_FEATURES: ${{ matrix.shard.features }}
+          SHARD_PARTITION: ${{ matrix.shard.partition }}
+          SHARD_INDEX: ${{ strategy.job-index }}
+        run: |
+          script/weak-spots measure --packages "$SHARD_PACKAGES" --features "$SHARD_FEATURES" \
+            --partition "$SHARD_PARTITION" --output "${RUNNER_TEMP}/measured/lines-${SHARD_INDEX}.json"
+          df -h .
+
+      - name: Upload the measurement
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: coverage-lines-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/measured
+          retention-days: 7
+          overwrite: true
+
+  report:
+    name: Coverage report
+    needs: [plan, measure]
+    # With a shard missing, the code that only its tests run would look untested.
+    if: needs.measure.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      # A little more than script/weak-spots looks at.
+      - name: Get the recent history
+        run: git fetch --quiet --no-tags --shallow-since="100 days ago" origin "$GITHUB_SHA"
+
+      - name: Download the measurements
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: coverage-lines-*
+          path: ${{ runner.temp }}/measured
+
+      - name: Download the mutants that survived
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: script/weak-spots survivors --output "${RUNNER_TEMP}/survivors"
+
+      - name: Write the report
+        env:
+          SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.sha }}
+        run: |
+          script/weak-spots report --measured "${RUNNER_TEMP}/measured" \
+            --survivors "${RUNNER_TEMP}/survivors" --url "$SOURCE_URL" \
+            --output "${RUNNER_TEMP}/coverage/coverage.json" > "${RUNNER_TEMP}/coverage-summary.md"
+          cp "${RUNNER_TEMP}/coverage-summary.md" "${RUNNER_TEMP}/coverage/summary.md"
+          cat "${RUNNER_TEMP}/coverage-summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: coverage
+          path: ${{ runner.temp }}/coverage
+          retention-days: 90
+          overwrite: true

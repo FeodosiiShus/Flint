@@ -1,0 +1,966 @@
+#!/usr/bin/env python3
+"""Where a mistake is most likely to reach the user: code that no test runs, that changes often,
+and that writes files, Git repositories or agent sessions.
+
+  script/weak-spots list CRATE [--limit COUNT] [--report FILE]
+      Print the weakest functions of a crate, from the newest coverage run on main or from FILE.
+
+  script/weak-spots measure --packages "NAME ..." --output FILE [--features LIST] [--partition SLICE]
+      Run the tests of these crates with coverage and save which lines ran. Needs cargo-llvm-cov,
+      cargo-nextest and the environment of `script/local-ci-tests`.
+
+  script/weak-spots timings --output FILE
+      Download how long the tests of each crate take, to split them for `measure`.
+
+  script/weak-spots survivors --output DIRECTORY
+      Download which mutants survived in recent pull requests.
+
+  script/weak-spots report --measured DIRECTORY --output FILE [--survivors DIRECTORY] [--url URL]
+      Merge the measurements, rank the functions and print the summary as Markdown.
+"""
+
+import argparse
+import bisect
+import functools
+import importlib.machinery
+import importlib.util
+import io
+import json
+import math
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ElementTree
+import zipfile
+from collections import defaultdict
+from collections.abc import Iterable, Iterator
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+
+def load_ci_mutants():
+    path = Path(__file__).resolve().parent / "ci-mutants"
+    loader = importlib.machinery.SourceFileLoader("ci_mutants", str(path))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("ci_mutants", loader))
+    sys.modules["ci_mutants"] = module
+    sys.dont_write_bytecode = True
+    loader.exec_module(module)
+    return module
+
+
+ci_mutants = sys.modules.get("ci_mutants") or load_ci_mutants()
+ci_plan = ci_mutants.ci_plan
+REPOSITORY_ROOT = ci_plan.REPOSITORY_ROOT
+MEASURED_ON = "linux"
+SHIPPED_ON = "macos"
+APP_PACKAGES = ci_plan.APP_PACKAGES
+
+ARTIFACT = "coverage"
+TIMINGS_ARTIFACT = "test-timings"
+SURVIVORS_ARTIFACT = "mutant-results"
+CHURN_DAYS = 90
+
+# Places are found by what the code does and never by where it is, so that files can be split and
+# moved. A new way to write user data has to be added here.
+USER_DATA = {
+    "files": re.compile(
+        r"\b(?:atomic_write|copy_file|copy_recursive|create_dir|create_dir_all|create_file"
+        r"|create_file_with|create_symlink|delete_entry|persist_noclobber|remove_dir"
+        r"|remove_dir_all|remove_file|rename|rename_entry|restore_entry|save_as|save_buffers?"
+        r"|set_len|trash|trash_entry|write_all|write_file|(?:fs|self)(?:\.|::)(?:write|save)"
+        r"|File::create)\s*\("
+    ),
+    "Git": re.compile(
+        r"\b(?:abort_operation|change_branch|checkout_\w+|cherry_pick|commit_merge"
+        r"|continue_cherry_pick|create_branch\w*|create_tag|delete_branch|delete_remote_\w+"
+        r"|delete_tag|discard_\w+|fast_forward_branch|git_clone|git_init|mark_conflicts_resolved"
+        r"|merge_abort|rebase_onto|rebase_current_commit|rename_branch|reset_and_checkout\w*"
+        r"|reset_hard|restore_(?:file|hunk)\w*|revert_commits|set_index_text|skip_commit"
+        r"|(?:un)?stage_(?:all|entries|hunk|path|selected)\w*|stash_\w+|undo_commit"
+        r"|unresolve_paths|(?:repo|repository|git\w*|backend)\s*\.\s*"
+        r"(?:commit|fetch|merge|pull|push|rebase|reset))\s*\("
+    ),
+    "worktrees": re.compile(
+        r"\b(?:create_worktree|remove_worktree|rename_worktree|archive_worktree"
+        r"|checkout_branch_in_worktree|delete_worktree)\w*\s*\("
+    ),
+    "sessions": re.compile(
+        r"\b(?:archive|delete|import|persist|remove|rename|restore|save|store|write)_"
+        r"(?:\w+_)?(?:session|sessions|thread|threads|transcript|draft|drafts|history)\w*\s*\("
+    ),
+}
+# These words mean something else in crates that don't know Git.
+NEEDS_GIT = ("Git", "worktrees")
+GIT_PACKAGE = "git"
+# In a string, so it is looked for in the text and not in the code without strings.
+DATABASE_WRITE = re.compile(
+    r"\b(?:INSERT (?:OR \w+ )?INTO|REPLACE INTO|UPDATE \w+\s+SET|DELETE FROM)\b"
+)
+DRAWING = re.compile(r"^(?:render|paint|prepaint|request_layout|draw|preview|fmt)(?:_|$)")
+DRAWN = re.compile(r"\b(?:IntoElement|AnyElement|Div|Stateful<)")
+
+LARGEST_COUNTED_GAP = 60
+USER_DATA_NOT_RUN = 4.0
+USER_DATA_NEARBY = 2.0
+DRAWING_WEIGHT = 0.25
+LINES_PER_SURVIVOR = 5
+SMALLEST_GAP = 3
+
+FUNCTION = re.compile(r"\bfn\s+(\w+)")
+IMPLEMENTATION = re.compile(
+    r"^[ \t]*(?:unsafe\s+)?(?:impl|(?:pub(?:\([^)]*\))?\s+)?trait)\b", re.MULTILINE
+)
+RUNTIME_CFG = re.compile(r"\bif\s+(?:!\s*)?cfg!\s*\(")
+BRACKET = re.compile(r"[()\[\]{}]")
+
+
+def report(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
+
+
+# --- Functions of a file ---
+
+
+@dataclass
+class Function:
+    name: str
+    line: int
+    end: int
+    # Lines of functions that are inside this one belong only to those.
+    lines: set[int]
+    signature: str
+
+    @property
+    def short_name(self) -> str:
+        return self.name.rsplit("::", 1)[-1]
+
+
+class Source:
+    def __init__(self, text: str):
+        self.text = text
+        self.code = ci_mutants.without_strings_and_comments(text)
+        self.line_starts = [0] + [match.end() for match in re.finditer("\n", text)]
+        self.closing = {}
+        opened = []
+        for bracket in BRACKET.finditer(self.code):
+            if bracket[0] in "([{":
+                opened.append(bracket.start())
+            elif opened:
+                self.closing[opened.pop()] = bracket.start()
+
+    def line_of(self, position: int) -> int:
+        return bisect.bisect_right(self.line_starts, position)
+
+    def body(self, start: int) -> tuple[int, int] | None:
+        """The braces of the item that starts here, or None if it has no body."""
+        position = start
+        while match := re.compile(r"[(\[{;]").search(self.code, position):
+            if match[0] == ";":
+                return None
+            end = self.closing.get(match.start())
+            if end is None:
+                return None
+            if match[0] == "{":
+                return match.start(), end
+            position = end + 1
+        return None
+
+    def implementations(self) -> list[tuple[int, int, str]]:
+        found = []
+        for match in IMPLEMENTATION.finditer(self.code):
+            if braces := self.body(match.end()):
+                found.append((*braces, implemented_type(self.code[match.start() : braces[0]])))
+        return found
+
+    def functions(self) -> list[Function]:
+        implementations = self.implementations()
+        spans = [
+            (match, braces)
+            for match in FUNCTION.finditer(self.code)
+            if (braces := self.body(match.end()))
+        ]
+        functions = []
+        for match, (opening, end) in spans:
+            owners = [
+                (start, name)
+                for start, finish, name in implementations
+                if start < match.start() < finish
+            ]
+            name = f"{max(owners)[1]}::{match[1]}" if owners else match[1]
+            first, last = self.line_of(match.start()), self.line_of(end)
+            functions.append(
+                Function(
+                    name,
+                    first,
+                    last,
+                    set(range(first, last + 1)),
+                    self.code[match.start() : opening],
+                )
+            )
+        for index, outer in enumerate(functions):
+            for inner in functions[index + 1 :]:
+                if inner.line > outer.end:
+                    break
+                if inner.end <= outer.end and inner.line > outer.line:
+                    outer.lines -= set(range(inner.line, inner.end + 1))
+        return functions
+
+    def lines_only_at_runtime_on(self, system: str) -> set[int]:
+        """The blocks of `if cfg!(...)` that never run on the system where the tests do."""
+        lines: set[int] = set()
+        for match in RUNTIME_CFG.finditer(self.code):
+            end = self.closing.get(match.end() - 1)
+            if end is None or "!" in match[0].split("cfg")[0]:
+                continue
+            predicate = self.text[match.end() : end]
+            if (
+                ci_mutants.holds(predicate, MEASURED_ON) is False
+                and ci_mutants.holds(predicate, system) is not False
+                and (braces := self.body(end + 1))
+            ):
+                lines.update(range(self.line_of(braces[0]) + 1, self.line_of(braces[1])))
+        return lines
+
+
+def without_generics(text: str) -> str:
+    text = text.replace("->", "  ")
+    while (shorter := re.sub(r"<[^<>]*>", "", text)) != text:
+        text = shorter
+    return text
+
+
+def implemented_type(header: str) -> str:
+    header = without_generics(header.split(" where ")[0]).strip()
+    header = re.sub(r"^.*?\b(?:impl|trait)\b", "", header, count=1, flags=re.DOTALL)
+    name = re.split(r"\bfor\b", header)[-1].split(":" if "::" not in header else " where")[0]
+    words = re.findall(r"\w+", name)
+    return words[-1] if words else "?"
+
+
+# --- Measuring ---
+
+
+def lines_in_ranges(ranges: Iterable[Iterable[int]]) -> set[int]:
+    return {line for start, end in ranges for line in range(start, end + 1)}
+
+
+def ranges_of(lines: Iterable[int]) -> list[list[int]]:
+    ranges: list[list[int]] = []
+    for line in sorted(lines):
+        if ranges and ranges[-1][1] == line - 1:
+            ranges[-1][1] = line
+        else:
+            ranges.append([line, line])
+    return ranges
+
+
+def read_lcov(lines: Iterable[str], root: Path) -> dict[str, dict[str, list[list[int]]]]:
+    ran: defaultdict[str, set[int]] = defaultdict(set)
+    known: defaultdict[str, set[int]] = defaultdict(set)
+    prefix = f"{root}{os.sep}"
+    path = ""
+    for line in lines:
+        kind, _, value = line.rstrip("\n").partition(":")
+        if kind == "SF":
+            path = value.removeprefix(prefix) if value.startswith(prefix) else ""
+        elif kind == "DA" and path:
+            number, count = value.split(",")[:2]
+            known[path].add(int(number))
+            if count != "0":
+                ran[path].add(int(number))
+    return {
+        path: {"ran": ranges_of(ran[path]), "missed": ranges_of(numbers - ran[path])}
+        for path, numbers in known.items()
+    }
+
+
+def coverage_environment(target: Path) -> dict[str, str]:
+    environment = dict(os.environ)
+    # The tools have to be from the compiler that builds the tests, and not from the nightly whose
+    # Cargo runs it.
+    libraries = ci_plan.command_output(os.environ.get("RUSTC", "rustc"), "--print", "target-libdir")
+    tools = Path(libraries.decode().strip()).parent / "bin"
+    if not (tools / "llvm-cov").exists():
+        sys.exit("error: install the tools with: rustup component add llvm-tools")
+    environment["LLVM_COV"] = str(tools / "llvm-cov")
+    environment["LLVM_PROFDATA"] = str(tools / "llvm-profdata")
+    printed = subprocess.run(
+        ["cargo", "llvm-cov", "show-env", "--no-cfg-coverage"],
+        cwd=REPOSITORY_ROOT,
+        env=environment,
+        check=True,
+        stdout=subprocess.PIPE,
+        encoding="utf-8",
+    ).stdout
+    for line in printed.splitlines():
+        name, separator, value = line.partition("=")
+        if separator:
+            environment[name] = "".join(shlex.split(value))
+    # One file for every test, as cargo-llvm-cov wants it, fills the disk: nextest starts a process
+    # for each of them. With only %m the processes add up their counts in a few files.
+    environment["LLVM_PROFILE_FILE"] = str(target / f"{REPOSITORY_ROOT.name}-%8m.profraw")
+    return environment
+
+
+def failed_tests(junit_file: Path) -> list[str]:
+    if not junit_file.exists():
+        return []
+    return sorted(
+        f"{case.attrib['classname']} {case.attrib['name']}"
+        for case in ElementTree.parse(junit_file).getroot().iter("testcase")
+        if case.find("failure") is not None or case.find("error") is not None
+    )
+
+
+def measure(packages: list[str], features: str, partition: str, output: Path) -> None:
+    metadata = json.loads(
+        ci_plan.command_output(
+            "cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"
+        )
+    )
+    target = Path(metadata["target_directory"])
+    environment = coverage_environment(target)
+    for stale in target.glob("*.profraw"):
+        stale.unlink()
+    junit_file = target / "nextest" / "ci" / "junit.xml"
+    junit_file.unlink(missing_ok=True)
+
+    command = ["cargo", "nextest", "run", "--locked", "--profile=ci", "--tests", "--no-tests=warn"]
+    command += [f"--package={package}" for package in packages]
+    if features:
+        command.append(f"--features={features}")
+    if partition:
+        command.append(f"--partition={partition}")
+    exit_code = subprocess.run(command, cwd=REPOSITORY_ROOT, env=environment).returncode
+    if exit_code not in (0, ci_plan.NEXTEST_TESTS_FAILED):
+        sys.exit(exit_code)
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as temporary:
+        lcov = Path(temporary) / "lines.info"
+        subprocess.run(
+            ["cargo", "llvm-cov", "report", "--lcov", f"--output-path={lcov}"],
+            cwd=REPOSITORY_ROOT,
+            env=environment,
+            check=True,
+        )
+        with lcov.open(encoding="utf-8") as lines:
+            files = read_lcov(lines, REPOSITORY_ROOT)
+    result = {"packages": packages, "failed": failed_tests(junit_file), "files": files}
+    output.write_text(json.dumps(result, separators=(",", ":")), encoding="utf-8")
+
+
+def merge_measurements(
+    paths: Iterable[Path],
+) -> tuple[dict[str, tuple[set[int], set[int]]], list[str]]:
+    """For every file the lines that some test ran, and those that none did."""
+    ran: defaultdict[str, set[int]] = defaultdict(set)
+    missed: defaultdict[str, set[int]] = defaultdict(set)
+    failed: set[str] = set()
+    for path in paths:
+        content = json.loads(path.read_text(encoding="utf-8"))
+        failed.update(content["failed"])
+        for file, lines in content["files"].items():
+            ran[file] |= lines_in_ranges(lines["ran"])
+            missed[file] |= lines_in_ranges(lines["missed"])
+    return {
+        file: (ran[file], missed[file] - ran[file]) for file in ran.keys() | missed.keys()
+    }, sorted(failed)
+
+
+# --- How often code changes, and which mutants survived ---
+
+
+def changed_functions(log: Iterable[str]) -> Iterator[tuple[str, str, str]]:
+    """The commit, file and function name of every change in a `git log -p -U0`."""
+    commit = path = ""
+    for line in log:
+        if line.startswith("commit:"):
+            commit = line[len("commit:") :].strip()
+        elif line.startswith("+++ "):
+            path = line[len("+++ b/") :].strip() if line.startswith("+++ b/") else ""
+        elif path and line.startswith("@@"):
+            if match := FUNCTION.search(line.split("@@", 2)[2]):
+                yield commit, path, match[1]
+        elif path and line.startswith("+") and (match := FUNCTION.search(line)):
+            yield commit, path, match[1]
+
+
+def read_changes(days: int) -> dict[tuple[str, str], set[str]]:
+    """The commits that changed each function, by file and name."""
+    changes: defaultdict[tuple[str, str], set[str]] = defaultdict(set)
+    with tempfile.NamedTemporaryFile("w", suffix="attributes") as attributes:
+        attributes.write("*.rs diff=rust\n")
+        attributes.flush()
+        command = [
+            "git", "-c", f"core.attributesFile={attributes.name}",
+            # In a shallow clone the oldest commit would count as a change of everything.
+            "-c", "log.showRoot=false",
+            "log", "-p", "-U0", "--no-merges", "--no-color", "--no-ext-diff", "-M",
+            f"--since={days}.days", "--format=commit:%H", "--", "*.rs",
+        ]  # fmt: skip
+        with subprocess.Popen(
+            command, cwd=REPOSITORY_ROOT, stdout=subprocess.PIPE, encoding="utf-8", errors="replace"
+        ) as process:
+            assert process.stdout is not None
+            for commit, path, name in changed_functions(process.stdout):
+                changes[(path, name)].add(commit)
+        if process.returncode != 0:
+            sys.exit("error: git log failed")
+    return changes
+
+
+def mutated_function(change: str) -> str | None:
+    """`Type::name` of the function that a mutant of cargo-mutants is in."""
+    match = re.search(r" in (\S.*)$", change) or re.match(r"replace (.+?)(?: -> .*)? with ", change)
+    if match is None:
+        return None
+    path = match[1]
+    owner, separator, name = path.rpartition("::")
+    if not re.fullmatch(r"\w+", name):
+        return None
+    if not separator:
+        return name
+    if owner.startswith("<impl"):
+        return f"{implemented_type(owner[1:-1])}::{name}"
+    return f"{implemented_type('impl ' + owner)}::{name}"
+
+
+def read_survivors(directory: Path | None) -> dict[str, dict[str, str]]:
+    """The changes that survived, by the path and the name of their function."""
+    outcomes: dict[str, str] = {}
+    for path in sorted(directory.rglob("*.json")) if directory else []:
+        for tested in json.loads(path.read_text(encoding="utf-8")).values():
+            outcomes |= tested
+    survivors: defaultdict[str, dict[str, str]] = defaultdict(dict)
+    for name, outcome in outcomes.items():
+        path, _, _, change = name.split(":", 3)
+        function = mutated_function(change.strip())
+        if outcome == "missed" and function:
+            survivors[path][change.strip()] = function
+    return dict(survivors)
+
+
+# --- Ranking ---
+
+
+@dataclass
+class Spot:
+    crate: str
+    file: str
+    name: str
+    line: int
+    end: int
+    ran: int
+    missed: list[list[int]]
+    changes: int
+    # What the function writes in lines that no test runs, and in the others.
+    writes_untested: list[str]
+    writes: list[str]
+    survivors: list[str]
+    draws: bool
+    digest: str
+    danger: float = 0
+
+    @property
+    def missed_count(self) -> int:
+        return sum(end - start + 1 for start, end in self.missed)
+
+    def rate(self) -> "Spot":
+        gap = min(self.missed_count, LARGEST_COUNTED_GAP) + LINES_PER_SURVIVOR * len(self.survivors)
+        weight = 1 + math.log2(1 + self.changes)
+        if self.writes_untested:
+            weight *= USER_DATA_NOT_RUN
+        elif self.writes:
+            weight *= USER_DATA_NEARBY
+        if self.draws:
+            weight *= DRAWING_WEIGHT
+        self.danger = round(gap * weight, 1)
+        return self
+
+    def reasons(self) -> str:
+        reasons = []
+        if self.missed:
+            total = self.ran + self.missed_count
+            reasons.append(
+                f"never runs ({total} lines)"
+                if self.ran == 0
+                else f"{self.missed_count} of {total} lines never run"
+            )
+        if self.writes_untested:
+            reasons.append(f"writes {', '.join(self.writes_untested)} there")
+        elif self.writes:
+            reasons.append(f"writes {', '.join(self.writes)}")
+        if self.changes:
+            reasons.append(f"changed in {counted(self.changes, 'commit')}")
+        if self.survivors:
+            reasons.append(f"{counted(len(self.survivors), 'mutant')} survived")
+        return "; ".join(reasons)
+
+
+def counted(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+def written(name: str, code: str, text: str, knows_git: bool) -> list[str]:
+    kinds = [
+        kind
+        for kind, pattern in USER_DATA.items()
+        if (knows_git or kind not in NEEDS_GIT)
+        and (pattern.search(code) or pattern.match(f"{name}("))
+    ]
+    if DATABASE_WRITE.search(text):
+        kinds.append("the database")
+    return kinds
+
+
+def text_of(lines: list[str], numbers: Iterable[int]) -> str:
+    return "\n".join(lines[number - 1] for number in sorted(numbers) if number <= len(lines))
+
+
+def digest_of(lines: list[str], function: Function) -> str:
+    return ci_plan.digest(lines[function.line - 1 : function.end])[:16]
+
+
+def find_spots(
+    crate: str,
+    file: str,
+    source: Source,
+    functions: list[Function],
+    ran: set[int],
+    missed: set[int],
+    survivors: dict[str, str],
+    changes: dict[str, int],
+    knows_git: bool,
+) -> list[Spot]:
+    code = source.code.split("\n")
+    text = source.text.split("\n")
+    spots = []
+    for function in functions:
+        function_ran = function.lines & ran
+        function_missed = function.lines & missed
+        surviving = sorted(change for change, name in survivors.items() if name == function.name)
+        if len(function_missed) < SMALLEST_GAP and not surviving:
+            continue
+        name = function.short_name
+        untested = written(
+            name if not function_ran else "",
+            text_of(code, function_missed),
+            text_of(text, function_missed),
+            knows_git,
+        )
+        spots.append(
+            Spot(
+                crate=crate,
+                file=file,
+                name=function.name,
+                line=function.line,
+                end=function.end,
+                ran=len(function_ran),
+                missed=ranges_of(function_missed),
+                changes=changes.get(name, 0),
+                writes_untested=untested,
+                writes=written(
+                    name, text_of(code, function.lines), text_of(text, function.lines), knows_git
+                ),
+                survivors=surviving,
+                draws=bool(DRAWING.search(name) or DRAWN.search(function.signature)),
+                digest=digest_of(text, function),
+            ).rate()
+        )
+    return spots
+
+
+def shipped_packages(snapshot, system: str) -> set[str]:
+    """The crates that the app is built from on this system."""
+
+    def is_built(declaration: dict) -> bool:
+        if declaration["kind"] == "dev" or declaration["name"] not in snapshot.packages:
+            return False
+        # These are for tests and benchmarks. The others that the app needs are reached anyway.
+        if declaration["optional"]:
+            return False
+        target = declaration.get("target") or ""
+        predicate = re.fullmatch(r"cfg\((.*)\)", target, re.DOTALL)
+        return not predicate or ci_mutants.holds(predicate[1], system) is not False
+
+    found = set()
+    pending = [name for name in APP_PACKAGES if name in snapshot.packages]
+    while pending:
+        name = pending.pop()
+        if name in found:
+            continue
+        found.add(name)
+        pending += [
+            entry["name"] for entry in snapshot.packages[name].declarations if is_built(entry)
+        ]
+    return found
+
+
+@dataclass
+class Report:
+    commit: str
+    crates: dict[str, dict[str, int]] = field(default_factory=dict)
+    spots: list[Spot] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list)
+
+    def write(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(asdict(self), indent=1), encoding="utf-8")
+
+    @classmethod
+    def read(cls, text: str) -> "Report":
+        content = json.loads(text)
+        spots = [Spot(**spot) for spot in content.pop("spots")]
+        return cls(spots=spots, **content)
+
+
+def changes_by_function(
+    by_file: dict[tuple[str, str], set[str]],
+    functions: dict[str, list[Function]],
+    crate_of,
+) -> dict[str, dict[str, int]]:
+    """How many commits changed each function, by file and name. A name that a crate has only once
+    is followed through the whole crate, so its history survives a move to another file."""
+    crate_of = functools.cache(crate_of)
+    places: defaultdict[tuple[str, str], set[str]] = defaultdict(set)
+    for file, found in functions.items():
+        for function in found:
+            places[(crate_of(file), function.short_name)].add(file)
+    counted: defaultdict[tuple[str, str], set[str]] = defaultdict(set)
+    for (path, name), commits in by_file.items():
+        files = places.get((crate_of(path), name), set())
+        for file in files if len(files) == 1 else files & {path}:
+            counted[(file, name)] |= commits
+    result: defaultdict[str, dict[str, int]] = defaultdict(dict)
+    for (file, name), commits in counted.items():
+        result[file][name] = len(commits)
+    return result
+
+
+def analyze(measured: Path, survivors_directory: Path | None) -> Report:
+    snapshot = ci_plan.take_snapshot(REPOSITORY_ROOT)
+    lines, failed = merge_measurements(sorted(measured.rglob("*.json")))
+    if not lines:
+        sys.exit(f"error: no measurements in {measured}")
+    shipped = shipped_packages(snapshot, SHIPPED_ON)
+    built_here = shipped_packages(snapshot, MEASURED_ON)
+    contents = ci_mutants.rust_sources(
+        REPOSITORY_ROOT, sorted(snapshot.packages[name].directory for name in shipped)
+    )
+    contents = {
+        path: content
+        for path, content in contents.items()
+        if snapshot.package_containing(path) in shipped and not snapshot.is_in_test_target(path)
+    }
+    not_in_app = ci_mutants.unshipped_files(contents, (SHIPPED_ON,))
+    not_measured = ci_mutants.unshipped_files(contents, (SHIPPED_ON, MEASURED_ON))
+
+    sources = {
+        path: Source(content.decode(errors="replace"))
+        for path, content in contents.items()
+        if path not in not_in_app and not path.endswith("/build.rs")
+    }
+    functions = {path: source.functions() for path, source in sources.items()}
+    changes = changes_by_function(read_changes(CHURN_DAYS), functions, snapshot.package_containing)
+    survivors = read_survivors(survivors_directory)
+
+    knows_git = {
+        name: GIT_PACKAGE in snapshot.reachable(name, with_tests=False)[0] for name in shipped
+    }
+    crate_of = functools.cache(snapshot.package_containing)
+
+    result = Report(
+        commit=ci_plan.command_output("git", "rev-parse", "HEAD").decode().strip(), failed=failed
+    )
+    for path, source in sorted(sources.items()):
+        crate = crate_of(path)
+        totals = result.crates.setdefault(crate, {"ran": 0, "missed": 0, "macos": 0})
+        ran, missed = lines.get(path, (set(), set()))
+        outside = ci_mutants.unshipped_lines(source.text, (SHIPPED_ON,))
+        only_macos = source.lines_only_at_runtime_on(SHIPPED_ON)
+        if path in not_measured or crate not in built_here:
+            only_macos = set(range(1, len(source.line_starts) + 1))
+        else:
+            only_macos |= ci_mutants.unshipped_lines(source.text, (SHIPPED_ON, MEASURED_ON))
+        only_macos -= outside
+        code = source.code.split("\n")
+        inside = {line for function in functions[path] for line in function.lines}
+        totals["macos"] += sum(
+            1 for line in only_macos & inside if line <= len(code) and code[line - 1].strip()
+        )
+        ran = ran - outside - only_macos
+        missed = missed - outside - only_macos
+        totals["ran"] += len(ran)
+        totals["missed"] += len(missed)
+        result.spots += find_spots(
+            crate,
+            path,
+            source,
+            functions[path],
+            ran,
+            missed,
+            survivors.get(path, {}),
+            changes.get(path, {}),
+            knows_git[crate],
+        )
+    result.spots.sort(key=lambda spot: (-spot.danger, spot.file, spot.line))
+    return result
+
+
+# --- Output ---
+
+
+def percent(totals: dict[str, int]) -> str:
+    lines = totals["ran"] + totals["missed"]
+    return f"{100 * totals['ran'] / lines:.0f} %" if lines else "–"
+
+
+def summary(result: Report, url: str) -> str:
+    def place(file: str, line: int | None = None) -> str:
+        text = file if line is None else f"{file}:{line}"
+        return f"[{text}]({url}/{file}{'' if line is None else f'#L{line}'})" if url else text
+
+    total = {
+        key: sum(crate[key] for crate in result.crates.values())
+        for key in ("ran", "missed", "macos")
+    }
+    output = [
+        "## Where it is most dangerous",
+        "",
+        "Functions with much code that no test runs, that change often, or that write files, Git "
+        "repositories, worktrees or agent sessions. For one crate: `script/weak-spots list <crate>`.",
+        "",
+        "| Function | Place | Why |",
+        "| --- | --- | --- |",
+    ]
+    for spot in result.spots[:40]:
+        output.append(f"| `{spot.name}` | {place(spot.file, spot.line)} | {spot.reasons()} |")
+    by_file: defaultdict[str, list[Spot]] = defaultdict(list)
+    for spot in result.spots:
+        by_file[spot.file].append(spot)
+    output += [
+        "",
+        "### Files",
+        "",
+        "| File | Untested lines | Functions that never run | Writes user data untested |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    ranked = sorted(by_file.items(), key=lambda entry: -sum(spot.danger for spot in entry[1]))
+    for file, spots in ranked[:20]:
+        output.append(
+            f"| {place(file)} | {sum(spot.missed_count for spot in spots)} "
+            f"| {sum(spot.ran == 0 and bool(spot.missed) for spot in spots)} "
+            f"| {sum(bool(spot.writes_untested) for spot in spots)} |"
+        )
+    output += [
+        "",
+        "### Only on macOS",
+        "",
+        f"**{total['macos']}** lines of code exist only on macOS. The tests on Linux can't run them, "
+        "so nothing is known about them here and they are in none of the other numbers.",
+        "",
+        "| Crate | Lines |",
+        "| --- | ---: |",
+    ]
+    for crate, totals in sorted(result.crates.items(), key=lambda entry: -entry[1]["macos"])[:15]:
+        if totals["macos"]:
+            output.append(f"| {crate} | {totals['macos']} |")
+    output += [
+        "",
+        "<details><summary>Lines that ran, by crate</summary>",
+        "",
+        "| Crate | Ran | Untested lines |",
+        "| --- | ---: | ---: |",
+        f"| **All** | {percent(total)} | {total['missed']} |",
+    ]
+    for crate, totals in sorted(result.crates.items(), key=lambda entry: -entry[1]["missed"]):
+        output.append(f"| {crate} | {percent(totals)} | {totals['missed']} |")
+    output += ["", "</details>", ""]
+    if result.failed:
+        output += [
+            "These tests failed while measuring, so code that only they run may be missing:",
+            "",
+            *(f"- `{name}`" for name in result.failed),
+            "",
+        ]
+    return "\n".join(output)
+
+
+def current_place(
+    spot: Spot, current: dict[str, list[tuple[str, int, str]]]
+) -> tuple[str, int, bool] | None:
+    """Where the function is now, and whether it is still the same; it may have moved."""
+    candidates = current.get(spot.name, [])
+    same = [entry for entry in candidates if entry[2] == spot.digest]
+    if len(same) > 1:
+        same = [entry for entry in same if entry[0] == spot.file] or same
+    if same:
+        return same[0][0], same[0][1], True
+    nearby = [entry for entry in candidates if entry[0] == spot.file] or candidates
+    return (nearby[0][0], nearby[0][1], False) if nearby else None
+
+
+def listing(
+    result: Report, crate: str, limit: int, current: dict[str, list[tuple[str, int, str]]]
+) -> str:
+    totals = result.crates[crate]
+    output = [
+        f"{crate}: tests ran {percent(totals)} of its lines on {result.commit[:8]}, {totals['missed']} never run."
+    ]
+    if totals["macos"]:
+        output.append(f"{totals['macos']} more lines exist only on macOS and were not measured.")
+    shown = 0
+    for spot in result.spots:
+        if spot.crate != crate:
+            continue
+        place = current_place(spot, current)
+        if place is None:
+            continue
+        shown += 1
+        if shown > limit:
+            break
+        file, line, is_same = place
+        output += ["", f"{shown}. {spot.name}  {file}:{line}", f"   {spot.reasons()}"]
+        if not is_same:
+            output.append("   changed since it was measured, so look at what is still untested")
+        elif spot.missed and spot.ran:
+            moved = line - spot.line
+            ranges = [
+                str(start + moved) if start == end else f"{start + moved}-{end + moved}"
+                for start, end in spot.missed
+            ]
+            output.append(f"   lines that never run: {', '.join(ranges)}")
+        output += [f"   survived: {change}" for change in spot.survivors[:5]]
+    if shown == 0:
+        output += ["", "No weak spots."]
+    return "\n".join(output)
+
+
+# --- Commands ---
+
+
+def gh(*arguments: str) -> bytes:
+    return ci_plan.command_output("gh", "api", *arguments)
+
+
+def repository() -> str:
+    if name := os.environ.get("GH_REPO"):
+        return name
+    url = ci_plan.command_output("git", "remote", "get-url", "origin").decode().strip()
+    return "/".join(re.split(r"[/:]", url.removesuffix(".git"))[-2:])
+
+
+def artifacts(name: str) -> list[dict]:
+    """The newest first."""
+    found = json.loads(gh(f"repos/{repository()}/actions/artifacts?name={name}&per_page=100"))
+    usable = [artifact for artifact in found["artifacts"] if not artifact["expired"]]
+    return sorted(usable, key=lambda artifact: artifact["created_at"], reverse=True)
+
+
+def read_artifact(artifact: dict, file: str) -> bytes:
+    content = gh(f"repos/{repository()}/actions/artifacts/{artifact['id']}/zip")
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        return archive.read(file)
+
+
+def download_survivors(output: Path) -> None:
+    """The results of every pull request add up over its pushes, so the newest of each is enough."""
+    output.mkdir(parents=True, exist_ok=True)
+    seen = set()
+    for artifact in artifacts(SURVIVORS_ARTIFACT):
+        branch = artifact["workflow_run"]["head_branch"]
+        if branch in seen:
+            continue
+        seen.add(branch)
+        content = read_artifact(artifact, "mutant-results.json")
+        # Sorted by name they are read from the oldest to the newest.
+        (output / f"{artifact['id']:020}.json").write_bytes(content)
+    report(f"mutation results of {len(seen)} pull requests")
+
+
+def download_timings(output: Path) -> None:
+    if found := artifacts(TIMINGS_ARTIFACT):
+        output.write_bytes(read_artifact(found[0], "test-timings.json"))
+    else:
+        report("no test timings, so the shards are only estimated")
+
+
+def newest_report() -> Report:
+    found = artifacts(ARTIFACT)
+    if not found:
+        sys.exit(
+            "error: there is no coverage run yet; start one with: gh workflow run coverage.yml"
+        )
+    on_main = [entry for entry in found if entry["workflow_run"]["head_branch"] == "main"]
+    return Report.read(read_artifact((on_main or found)[0], "coverage.json").decode())
+
+
+def list_crate(crate: str, limit: int, report_path: Path | None) -> None:
+    snapshot = ci_plan.take_snapshot(REPOSITORY_ROOT)
+    result = (
+        Report.read(report_path.read_text(encoding="utf-8")) if report_path else newest_report()
+    )
+    if crate not in result.crates or crate not in snapshot.packages:
+        sys.exit(
+            f"error: the report has no crate {crate}; it has {', '.join(sorted(result.crates))}"
+        )
+    current: defaultdict[str, list[tuple[str, int, str]]] = defaultdict(list)
+    for path, content in ci_mutants.rust_sources(
+        REPOSITORY_ROOT, [snapshot.packages[crate].directory]
+    ).items():
+        text = content.decode(errors="replace")
+        for function in Source(text).functions():
+            current[function.name].append(
+                (path, function.line, digest_of(text.split("\n"), function))
+            )
+    print(listing(result, crate, limit, current))
+
+
+def parse_arguments() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="script/weak-spots")
+    commands = parser.add_subparsers(dest="command", required=True)
+    list_parser = commands.add_parser("list")
+    list_parser.add_argument("crate")
+    list_parser.add_argument("--limit", type=int, default=10)
+    list_parser.add_argument("--report", type=Path)
+    measure_parser = commands.add_parser("measure")
+    measure_parser.add_argument("--packages", required=True)
+    measure_parser.add_argument("--features", default="")
+    measure_parser.add_argument("--partition", default="")
+    measure_parser.add_argument("--output", type=Path, required=True)
+    timings_parser = commands.add_parser("timings")
+    timings_parser.add_argument("--output", type=Path, required=True)
+    survivors_parser = commands.add_parser("survivors")
+    survivors_parser.add_argument("--output", type=Path, required=True)
+    report_parser = commands.add_parser("report")
+    report_parser.add_argument("--measured", type=Path, required=True)
+    report_parser.add_argument("--survivors", type=Path)
+    report_parser.add_argument("--output", type=Path, required=True)
+    report_parser.add_argument("--url", default="")
+    return parser.parse_args()
+
+
+def main() -> None:
+    arguments = parse_arguments()
+    if arguments.command == "list":
+        list_crate(arguments.crate, arguments.limit, arguments.report)
+    elif arguments.command == "measure":
+        measure(
+            arguments.packages.split(), arguments.features, arguments.partition, arguments.output
+        )
+    elif arguments.command == "timings":
+        download_timings(arguments.output)
+    elif arguments.command == "survivors":
+        download_survivors(arguments.output)
+    else:
+        result = analyze(arguments.measured, arguments.survivors)
+        result.write(arguments.output)
+        print(summary(result, arguments.url))
+
+
+if __name__ == "__main__":
+    main()
