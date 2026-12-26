@@ -360,7 +360,9 @@ async fn kiros_spawned_session_asks_as_the_one_that_spawned_it(cx: &mut TestAppC
         let spawned = this.sessions[0].thread.read(cx);
         assert!(!spawned.approves_all_tools());
         assert_eq!(
-            spawned.access_option().map(|option| option.current.as_ref()),
+            spawned
+                .access_option()
+                .map(|option| option.current.as_ref()),
             Some("on")
         );
     });

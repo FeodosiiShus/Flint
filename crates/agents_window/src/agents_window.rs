@@ -5835,11 +5835,9 @@ impl AgentsWindow {
         let thread = session.thread.read(cx);
         let effort = thread.lasting_effort();
         // Not the default one, or work spawned by a session that asks would not ask.
-        let mode = thread.unapplied_mode().or_else(|| {
-            thread
-                .access_option()
-                .map(|option| option.current.clone())
-        });
+        let mode = thread
+            .unapplied_mode()
+            .or_else(|| thread.access_option().map(|option| option.current.clone()));
         let thread = self.start_thread(
             StartOptions {
                 harness,
