@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1168 lines")
+    expect(file_too_long, reason = "at most 1193 lines")
 )]
 use std::{cell::Cell, rc::Rc};
 
@@ -48,7 +48,6 @@ mod pulse;
 mod row_menu;
 mod session_controls;
 mod side_panel;
-pub(crate) use side_panel::browse_files_button;
 mod steps;
 mod suggestions;
 pub(crate) use suggestions::{Completes, Completion, EarlyKey};
@@ -668,10 +667,29 @@ impl ThreadView {
         self.open_review(window, cx);
     }
 
+    fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::replace(&mut self.review_open, true) {
+            self.read_review_again(window, cx);
+        }
+        cx.notify();
+    }
+
     /// Files may have changed while the side panel was out of sight.
     pub(crate) fn read_review_again(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(inspector) = self.review_panel() {
             inspector.update(cx, |inspector, cx| inspector.read_disk_again(window, cx));
+        }
+    }
+
+    /// Shows the side panel with the folder's files beside what it shows, or hides the files
+    /// again.
+    pub fn browse_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(inspector) = self.inspector(window, cx) {
+            let hide = self.review_open && inspector.read(cx).shows_tree(window);
+            inspector.update(cx, |inspector, cx| {
+                inspector.request_tree(!hide, window, cx)
+            });
+            self.open_review(window, cx);
         }
     }
 
@@ -761,7 +779,11 @@ impl Render for ThreadView {
         };
         let column_gap = IslandMetrics::current(cx).column_gap;
         let room = self.room.get();
-        let placement = self.placement(room, window, cx);
+        let placement = panel_placement(
+            room,
+            inspector::panel_width(window.viewport_size().width),
+            column_gap,
+        );
         #[cfg(test)]
         if self.review_open {
             self.placements.push(placement);
@@ -772,7 +794,10 @@ impl Render for ThreadView {
         let review_open = self.review_panel().is_some() && !(covers && awaits_answer);
         let covered = review_open && covers;
         self.cover_conversation(covered, window, cx);
-        let panel_width = placement.width(room);
+        let panel_width = match placement {
+            PanelPlacement::Beside(width) => width,
+            PanelPlacement::OverConversation => room,
+        };
         if let Some(inspector) = self.review_panel().filter(|_| review_open).cloned() {
             inspector.update(cx, |inspector, cx| {
                 inspector.place(panel_width, covered, cx)
