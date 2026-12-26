@@ -9373,7 +9373,12 @@ mod tests {
     /// or reading the default settings.
     #[gpui::test]
     fn test_settings_texts_name_flint(cx: &mut gpui::TestAppContext) {
-        cx.update(crate::test::register_settings);
+        cx.update(|cx| {
+            crate::test::register_settings(cx);
+            // The page about languages lists those the app knows.
+            let app_state = workspace::AppState::test(cx);
+            workspace::AppState::set_global(app_state, cx);
+        });
         let mut texts = cx.update(|cx| {
             let mut texts = Vec::new();
             for page in settings_data(cx) {
