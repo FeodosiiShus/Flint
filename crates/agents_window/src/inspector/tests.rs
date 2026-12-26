@@ -539,6 +539,7 @@ fn changed(path: &str, old_text: Option<&str>, added: usize, removed: usize) -> 
         new_text: String::new(),
     };
     ChangedFile {
+        renamed_from: None,
         lines: diff.lines().into(),
         diff: Arc::new(diff),
         added,
@@ -826,6 +827,7 @@ fn changed_file(relative: &str, old_text: Option<&str>, new_text: &str) -> Chang
         new_text: new_text.to_string(),
     });
     ChangedFile {
+        renamed_from: None,
         diff: computed.file,
         lines: computed.lines,
         added: computed.added,
@@ -1061,6 +1063,7 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
     inspector.update(cx, |inspector, cx| {
         inspector.changes = vec![
             ChangedFile {
+                renamed_from: None,
                 diff: too_large.file,
                 lines: too_large.lines,
                 added: too_large.added,
@@ -1069,6 +1072,7 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
                 state: too_large.state,
             },
             ChangedFile {
+                renamed_from: None,
                 diff: pending.file,
                 lines: pending.lines,
                 added: pending.added,

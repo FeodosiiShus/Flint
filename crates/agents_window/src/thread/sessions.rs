@@ -1772,6 +1772,7 @@ impl AgentThread {
             last_turn: self.last_turn.take(),
             last_turn_failed: std::mem::replace(&mut self.last_turn_failed, false),
             changed_file_sources: std::mem::take(&mut self.changed_file_sources),
+            renamed_sources: std::mem::take(&mut self.renamed_sources),
             thoughts_may_be_open: std::mem::replace(&mut self.thoughts_may_be_open, false),
             streaming_text: self.streaming_text.take(),
             assistant_message_id: self.assistant_message_id.take(),
@@ -1801,6 +1802,7 @@ impl AgentThread {
         self.last_turn = state.last_turn;
         self.last_turn_failed = state.last_turn_failed;
         self.changed_file_sources = state.changed_file_sources;
+        self.renamed_sources = state.renamed_sources;
         self.thoughts_may_be_open = state.thoughts_may_be_open;
         self.streaming_text = state.streaming_text;
         self.assistant_message_id = state.assistant_message_id;
