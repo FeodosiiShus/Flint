@@ -90,6 +90,7 @@ exec bash script/check-static
 | --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
 | [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu |
 | [`mutants.yml`](../.github/workflows/mutants.yml)         | On pull requests that change Rust code                             | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
+| [`coverage.yml`](../.github/workflows/coverage.yml)       | Every Sunday on `main`, or by hand                                 | Reports [where tests are missing the most](#find-code-without-tests)                                                    |
 | [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The macOS tests, the app, and a test of that app, on one Mac runner                                                     |
 | [`measure-main.yml`](../.github/workflows/measure-main.yml) | On every push to `main` | Measures the speed of `main`, for pull requests to compare with |
 | [`warm-cache.yml`](../.github/workflows/warm-cache.yml)   | Twice a week, and when dependencies or toolchains change on `main` | Fills the build caches that pull requests use                                                                           |
@@ -165,6 +166,25 @@ script/ci-mutants local <crate> --file 'crates/<crate>/src/<file>.rs' --limit 20
 ```
 
 The first form takes the lines that differ from `origin/main`, the second a whole file. Both work in a temporary copy, so you can go on editing. A small crate needs some seconds for each change, a large one a minute or more.
+
+### Find code without tests
+
+"Coverage" runs all tests once a week with [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) and records which lines they run. The summary of the run has:
+
+- the functions that are the most dangerous to change. [cargo-crap](https://github.com/minikin/cargo-crap) scores them: the more branches a function has and the fewer of its lines run, the higher it is. The last column has the lines that never run;
+- the files that change the most, from [hotspots](https://github.com/Stephen-Collins-tech/hotspots). A function on the first list in one of these files is the best place to start;
+- how many functions of each crate the tests on Linux don't compile, almost always because they are only for macOS. Nothing is known about their tests.
+
+To get the list for one crate from the newest report of `main`:
+
+```sh
+cargo install --locked cargo-crap
+script/weak-spots <crate>
+```
+
+Code for tests and for other systems is left out in [`.cargo-crap.toml`](../.cargo-crap.toml).
+
+A line that runs isn't always checked, which is what [mutants](#find-weak-tests) are for. To measure again, start the workflow under Actions → Coverage → Run workflow.
 
 ### Check the tests of a crate
 
