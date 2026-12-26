@@ -108,7 +108,9 @@ impl<D: PickerDelegate> Picker<D> {
 
         let focus_handle = self.focus_handle(cx);
         if self.shell_style && actions.is_empty() {
-            return Some(self.render_shell_footer(cx).into_any_element());
+            let has_rows = self.delegate.match_count() > 0
+                || self.delegate.no_matches_text(window, cx).is_some();
+            return Some(self.render_shell_footer(has_rows, cx).into_any_element());
         }
 
         Some(
@@ -131,7 +133,7 @@ impl<D: PickerDelegate> Picker<D> {
 
     /// One line, "Preview" at the left and its key at the right. The buttons that move an open
     /// preview stand beside the word.
-    fn render_shell_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_shell_footer(&self, has_rows: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let focus_handle = self.focus_handle(cx);
         let preview_visible =
             self.preview_layout().unwrap_or(preview::Layout::Hidden) != preview::Layout::Hidden;
@@ -143,8 +145,11 @@ impl<D: PickerDelegate> Picker<D> {
             .px(crate::SHELL_TEXT_INSET)
             .gap_2()
             .justify_between()
-            .border_t_1()
-            .border_color(cx.theme().colors().border_variant)
+            // With nothing between the header and the footer, the header's line serves both.
+            .when(has_rows, |this| {
+                this.border_t_1()
+                    .border_color(cx.theme().colors().border_variant)
+            })
             .child(
                 h_flex()
                     .gap_2()

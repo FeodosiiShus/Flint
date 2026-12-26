@@ -13,8 +13,8 @@ use file_icons::FileIcons;
 use futures::future::join_all;
 use fuzzy_nucleo::{PathMatch, StringMatchCandidate};
 use gpui::{
-    Action, AnyElement, App, Context, DismissEvent, Div, Entity, FocusHandle, Role, Stateful, Task,
-    WeakEntity, Window,
+    Action, AnyElement, App, Context, DismissEvent, Div, Entity, FocusHandle, MouseButton, Role,
+    Stateful, Task, WeakEntity, Window,
 };
 use language::Point;
 use picker::{Direction, ErasedEditor, Picker, PickerDelegate, PreviewUpdate};
@@ -22,10 +22,10 @@ use project::{Project, ProjectPath, Symbol};
 use search::text_finder::{SearchMatch, TextFinder};
 use settings::Settings;
 use ui::{
-    Checkbox, CloseButton, CloseButtonSize, HighlightedLabel, KeyBinding, LabelLike,
-    SELECTED_ROW_RADIUS, SIDE_TAB_GAP, SideTab, Tooltip, prelude::*, window_fills,
+    CloseButton, CloseButtonSize, KeyBinding, LabelLike, SELECTED_ROW_RADIUS, SIDE_TAB_GAP,
+    SideTab, Tooltip, prelude::*, window_fills,
 };
-use util::{ResultExt, paths::PathMatcher, post_inc};
+use util::{ResultExt, paths::PathMatcher, post_inc, rel_path::RelPath};
 use workspace::{
     Workspace,
     item::{ItemSettings, PreviewTabsSettings},
@@ -52,6 +52,10 @@ const ROW_HEIGHT: Pixels = px(30.);
 const ROW_INSET: Pixels = px(6.);
 const ROW_PADDING: Pixels = px(10.);
 const ROW_GAP: Pixels = px(8.);
+const CHECKBOX_SIZE: Pixels = px(13.);
+const CHECKBOX_RADIUS: Pixels = px(3.);
+const CHECKBOX_GAP: Pixels = px(6.);
+const CHECKBOX_ROW_HEIGHT: Pixels = px(24.);
 
 pub(crate) const TABS: [Tab; 6] = [
     Tab::All,
@@ -908,12 +912,71 @@ impl SearchEverywhereDelegate {
         )
     }
 
+    /// A bare outlined box, as the design draws it: the shared checkbox is larger and filled.
+    fn render_non_project_checkbox(
+        &self,
+        focus_handle: FocusHandle,
+        cx: &mut Context<Picker<Self>>,
+    ) -> impl IntoElement {
+        let checked = self.include_non_project_items;
+        let colors = cx.theme().colors();
+        let (outline, focus_color) = (colors.text_placeholder, colors.border_focused);
+        h_flex()
+            .id("search-everywhere-include-non-project-items")
+            .debug_selector(|| "search_everywhere_non_project_items".into())
+            .tab_index(0)
+            .h(CHECKBOX_ROW_HEIGHT)
+            .gap(CHECKBOX_GAP)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .rounded(CHECKBOX_RADIUS)
+            .cursor_pointer()
+            .focus_visible(move |style| style.border_color(focus_color))
+            .role(Role::CheckBox)
+            .aria_label("Include non-project items")
+            .aria_toggled(checked.into())
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(CHECKBOX_SIZE)
+                    .rounded(CHECKBOX_RADIUS)
+                    .border_1()
+                    .border_color(outline)
+                    .when(checked, |this| {
+                        this.child(
+                            Icon::new(IconName::Check)
+                                .size(IconSize::Indicator)
+                                .color(Color::Default),
+                        )
+                    }),
+            )
+            .child(
+                Label::new("Include non-project items")
+                    .size(LabelSize::Small)
+                    .color(Color::Placeholder),
+            )
+            .tooltip(move |_window, cx| {
+                Tooltip::for_action_in(
+                    "Include Non-Project Items",
+                    &ToggleNonProjectItems,
+                    &focus_handle,
+                    cx,
+                )
+            })
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(cx.listener(|picker, _, window, cx| {
+                picker.delegate.toggle_non_project_items();
+                picker.refresh(window, cx);
+            }))
+    }
+
     fn render_file_row(
         &self,
         file_name: String,
-        file_name_positions: Vec<usize>,
         directory: String,
-        directory_positions: Vec<usize>,
         icon: Option<SharedString>,
     ) -> Div {
         h_flex()
@@ -926,14 +989,14 @@ impl SearchEverywhereDelegate {
                     .size(IconSize::Medium)
             }))
             .child(
-                div().min_w_0().flex_shrink_0().max_w_full().child(
-                    HighlightedLabel::new(file_name, file_name_positions)
-                        .single_line()
-                        .truncate(),
-                ),
+                div()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .max_w_full()
+                    .child(Label::new(file_name).single_line().truncate()),
             )
             .child(
-                HighlightedLabel::new(directory, directory_positions)
+                Label::new(directory)
                     .single_line()
                     .size(LabelSize::Small)
                     .color(Color::Placeholder)
@@ -942,8 +1005,22 @@ impl SearchEverywhereDelegate {
             )
     }
 
+    /// The folder of a row as its path in the project. With several folders open it starts
+    /// with the name of its own.
+    fn folder_label(&self, root_name: &RelPath, path: &RelPath, cx: &App) -> String {
+        let project = self.project.read(cx);
+        let parent = path.parent().unwrap_or(RelPath::empty());
+        if project.visible_worktrees(cx).count() > 1 {
+            root_name
+                .join(parent)
+                .display(project.path_style(cx))
+                .into_owned()
+        } else {
+            parent.display(project.path_style(cx)).into_owned()
+        }
+    }
+
     fn render_item(&self, section: Section, index: usize, cx: &App) -> Option<AnyElement> {
-        let path_style = self.project.read(cx).path_style(cx);
         let show_file_icons = ItemSettings::get_global(cx).file_icons;
         match section {
             Section::RecentFiles => {
@@ -953,24 +1030,29 @@ impl SearchEverywhereDelegate {
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let directory = found_path
+                let directory = self
                     .project
-                    .path
-                    .parent()
-                    .map(|parent| parent.display(path_style).into_owned())
+                    .read(cx)
+                    .worktree_for_id(found_path.project.worktree_id, cx)
+                    .map(|worktree| {
+                        let root_name = worktree.read(cx).root_name();
+                        self.folder_label(root_name, &found_path.project.path, cx)
+                    })
                     .unwrap_or_default();
                 let icon = show_file_icons
                     .then(|| FileIcons::get_icon(&found_path.absolute, cx))
                     .flatten();
                 Some(
-                    self.render_file_row(file_name, Vec::new(), directory, Vec::new(), icon)
+                    self.render_file_row(file_name, directory, icon)
                         .into_any_element(),
                 )
             }
             Section::Files => {
                 let path_match = self.results.files.get(index)?;
-                let (file_name, file_name_positions, directory, directory_positions) =
-                    file_finder::path_match_labels(path_match, path_style);
+                // A folder that is itself a root of the project has no path below it.
+                let full_path = path_match.path_prefix.join(&path_match.path);
+                let file_name = full_path.file_name().unwrap_or_default().to_string();
+                let directory = self.folder_label(&path_match.path_prefix, &path_match.path, cx);
                 let icon_path = Path::new(&file_name);
                 let icon = if path_match.is_dir {
                     FileIcons::get_folder_icon(false, icon_path, cx)
@@ -980,14 +1062,8 @@ impl SearchEverywhereDelegate {
                     None
                 };
                 Some(
-                    self.render_file_row(
-                        file_name,
-                        file_name_positions,
-                        directory,
-                        directory_positions,
-                        icon,
-                    )
-                    .into_any_element(),
+                    self.render_file_row(file_name, directory, icon)
+                        .into_any_element(),
                 )
             }
             Section::Classes | Section::Symbols => {
@@ -1013,9 +1089,9 @@ impl SearchEverywhereDelegate {
                         .w_full()
                         .min_w_0()
                         .gap(ROW_GAP)
-                        .child(div().flex_none().child(LabelLike::new().child(
-                            project_symbols::symbol_label(symbol, &string_match.positions, cx),
-                        )))
+                        .child(div().flex_none().child(
+                            LabelLike::new().child(project_symbols::symbol_label(symbol, &[], cx)),
+                        ))
                         .child(
                             Label::new(location)
                                 .size(LabelSize::Small)
@@ -1035,14 +1111,7 @@ impl SearchEverywhereDelegate {
                         .min_w_0()
                         .justify_between()
                         .gap_2()
-                        .child(
-                            HighlightedLabel::new(
-                                command.name.clone(),
-                                action_match.positions.clone(),
-                            )
-                            .single_line()
-                            .truncate(),
-                        )
+                        .child(Label::new(command.name.clone()).single_line().truncate())
                         .child(KeyBinding::for_action_in(
                             &*command.action,
                             &self.previous_focus_handle,
@@ -1373,27 +1442,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
             h_flex()
                 .gap_2()
                 .children(self.render_text_scope(cx))
-                .child(
-                    Checkbox::new(
-                        "search-everywhere-include-non-project-items",
-                        self.include_non_project_items.into(),
-                    )
-                    .label("Include non-project items")
-                    .label_size(LabelSize::Small)
-                    .label_color(Color::Placeholder)
-                    .tooltip(move |_window, cx| {
-                        Tooltip::for_action_in(
-                            "Include Non-Project Items",
-                            &ToggleNonProjectItems,
-                            &focus_handle,
-                            cx,
-                        )
-                    })
-                    .on_click(cx.listener(|picker, _, window, cx| {
-                        picker.delegate.toggle_non_project_items();
-                        picker.refresh(window, cx);
-                    })),
-                )
+                .child(self.render_non_project_checkbox(focus_handle, cx))
                 .children(picker::parts::project_scan_indicator(
                     !self.query.is_empty(),
                     &self.project,

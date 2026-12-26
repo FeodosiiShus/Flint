@@ -476,78 +476,78 @@ fn render_inspection_widget(
             .invisible()
             .group_hover(WIDGET_GROUP, |style| style.visible())
             .child(
-                        toolbar_button(
-                            "inspection-widget-previous-error",
-                            Edges {
-                                top: BUTTON_INSET,
-                                right: BUTTON_INSET,
-                                bottom: BUTTON_INSET,
-                                left: NAVIGATION_BUTTON_SIDE_INSET,
-                            },
-                            icon_cell(IconName::FindAndShowPrevMatches, Color::Default),
-                            fills,
+                toolbar_button(
+                    "inspection-widget-previous-error",
+                    Edges {
+                        top: BUTTON_INSET,
+                        right: BUTTON_INSET,
+                        bottom: BUTTON_INSET,
+                        left: NAVIGATION_BUTTON_SIDE_INSET,
+                    },
+                    icon_cell(IconName::FindAndShowPrevMatches, Color::Default),
+                    fills,
+                )
+                .tooltip({
+                    let focus_handle = focus_handle.clone();
+                    move |_window, cx| {
+                        Tooltip::for_action_in(
+                            "Previous Highlighted Error",
+                            &GoToPreviousHighlightedError,
+                            &focus_handle,
+                            cx,
                         )
-                        .tooltip({
-                            let focus_handle = focus_handle.clone();
-                            move |_window, cx| {
-                                Tooltip::for_action_in(
-                                    "Previous Highlighted Error",
-                                    &GoToPreviousHighlightedError,
-                                    &focus_handle,
-                                    cx,
-                                )
-                            }
-                        })
-                        .on_click({
-                            let editor = editor.clone();
-                            move |_event, window, cx| {
-                                window.focus(&editor.focus_handle(cx), cx);
-                                editor.update(cx, |editor, cx| {
-                                    editor.go_to_previous_highlighted_error(
-                                        &GoToPreviousHighlightedError,
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }
-                        }),
+                    }
+                })
+                .on_click({
+                    let editor = editor.clone();
+                    move |_event, window, cx| {
+                        window.focus(&editor.focus_handle(cx), cx);
+                        editor.update(cx, |editor, cx| {
+                            editor.go_to_previous_highlighted_error(
+                                &GoToPreviousHighlightedError,
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                }),
             )
             .child(
-                        toolbar_button(
-                            "inspection-widget-next-error",
-                            Edges {
-                                top: BUTTON_INSET,
-                                right: NAVIGATION_BUTTON_SIDE_INSET,
-                                bottom: BUTTON_INSET,
-                                left: NAVIGATION_BUTTON_SIDE_INSET,
-                            },
-                            icon_cell(IconName::FindAndShowNextMatches, Color::Default),
-                            fills,
+                toolbar_button(
+                    "inspection-widget-next-error",
+                    Edges {
+                        top: BUTTON_INSET,
+                        right: NAVIGATION_BUTTON_SIDE_INSET,
+                        bottom: BUTTON_INSET,
+                        left: NAVIGATION_BUTTON_SIDE_INSET,
+                    },
+                    icon_cell(IconName::FindAndShowNextMatches, Color::Default),
+                    fills,
+                )
+                .tooltip({
+                    let focus_handle = focus_handle.clone();
+                    move |_window, cx| {
+                        Tooltip::for_action_in(
+                            "Next Highlighted Error",
+                            &GoToNextHighlightedError,
+                            &focus_handle,
+                            cx,
                         )
-                        .tooltip({
-                            let focus_handle = focus_handle.clone();
-                            move |_window, cx| {
-                                Tooltip::for_action_in(
-                                    "Next Highlighted Error",
-                                    &GoToNextHighlightedError,
-                                    &focus_handle,
-                                    cx,
-                                )
-                            }
-                        })
-                        .on_click({
-                            let editor = editor.clone();
-                            move |_event, window, cx| {
-                                window.focus(&editor.focus_handle(cx), cx);
-                                editor.update(cx, |editor, cx| {
-                                    editor.go_to_next_highlighted_error(
-                                        &GoToNextHighlightedError,
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }
-                        }),
+                    }
+                })
+                .on_click({
+                    let editor = editor.clone();
+                    move |_event, window, cx| {
+                        window.focus(&editor.focus_handle(cx), cx);
+                        editor.update(cx, |editor, cx| {
+                            editor.go_to_next_highlighted_error(
+                                &GoToNextHighlightedError,
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                }),
             )
     });
 
@@ -1078,13 +1078,13 @@ mod tests {
         let count_width = count_only - 2. * f32::from(STATUS_EDGE_PADDING);
 
         assert!(
-            (one_group - count_only - 17.).abs() < 0.5,
-            "a group adds IntelliJ's 16 px icon and a 1 px gap to the count, got {}",
+            (one_group - count_only - 19.).abs() < 0.5,
+            "a group adds a 16 px icon and a 3 px gap to the count, got {}",
             one_group - count_only
         );
         assert!(
-            (two_groups - one_group - count_width - 23.).abs() < 0.5,
-            "a second group adds the 6 px group gap, the 16 px icon and the 1 px gap, got {}",
+            (two_groups - one_group - count_width - 25.).abs() < 0.5,
+            "a second group adds the 6 px group gap, the 16 px icon and the 3 px gap, got {}",
             two_groups - one_group - count_width
         );
     }

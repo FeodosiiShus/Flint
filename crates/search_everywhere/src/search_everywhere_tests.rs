@@ -1190,3 +1190,14 @@ async fn a_query_without_matches_says_so_after_the_search(cx: &mut TestAppContex
     bounds(cx, "picker_shell_empty");
     bounds(cx, "picker_shell_footer");
 }
+
+#[gpui::test]
+async fn a_click_on_include_non_project_items_switches_it(cx: &mut TestAppContext) {
+    let files = json!({ "button.tsx": "" });
+    let (picker, cx) = open_over_files(files, cx).await;
+    draw(cx);
+    let checkbox = bounds(cx, "search_everywhere_non_project_items");
+    cx.simulate_click(checkbox.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(picker.read_with(cx, |picker, _| picker.delegate.include_non_project_items));
+}
