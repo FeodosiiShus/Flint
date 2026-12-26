@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from script_loader import load_script
 
@@ -364,6 +365,49 @@ class GateTest(unittest.TestCase):
     def test_a_change_without_rust_code_does_not_start(self):
         self.assertIsNotNone(self.reason(files=("docs/development.md",)))
         self.assertIsNone(self.reason(files=("script/ci-mutants",)))
+
+
+class GateEventTest(unittest.TestCase):
+    def test_the_event_as_github_sends_it_starts_the_workflow(self):
+        # "workflow_run.repository" is a short form, which doesn't name the default branch.
+        short = {"full_name": "owner/name"}
+        run = {
+            "id": 7,
+            "run_attempt": 1,
+            "conclusion": "success",
+            "event": "pull_request",
+            "head_sha": "abc",
+            "head_branch": "feature",
+            "head_repository": short,
+            "repository": short,
+        }
+        event = {"workflow_run": run, "repository": {**short, "default_branch": "main"}}
+        pull = {
+            "state": "open",
+            "draft": False,
+            "merged_at": None,
+            "head": {"sha": "abc"},
+            "base": {"sha": "base", "ref": "main"},
+        }
+        answers = {
+            "matching-refs": [{"ref": "refs/heads/feature", "object": {"sha": "abc"}}],
+            "/commits/": [pull],
+            "/compare/": {"files": [{"filename": "a.rs"}], "merge_base_commit": {"sha": "base"}},
+            "/jobs": {"jobs": [{"name": "Checks result", "conclusion": "success"}]},
+            "checks.yml/runs": {"workflow_runs": [run]},
+        }
+
+        def answer(path):
+            return next(value for part, value in answers.items() if part in path)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "event.json"
+            path.write_text(json.dumps(event))
+            with mock.patch.object(ci_mutants, "github", answer):
+                with mock.patch.object(ci_mutants.ci_plan, "command_output") as command:
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        ci_mutants.gate(path)
+        self.assertIn("inputs[commit]=abc", command.call_args.args)
 
 
 if __name__ == "__main__":
