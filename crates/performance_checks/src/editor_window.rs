@@ -227,7 +227,9 @@ impl EditorWindow {
         let frames = draw_until_still(&self.app);
         IS_RECORDING.set(false);
         let mut looks = FRAMES.with_borrow_mut(std::mem::take);
+        let drawn = looks.len();
         looks.dedup();
+        eprintln!("DEBUG frames {frames} drawn {drawn} looks {}", looks.len());
         assert!(
             looks.last() != before.as_ref() && !looks.is_empty(),
             "the action changes what the window shows"
