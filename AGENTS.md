@@ -38,6 +38,14 @@ If a script checks code or needs tests of its own, you most likely skipped a ste
 - `cargo check -p <crate>` doesn't check the crates that depend on it. After changing a public API also run `cargo check -p zed`, or `--workspace --all-targets`.
 - CI (`.github/workflows/checks.yml`) runs only for pull requests, only on Ubuntu, and never on pushes to `main`. It skips checks whose inputs are the same as on `main` or already passed in the same pull request. `script/ci-plan` works out the inputs; a file that a crate reads from outside its own folder has to be listed there.
 
+# Limits for code
+
+Clippy and our lints in `tooling/lints` allow at most 1000 lines in a file (1500 with tests), 150 lines in a function and 10 levels of nesting. They forbid `unwrap` outside tests, `let _ =` on a result, and `mod.rs`.
+
+- The linters run by themselves on the crates you changed: Clippy when you end your turn, both before a push. When they aren't built yet, CI runs them.
+- Never add `#[allow]` or `#[expect]` for these rules, and never raise a limit or the number in a `reason`. Move one topic into a module of its own, or a step of the function into a function named after what it does. Replace `unwrap` with `?` or a handled case, or say with `.expect("why")` why it can't fail.
+- Older code has an `expect` for what it breaks. Put new code for such a file into another module. When the linter says that an `expect` is unfulfilled, remove it.
+
 # Rust and GPUI traps
 
 These mistakes compile, but lose errors or work, or panic:
