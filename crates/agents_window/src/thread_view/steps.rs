@@ -828,7 +828,7 @@ mod tests {
         );
         assert!(is_unfinished(&pending));
         assert_eq!(live_words(&pending).as_deref(), Some("pending"));
-        let mut background = pending.clone();
+        let mut background = pending;
         if let ThreadEntry::Tool(tool) = &mut background {
             tool.background = true;
         }
