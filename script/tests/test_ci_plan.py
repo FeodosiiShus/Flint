@@ -236,6 +236,26 @@ class ManifestTest(PlanTest):
         self.replace("Cargo.toml", 'tokens = "1"', 'tokens = "1.0"')
         self.assertEqual(self.retested(), set())
 
+    def test_formatting_and_lengths_are_checked_for_every_rust_file(self):
+        key = self.base.job_key("format")
+        for path in (
+            "tooling/perf/src/main.rs",
+            "tooling/lints/src/lib.rs",
+            "extensions/test-extension/src/lib.rs",
+            "script/ui-tests/demo-project/main.rs",
+            "crates/engine/tests/integration.rs",
+            "loq.toml",
+        ):
+            with self.subTest(path):
+                self.write(path, "// one more line\n")
+                changed = self.snapshot().job_key("format")
+                self.assertNotEqual(changed, key)
+                key = changed
+
+    def test_unused_dependencies_are_checked_when_only_a_manifest_changed(self):
+        self.append("crates/engine/Cargo.toml", "\n[package.metadata.changed]\n")
+        self.assertNotEqual(self.snapshot().job_key("format"), self.base.job_key("format"))
+
     def test_only_the_locked_versions_and_its_settings_need_an_audit(self):
         def needs_audit():
             return self.snapshot().job_key("audit") != self.base.job_key("audit")

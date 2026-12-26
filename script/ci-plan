@@ -51,7 +51,7 @@ UNCHECKED_FILES = frozenset(
         ".config/typos.toml",
         ".gitignore",
         ".prettierrc",
-        # Only the job "Format" reads it.
+        # Only the job "Format and dependencies" reads it.
         "loq.toml",
         "LICENSE-APACHE",
         "LICENSE-GPL",
@@ -295,8 +295,14 @@ class Snapshot:
         """None when the workspace has nothing for the job to check."""
         match job:
             case "format":
-                lengths = self.source_digests.get(FILE_LENGTHS)
-                inputs: object = [self.global_digest, self.rust_files, self.lint_files, lengths]
+                # loq reads every Rust file of the repository, also outside the workspace, and
+                # cargo-shear reads the manifests.
+                read_files = {
+                    path: content_digest
+                    for path, content_digest in self.source_digests.items()
+                    if path.endswith((".rs", "/Cargo.toml")) or path == FILE_LENGTHS
+                }
+                inputs: object = [self.global_digest, self.lint_files, read_files]
             case "audit":
                 # `cargo audit` reads its settings from the second file.
                 files = (LOCKFILE, ".cargo/audit.toml")
