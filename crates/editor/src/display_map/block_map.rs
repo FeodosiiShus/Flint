@@ -1448,6 +1448,12 @@ impl BlockMap {
                         source_points.next();
                     }
 
+                    // The end of the excerpt gets its spacer below the last row, not above it.
+                    if current_boundary.column > 0 {
+                        debug_assert_eq!(current_boundary, excerpt.source_excerpt_range.end);
+                        break;
+                    }
+
                     let (new_delta, spacer) = determine_spacer(
                         &mut our_wrapper,
                         &mut companion_wrapper,
