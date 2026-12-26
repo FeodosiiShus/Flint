@@ -108,7 +108,7 @@ Code that is only compiled on macOS isn't checked on pull requests, because they
 | Workflow                                                  | When it runs                                                       | What it does                                                                                                            |
 | --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
 | [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu. For a draft only the formatting and the tests of the crates it edits |
-| [`mutants.yml`](../.github/workflows/mutants.yml)         | On pull requests that change Rust code                             | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
+| [`mutants.yml`](../.github/workflows/mutants.yml)         | After the checks of a pull request that changes Rust code passed   | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
 | [`coverage.yml`](../.github/workflows/coverage.yml)       | Every Sunday on `main`, or by hand                                 | Reports [where tests are missing the most](#find-code-without-tests)                                                    |
 | [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The macOS tests, the app, and a test of that app, on one Mac runner                                                     |
 | [`measure-main.yml`](../.github/workflows/measure-main.yml) | On every push to `main` | Measures the speed of `main`, for pull requests to compare with |
@@ -164,7 +164,9 @@ GPUI_LEAK_DETECTION=1 LEAK_BACKTRACE=1 bash script/local-ci-tests -p <crate> <te
 
 "Mutants" breaks the lines that a pull request changes in small ways, one at a time: it turns `<` into `<=`, removes a `!`, or lets a function return an empty value. Then it runs the tests. If they still pass, nothing checks that line, and the change "survived". The work is done by [cargo-mutants](https://mutants.rs).
 
-It is a report, not a requirement. A survivor doesn't fail the pull request, and merging doesn't have to wait for it. A red job means that the tool itself didn't work or that the tests fail without any change.
+It is a report, not a requirement. A survivor doesn't fail the pull request, and merging doesn't have to wait for it. A red job means that the tool itself didn't work or that the tests fail without any change; the annotation of the job says which of the two. The tests have the same time limits as in the checks.
+
+It starts when the checks of the latest commit of a pull request have passed, and its runs are listed under Actions → Mutants for the branch of the pull request, not among the checks of the pull request. A commit that was replaced in the meantime is skipped. Pull requests from forks are not tested.
 
 The report is in the summary of the run, under "Mutants report":
 

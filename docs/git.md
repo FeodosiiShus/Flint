@@ -31,7 +31,7 @@ Click the branch name at the right end of the title bar. From this popup you can
 - **Stash**: `git: stash tracked` takes only the changes to files that are already in Git. New files that you staged stay staged and don't get into the stash.
 - **Unstaging or restoring one hunk**: other staged changes in the file stay staged, also when the file no longer has them. Only staged lines that Git counts as one change with the hunk are unstaged together with it.
 - **Switching branches**: Flint remembers which files were open on each branch and reopens them when you return. `"git": { "restore_workspace_on_branch_switch": false }` turns that off.
-- **Deleting a branch**: a local branch or a tag is deleted without a question, and the notification has a Restore link. That notification closes after five seconds. Deleting a remote branch asks first.
+- **Deleting a branch**: a local branch or a tag is deleted without a question, and the notification has a Restore link. That notification stays until you close it or use one of its links other than View Commits. Deleting a remote branch asks first.
 
 ## Protected branches
 

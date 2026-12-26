@@ -1,19 +1,32 @@
 name: Mutants
 
-# A report, not a gate: a mutant that survives doesn't fail anything, only a broken tool does.
-# It is a workflow of its own so that nobody has to wait for it before merging.
+# A report, not a gate: a mutant that survives doesn't fail anything, only a broken tool or a test
+# that fails without any mutation does. It is a workflow of its own so that nobody has to wait for it
+# before merging.
+#
+# It runs only after the checks of a commit passed, so that it doesn't compete with them for runners.
+# "workflow_run" runs with the rights of the default branch, where its caches are written, so that
+# part never checks out or runs code of the pull request. It only starts this workflow again on the
+# branch, with "workflow_dispatch", and there the code has the rights of its own branch.
 on:
-  pull_request:
-    paths:
-      - "**/*.rs"
-      - script/ci-mutants
-      - .github/workflows/mutants.yml
+  workflow_run:
+    workflows: [Checks]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: The commit of the branch to test
+        required: true
+      base:
+        description: The commit that it is compared with
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.workflow_run.head_branch || github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -21,8 +34,35 @@ defaults:
     shell: bash
 
 jobs:
+  start:
+    name: Start on the branch
+    if: >-
+      github.event_name == 'workflow_run'
+      && github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write
+    steps:
+      # The default branch, never the pull request.
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Start mutation testing of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: script/ci-mutants gate --event "$GITHUB_EVENT_PATH"
+
   plan:
     name: Plan mutants
+    # The branch can have moved since it was started.
+    if: github.event_name == 'workflow_dispatch' && github.sha == inputs.commit
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -37,15 +77,20 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 2
           persist-credentials: false
+
+      - name: Fetch the commit to compare with
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE"
 
       - name: Install cargo-mutants
         uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
         with:
           tool: cargo-mutants@27.1.0
 
-      # Caches written by a pull request can only be read by the same pull request.
+      # Caches written on a branch can only be read on the same branch.
       - name: Restore the results of earlier pushes
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -66,14 +111,15 @@ jobs:
             running=$((running + count))
           done
           echo "Checks running or waiting: ${running}"
-          echo "maximum-shards=$((running > 1 ? 1 : 3))" >> "$GITHUB_OUTPUT"
+          echo "maximum-shards=$((running > 0 ? 1 : 3))" >> "$GITHUB_OUTPUT"
 
       - name: Choose mutants of the changed lines
         id: plan
         env:
           MAXIMUM_SHARDS: ${{ steps.load.outputs.maximum-shards }}
+          BASE: ${{ inputs.base }}
         run: |
-          script/ci-mutants plan --base HEAD^1 --maximum-shards "$MAXIMUM_SHARDS" \
+          script/ci-mutants plan --base "$BASE" --maximum-shards "$MAXIMUM_SHARDS" \
             --previous "${RUNNER_TEMP}/mutant-results.json" \
             --output "${RUNNER_TEMP}/mutants-plan" >> "$GITHUB_OUTPUT"
 
@@ -96,30 +142,56 @@ jobs:
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     steps:
+      # A shard can wait long for a runner. A newer commit is only tested after its checks passed,
+      # so nothing else stops the work on this one.
+      - name: Skip a commit that was replaced
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+          SHARD: ${{ matrix.shard.index }}
+        run: |
+          head="$(gh api "repos/${GH_REPO}/git/matching-refs/heads/${BRANCH}" \
+            --jq ".[] | select(.ref == \"refs/heads/${BRANCH}\") | .object.sha")"
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::${BRANCH} has a newer commit or is gone, so nothing is tested."
+            # An empty result, so that the report doesn't take the shard for a broken one.
+            mkdir -p "${RUNNER_TEMP}/mutants"
+            echo '{"outcomes": {}, "problems": []}' > "${RUNNER_TEMP}/mutants/result-${SHARD}.json"
+          fi
+
       - name: Check out repository
+        if: steps.current.outputs.current == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
       # Only reads the cache of the ordinary tests, so it takes no space from other caches.
       - name: Set up Rust
+        if: steps.current.outputs.current == 'true'
         uses: ./.github/actions/setup-rust
         with:
           cache-key: linux-tests
           test-environment: "true"
 
       - name: Install cargo-mutants
+        if: steps.current.outputs.current == 'true'
         uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
         with:
           tool: cargo-mutants@27.1.0
 
       - name: Download the plan
+        if: steps.current.outputs.current == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: mutants-plan
           path: ${{ runner.temp }}/mutants-plan
 
       - name: Test the mutants
+        if: steps.current.outputs.current == 'true'
         env:
           SHARD: ${{ matrix.shard.index }}
         run: |
