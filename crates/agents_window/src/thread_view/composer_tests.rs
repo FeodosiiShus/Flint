@@ -32,6 +32,7 @@ mod controls_tests;
 mod deep_ui;
 mod steps_tests;
 mod strip_tests;
+mod subagent_tests;
 mod view_tests;
 
 fn init(cx: &mut TestAppContext) -> Arc<AppState> {

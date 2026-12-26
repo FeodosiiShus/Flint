@@ -50,6 +50,7 @@ pub(crate) mod message_answer;
 pub mod message_queue;
 pub mod omp;
 mod printed_text;
+mod retry;
 pub mod sessions;
 mod streaming_text;
 mod text_search;
@@ -2872,10 +2873,8 @@ impl AgentThread {
             });
         }
         if was_cancelled {
-            let children = self.children.cancel_open_tools();
-            self.note_child_updates(children);
-            let children = self.children.cancel_running(cx.background_executor().now());
-            self.note_child_updates(children);
+            self.cancel_child_tools_of_turn();
+            self.cancel_children_of_turn(cx.background_executor().now());
         }
         // A subagent in the background goes on without the turn, and so does
         // its question.
@@ -3944,6 +3943,7 @@ impl AgentThread {
     }
 
     fn apply_update(&mut self, update: SessionUpdate, cx: &mut Context<Self>) {
+        self.end_retry(&update);
         match update {
             SessionUpdate::AgentMessageChunk(chunk) => {
                 if self.turn.as_ref().is_some_and(|turn| turn.silent) {
@@ -4106,6 +4106,7 @@ impl AgentThread {
                 } else {
                     self.note_child_update(&child);
                 }
+                self.close_tools_of_stopped_subagents();
             }
             SessionUpdate::SessionMessage(message) => {
                 let own = self
@@ -4179,6 +4180,7 @@ impl AgentThread {
             }
             SessionUpdate::SessionInfoUpdate(update) => {
                 self.apply_kiro_session_info(update.meta.as_ref(), cx);
+                self.note_codex_retry(update.meta.as_ref(), cx);
                 if let agent_client_protocol_schema::MaybeUndefined::Value(title) = update.title
                     && !title.trim().is_empty()
                 {
@@ -4313,6 +4315,7 @@ impl AgentThread {
                     );
                 }
             }
+            "_claude/sdkMessage" => self.note_claude_retry(params),
             _ => log::debug!("skipping the agent's {method} notification"),
         }
     }
@@ -4564,8 +4567,12 @@ impl AgentThread {
             _ => {}
         }
         let now = cx.background_executor().now();
+        let is_subagent_update = matches!(update, SessionUpdate::SubagentUpdate(_));
         if self.children.apply(session, update, now) {
             self.note_child_updates(changed);
+            if is_subagent_update {
+                self.close_tools_of_stopped_subagents();
+            }
         }
     }
 
