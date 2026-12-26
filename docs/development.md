@@ -71,12 +71,14 @@ To debug a test by hand:
 | The app in a finished DMG                                     | `script/test-mac-app <path to the DMG>`                       |
 | The scripts in `script/`                                      | `python3 -m unittest discover -s script/tests`                |
 
-`bash script/check-static` runs the checks that build nothing: formatting, typos, shell scripts, keymaps, licenses, protobuf files and unused dependencies. It needs `typos`, `shellcheck`, `pnpm`, `buf` and `cargo-shear`. To run it before every commit, save this as `.git/hooks/pre-commit` and make the file executable:
+`bash script/check-static` runs the checks that build nothing: formatting, the length of files and functions, typos, shell scripts, keymaps, licenses, protobuf files and unused dependencies. It needs `typos`, `shellcheck`, `pnpm`, `buf` and `cargo-shear`. To run it before every commit, save this as `.git/hooks/pre-commit` and make the file executable:
 
 ```sh
 #!/bin/sh
 exec bash script/check-static
 ```
+
+`script/check-code-size` keeps Rust files and functions short: at most 1000 lines for a file, 1500 for a file with tests, 150 for a function. Files and functions that were already longer are listed with their size in [`.config/oversized-code.txt`](../.config/oversized-code.txt) and may only get shorter than they are on `main`. After making one shorter, or when the list has a merge conflict, run `script/check-code-size --update` and commit the list.
 
 `bash script/clippy` runs Clippy and, if `cargo-dylint` and `dylint-link` are installed, the project's [own lints](../tooling/lints/README.md).
 
@@ -88,7 +90,7 @@ exec bash script/check-static
 
 | Workflow                                                  | When it runs                                                       | What it does                                                                                                            |
 | --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu |
+| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, the length of files and functions, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu |
 | [`mutants.yml`](../.github/workflows/mutants.yml)         | On pull requests that change Rust code                             | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
 | [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The macOS tests, the app, and a test of that app, on one Mac runner                                                     |
 | [`measure-main.yml`](../.github/workflows/measure-main.yml) | On every push to `main` | Measures the speed of `main`, for pull requests to compare with |

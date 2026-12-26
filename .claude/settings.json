@@ -16,6 +16,18 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "hook=\"$CLAUDE_PROJECT_DIR/script/check-code-size\"; [ ! -f \"$hook\" ] || python3 \"$hook\" --hook",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

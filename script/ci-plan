@@ -43,8 +43,10 @@ PACKAGES_READING_PATH_PREFIXES = {
 SCANNED_SOURCE_PREFIX = "crates/"
 SCANNED_SOURCE_SUFFIX = ".rs"
 SOURCE_SCANNING_PACKAGE = "ui"
+CODE_SIZE_FILES = ("script/check-code-size", ".config/oversized-code.txt")
 UNCHECKED_FILES = frozenset(
     {
+        *CODE_SIZE_FILES,
         ".config/typos.toml",
         ".gitignore",
         ".prettierrc",
@@ -273,7 +275,8 @@ class Snapshot:
         """None when the workspace has nothing for the job to check."""
         match job:
             case "format":
-                inputs: object = [self.global_digest, self.rust_files, self.lint_files]
+                code_size = [self.source_digests.get(path) for path in CODE_SIZE_FILES]
+                inputs: object = [self.global_digest, self.rust_files, self.lint_files, code_size]
             case "check-app":
                 names = [name for name in APP_PACKAGES if name in self.packages]
                 inputs = [self.inputs(name, with_tests=False) for name in names]

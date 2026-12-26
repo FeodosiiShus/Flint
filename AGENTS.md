@@ -27,6 +27,14 @@ Every change goes the same way, on a Mac and in a cloud session. The `ship-chang
 - `cargo check -p <crate>` doesn't check the crates that depend on it. After changing a public API also run `cargo check -p zed`, or `--workspace --all-targets`.
 - CI (`.github/workflows/checks.yml`) runs only for pull requests, only on Ubuntu, and never on pushes to `main`. It skips checks whose inputs are the same as on `main` or already passed in the same pull request. `script/ci-plan` works out the inputs; a file that a crate reads from outside its own folder has to be listed there.
 
+# Size of files and functions
+
+A Rust file has at most 1000 lines, a test file 1500, a function 150. `script/check-code-size` checks it before a push, in CI, and after each edit in Claude Code.
+
+- What was already longer is listed in `.config/oversized-code.txt` and may only get shorter. To add to such a file, put the new code into a module of its own, or move at least as much out first.
+- When the check is red because something grew, split it as the message says. When it only says that the list is out of date, or the list has a merge conflict, run `script/check-code-size --update` and commit the list.
+- Never raise a limit, edit the list by hand, or hide code from the check. It compares with `main`.
+
 # Rust and GPUI traps
 
 These mistakes compile, but lose errors or work, or panic:

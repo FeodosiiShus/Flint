@@ -1,0 +1,970 @@
+# Rust files and functions that are longer than script/check-code-size allows, with their lines.
+# They may only get shorter. Never edit this by hand: run `script/check-code-size --update`.
+crates/agents_window/src/agents_window.rs 7749
+crates/agents_window/src/agents_window.rs AgentsWindow::insert_session 299
+crates/agents_window/src/agents_window.rs AgentsWindow::queue_checkout_read 167
+crates/agents_window/src/agents_window.rs AgentsWindow::render_composer 270
+crates/agents_window/src/agents_window.rs AgentsWindow::start_composed_session 166
+crates/agents_window/src/agents_window.rs AgentsWindow::with_conversation 213
+crates/agents_window/src/flicker_tests.rs 1864
+crates/agents_window/src/inspector.rs 2305
+crates/agents_window/src/inspector/tests.rs 2582
+crates/agents_window/src/saved_sessions_tests.rs 5802
+crates/agents_window/src/sidebar.rs 1853
+crates/agents_window/src/sidebar.rs AgentsSidebar::render_project_header 185
+crates/agents_window/src/sidebar/tests.rs 1714
+crates/agents_window/src/tests.rs 8370
+crates/agents_window/src/tests.rs window::checkouts_resolve_to_the_folder_the_session_runs_in 157
+crates/agents_window/src/thread.rs 6319
+crates/agents_window/src/thread.rs AgentThread::apply_update 286
+crates/agents_window/src/thread.rs AgentThread::finish_turn 166
+crates/agents_window/src/thread.rs AgentThread::handle_event 152
+crates/agents_window/src/thread.rs AgentThread::new 176
+crates/agents_window/src/thread.rs AgentThread::refresh_changed_files 204
+crates/agents_window/src/thread.rs subagents_of 196
+crates/agents_window/src/thread/activity.rs 1526
+crates/agents_window/src/thread/child_sessions.rs 2221
+crates/agents_window/src/thread/claude_codex_tests.rs 2519
+crates/agents_window/src/thread/command_changes.rs 1010
+crates/agents_window/src/thread/command_summary.rs 1156
+crates/agents_window/src/thread/elicitation.rs 2845
+crates/agents_window/src/thread/keywords.rs 1307
+crates/agents_window/src/thread/kiro.rs 3730
+crates/agents_window/src/thread/kiro.rs AgentThread::apply_kiro_session_info 173
+crates/agents_window/src/thread/kiro.rs AgentThread::run_kiro_command 174
+crates/agents_window/src/thread/kiro/checkpoints.rs 1120
+crates/agents_window/src/thread/kiro/commands.rs 2975
+crates/agents_window/src/thread/kiro/commands.rs AgentThread::run_kiro_memories 174
+crates/agents_window/src/thread/kiro/commands/tests.rs 2178
+crates/agents_window/src/thread/kiro/matrix_tests.rs 4165
+crates/agents_window/src/thread/kiro/tests.rs 3282
+crates/agents_window/src/thread/kiro/tests.rs kiro_subagent_spawn_routes_child_tools_and_completes_the_answer 181
+crates/agents_window/src/thread/kiro/tests/commands.rs 2184
+crates/agents_window/src/thread/kiro/tests/commands.rs chats_are_saved_and_loaded_with_kiro_cli 178
+crates/agents_window/src/thread/kiro/tests/commands.rs memories_are_listed_added_edited_and_moved 155
+crates/agents_window/src/thread/kiro/tests/commands.rs workflows_run_through_kiros_methods 169
+crates/agents_window/src/thread/lifecycle_tests.rs 2111
+crates/agents_window/src/thread/mentions.rs 1501
+crates/agents_window/src/thread/omp.rs 2485
+crates/agents_window/src/thread/omp.rs parse_tool 378
+crates/agents_window/src/thread/omp/scheduling.rs 3027
+crates/agents_window/src/thread/omp/tests.rs 10185
+crates/agents_window/src/thread/omp/tests.rs omp_background_command_survives_stop_and_waits_before_the_next_answer 151
+crates/agents_window/src/thread/sessions.rs 2693
+crates/agents_window/src/thread/sessions.rs AgentThread::set_up_session 212
+crates/agents_window/src/thread/tests.rs 5785
+crates/agents_window/src/thread_view.rs 1188
+crates/agents_window/src/thread_view.rs ThreadView::new 151
+crates/agents_window/src/thread_view.rs ThreadView::render 168
+crates/agents_window/src/thread_view/activity_bar.rs 1127
+crates/agents_window/src/thread_view/attachments.rs 1048
+crates/agents_window/src/thread_view/child_session_view.rs 1775
+crates/agents_window/src/thread_view/child_session_view.rs Timeline::render_subagent_content 217
+crates/agents_window/src/thread_view/child_session_view.rs Timeline::render_subagent_header 152
+crates/agents_window/src/thread_view/composer.rs 2500
+crates/agents_window/src/thread_view/composer.rs ComposerArea::footer_parts 214
+crates/agents_window/src/thread_view/composer_tests.rs 3467
+crates/agents_window/src/thread_view/composer_tests.rs kiro_tool_actions_render_command_read_write_and_edit_cards 161
+crates/agents_window/src/thread_view/composer_tests.rs omp_tool_actions_and_subagent_views_show_details_and_rates 191
+crates/agents_window/src/thread_view/composer_tests/controls_tests.rs 6349
+crates/agents_window/src/thread_view/composer_tests/view_tests.rs 2273
+crates/agents_window/src/thread_view/elicitation_card.rs 1362
+crates/agents_window/src/thread_view/kiro_panel.rs 1530
+crates/agents_window/src/thread_view/kiro_panel.rs ComposerArea::render_kiro_context 155
+crates/agents_window/src/thread_view/model_hub.rs 1137
+crates/agents_window/src/thread_view/model_picker.rs 1555
+crates/agents_window/src/thread_view/omp_panel.rs ComposerArea::render_roles 171
+crates/agents_window/src/thread_view/session_controls.rs 1017
+crates/agents_window/src/thread_view/timeline.rs 2428
+crates/agents_window/src/thread_view/timeline.rs Timeline::render_entry 192
+crates/agents_window/src/usage.rs 1617
+crates/agents_window/src/usage/tests.rs 2715
+crates/agents_window/src/worktree.rs 1629
+crates/agents_window/src/worktree_scenario_tests.rs 2382
+crates/bench_metrics/src/bench_metrics.rs 2235
+crates/buffer_diff/src/buffer_diff.rs 4802
+crates/buffer_diff/src/buffer_diff.rs BufferDiffSnapshot::compute_uncommitted_index_edits 175
+crates/buffer_diff/src/buffer_diff.rs compare_hunks 201
+crates/buffer_diff/src/buffer_diff.rs tests::test_buffer_diff_compare 303
+crates/buffer_diff/src/buffer_diff.rs tests::test_buffer_diff_compare_with_base_text_change 278
+crates/buffer_diff/src/buffer_diff.rs tests::test_patch_for_range_random 213
+crates/buffer_diff/src/buffer_diff.rs tests::test_stage_hunk 279
+crates/buffer_diff/src/buffer_diff.rs tests::test_staging_and_unstaging_hunks 163
+crates/buffer_diff/src/deep_tests.rs 2093
+crates/cli/src/main.rs 1344
+crates/cli/src/main.rs run 267
+crates/command_palette/src/command_palette.rs 1852
+crates/dap/src/transport.rs 1020
+crates/diagnostics/src/buffer_diagnostics.rs 1025
+crates/diagnostics/src/buffer_diagnostics.rs BufferDiagnosticsEditor::update_excerpts 288
+crates/diagnostics/src/diagnostics.rs 1137
+crates/diagnostics/src/diagnostics.rs ProjectDiagnosticsEditor::update_excerpts 228
+crates/diagnostics/src/diagnostics_tests.rs 2558
+crates/diagnostics/src/diagnostics_tests.rs cycle_through_same_place_diagnostics 167
+crates/diagnostics/src/diagnostics_tests.rs test_buffer_diagnostics 170
+crates/diagnostics/src/diagnostics_tests.rs test_diagnostics 295
+crates/diagnostics/src/diagnostics_tests.rs test_diagnostics_multiple_servers 220
+crates/diagnostics/src/diagnostics_tests.rs test_random_diagnostics_blocks 172
+crates/diagnostics/src/diagnostics_tests.rs test_random_diagnostics_with_inlays 158
+crates/editor/src/actions.rs 1013
+crates/editor/src/bracket_colorization.rs 2087
+crates/editor/src/bracket_colorization.rs tests::test_bracket_colorization_chunks 212
+crates/editor/src/bracket_colorization.rs tests::test_multi_buffer 223
+crates/editor/src/bracket_colorization.rs tests::test_rainbow_bracket_highlights 382
+crates/editor/src/clipboard.rs Editor::do_paste 183
+crates/editor/src/code_context_menus.rs 2152
+crates/editor/src/code_context_menus.rs CompletionsMenu::render 323
+crates/editor/src/code_lens.rs 3463
+crates/editor/src/code_lens.rs tests::test_code_vision_resolves_only_visible_lenses 152
+crates/editor/src/columnar_selection.rs 2852
+crates/editor/src/columnar_selection.rs tests::check_snapshot 214
+crates/editor/src/columnar_selection.rs tests::test_random_columnar_selections 257
+crates/editor/src/completions.rs 1624
+crates/editor/src/completions.rs Editor::do_completion 282
+crates/editor/src/completions.rs Editor::open_or_update_completions_menu 497
+crates/editor/src/completions.rs snippet_completions 234
+crates/editor/src/cursor_animation.rs 1367
+crates/editor/src/diagnostics.rs 1091
+crates/editor/src/display_map.rs 4873
+crates/editor/src/display_map.rs tests::test_random_display_map 270
+crates/editor/src/display_map/block_map.rs 5829
+crates/editor/src/display_map/block_map.rs BlockMap::spacer_blocks 270
+crates/editor/src/display_map/block_map.rs BlockMap::sync 397
+crates/editor/src/display_map/block_map.rs tests::test_basic_blocks 168
+crates/editor/src/display_map/block_map.rs tests::test_companion_spacer_blocks 215
+crates/editor/src/display_map/block_map.rs tests::test_custom_blocks_inside_buffer_folds 367
+crates/editor/src/display_map/block_map.rs tests::test_random_blocks 624
+crates/editor/src/display_map/block_map.rs tests::test_random_excerpt_removal_with_diffs 419
+crates/editor/src/display_map/fold_map.rs 2578
+crates/editor/src/display_map/fold_map.rs FoldMap::sync 291
+crates/editor/src/display_map/fold_map.rs tests::test_random_folds 283
+crates/editor/src/display_map/inlay_map.rs 2636
+crates/editor/src/display_map/inlay_map.rs InlayChunks::next 192
+crates/editor/src/display_map/inlay_map.rs InlayMap::sync 154
+crates/editor/src/display_map/inlay_map.rs tests::test_basic_inlays 319
+crates/editor/src/display_map/inlay_map.rs tests::test_random_inlays 310
+crates/editor/src/display_map/tab_map.rs 1852
+crates/editor/src/display_map/tab_map.rs TabMap::sync 153
+crates/editor/src/display_map/wrap_map.rs 2549
+crates/editor/src/display_map/wrap_map.rs WrapSnapshot::update 193
+crates/editor/src/display_map/wrap_map.rs tests::test_random_wraps 282
+crates/editor/src/document_colors.rs Editor::refresh_document_colors 236
+crates/editor/src/document_colors.rs tests::test_document_colors 309
+crates/editor/src/document_symbols.rs 1512
+crates/editor/src/editor.rs 12833
+crates/editor/src/editor.rs Editor::gutter_context_menu 239
+crates/editor/src/editor.rs Editor::insert_snippet_with_autoindent 152
+crates/editor/src/editor.rs Editor::new 692
+crates/editor/src/editor.rs Editor::on_buffer_event 191
+crates/editor/src/editor.rs Editor::read_metadata_from_db 166
+crates/editor/src/editor.rs Editor::rename 199
+crates/editor/src/editor_tests.rs 50313
+crates/editor/src/editor_tests.rs test_add_selection_above_below 354
+crates/editor/src/editor_tests.rs test_add_selection_above_below_multi_cursor 170
+crates/editor/src/editor_tests.rs test_adjacent_diff_hunks 167
+crates/editor/src/editor_tests.rs test_apply_code_lens_actions_with_commands 222
+crates/editor/src/editor_tests.rs test_autoclose_and_auto_surround_pairs 206
+crates/editor/src/editor_tests.rs test_autoclose_with_embedded_language 239
+crates/editor/src/editor_tests.rs test_autosave_with_dirty_buffers 173
+crates/editor/src/editor_tests.rs test_beginning_end_of_line 180
+crates/editor/src/editor_tests.rs test_breakpoint_enabling_and_disabling 156
+crates/editor/src/editor_tests.rs test_completion 215
+crates/editor/src/editor_tests.rs test_completion_can_run_commands 175
+crates/editor/src/editor_tests.rs test_completion_in_multibuffer_with_newest_selection_in_other_buffer 194
+crates/editor/src/editor_tests.rs test_completion_in_multibuffer_with_replace_range 168
+crates/editor/src/editor_tests.rs test_completion_mode 251
+crates/editor/src/editor_tests.rs test_completion_replacing_surrounding_text_with_multicursors 186
+crates/editor/src/editor_tests.rs test_completion_without_text_edit 201
+crates/editor/src/editor_tests.rs test_completions_default_resolve_data_handling 160
+crates/editor/src/editor_tests.rs test_completions_resolve_happens_once 164
+crates/editor/src/editor_tests.rs test_copy_trim 202
+crates/editor/src/editor_tests.rs test_delete_to_bracket 153
+crates/editor/src/editor_tests.rs test_delete_whitespaces 184
+crates/editor/src/editor_tests.rs test_document_format_during_save 157
+crates/editor/src/editor_tests.rs test_editor_restore_data_different_in_panes 269
+crates/editor/src/editor_tests.rs test_edits_around_expanded_insertion_hunks 183
+crates/editor/src/editor_tests.rs test_find_all_references_editor_reuse 152
+crates/editor/src/editor_tests.rs test_fold_at_level 168
+crates/editor/src/editor_tests.rs test_folding_buffers 172
+crates/editor/src/editor_tests.rs test_following 221
+crates/editor/src/editor_tests.rs test_following_with_multiple_excerpts 167
+crates/editor/src/editor_tests.rs test_go_to_hunk 163
+crates/editor/src/editor_tests.rs test_handle_input_with_different_show_signature_settings 212
+crates/editor/src/editor_tests.rs test_inlay_hints_request_timeout 154
+crates/editor/src/editor_tests.rs test_join_lines_strips_comment_prefix 167
+crates/editor/src/editor_tests.rs test_language_server_restart_due_to_settings_change 153
+crates/editor/src/editor_tests.rs test_local_worktree_trust 181
+crates/editor/src/editor_tests.rs test_log_breakpoint_editing 154
+crates/editor/src/editor_tests.rs test_manipulate_immutable_lines_with_single_selection 172
+crates/editor/src/editor_tests.rs test_manipulate_text 213
+crates/editor/src/editor_tests.rs test_mixed_completions_with_multi_word_snippet 187
+crates/editor/src/editor_tests.rs test_move_to_start_end_of_larger_syntax_node_single_cursor 189
+crates/editor/src/editor_tests.rs test_move_to_syntax_node_relative_jumps 167
+crates/editor/src/editor_tests.rs test_multi_buffer_navigation_with_folded_buffers 189
+crates/editor/src/editor_tests.rs test_multibuffer_format_during_save 292
+crates/editor/src/editor_tests.rs test_multibuffer_in_navigation_history 276
+crates/editor/src/editor_tests.rs test_multibuffer_selections_with_folding 212
+crates/editor/src/editor_tests.rs test_multiline_completion 177
+crates/editor/src/editor_tests.rs test_multiple_formatters 258
+crates/editor/src/editor_tests.rs test_newline_documentation_comments 216
+crates/editor/src/editor_tests.rs test_newline_unordered_list_continuation 167
+crates/editor/src/editor_tests.rs test_outdent_after_input_for_bash 157
+crates/editor/src/editor_tests.rs test_outdent_after_input_for_python 267
+crates/editor/src/editor_tests.rs test_panic_during_c_completions 170
+crates/editor/src/editor_tests.rs test_pulling_diagnostics 154
+crates/editor/src/editor_tests.rs test_rewrap 443
+crates/editor/src/editor_tests.rs test_rewrap_block_comments 403
+crates/editor/src/editor_tests.rs test_scroll_by_clicking_sticky_header 163
+crates/editor/src/editor_tests.rs test_select_larger_smaller_syntax_node 215
+crates/editor/src/editor_tests.rs test_select_larger_smaller_syntax_node_for_string 178
+crates/editor/src/editor_tests.rs test_select_larger_syntax_node_for_cursor_at_symbol 176
+crates/editor/src/editor_tests.rs test_select_to_start_end_of_larger_syntax_node 441
+crates/editor/src/editor_tests.rs test_signature_help 263
+crates/editor/src/editor_tests.rs test_surround_with_pair 156
+crates/editor/src/editor_tests.rs test_tab_in_leading_whitespace_auto_indents_lines 194
+crates/editor/src/editor_tests.rs test_transpose 168
+crates/editor/src/element.rs 14028
+crates/editor/src/element.rs EditorElement::layout_cursor_popovers 177
+crates/editor/src/element.rs EditorElement::layout_hover_popovers 261
+crates/editor/src/element.rs EditorElement::layout_inline_diagnostics 152
+crates/editor/src/element.rs EditorElement::layout_selections 167
+crates/editor/src/element.rs EditorElement::layout_visible_cursors 249
+crates/editor/src/element.rs EditorElement::paint_background 206
+crates/editor/src/element.rs EditorElement::paint_scrollbars 230
+crates/editor/src/element.rs EditorElement::prepaint 1384
+crates/editor/src/element.rs EditorElement::refresh_slow_scrollbar_markers 190
+crates/editor/src/element.rs EditorElement::register_actions 465
+crates/editor/src/element.rs EditorElement::render_block 270
+crates/editor/src/element.rs EditorElement::render_blocks 231
+crates/editor/src/element.rs LineWithInvisibles::draw_with_custom_offset 225
+crates/editor/src/element.rs LineWithInvisibles::from_chunks 315
+crates/editor/src/element/header.rs 1148
+crates/editor/src/element/header.rs render_buffer_header 471
+crates/editor/src/element/inspection_widget.rs 1326
+crates/editor/src/element/mouse.rs 1209
+crates/editor/src/element/mouse.rs EditorElement::mouse_left_down 187
+crates/editor/src/element/mouse.rs EditorElement::mouse_moved 174
+crates/editor/src/emmet_ext.rs 1628
+crates/editor/src/fold.rs 1351
+crates/editor/src/folding_ranges.rs 1192
+crates/editor/src/folding_ranges.rs tests::test_lsp_folding_ranges_collapsed_text 409
+crates/editor/src/folding_ranges.rs tests::test_lsp_folding_ranges_switch_between_treesitter_and_lsp 165
+crates/editor/src/git.rs 1944
+crates/editor/src/git.rs render_diff_hunk_controls 205
+crates/editor/src/git/blame.rs 1911
+crates/editor/src/git/blame.rs GitBlame::generate 160
+crates/editor/src/hover_links.rs 4112
+crates/editor/src/hover_links.rs show_link_definition 286
+crates/editor/src/hover_links.rs tests::test_hover_filenames 166
+crates/editor/src/hover_links.rs tests::test_hover_links 297
+crates/editor/src/hover_links.rs tests::test_inlay_hover_links 267
+crates/editor/src/hover_popover.rs 3736
+crates/editor/src/hover_popover.rs show_hover 318
+crates/editor/src/hover_popover.rs tests::test_hover_inlay_label_parts 316
+crates/editor/src/hover_popover.rs tests::test_lsp_hover_reveals_once_markdown_is_parsed 340
+crates/editor/src/hover_popover.rs tests::test_mouse_hover_info_popover_with_autocomplete_popover 170
+crates/editor/src/inlays/inlay_hints.rs 6283
+crates/editor/src/inlays/inlay_hints.rs Editor::apply_fetched_hints 268
+crates/editor/src/inlays/inlay_hints.rs Editor::refresh_inlay_hints 172
+crates/editor/src/inlays/inlay_hints.rs Editor::update_inlay_link_and_hover_points 207
+crates/editor/src/inlays/inlay_hints.rs tests::check_multi_server_identical_hints 210
+crates/editor/src/inlays/inlay_hints.rs tests::test_cache_update_on_lsp_completion_tasks 154
+crates/editor/src/inlays/inlay_hints.rs tests::test_edit_then_scroll_race 196
+crates/editor/src/inlays/inlay_hints.rs tests::test_editing_in_multi_buffer 238
+crates/editor/src/inlays/inlay_hints.rs tests::test_excerpts_removed 230
+crates/editor/src/inlays/inlay_hints.rs tests::test_hint_setting_changes 360
+crates/editor/src/inlays/inlay_hints.rs tests::test_inlays_at_the_same_place 166
+crates/editor/src/inlays/inlay_hints.rs tests::test_invalidation_and_addition_race 371
+crates/editor/src/inlays/inlay_hints.rs tests::test_large_buffer_inlay_requests_split 207
+crates/editor/src/inlays/inlay_hints.rs tests::test_late_server_hint_shares_bias_with_displayed_hint 194
+crates/editor/src/inlays/inlay_hints.rs tests::test_modifiers_change 265
+crates/editor/src/inlays/inlay_hints.rs tests::test_multi_language_multibuffer_no_duplicate_hints 210
+crates/editor/src/inlays/inlay_hints.rs tests::test_multiple_excerpts_large_multibuffer 374
+crates/editor/src/inlays/inlay_hints.rs tests::test_no_hint_updates_for_unrelated_language_files 245
+crates/editor/src/inlays/inlay_hints.rs tests::test_refresh_requested_multi_server 190
+crates/editor/src/input.rs 3128
+crates/editor/src/input.rs Editor::handle_input 460
+crates/editor/src/input.rs Editor::newline 251
+crates/editor/src/input.rs Editor::toggle_block_comments 189
+crates/editor/src/input.rs Editor::toggle_comments 321
+crates/editor/src/items.rs 4002
+crates/editor/src/items.rs Editor::deserialize 166
+crates/editor/src/items.rs tests::test_deserialize 267
+crates/editor/src/jsx_tag_auto_close.rs generate_auto_close_edits 210
+crates/editor/src/jsx_tag_auto_close.rs handle_from 240
+crates/editor/src/mouse_context_menu.rs deploy_context_menu 170
+crates/editor/src/movement.rs 1649
+crates/editor/src/movement.rs tests::test_move_up_and_down_with_excerpts 171
+crates/editor/src/navigation.rs 2562
+crates/editor/src/navigation.rs Editor::find_all_references 172
+crates/editor/src/navigation.rs Editor::navigate_to_hover_links 327
+crates/editor/src/rewrap.rs Editor::rewrap 392
+crates/editor/src/scroll/autoscroll.rs Editor::autoscroll_vertically 174
+crates/editor/src/selection.rs 2791
+crates/editor/src/selection.rs Editor::add_selection 332
+crates/editor/src/selection.rs Editor::select_next_match_internal 156
+crates/editor/src/selection.rs Editor::selections_did_change 204
+crates/editor/src/selections_collection.rs 2055
+crates/editor/src/semantic_tokens.rs 3040
+crates/editor/src/semantic_tokens.rs Editor::refresh_semantic_tokens 233
+crates/editor/src/semantic_tokens.rs tests::lsp_semantic_tokens_multibuffer_part 296
+crates/editor/src/semantic_tokens.rs tests::lsp_semantic_tokens_multiserver_full 219
+crates/editor/src/semantic_tokens.rs tests::lsp_semantic_tokens_multiserver_precedence 277
+crates/editor/src/semantic_tokens.rs tests::lsp_semantic_tokens_singleton_opened_from_multibuffer 256
+crates/editor/src/semantic_tokens.rs tests::test_theme_override_changes_restyle_semantic_tokens 163
+crates/editor/src/split.rs 6512
+crates/editor/src/split.rs SplittableEditor::check_invariants 182
+crates/editor/src/split.rs SplittableEditor::debug_print 270
+crates/editor/src/split.rs SplittableEditor::split 208
+crates/editor/src/split.rs tests::test_buffer_folding_sync 173
+crates/editor/src/split.rs tests::test_custom_block_below_in_middle_of_added_hunk 159
+crates/editor/src/split.rs tests::test_custom_block_deletion_and_resplit_sync 220
+crates/editor/src/split.rs tests::test_custom_block_in_middle_of_added_hunk 159
+crates/editor/src/split.rs tests::test_custom_block_sync_with_unsplit_start 323
+crates/editor/src/split.rs tests::test_deleting_unmodified_lines 156
+crates/editor/src/split.rs tests::test_random_split_editor 242
+crates/editor/src/text_editor_with_preview.rs 1103
+crates/extension/src/extension_manifest/manifest_extra_tests.rs 1629
+crates/extension_host/src/extension_host.rs 1512
+crates/extension_host/src/extension_host.rs ExtensionStore::extensions_updated 438
+crates/extension_host/src/extension_store_test.rs test_extension_store 468
+crates/extension_host/src/wasm_host.rs 1336
+crates/extension_host/src/wasm_host/wit.rs 1149
+crates/extension_host/src/wasm_host/wit/since_v0_8_0.rs 1067
+crates/extensions_ui/src/extensions_ui.rs ExtensionsPage::render 151
+crates/extensions_ui/src/extensions_ui.rs init 175
+crates/file_content/src/file_content.rs 1216
+crates/file_finder/src/file_finder.rs 2285
+crates/file_finder/src/file_finder_tests.rs 6631
+crates/file_finder/src/file_finder_tests.rs test_ignored_root 216
+crates/fs/src/fake_git_repo.rs 4546
+crates/fs/src/fs.rs 4396
+crates/fs/src/fs_watcher.rs 2842
+crates/fs/tests/integration/fake_git_repo_tests.rs 2462
+crates/fs/tests/integration/fs_tests.rs 3454
+crates/fs/tests/integration/fs_tests.rs test_realfs_watch_aliased_watch_paths_deliver_events 174
+crates/git/src/repository.rs 16486
+crates/git/src/repository.rs RealGitRepository::diff_tree 209
+crates/git/src/repository/extra_tests.rs 3167
+crates/git/src/repository/scenario_tests.rs 3094
+crates/git_ui/src/blame_ui.rs GitBlameRenderer::render_blame_entry_popover 212
+crates/git_ui/src/branch_diff.rs 1195
+crates/git_ui/src/branch_diff.rs tests::test_split_diff_conflict_path_transition_with_dirty_buffer_invalid_anchor_panics 153
+crates/git_ui/src/branch_operations/checkout.rs 1842
+crates/git_ui/src/branch_operations/integrate.rs 2351
+crates/git_ui/src/branch_operations/manage.rs 1447
+crates/git_ui/src/branch_operations/operation_tests.rs 2570
+crates/git_ui/src/branch_operations/push_dialog.rs 1365
+crates/git_ui/src/branch_operations/scenario_tests.rs 2561
+crates/git_ui/src/branch_picker.rs 3491
+crates/git_ui/src/branch_picker.rs BranchListDelegate::render_footer 160
+crates/git_ui/src/branch_picker.rs BranchListDelegate::render_match 358
+crates/git_ui/src/branches_popup/delegate.rs 2284
+crates/git_ui/src/branches_popup/ref_menu.rs 1597
+crates/git_ui/src/branches_popup/rows.rs 1296
+crates/git_ui/src/branches_popup/tests.rs 4149
+crates/git_ui/src/branches_popup/tree.rs 2506
+crates/git_ui/src/branches_popup/tree/deep_tests.rs 1939
+crates/git_ui/src/commit_modal.rs CommitModal::render_footer 176
+crates/git_ui/src/commit_tooltip.rs CommitTooltip::render 182
+crates/git_ui/src/commit_view.rs 1762
+crates/git_ui/src/commit_view.rs CommitView::new 241
+crates/git_ui/src/commit_view.rs CommitView::render_header 152
+crates/git_ui/src/diff_multibuffer.rs 1071
+crates/git_ui/src/diff_multibuffer.rs DiffMultibuffer::register_buffer 157
+crates/git_ui/src/git_graph.rs 7845
+crates/git_ui/src/git_graph.rs GitGraph::render 399
+crates/git_ui/src/git_graph.rs GitGraph::render_commit_detail_panel 530
+crates/git_ui/src/git_graph.rs GitGraph::render_graph_canvas 276
+crates/git_ui/src/git_graph.rs GitGraph::render_table_rows 153
+crates/git_ui/src/git_graph.rs tests::test_git_graph_navigation 170
+crates/git_ui/src/git_graph.rs tests::test_git_graph_state_persists_across_serialization_roundtrip 157
+crates/git_ui/src/git_log/branches_pane.rs 2374
+crates/git_ui/src/git_log/changes_browser.rs 1707
+crates/git_ui/src/git_log/changes_browser/model.rs 1222
+crates/git_ui/src/git_log/commit_table.rs 2633
+crates/git_ui/src/git_log/commit_table.rs CommitTable::render_commit_cell 210
+crates/git_ui/src/git_log/commit_table/operations.rs 1758
+crates/git_ui/src/git_log/filter_toolbar.rs 2184
+crates/git_ui/src/git_log/graph/linear_graph.rs 1073
+crates/git_ui/src/git_log/log_tab.rs 1076
+crates/git_ui/src/git_log/ref_labels.rs 1443
+crates/git_ui/src/git_log/scenario_tests.rs 2287
+crates/git_ui/src/git_panel.rs 5268
+crates/git_ui/src/git_panel.rs tests::test_commit_message_restored_after_reconnect 162
+crates/git_ui/src/git_panel.rs tests::test_suggest_commit_message 210
+crates/git_ui/src/git_panel/workflow_tests.rs 2184
+crates/git_ui/src/git_ui.rs 1555
+crates/git_ui/src/git_ui.rs init 270
+crates/git_ui/src/merge_tool/conflict_resolution/tests.rs 2939
+crates/git_ui/src/merge_tool/conflicts_dialog/flows.rs 1651
+crates/git_ui/src/merge_tool/conflicts_dialog/state.rs 1816
+crates/git_ui/src/merge_tool/scenario_tests.rs 2042
+crates/git_ui/src/project_diff.rs 2480
+crates/git_ui/src/project_diff.rs ProjectDiffToolbar::render 152
+crates/git_ui/src/project_diff.rs tests::test_project_diff_actions_filter_mixed_staged_and_unstaged_hunks 171
+crates/git_ui/src/ref_matcher.rs 1099
+crates/git_ui/src/solo_diff_view.rs 1076
+crates/git_ui/src/staged_diff.rs 1001
+crates/git_ui/src/stash_picker.rs 1099
+crates/git_ui_core/src/file_diff_view.rs tests::test_diff_view 167
+crates/git_ui_core/src/worktree_dialog.rs 6721
+crates/git_ui_core/src/worktree_dialog_target_tests.rs 2374
+crates/git_ui_core/src/worktree_dialog_tests.rs 2379
+crates/git_ui_core/src/worktree_picker.rs 3390
+crates/git_ui_core/src/worktree_picker.rs WorktreePicker::new_inner 177
+crates/git_ui_core/src/worktree_picker.rs WorktreePickerDelegate::delete_worktree 166
+crates/git_ui_core/src/worktree_picker.rs WorktreePickerDelegate::render_match 293
+crates/git_ui_core/src/worktree_service.rs 2899
+crates/git_ui_core/src/worktree_service.rs open_worktree_workspace 220
+crates/git_ui_core/src/worktree_service_tests.rs 1687
+crates/gpui/examples/a11y.rs A11yDemo::render 165
+crates/gpui/examples/animation.rs AnimationExample::render 258
+crates/gpui/examples/gradient.rs GradientViewer::render 224
+crates/gpui/examples/painting.rs PaintingViewer::new 276
+crates/gpui/examples/shadow.rs Shadow::render 498
+crates/gpui/examples/window.rs WindowDemo::render 213
+crates/gpui/examples/window_shadow.rs WindowShadow::render 167
+crates/gpui/src/app.rs 3683
+crates/gpui/src/app.rs App::new_app 180
+crates/gpui/src/app/bench_context.rs 1647
+crates/gpui/src/app/entity_map.rs 1326
+crates/gpui/src/app/test_context.rs 2066
+crates/gpui/src/bounds_tree.rs BoundsTree::insert_leaf 160
+crates/gpui/src/color.rs 1070
+crates/gpui/src/elements/animation.rs 1763
+crates/gpui/src/elements/div.rs 6335
+crates/gpui/src/elements/div.rs Interactivity::paint_mouse_listeners 517
+crates/gpui/src/elements/img.rs Img::request_layout 157
+crates/gpui/src/elements/list.rs 2987
+crates/gpui/src/elements/list.rs StateInner::layout_items 223
+crates/gpui/src/elements/text.rs 1354
+crates/gpui/src/elements/text.rs TextLayout::layout 155
+crates/gpui/src/elements/uniform_list.rs UniformList::prepaint 212
+crates/gpui/src/extended_tests/geometry_tests.rs 2176
+crates/gpui/src/geometry.rs 4020
+crates/gpui/src/gestures.rs 2211
+crates/gpui/src/gestures.rs TouchGestureRecognizer::handle_event_at 286
+crates/gpui/src/key_dispatch.rs 2196
+crates/gpui/src/key_dispatch.rs tests::test_pending_input_observers_notified_on_focus_change_and_blur 231
+crates/gpui/src/keymap.rs 1196
+crates/gpui/src/platform.rs 3810
+crates/gpui/src/profiler.rs 1672
+crates/gpui/src/profiler/hang.rs 1506
+crates/gpui/src/profiler/journal.rs 3522
+crates/gpui/src/randomized_element_tree.rs 1745
+crates/gpui/src/scene.rs 1614
+crates/gpui/src/scene.rs BatchIterator::next 193
+crates/gpui/src/style.rs 1659
+crates/gpui/src/text_system.rs 1505
+crates/gpui/src/text_system/line.rs 2046
+crates/gpui/src/text_system/line.rs paint_line 272
+crates/gpui/src/text_system/line.rs paint_line_background 152
+crates/gpui/src/text_system/line_layout.rs 1190
+crates/gpui/src/text_system/line_wrapper.rs 1921
+crates/gpui/src/text_system/line_wrapper.rs tests::test_extra_columns_overflow_guard 251
+crates/gpui/src/text_system/line_wrapper.rs tests::test_wrap_line 169
+crates/gpui/src/window.rs 10506
+crates/gpui/src/window.rs Window::dispatch_event 173
+crates/gpui/src/window.rs Window::dispatch_key_event 169
+crates/gpui/src/window.rs Window::draw 156
+crates/gpui/src/window.rs Window::new 636
+crates/gpui/src/window.rs tests::file_drag_is_promoted_once_and_restored_in_source_window 325
+crates/gpui_apple/src/backdrop_blur.rs 1179
+crates/gpui_apple/src/metal_renderer.rs 1786
+crates/gpui_apple/src/metal_renderer.rs MetalRenderer::new_internal 175
+crates/gpui_linux/src/linux/platform.rs 2109
+crates/gpui_linux/src/linux/wayland/client.rs 3404
+crates/gpui_linux/src/linux/wayland/client.rs WaylandClientStatePtr::event 240
+crates/gpui_linux/src/linux/wayland/client.rs WaylandClientStatePtr::event 341
+crates/gpui_linux/src/linux/wayland/client.rs WaylandConnection::attach 234
+crates/gpui_linux/src/linux/wayland/window.rs 2376
+crates/gpui_linux/src/linux/x11/client.rs 3212
+crates/gpui_linux/src/linux/x11/client.rs X11Client::handle_event 627
+crates/gpui_linux/src/linux/x11/client.rs X11Client::process_x11_events 164
+crates/gpui_linux/src/linux/x11/client.rs X11Connection::attach 197
+crates/gpui_linux/src/linux/x11/clipboard.rs 1287
+crates/gpui_linux/src/linux/x11/window.rs 2082
+crates/gpui_linux/src/linux/x11/window.rs X11WindowState::new 415
+crates/gpui_macos/src/events.rs parse_keystroke 160
+crates/gpui_macos/src/events.rs platform_input_from_native 233
+crates/gpui_macos/src/keyboard.rs 1502
+crates/gpui_macos/src/keyboard.rs get_key_equivalents 1392
+crates/gpui_macos/src/platform.rs 1781
+crates/gpui_macos/src/platform.rs MacPlatform::create_menu_item 156
+crates/gpui_macos/src/window.rs 5248
+crates/gpui_macos/src/window.rs build_classes 217
+crates/gpui_macos/src/window.rs handle_view_event 157
+crates/gpui_macros/src/bench.rs bench 283
+crates/gpui_macros/src/derive_action.rs derive_action 205
+crates/gpui_macros/src/styles.rs 1417
+crates/gpui_macros/src/styles.rs box_style_suffixes 234
+crates/gpui_macros/src/styles.rs cursor_style_methods 175
+crates/gpui_macros/src/test.rs generate_test_function 188
+crates/gpui_wgpu/src/cosmic_text_system.rs 1797
+crates/gpui_wgpu/src/cosmic_text_system.rs CosmicTextSystemState::layout_line_no_separators 157
+crates/gpui_wgpu/src/wgpu_renderer.rs 3050
+crates/gpui_wgpu/src/wgpu_renderer.rs WgpuRendererCore::create_pipelines 288
+crates/gpui_wgpu/src/wgpu_renderer.rs WgpuRendererCore::new 157
+crates/gpui_wgpu/src/wgpu_renderer.rs WgpuRendererCore::record_frame 181
+crates/json_schema_store/src/json_schema_store.rs resolve_dynamic_schema 166
+crates/keymap_editor/src/keymap_editor.rs 4512
+crates/keymap_editor/src/keymap_editor.rs KeymapEditor::render 420
+crates/keymap_editor/src/ui_components/keystroke_input.rs 1616
+crates/keymap_editor/src/ui_components/keystroke_input.rs KeystrokeInput::render 202
+crates/language/src/available_languages.rs 1208
+crates/language/src/buffer.rs 6771
+crates/language/src/buffer.rs Buffer::compute_autoindents 179
+crates/language/src/buffer.rs Buffer::edit_internal 187
+crates/language/src/buffer.rs BufferSnapshot::suggest_autoindents 312
+crates/language/src/buffer_tests.rs 6619
+crates/language/src/buffer_tests.rs test_autoindent_does_not_adjust_lines_with_unchanged_suggestion 203
+crates/language/src/buffer_tests.rs test_language_scope_at_with_javascript 188
+crates/language/src/buffer_tests.rs test_random_collaboration 306
+crates/language/src/language.rs 2315
+crates/language/src/language_registry.rs 1963
+crates/language/src/language_settings.rs 1515
+crates/language/src/language_settings.rs tests::test_language_servers_across_settings_files 191
+crates/language/src/modeline.rs 1224
+crates/language/src/proto.rs 1062
+crates/language/src/syntax_map.rs 2529
+crates/language/src/syntax_map.rs SyntaxSnapshot::reparse_with_ranges 380
+crates/language/src/syntax_map.rs get_injections 159
+crates/language_tools/src/lsp_button.rs 1159
+crates/language_tools/src/lsp_button.rs LanguageServerState::regenerate_items 172
+crates/language_tools/src/lsp_log_view.rs 1503
+crates/language_tools/src/lsp_log_view.rs LspLogToolbarItemView::render 394
+crates/language_tools/src/lsp_log_view_tests.rs test_local_views_and_downstream_peers_own_rpc_streams_independently 175
+crates/languages/src/c.rs tests::test_c_autoindent_if_else 212
+crates/languages/src/eslint.rs 2153
+crates/languages/src/lib.rs init 233
+crates/languages/src/python.rs 2349
+crates/languages/src/rust.rs 1873
+crates/languages/src/rust.rs RustLspAdapter::label_for_completion 253
+crates/languages/src/rust.rs tests::test_rust_label_for_completion 474
+crates/languages/src/tsgo.rs 1944
+crates/languages/src/tsgo.rs tests::each_project_is_checked_like_the_typescript_it_builds_with 155
+crates/lsp/src/lsp.rs 2860
+crates/lsp/src/lsp.rs LanguageServer::default_initialize_params 303
+crates/lsp_locations/src/lsp_locations.rs 1578
+crates/lsp_locations/src/lsp_locations.rs tests::assert_cmd_click 173
+crates/markdown/src/deep_tests.rs 3061
+crates/markdown/src/html/html_parser.rs 1010
+crates/markdown/src/html/html_rendering.rs MarkdownElement::render_html_table 162
+crates/markdown/src/markdown.rs 8342
+crates/markdown/src/markdown.rs MarkdownElement::paint_mouse_listeners 237
+crates/markdown/src/markdown.rs MarkdownElement::request_layout 681
+crates/markdown/src/parser.rs 1890
+crates/markdown/src/parser.rs parse_markdown_with_options 457
+crates/markdown_preview/src/markdown_preview_view.rs 1847
+crates/media_viewer/src/ffmpeg_player.rs 1135
+crates/merge_diff/src/merge_diff/by_word.rs 1029
+crates/merge_diff/src/merge_diff/diff.rs build_changes 154
+crates/merge_diff/src/merge_diff/lcs.rs Myers::run 162
+crates/migrator/src/migrator.rs 5078
+crates/migrator/src/migrator.rs tests::test_flatten_code_action_formatters_array_with_format_on_save_and_multiple_languages 182
+crates/migrator/src/migrator.rs tests::test_migrate_always_allow_tool_actions_to_default 657
+crates/migrator/src/migrator.rs tests::test_migrate_experimental_sweep_mercury 220
+crates/multi_buffer/src/multi_buffer.rs 8496
+crates/multi_buffer/src/multi_buffer.rs MultiBuffer::edit_internal 151
+crates/multi_buffer/src/multi_buffer.rs MultiBuffer::recompute_diff_transforms_for_edit 203
+crates/multi_buffer/src/multi_buffer.rs MultiBuffer::sync_from_buffer_changes 160
+crates/multi_buffer/src/multi_buffer.rs MultiBufferSnapshot::lift_buffer_metadata 172
+crates/multi_buffer/src/multi_buffer_tests.rs 9767
+crates/multi_buffer/src/multi_buffer_tests.rs ReferenceMultibuffer::expected_content 302
+crates/multi_buffer/src/multi_buffer_tests.rs check_multibuffer 208
+crates/multi_buffer/src/multi_buffer_tests.rs test_anchor_comparison_tracks_resolution 217
+crates/multi_buffer/src/multi_buffer_tests.rs test_basic_diff_hunks 244
+crates/multi_buffer/src/multi_buffer_tests.rs test_diff_hunks_with_multiple_excerpts 236
+crates/multi_buffer/src/multi_buffer_tests.rs test_excerpt_boundaries_and_clipping 254
+crates/multi_buffer/src/multi_buffer_tests.rs test_history 153
+crates/multi_buffer/src/multi_buffer_tests.rs test_map_excerpt_ranges 167
+crates/multi_buffer/src/multi_buffer_tests.rs test_random_chunk_bitmaps_with_diffs 169
+crates/multi_buffer/src/multi_buffer_tests.rs test_random_multibuffer 279
+crates/multi_buffer/src/multi_buffer_tests.rs test_set_excerpts_for_buffer 194
+crates/multi_buffer/src/multi_buffer_tests.rs test_set_excerpts_for_path_replaces_previous_buffer 153
+crates/multi_buffer/src/multi_buffer_tests.rs test_singleton_with_inverted_diff 161
+crates/multi_buffer/src/multi_buffer_tests.rs test_update_excerpt_ranges_for_path 195
+crates/multi_buffer/src/path_key.rs MultiBuffer::update_path_excerpts 306
+crates/node_runtime/src/node_runtime.rs 2133
+crates/open_path_prompt/src/open_path_prompt.rs 1178
+crates/open_path_prompt/src/open_path_prompt.rs OpenPathDelegate::update_matches 308
+crates/outline/src/outline.rs 1222
+crates/outline/src/outline.rs tests::test_outline_modal_lsp_document_symbols 183
+crates/path/src/tests_extra.rs 1403
+crates/picker/src/picker.rs 2240
+crates/picker/src/render.rs Picker::render_results 213
+crates/platform_title_bar/src/system_window_tabs.rs SystemWindowTabs::render_tab 210
+crates/prettier/src/prettier.rs 1405
+crates/prettier/src/prettier.rs Prettier::format 216
+crates/project/src/buffer_store.rs 2048
+crates/project/src/buffer_store.rs LocalBufferStore::local_worktree_entry_changed 160
+crates/project/src/debugger/breakpoint_store.rs BreakpointStore::toggle_breakpoint 200
+crates/project/src/debugger/dap_command.rs 1975
+crates/project/src/debugger/session.rs 2920
+crates/project/src/git_store.rs 15765
+crates/project/src/git_store.rs BufferGitState::recalculate_diffs 423
+crates/project/src/git_store.rs GitStore::open_diff_internal 193
+crates/project/src/git_store.rs Repository::paths_changed 158
+crates/project/src/git_store.rs Repository::reload_buffer_diff_bases 177
+crates/project/src/git_store.rs Repository::stage_or_unstage_entries 177
+crates/project/src/git_store.rs compute_snapshot 222
+crates/project/src/git_store.rs tests::test_commit_data_random_invariants 157
+crates/project/src/git_store_tests.rs 1950
+crates/project/src/image_store.rs 1014
+crates/project/src/lsp_command.rs 5899
+crates/project/src/lsp_command.rs GetCompletions::response_from_lsp 167
+crates/project/src/lsp_store.rs 18134
+crates/project/src/lsp_store.rs LocalLspStore::apply_formatter 656
+crates/project/src/lsp_store.rs LocalLspStore::deserialize_workspace_edit 274
+crates/project/src/lsp_store.rs LocalLspStore::format_buffer_locally 220
+crates/project/src/lsp_store.rs LocalLspStore::get_language_server_binary 180
+crates/project/src/lsp_store.rs LocalLspStore::register_buffer_with_language_servers 186
+crates/project/src/lsp_store.rs LocalLspStore::setup_lsp_messages 460
+crates/project/src/lsp_store.rs LocalLspStore::start_language_server 279
+crates/project/src/lsp_store.rs LspStore::apply_additional_edits_for_completion 156
+crates/project/src/lsp_store.rs LspStore::completions 196
+crates/project/src/lsp_store.rs LspStore::handle_lsp_query 340
+crates/project/src/lsp_store.rs LspStore::inlay_hints 177
+crates/project/src/lsp_store.rs LspStore::insert_newly_running_language_server 269
+crates/project/src/lsp_store.rs LspStore::lsp_to_document_diagnostics 169
+crates/project/src/lsp_store.rs LspStore::refresh_server_tree 156
+crates/project/src/lsp_store.rs LspStore::request_lsp 162
+crates/project/src/lsp_store.rs LspStore::symbols 204
+crates/project/src/lsp_store.rs lsp_workspace_diagnostics_refresh 241
+crates/project/src/lsp_store/document_symbols.rs LspStore::fetch_document_symbols 151
+crates/project/src/lsp_store/dynamic_registration.rs 1292
+crates/project/src/lsp_store/dynamic_registration.rs LspStore::register_server_capabilities 556
+crates/project/src/lsp_store/dynamic_registration.rs LspStore::unregister_server_capabilities 322
+crates/project/src/lsp_store/log_store.rs 1245
+crates/project/src/lsp_store/log_store.rs LogStore::add_project 218
+crates/project/src/lsp_store/semantic_tokens.rs 1322
+crates/project/src/lsp_store/semantic_tokens.rs LspStore::semantic_tokens 193
+crates/project/src/lsp_store/server_activation.rs 1102
+crates/project/src/prettier_store.rs 1310
+crates/project/src/prettier_store.rs PrettierStore::install_default_prettier 159
+crates/project/src/project.rs 4868
+crates/project/src/project.rs Project::local 159
+crates/project/src/project.rs Project::on_lsp_store_event 163
+crates/project/src/project_search.rs 1117
+crates/project/src/project_search.rs Search::into_handle 192
+crates/project/src/project_settings.rs 1195
+crates/project/src/search.rs 1032
+crates/project/src/search_query_tests.rs 1929
+crates/project/src/settings_tests.rs 1792
+crates/project/src/worktree_store.rs 1523
+crates/project/src/worktree_store.rs WorktreeStore::rename_entry 159
+crates/project/tests/integration/dynamic_registration.rs 3291
+crates/project/tests/integration/dynamic_registration.rs test_dynamic_registration_refreshes_lsp_data 163
+crates/project/tests/integration/dynamic_registration.rs test_local_semantic_tokens_request_uses_matching_dynamic_registration 162
+crates/project/tests/integration/dynamic_registration.rs test_per_server_refreshes_keep_other_servers_data 203
+crates/project/tests/integration/git_operations.rs 4206
+crates/project/tests/integration/git_operations.rs working_tree_state_matches_git_and_open_diffs_match_disk 151
+crates/project/tests/integration/git_store.rs 4230
+crates/project/tests/integration/git_store.rs conflict_set_tests::test_conflict_updates_with_delayed_merge_head_conflicts 162
+crates/project/tests/integration/git_store.rs conflict_set_tests::test_load_conflict_stages_stage_and_unresolve 156
+crates/project/tests/integration/lsp_store.rs 3198
+crates/project/tests/integration/project_tests.rs 24208
+crates/project/tests/integration/project_tests.rs test_buffer_is_dirty 192
+crates/project/tests/integration/project_tests.rs test_dynamic_completion_registration_honors_document_selector 230
+crates/project/tests/integration/project_tests.rs test_edits_from_lsp2_with_past_version 153
+crates/project/tests/integration/project_tests.rs test_file_status 216
+crates/project/tests/integration/project_tests.rs test_git_repository_status 183
+crates/project/tests/integration/project_tests.rs test_git_worktrees_and_submodules 170
+crates/project/tests/integration/project_tests.rs test_grouped_diagnostics 278
+crates/project/tests/integration/project_tests.rs test_ignored_dirs_events 155
+crates/project/tests/integration/project_tests.rs test_managing_language_servers 402
+crates/project/tests/integration/project_tests.rs test_multiple_language_server_actions 158
+crates/project/tests/integration/project_tests.rs test_multiple_language_server_hovers 180
+crates/project/tests/integration/project_tests.rs test_reordering_worktrees 196
+crates/project/tests/integration/project_tests.rs test_reporting_fs_changes_to_language_servers 305
+crates/project/tests/integration/project_tests.rs test_repository_pending_ops_staging 168
+crates/project/tests/integration/project_tests.rs test_rescan_and_remote_updates 166
+crates/project/tests/integration/project_tests.rs test_restaging_hunk_after_optimistic_unstage 159
+crates/project/tests/integration/project_tests.rs test_running_multiple_instances_of_a_single_server_in_one_worktree 216
+crates/project/tests/integration/project_tests.rs test_staging_hunks 295
+crates/project/tests/integration/project_tests.rs test_staging_hunks_with_ambiguous_placement 189
+crates/project/tests/integration/project_tests.rs test_staging_hunks_with_delayed_fs_event 223
+crates/project/tests/integration/project_tests.rs test_staging_random_hunks 173
+crates/project/tests/integration/project_tests.rs test_staging_random_hunks_with_edits 504
+crates/project/tests/integration/project_tests.rs test_transforming_diagnostics 290
+crates/project/tests/integration/project_tests.rs test_uncommitted_diff_for_buffer 190
+crates/project/tests/integration/project_tests.rs test_unregistering_dynamic_completion_preserves_static_capability 161
+crates/project_panel/src/project_panel.rs 8769
+crates/project_panel/src/project_panel.rs ProjectPanel::confirm_edit 221
+crates/project_panel/src/project_panel.rs ProjectPanel::deploy_context_menu 225
+crates/project_panel/src/project_panel.rs ProjectPanel::details_for_entry 166
+crates/project_panel/src/project_panel.rs ProjectPanel::drag_onto 274
+crates/project_panel/src/project_panel.rs ProjectPanel::drop_external_files 158
+crates/project_panel/src/project_panel.rs ProjectPanel::new 307
+crates/project_panel/src/project_panel.rs ProjectPanel::paste 160
+crates/project_panel/src/project_panel.rs ProjectPanel::render 697
+crates/project_panel/src/project_panel.rs ProjectPanel::render_entry 832
+crates/project_panel/src/project_panel.rs ProjectPanel::render_folder_elements 158
+crates/project_panel/src/project_panel.rs ProjectPanel::update_visible_entries 324
+crates/project_panel/src/project_panel_extra_tests.rs 2811
+crates/project_panel/src/project_panel_layout_tests.rs 1610
+crates/project_panel/src/project_panel_tests.rs 14625
+crates/project_panel/src/project_panel_tests.rs test_auto_collapse_dir_paths 190
+crates/project_panel/src/project_panel_tests.rs test_autoreveal_and_gitignored_files 301
+crates/project_panel/src/project_panel_tests.rs test_autoreveal_follows_multibuffer_selection 176
+crates/project_panel/src/project_panel_tests.rs test_collapse_all_for_entry 189
+crates/project_panel/src/project_panel_tests.rs test_copy_paste_directory 181
+crates/project_panel/src/project_panel_tests.rs test_create_duplicate_items 200
+crates/project_panel/src/project_panel_tests.rs test_create_duplicate_items_and_check_history 260
+crates/project_panel/src/project_panel_tests.rs test_create_entries_without_selection_hide_root 154
+crates/project_panel/src/project_panel_tests.rs test_creating_excluded_entries 197
+crates/project_panel/src/project_panel_tests.rs test_dragged_selection_resolve_entry 162
+crates/project_panel/src/project_panel_tests.rs test_editing_files 431
+crates/project_panel/src/project_panel_tests.rs test_expand_all_for_entry 193
+crates/project_panel/src/project_panel_tests.rs test_explicit_reveal 205
+crates/project_panel/src/project_panel_tests.rs test_hide_root 192
+crates/project_panel/src/project_panel_tests.rs test_multiple_marked_entries 201
+crates/project_panel/src/project_panel_tests.rs test_preserve_temporary_unfolded_active_index_on_blur_from_context_menu 177
+crates/project_panel/src/project_panel_tests.rs test_reveal_in_project_panel_fallback 154
+crates/project_panel/src/project_panel_tests.rs test_select_git_entry 294
+crates/project_panel/src/project_panel_tests.rs test_should_highlight_background_for_selection_drag 156
+crates/project_panel/src/undo.rs 1027
+crates/project_symbols/src/project_symbols.rs tests::test_project_symbols 152
+crates/recent_projects/src/recent_projects.rs 2491
+crates/recent_projects/src/recent_projects.rs RecentProjectsDelegate::render_footer 236
+crates/recent_projects/src/recent_projects.rs RecentProjectsDelegate::render_match 364
+crates/recent_projects/src/recent_projects.rs RecentProjectsDelegate::update_matches 170
+crates/refineable/derive_refineable/src/derive_refineable.rs derive_refineable 495
+crates/rope/benches/rope_benchmark.rs rope_benchmarks 198
+crates/rope/src/chunk.rs 1249
+crates/rope/src/chunk.rs tests::verify_chunk 277
+crates/rope/src/rope.rs 2559
+crates/rope/src/rope.rs tests::test_random_rope 315
+crates/rpc/src/peer.rs 1385
+crates/search/src/buffer_search.rs 4796
+crates/search/src/buffer_search.rs BufferSearchBar::render 408
+crates/search/src/buffer_search.rs tests::test_search_select_all_matches 212
+crates/search/src/buffer_search.rs tests::test_search_simple 289
+crates/search/src/project_search.rs 10139
+crates/search/src/project_search.rs ProjectSearchBar::render 398
+crates/search/src/project_search.rs ProjectSearchView::new 220
+crates/search/src/project_search.rs tests::test_deploy_project_search_focus 235
+crates/search/src/project_search.rs tests::test_deploy_search_applies_and_resets_options 167
+crates/search/src/project_search.rs tests::test_deploy_search_with_multiple_panes 152
+crates/search/src/project_search.rs tests::test_new_project_search_focus 289
+crates/search/src/project_search.rs tests::test_project_search 268
+crates/search/src/project_search.rs tests::test_search_query_history 399
+crates/search/src/project_search.rs tests::test_search_query_history_with_multiple_views 217
+crates/search/src/project_search.rs tests::test_search_with_inlays 217
+crates/search/src/text_finder/delegate.rs 1633
+crates/search_everywhere/src/delegate.rs 1520
+crates/settings/src/keymap_file.rs 2927
+crates/settings/src/keymap_file.rs KeymapFile::generate_json_schema 198
+crates/settings/src/keymap_file.rs KeymapFile::update_keybinding_inner 442
+crates/settings/src/keymap_file.rs tests::keymap_update 799
+crates/settings/src/settings_extra_tests.rs 3919
+crates/settings/src/settings_store.rs 3438
+crates/settings/src/settings_store.rs tests::test_setting_store_update 178
+crates/settings/src/settings_store.rs tests::test_vscode_import 434
+crates/settings/src/vscode_import.rs 1550
+crates/settings_content/src/editor.rs 1082
+crates/settings_content/src/language.rs 1348
+crates/settings_content/src/project.rs 1318
+crates/settings_content/src/settings_content_behavior_deep_tests.rs 1798
+crates/settings_content/src/settings_content_enum_deep_tests.rs 2548
+crates/settings_content/src/theme.rs 1459
+crates/settings_content/src/workspace.rs 1186
+crates/settings_json/src/settings_json.rs 2908
+crates/settings_json/src/settings_json.rs replace_top_level_array_value_in_json_text 159
+crates/settings_json/src/settings_json.rs replace_value_in_json_text 211
+crates/settings_json/src/settings_json.rs tests::array_append 272
+crates/settings_json/src/settings_json.rs tests::array_replace 388
+crates/settings_json/src/settings_json.rs tests::object_replace 468
+crates/settings_json/src/settings_json.rs tests::object_replace_array 681
+crates/settings_ui/src/components/number_field.rs NumberField::render 464
+crates/settings_ui/src/page_data.rs 9528
+crates/settings_ui/src/page_data.rs appearance_page 1359
+crates/settings_ui/src/page_data.rs appearance_page::background_image_section 393
+crates/settings_ui/src/page_data.rs appearance_page::buffer_font_section 171
+crates/settings_ui/src/page_data.rs appearance_page::theme_section 355
+crates/settings_ui/src/page_data.rs editor_page 1253
+crates/settings_ui/src/page_data.rs editor_page::gutter_section 231
+crates/settings_ui/src/page_data.rs editor_page::scrollbar_section 258
+crates/settings_ui/src/page_data.rs editor_page::toolbar_section 187
+crates/settings_ui/src/page_data.rs general_page 300
+crates/settings_ui/src/page_data.rs general_page::general_settings_section 175
+crates/settings_ui/src/page_data.rs language_settings_data 1196
+crates/settings_ui/src/page_data.rs language_settings_data::formatting_section 162
+crates/settings_ui/src/page_data.rs language_settings_data::inlay_hints_section 207
+crates/settings_ui/src/page_data.rs languages_and_tools_page 305
+crates/settings_ui/src/page_data.rs non_editor_language_settings_data 391
+crates/settings_ui/src/page_data.rs non_editor_language_settings_data::lsp_section 188
+crates/settings_ui/src/page_data.rs panels_page 1382
+crates/settings_ui/src/page_data.rs panels_page::git_panel_section 232
+crates/settings_ui/src/page_data.rs panels_page::project_panel_section 751
+crates/settings_ui/src/page_data.rs search_and_files_page 396
+crates/settings_ui/src/page_data.rs search_and_files_page::search_section 177
+crates/settings_ui/src/page_data.rs terminal_page 866
+crates/settings_ui/src/page_data.rs terminal_page::environment_section 358
+crates/settings_ui/src/page_data.rs version_control_page 482
+crates/settings_ui/src/page_data.rs window_and_layout_page 1039
+crates/settings_ui/src/page_data.rs window_and_layout_page::preview_tabs_section 155
+crates/settings_ui/src/page_data.rs window_and_layout_page::tab_bar_section 204
+crates/settings_ui/src/page_data.rs window_and_layout_page::title_bar_section 273
+crates/settings_ui/src/settings_ui.rs 5995
+crates/settings_ui/src/settings_ui.rs SettingsPageItem::render 191
+crates/settings_ui/src/settings_ui.rs SettingsWindow::new 208
+crates/settings_ui/src/settings_ui.rs SettingsWindow::render_nav 170
+crates/settings_ui/src/settings_ui.rs SettingsWindow::render_page 249
+crates/settings_ui/src/settings_ui.rs test::test_settings_window_shows_worktrees_from_multiple_workspaces 172
+crates/settings_ui/src/settings_ui.rs test::test_settings_window_updates_when_new_workspace_created 168
+crates/show_usages/src/model.rs 1622
+crates/show_usages/src/popup.rs 2105
+crates/show_usages/src/show_usages.rs 1234
+crates/show_usages/src/show_usages.rs search 183
+crates/show_usages/src/show_usages_tests.rs 1884
+crates/sqlez/src/sqlez_tests.rs 1638
+crates/sum_tree/src/sum_tree.rs 1906
+crates/sum_tree/src/sum_tree.rs tests::test_cursor 187
+crates/sum_tree/src/sum_tree.rs tests::test_random 175
+crates/task/src/task_template.rs 1136
+crates/task/src/task_template.rs tests::test_template_variables_resolution 163
+crates/terminal/src/alacritty.rs 1254
+crates/terminal/src/alacritty/hyperlinks.rs 2043
+crates/terminal/src/alacritty/hyperlinks.rs path_match 168
+crates/terminal/src/alacritty/hyperlinks.rs tests::build_term_from_test_lines 212
+crates/terminal/src/mappings/keys.rs to_esc_str 190
+crates/terminal/src/terminal.rs 8169
+crates/terminal/src/terminal.rs Terminal::process_terminal_event 154
+crates/terminal/src/terminal.rs TerminalBuilder::new 314
+crates/terminal_view/src/terminal_element.rs 3036
+crates/terminal_view/src/terminal_element.rs TerminalElement::layout_grid 195
+crates/terminal_view/src/terminal_element.rs TerminalElement::paint 200
+crates/terminal_view/src/terminal_element.rs TerminalElement::prepaint 411
+crates/terminal_view/src/terminal_element.rs TerminalElement::register_mouse_listeners 151
+crates/terminal_view/src/terminal_panel.rs 3557
+crates/terminal_view/src/terminal_panel.rs TerminalPanel::render 197
+crates/terminal_view/src/terminal_path_like_target.rs 1013
+crates/terminal_view/src/terminal_view.rs 4868
+crates/text/src/tests_extra.rs 1208
+crates/text/src/text.rs 3880
+crates/text/src/text.rs Buffer::apply_remote_edit 194
+crates/text/src/text.rs BufferSnapshot::apply_edit_internal 155
+crates/theme/src/default_colors.rs 2494
+crates/theme/src/fallback_themes.rs zed_default_dark 312
+crates/theme_settings/src/coverage_tests.rs 2031
+crates/theme_settings/src/schema.rs status_colors_refinement 172
+crates/theme_settings/src/schema.rs theme_colors_refinement 556
+crates/theme_settings/src/settings.rs 1156
+crates/theme_settings/src/theme_settings_deep_tests.rs 1602
+crates/time_format/src/time_format.rs 1174
+crates/title_bar/src/title_bar.rs 3995
+crates/title_bar/src/title_bar.rs TitleBar::render 189
+crates/title_bar/src/title_bar.rs TitleBar::render_project_tabs 236
+crates/title_bar/src/title_bar.rs TitleBar::render_worktree_and_branch 188
+crates/ui/src/components/ai/thread_item.rs 1447
+crates/ui/src/components/ai/thread_item.rs ThreadItem::preview 349
+crates/ui/src/components/ai/thread_item.rs ThreadItem::render 432
+crates/ui/src/components/ai/thread_item.rs ThreadItem::render_one_line 217
+crates/ui/src/components/button/button_like.rs 1138
+crates/ui/src/components/button/button_like.rs ButtonLike::render 227
+crates/ui/src/components/button/icon_button.rs IconButton::preview 162
+crates/ui/src/components/button/toggle_button.rs ToggleButtonGroup::preview 232
+crates/ui/src/components/context_menu.rs 2936
+crates/ui/src/components/context_menu.rs ContextMenu::render 258
+crates/ui/src/components/context_menu.rs ContextMenu::render_menu_entry 351
+crates/ui/src/components/context_menu.rs ContextMenu::render_submenu_item_trigger 157
+crates/ui/src/components/data_table.rs 1485
+crates/ui/src/components/data_table.rs Table::render 286
+crates/ui/src/components/keybinding.rs 1054
+crates/ui/src/components/list/list_item.rs ListItem::render 198
+crates/ui/src/components/scrollbar.rs 1761
+crates/ui/src/components/scrollbar.rs ScrollbarElement::prepaint 185
+crates/ui/src/components/toggle.rs 1378
+crates/ui/src/components/toggle.rs Switch::render 188
+crates/ui/src/coverage_tests.rs 2223
+crates/ui/src/styles/background_image_deep_tests.rs 1584
+crates/util/src/command/darwin.rs 1206
+crates/util/src/command/darwin.rs spawn_posix_spawn 223
+crates/util/src/paths.rs 3155
+crates/util/src/tests_extra.rs 2536
+crates/util/src/util.rs 1538
+crates/workspace/src/background_image.rs 1341
+crates/workspace/src/dock.rs 2062
+crates/workspace/src/dock.rs Dock::add_panel 210
+crates/workspace/src/dock.rs Dock::render 215
+crates/workspace/src/dock_tests.rs 1623
+crates/workspace/src/item.rs 1944
+crates/workspace/src/item.rs Entity::added_to_pane 211
+crates/workspace/src/multi_workspace.rs 2563
+crates/workspace/src/multi_workspace.rs MultiWorkspace::remove_workspaces 177
+crates/workspace/src/multi_workspace.rs MultiWorkspace::render 211
+crates/workspace/src/multi_workspace_tests.rs 3367
+crates/workspace/src/notifications.rs 1755
+crates/workspace/src/notifications.rs simple_message_notification::MessageNotification::preview 223
+crates/workspace/src/pane.rs 11730
+crates/workspace/src/pane.rs Pane::render 345
+crates/workspace/src/pane.rs Pane::render_tab 371
+crates/workspace/src/pane.rs Pane::try_save_item 294
+crates/workspace/src/pane.rs tests::test_close_all_items 151
+crates/workspace/src/pane_group.rs 1470
+crates/workspace/src/path_link.rs resolve_open_target_internal 294
+crates/workspace/src/persistence.rs 5968
+crates/workspace/src/persistence.rs WorkspaceDb::save_workspace 202
+crates/workspace/src/persistence.rs tests::test_breakpoints 188
+crates/workspace/src/persistence.rs tests::test_restore_window_with_linked_worktree_and_multiple_project_groups 220
+crates/workspace/src/security_modal.rs SecurityModal::render 226
+crates/workspace/src/tab_context_menu.rs 1307
+crates/workspace/src/tab_context_menu.rs TabMenuTarget::run 158
+crates/workspace/src/theme_preview.rs ThemePreview::render_text 165
+crates/workspace/src/tool_window_header.rs render_tool_window_header 167
+crates/workspace/src/workspace.rs 20652
+crates/workspace/src/workspace.rs Workspace::actions 399
+crates/workspace/src/workspace.rs Workspace::activate_pane_in_direction 201
+crates/workspace/src/workspace.rs Workspace::load_workspace 165
+crates/workspace/src/workspace.rs Workspace::new 421
+crates/workspace/src/workspace.rs Workspace::new_local_with_options 336
+crates/workspace/src/workspace.rs Workspace::open_paths 180
+crates/workspace/src/workspace.rs Workspace::render 555
+crates/workspace/src/workspace.rs client_side_decorations 163
+crates/workspace/src/workspace.rs open_paths 196
+crates/workspace/src/workspace.rs tests::test_autosave 156
+crates/workspace/src/workspace.rs tests::test_flexible_panel_left_dock_sizing 168
+crates/workspace/src/workspace.rs tests::test_join_pane_into_next 174
+crates/workspace/src/workspace.rs tests::test_panels 237
+crates/workspace/src/workspace.rs tests::test_prompting_to_save_only_on_last_item_for_entry 157
+crates/worktree/src/worktree.rs 7977
+crates/worktree/src/worktree.rs BackgroundScanner::process_events 402
+crates/worktree/src/worktree.rs BackgroundScanner::reload_entries_for_paths 189
+crates/worktree/src/worktree.rs BackgroundScanner::run 275
+crates/worktree/src/worktree.rs BackgroundScanner::scan_dir 301
+crates/worktree/src/worktree.rs Worktree::remote 155
+crates/worktree/tests/integration/worktree_tests.rs 9294
+crates/worktree/tests/integration/worktree_tests.rs randomly_mutate_fs 160
+crates/worktree/tests/integration/worktree_tests.rs test_file_scan_inclusions_from_project_settings 177
+crates/worktree/tests/integration/worktree_tests.rs test_load_file_encoding 151
+crates/worktree/tests/integration/worktree_tests.rs test_open_gitignored_files 163
+crates/worktree/tests/integration/worktree_tests.rs test_random_worktree_changes 162
+crates/worktree/tests/integration/worktree_tests.rs test_repo_exclude_applies_within_nested_repos 153
+crates/worktree/tests/integration/worktree_tests.rs test_symlinks_pointing_outside 302
+crates/zed/src/main.rs 1539
+crates/zed/src/main.rs handle_open_request 246
+crates/zed/src/main.rs main 554
+crates/zed/src/zed.rs 8906
+crates/zed/src/zed.rs open_about_window 212
+crates/zed/src/zed.rs register_actions 364
+crates/zed/src/zed.rs tests::test_editor_zoom_with_scroll_wheel 159
+crates/zed/src/zed.rs tests::test_multi_workspace_session_restore 225
+crates/zed/src/zed.rs tests::test_navigation 359
+crates/zed/src/zed.rs tests::test_open_and_save_new_file 164
+crates/zed/src/zed.rs tests::test_open_paths 282
+crates/zed/src/zed.rs tests::test_open_paths_switches_to_best_workspace 198
+crates/zed/src/zed.rs tests::test_quit_checks_all_workspaces_for_dirty_items 302
+crates/zed/src/zed.rs tests::test_reopening_closed_items 167
+crates/zed/src/zed.rs tests::test_restored_project_groups_survive_workspace_key_change 155
+crates/zed/src/zed.rs tests::test_window_edit_state_restoring_disabled 170
+crates/zed/src/zed/app_menus.rs app_menus 243
+crates/zed/src/zed/design_tests.rs 2753
+crates/zed/src/zed/design_tests/design_picture.rs draws_the_windows_of_the_design_pictures 151
+crates/zed/src/zed/open_listener.rs 2737
+crates/zed/src/zed/open_listener.rs tests::test_add_flag_prefers_focused_window 162
+crates/zed/src/zed/quick_action_bar.rs QuickActionBar::render 497
+crates/zed/src/zed/ui_script.rs run_step 179
+crates/zed/src/zed/ui_standard_tests.rs every_surface_of_the_app_follows_the_ui_standard 194
+crates/zlog/src/filter.rs tests::precedence 152

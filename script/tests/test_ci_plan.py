@@ -172,6 +172,12 @@ class SelectionTest(PlanTest):
         self.assertEqual(self.retested(), {"engine", "panel", "zed", "ui"})
         self.assertEqual(self.rerun_jobs(), {"format", "check-app", "clippy"})
 
+    def test_the_record_of_long_files_only_repeats_the_check_that_reads_it(self):
+        for path in ci_plan.CODE_SIZE_FILES:
+            self.write(path, "changed\n")
+            self.assertEqual(self.retested(), set())
+            self.assertEqual(self.rerun_jobs(), {"format"})
+
     def test_a_test_module_retests_only_its_crate(self):
         self.append("crates/engine/src/engine_tests.rs")
         self.assertEqual(self.retested(), {"engine", "ui"})
