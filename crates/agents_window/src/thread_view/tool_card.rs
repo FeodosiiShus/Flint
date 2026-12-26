@@ -251,9 +251,12 @@ impl Timeline {
                     .debug_selector(move || format!("thread-tool-detail-{index}"))
                     .child(tool_detail(detail))
             });
-        let label = if is_rail && tool.kind == ToolKind::Execute && summary.label.starts_with("$ ")
-        {
-            Label::new(summary.label.clone())
+        let rail_command = summary
+            .label
+            .strip_prefix("$ ")
+            .filter(|_| is_rail && tool.kind == ToolKind::Execute);
+        let label = if let Some(command) = rail_command {
+            Label::new(command.to_string())
                 .size(LabelSize::Small)
                 .buffer_font(cx)
                 .color(Color::Muted)
