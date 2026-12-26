@@ -1,0 +1,465 @@
+//! What a session shows when its agent works in another worktree or folder than it started in.
+
+use std::path::{Path, PathBuf};
+
+use fs::{Fs as _, RemoveOptions};
+use gpui::TestAppContext;
+use serde_json::{Value, json};
+
+use crate::{
+    command_changes_tests::Checkout,
+    harness::Harness,
+    thread::working_folder::{WorkEvidence, WorkingFolder, locate},
+    thread_store::ThreadId,
+};
+
+const WORKTREE: &str = "/code/trees/fix-login";
+
+/// A session folder on `main` with a linked worktree on `topic` beside it.
+async fn repository(cx: &mut TestAppContext) -> Checkout {
+    let checkout = Checkout::new(&[("a.rs", "one\n")], cx).await;
+    let fs = &checkout.fs;
+    let dot_git = Path::new("/code/app/.git");
+    fs.set_branch_name(dot_git, Some("main"));
+    fs.insert_tree(WORKTREE, json!({"a.rs": "one\n"})).await;
+    fs.add_linked_worktree_for_repo(
+        dot_git,
+        true,
+        git::repository::Worktree {
+            path: PathBuf::from(WORKTREE),
+            ref_name: Some("refs/heads/topic".into()),
+            sha: "deadbeef".into(),
+            is_main: false,
+            is_bare: false,
+        },
+    )
+    .await;
+    let committed = [("a.rs", "one\n".to_string())];
+    let dot_git = Path::new(WORKTREE).join(".git");
+    fs.set_head_and_index_for_repo(&dot_git, &committed);
+    fs.set_head_for_repo(&dot_git, &committed, "first");
+    checkout
+}
+
+fn report(checkout: &mut Checkout, call: &str, fields: Value) {
+    let mut update = json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "run",
+        "kind": "execute", "status": "completed"});
+    if let (Some(update), Some(fields)) = (update.as_object_mut(), fields.as_object()) {
+        update.extend(fields.clone());
+    }
+    checkout.agent().update("s", update);
+    checkout.settle();
+}
+
+fn codex_command(checkout: &mut Checkout, call: &str, folder: &str) {
+    report(
+        checkout,
+        call,
+        json!({"rawInput": {"command": "ls", "cwd": folder}}),
+    );
+}
+
+fn claude_tool(checkout: &mut Checkout, call: &str, tool: &str, response: Value) {
+    report(checkout, call, json!({"kind": "other"}));
+    checkout.agent().update(
+        "s",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": call,
+            "_meta": {"claudeCode": {"toolName": tool, "toolResponse": response}}}),
+    );
+    checkout.settle();
+}
+
+#[track_caller]
+fn assert_shown(checkout: &Checkout, id: ThreadId, folder: &str, branch: &str, worktree: bool) {
+    let words = checkout.view.read_with(&checkout.cx, |this, cx| {
+        let session = this.session(id).expect("the session is there");
+        let composer_area = session.view.read(cx).composer_area.clone();
+        composer_area.read(cx).footer_texts(cx)
+    });
+    let words = words.iter().map(|word| word.as_ref()).collect::<Vec<_>>();
+    assert_eq!(&words[..2], &[folder, branch]);
+    assert_eq!(words.contains(&"Worktree"), worktree, "{words:?}");
+}
+
+#[gpui::test]
+async fn the_folder_of_a_codex_command_is_shown(cx: &mut TestAppContext) {
+    let mut checkout = repository(cx).await;
+    let id = checkout.start(Harness::Codex);
+    checkout.settle();
+    assert_shown(&checkout, id, "app", "main", false);
+
+    codex_command(&mut checkout, "there", WORKTREE);
+    assert_shown(&checkout, id, "fix-login", "topic", true);
+
+    codex_command(&mut checkout, "back", "/code/app");
+    assert_shown(&checkout, id, "app", "main", false);
+}
+
+#[gpui::test]
+async fn claude_entering_and_leaving_a_worktree_is_shown(cx: &mut TestAppContext) {
+    let mut checkout = repository(cx).await;
+    let id = checkout.start(Harness::ClaudeCode);
+    checkout.settle();
+
+    claude_tool(
+        &mut checkout,
+        "enter",
+        "EnterWorktree",
+        json!({"worktreePath": WORKTREE, "message": "Entered"}),
+    );
+    assert_shown(&checkout, id, "fix-login", "topic", true);
+
+    // Claude gives the terminal of each command the session's folder, wherever its shell is.
+    report(
+        &mut checkout,
+        "command",
+        json!({"rawInput": {"command": "ls", "cwd": "/code/app"}}),
+    );
+    assert_shown(&checkout, id, "fix-login", "topic", true);
+
+    claude_tool(
+        &mut checkout,
+        "exit",
+        "ExitWorktree",
+        json!({"originalCwd": "/code/app", "worktreePath": WORKTREE}),
+    );
+    assert_shown(&checkout, id, "app", "main", false);
+}
+
+#[gpui::test]
+async fn omp_names_the_folder_of_its_commands(cx: &mut TestAppContext) {
+    let mut checkout = repository(cx).await;
+    let id = checkout.start(Harness::Omp);
+    checkout.settle();
+
+    report(
+        &mut checkout,
+        "moved",
+        json!({"rawOutput": {"details": {"flintCwd": WORKTREE}}}),
+    );
+    assert_shown(&checkout, id, "fix-login", "topic", true);
+
+    report(
+        &mut checkout,
+        "cd",
+        json!({"rawOutput": {"details": {"cwd": "/code/app", "flintCwd": WORKTREE}}}),
+    );
+    assert_shown(&checkout, id, "app", "main", false);
+}
+
+#[gpui::test]
+async fn an_edit_in_another_worktree_is_shown_and_one_elsewhere_is_not(cx: &mut TestAppContext) {
+    let mut checkout = repository(cx).await;
+    checkout
+        .fs
+        .insert_tree("/code/other", json!({".git": {}, "b.rs": "one\n"}))
+        .await;
+    let id = checkout.start(Harness::KiroCli);
+    checkout.settle();
+
+    checkout.edit("there", "/code/trees/fix-login/a.rs", "one\n", "two\n");
+    checkout.settle();
+    assert_shown(&checkout, id, "fix-login", "topic", true);
+
+    checkout.edit("elsewhere", "/code/other/b.rs", "one\n", "two\n");
+    checkout.settle();
+    assert_shown(&checkout, id, "fix-login", "topic", true);
+
+    checkout.edit("back", "a.rs", "one\n", "two\n");
+    checkout.settle();
+    assert_shown(&checkout, id, "app", "main", false);
+}
+
+#[gpui::test]
+async fn a_command_in_the_session_folder_does_not_undo_an_edit_elsewhere(cx: &mut TestAppContext) {
+    let mut checkout = repository(cx).await;
+    let id = checkout.start(Harness::Codex);
+    checkout.settle();
+
+    checkout.edit("there", "/code/trees/fix-login/a.rs", "one\n", "two\n");
+    codex_command(&mut checkout, "status", "/code/app");
+
+    assert_shown(&checkout, id, "fix-login", "topic", true);
+}
+
+#[gpui::test]
+async fn a_folder_outside_git_is_shown_without_a_branch(cx: &mut TestAppContext) {
+    let mut checkout = repository(cx).await;
+    checkout.fs.insert_tree("/code/plain", json!({})).await;
+    let id = checkout.start(Harness::Codex);
+    checkout.settle();
+
+    codex_command(&mut checkout, "plain", "/code/plain");
+
+    assert_shown(&checkout, id, "plain", "Local", false);
+}
+
+#[gpui::test]
+async fn a_removed_worktree_is_no_longer_shown(cx: &mut TestAppContext) {
+    let mut checkout = repository(cx).await;
+    let id = checkout.start(Harness::Codex);
+    checkout.settle();
+    codex_command(&mut checkout, "there", WORKTREE);
+
+    checkout
+        .fs
+        .remove_dir(
+            Path::new(WORKTREE),
+            RemoveOptions {
+                recursive: true,
+                ignore_if_not_exists: false,
+            },
+        )
+        .await
+        .expect("the worktree is removed");
+    codex_command(&mut checkout, "after", WORKTREE);
+    // A command reads the checkout at most every few seconds.
+    checkout.settle();
+
+    assert_shown(&checkout, id, "app", "main", false);
+}
+
+#[gpui::test]
+async fn what_commands_change_in_the_worktree_is_in_the_changes(cx: &mut TestAppContext) {
+    let mut checkout = repository(cx).await;
+    let id = checkout.start(Harness::Codex);
+    checkout.settle();
+    let command = json!({"sessionUpdate": "tool_call", "toolCallId": "make", "title": "make",
+        "kind": "execute", "status": "in_progress",
+        "rawInput": {"command": "make", "cwd": WORKTREE}});
+    checkout.agent().update("s", command);
+    checkout.settle();
+
+    let file = Path::new(WORKTREE).join("a.rs");
+    checkout.fs.insert_file(file, b"one\ntwo\n".to_vec()).await;
+    checkout.agent().update(
+        "s",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "make", "status": "completed"}),
+    );
+
+    checkout.assert_changes(
+        id,
+        &[("/code/trees/fix-login/a.rs", Some("one\n"), "one\ntwo\n")],
+    );
+}
+
+fn codex_report(checkout: &mut Checkout, call: &str, folder: &str, status: &str) {
+    report(
+        checkout,
+        call,
+        json!({"status": status, "rawInput": {"command": "ls", "cwd": folder}}),
+    );
+}
+
+fn complete(checkout: &mut Checkout, call: &str) {
+    checkout.agent().update(
+        "s",
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed"}),
+    );
+    checkout.settle();
+}
+
+#[gpui::test]
+async fn a_late_report_of_an_older_command_changes_nothing(cx: &mut TestAppContext) {
+    let mut checkout = repository(cx).await;
+    let id = checkout.start(Harness::Codex);
+    checkout.settle();
+    codex_report(&mut checkout, "old", WORKTREE, "in_progress");
+    codex_report(&mut checkout, "new", "/code/app", "completed");
+    assert_shown(&checkout, id, "app", "main", false);
+
+    complete(&mut checkout, "old");
+
+    assert_shown(&checkout, id, "app", "main", false);
+}
+
+#[gpui::test]
+async fn a_command_after_an_edit_in_the_session_folder_is_followed(cx: &mut TestAppContext) {
+    let mut checkout = repository(cx).await;
+    let id = checkout.start(Harness::Codex);
+    checkout.settle();
+    codex_command(&mut checkout, "there", WORKTREE);
+    checkout.edit("here", "a.rs", "one\n", "two\n");
+    checkout.settle();
+    assert_shown(&checkout, id, "app", "main", false);
+
+    codex_command(&mut checkout, "still there", WORKTREE);
+
+    assert_shown(&checkout, id, "fix-login", "topic", true);
+}
+
+#[gpui::test]
+async fn an_edit_during_a_turn_asks_git_for_no_status(cx: &mut TestAppContext) {
+    let mut checkout = repository(cx).await;
+    let id = checkout.start(Harness::KiroCli);
+    checkout.settle();
+    let reads = |checkout: &Checkout| {
+        checkout.view.read_with(&checkout.cx, |this, _| {
+            this.session(id)
+                .expect("the session is there")
+                .checkout_reads
+        })
+    };
+    let before = reads(&checkout);
+
+    checkout.edit("there", "/code/trees/fix-login/a.rs", "one\n", "two\n");
+    checkout.settle();
+
+    assert_shown(&checkout, id, "fix-login", "topic", true);
+    assert_eq!(reads(&checkout), before);
+}
+
+#[gpui::test]
+async fn a_removed_folder_of_the_worktree_leaves_the_worktree_shown(cx: &mut TestAppContext) {
+    let mut checkout = repository(cx).await;
+    let folder = Path::new(WORKTREE).join("src");
+    checkout
+        .fs
+        .insert_tree(&folder, json!({"b.rs": "one\n"}))
+        .await;
+    let id = checkout.start(Harness::Codex);
+    checkout.settle();
+    checkout.edit("there", "/code/trees/fix-login/src/b.rs", "one\n", "two\n");
+    checkout.settle();
+
+    checkout
+        .fs
+        .remove_dir(
+            &folder,
+            RemoveOptions {
+                recursive: true,
+                ignore_if_not_exists: false,
+            },
+        )
+        .await
+        .expect("the folder is removed");
+    codex_command(&mut checkout, "after", "/code/app");
+
+    assert_shown(&checkout, id, "fix-login", "topic", true);
+}
+
+#[gpui::test]
+async fn claudes_shell_folder_is_followed(cx: &mut TestAppContext) {
+    let mut checkout = repository(cx).await;
+    let id = checkout.start(Harness::ClaudeCode);
+    checkout.settle();
+    let file = checkout.view.read_with(&checkout.cx, |this, cx| {
+        let session = this.session(id).expect("the session is there");
+        session
+            .thread
+            .read(cx)
+            .shell_folder_file()
+            .map(Path::to_path_buf)
+    });
+    let file = file.expect("Claude Code writes its folder somewhere");
+    let asked = checkout.agent().received.lock().iter().any(|message| {
+        let hooks = &message["params"]["_meta"]["claudeCode"]["options"]["settings"]["hooks"];
+        hooks["PostToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .is_some_and(|command| command.contains(&*file.to_string_lossy()))
+    });
+    assert!(asked, "the session asks for the hook");
+    checkout
+        .fs
+        .create_dir(file.parent().expect("the file is in a folder"))
+        .await
+        .expect("the folder is made");
+
+    checkout
+        .fs
+        .insert_file(&file, format!("{WORKTREE}\n").into_bytes())
+        .await;
+    report(&mut checkout, "cd", json!({}));
+    assert_shown(&checkout, id, "fix-login", "topic", true);
+
+    checkout
+        .fs
+        .insert_file(&file, b"/code/app\n".to_vec())
+        .await;
+    report(&mut checkout, "back", json!({}));
+    assert_shown(&checkout, id, "app", "main", false);
+}
+
+#[gpui::test]
+async fn each_session_shows_its_own_folder(cx: &mut TestAppContext) {
+    let mut checkout = repository(cx).await;
+    let first = checkout.start(Harness::Codex);
+    checkout.settle();
+    let first_agent = checkout.agent();
+    let second = checkout.start(Harness::Codex);
+    checkout.settle();
+
+    first_agent.update(
+        "s",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "there", "title": "ls",
+            "kind": "execute", "status": "completed",
+            "rawInput": {"command": "ls", "cwd": WORKTREE}}),
+    );
+    checkout.settle();
+
+    assert_shown(&checkout, first, "fix-login", "topic", true);
+    assert_shown(&checkout, second, "app", "main", false);
+}
+
+/// What the tooltips of the title and of the sidebar's row name.
+#[track_caller]
+fn assert_tooltips(checkout: &Checkout, id: ThreadId, title: &str, sidebar: Option<&str>) {
+    let (shown_title, shown_sidebar) = checkout.view.read_with(&checkout.cx, |this, cx| {
+        let session = this.session(id).expect("the session is there");
+        let summary = this.sidebar.read(cx).summary(id);
+        let worktree = summary.and_then(|summary| summary.worktree.clone());
+        (
+            crate::session_subtitle(session),
+            worktree.map(|worktree| match worktree.branch {
+                Some(branch) => format!("{} / {branch}", worktree.name),
+                None => worktree.name.to_string(),
+            }),
+        )
+    });
+    assert_eq!(shown_title, title);
+    assert_eq!(shown_sidebar.as_deref(), sidebar);
+}
+
+#[gpui::test]
+async fn the_tooltips_name_where_the_agent_works(cx: &mut TestAppContext) {
+    let mut checkout = repository(cx).await;
+    checkout.fs.insert_tree("/code/plain", json!({})).await;
+    let id = checkout.start(Harness::Codex);
+    checkout.settle();
+    assert_tooltips(&checkout, id, "app · main", None);
+
+    codex_command(&mut checkout, "there", WORKTREE);
+    assert_tooltips(
+        &checkout,
+        id,
+        "fix-login · topic",
+        Some("fix-login / topic"),
+    );
+
+    codex_command(&mut checkout, "plain", "/code/plain");
+    assert_tooltips(&checkout, id, "plain", Some("plain"));
+}
+
+#[gpui::test]
+async fn a_worktree_session_that_goes_to_the_main_checkout_names_it(cx: &mut TestAppContext) {
+    let checkout = repository(cx).await;
+
+    let working = locate(
+        checkout.fs.as_ref(),
+        Path::new(WORKTREE),
+        None,
+        Some(&WorkEvidence::Folder("/code/app".into())),
+        None,
+    )
+    .await
+    .expect("the folder is read");
+
+    assert_eq!(
+        working,
+        Some(WorkingFolder {
+            folder: "/code/app".into(),
+            branch: Some("main".into()),
+            is_linked_worktree: false,
+        })
+    );
+}

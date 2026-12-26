@@ -5760,3 +5760,43 @@ async fn a_change_made_again_after_git_took_it_back_is_shown(cx: &mut TestAppCon
     run_command("commit", &mut window);
     assert_eq!(changed(&mut window), []);
 }
+
+#[gpui::test]
+async fn a_reloaded_conversation_shows_where_its_agent_worked(cx: &mut TestAppContext) {
+    let app_state = app(cx).await;
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/code/plain", json!({}))
+        .await;
+    let mut window = open(app_state, agent(Harness::Codex, |_, _| false), cx);
+    let id = add_session(
+        &window.view,
+        Harness::Codex,
+        "fix the build",
+        &mut window.cx,
+    );
+
+    let launcher = agent(Harness::Codex, |message, agent| {
+        if method(message) == Some("session/load") {
+            let session_id = message["params"]["sessionId"].as_str().unwrap_or_default();
+            agent.update(
+                session_id,
+                json!({"sessionUpdate": "tool_call", "toolCallId": "old", "title": "ls",
+                    "kind": "execute", "status": "completed",
+                    "rawInput": {"command": "ls", "cwd": "/code/plain"}}),
+            );
+        }
+        false
+    });
+    let mut window = restart(window, launcher);
+    window.click(&row(id));
+    window.cx.run_until_parked();
+
+    let words = window.view.read_with(&window.cx, |this, cx| {
+        let session = this.session(id).expect("the session is there");
+        let composer_area = session.view.read(cx).composer_area.clone();
+        composer_area.read(cx).footer_texts(cx)
+    });
+    assert_eq!(&words[..2], &["plain", "Local"]);
+}

@@ -439,7 +439,8 @@ impl Timeline {
             | ThreadEvent::StatusChanged
             | ThreadEvent::TitleChanged
             | ThreadEvent::SpawnSession { .. }
-            | ThreadEvent::SubagentRanCommand => return,
+            | ThreadEvent::SubagentRanCommand
+            | ThreadEvent::WorkingFolderMoved => return,
             ThreadEvent::TurnFinished => self
                 .named_files
                 .update(cx, |named_files, _| named_files.forget_missing()),

@@ -21,6 +21,7 @@ mod thread_view;
 mod usage;
 mod worktree;
 
+use crate::thread::working_folder::{self, WorkingFolder};
 use std::{
     cell::Cell,
     collections::{BTreeSet, HashMap, HashSet},
@@ -544,6 +545,10 @@ struct AgentSession {
     project: Arc<Path>,
     directory: PathBuf,
     branch: Option<SharedString>,
+    /// Where the agent works, when that is outside the session's checkout.
+    working: Option<WorkingFolder>,
+    /// Reads again when the head of [`Self::working`] moves.
+    _working_head_watch: Task<()>,
     /// The checkout the sidebar names, when it is a linked worktree.
     worktree: Option<SessionWorktree>,
     history: SessionHistory,
@@ -557,6 +562,9 @@ struct AgentSession {
     opened_session: Option<SharedString>,
     checkout_read: Option<CheckoutRead>,
     checkout_read_is_queued: bool,
+    /// How often Git was asked about the checkout, for tests.
+    #[cfg(test)]
+    checkout_reads: usize,
     _head_watch: Task<()>,
     /// The repositories that changed files were found in, which may be gone by now.
     changed_repositories: HashSet<PathBuf>,
@@ -572,6 +580,14 @@ struct CheckoutRead {
 }
 
 impl AgentSession {
+    /// The folder and branch to name: where the agent works.
+    fn shown_checkout(&self) -> (&Path, Option<SharedString>) {
+        match &self.working {
+            Some(working) => (&working.folder, working.branch.clone()),
+            None => (&self.project, self.branch.clone()),
+        }
+    }
+
     /// What the user wrote in the session that no agent took.
     fn unsent(&self, cx: &App) -> ComposerDraft {
         self.view.read(cx).composer_area.read(cx).unsent(cx)
@@ -2920,7 +2936,11 @@ impl AgentsWindow {
             activity: cx
                 .try_global::<AgentActivity>()
                 .and_then(|activity| activity.session_activity(session.activity_id)),
-            worktree: session.worktree.clone(),
+            worktree: match &session.working {
+                // Named also when it is no linked worktree: it is not where the session started.
+                Some(working) => Some(session_worktree(&working.folder, working.branch.as_ref())),
+                None => session.worktree.clone(),
+            },
             lines_added,
             lines_removed,
             last_interaction: session.history.last_interaction,
@@ -5245,6 +5265,11 @@ impl AgentsWindow {
                     }
                     ThreadEvent::NewEntry(row) | ThreadEvent::EntryUpdated(row) => {
                         this.read_subagent_checkouts(id, cx);
+                        if let Some(file) = thread.update(cx, |thread, _| {
+                            thread.shell_folder_of_finished_command(*row)
+                        }) {
+                            this.read_shell_folder(id, file, cx);
+                        }
                         let entries = thread.read(cx).shown_entries();
                         if entries
                             .get(*row)
@@ -5255,6 +5280,11 @@ impl AgentsWindow {
                         return;
                     }
                     ThreadEvent::EntriesRemoved(_) | ThreadEvent::EntriesReset => return,
+                    ThreadEvent::WorkingFolderMoved => {
+                        this.read_subagent_checkouts(id, cx);
+                        this.locate_working_folder(id, cx);
+                        return;
+                    }
                     ThreadEvent::SubagentRanCommand => {
                         this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                         return;
@@ -5431,6 +5461,10 @@ impl AgentsWindow {
                 opened_session: None,
                 checkout_read: None,
                 checkout_read_is_queued: false,
+                #[cfg(test)]
+                checkout_reads: 0,
+                working: None,
+                _working_head_watch: Task::ready(()),
                 _head_watch: head_watch,
                 changed_repositories: HashSet::default(),
                 git_work: Task::ready(()),
@@ -5527,6 +5561,10 @@ impl AgentsWindow {
         };
         if std::mem::replace(&mut session.checkout_read_is_queued, true) {
             return;
+        }
+        #[cfg(test)]
+        {
+            session.checkout_reads += 1;
         }
         let directory = session.directory.clone();
         let thread = session.thread.downgrade();
@@ -5657,6 +5695,7 @@ impl AgentsWindow {
                     log::debug!("reading the checkout of {}: {error:#}", directory.display())
                 }
             }
+            Self::find_working_folder(&this, id, cx).await;
             let Ok(Some(check)) = thread.read_with(cx, |thread, _| thread.command_check()) else {
                 return;
             };
@@ -5810,6 +5849,114 @@ impl AgentsWindow {
         });
         self.store
             .update(cx, |store, cx| store.set_branch(id, branch, cx));
+        self.sync_changed_session(id, cx);
+        cx.notify();
+    }
+
+    /// Names where the agent works now. Unlike [`Self::read_checkout`] it asks Git for no status,
+    /// so that it can follow every move during a turn.
+    fn locate_working_folder(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        self.queue_git_work(id, cx, async move |this, cx| {
+            Self::find_working_folder(&this, id, cx).await;
+        });
+    }
+
+    async fn find_working_folder(this: &WeakEntity<Self>, id: ThreadId, cx: &mut AsyncApp) {
+        let Ok(Some((fs, git_binary, directory, evidence, current))) =
+            this.read_with(cx, |this, cx| {
+                let session = this.session(id)?;
+                let thread = session.thread.read(cx);
+                Some((
+                    this.app_state.fs.clone(),
+                    this.services.git_binary.clone(),
+                    session.directory.clone(),
+                    thread.work_evidence().cloned(),
+                    session
+                        .working
+                        .as_ref()
+                        .map(|working| working.folder.clone()),
+                ))
+            })
+        else {
+            return;
+        };
+        let working = cx
+            .background_spawn(async move {
+                working_folder::locate(
+                    fs.as_ref(),
+                    &directory,
+                    git_binary.as_deref(),
+                    evidence.as_ref(),
+                    current.as_deref(),
+                )
+                .await
+            })
+            .await;
+        match working {
+            Ok(working) => {
+                this.update(cx, |this, cx| this.set_working_folder(id, working, cx))
+                    .ok();
+            }
+            Err(error) => log::debug!("finding where the agent works: {error:#}"),
+        }
+    }
+
+    /// Reads the folder that Claude Code's hook wrote after its last command.
+    fn read_shell_folder(&mut self, id: ThreadId, file: PathBuf, cx: &mut Context<Self>) {
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        let thread = session.thread.downgrade();
+        let fs = self.app_state.fs.clone();
+        self.queue_git_work(id, cx, async move |_, cx| {
+            let written = cx
+                .background_spawn(async move { fs.load(&file).await })
+                .await;
+            match written {
+                Ok(folder) => {
+                    let folder = folder.trim_end_matches('\n');
+                    if !folder.is_empty() {
+                        thread
+                            .update(cx, |thread, cx| {
+                                thread.note_reported_folder(folder.into(), cx)
+                            })
+                            .ok();
+                    }
+                }
+                Err(error) => log::debug!("reading the folder of Claude's shell: {error:#}"),
+            }
+        });
+    }
+
+    fn set_working_folder(
+        &mut self,
+        id: ThreadId,
+        working: Option<WorkingFolder>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = self.session(id) else {
+            return;
+        };
+        if session.working == working {
+            return;
+        }
+        let folder = working.as_ref().map(|working| working.folder.clone());
+        let is_other_folder =
+            session.working.as_ref().map(|working| &working.folder) != folder.as_ref();
+        let composer_area = session.view.read(cx).composer_area.clone();
+        composer_area.update(cx, |composer_area, cx| {
+            composer_area.set_working_folder(working.clone(), cx)
+        });
+        let head_watch = is_other_folder.then(|| match folder {
+            Some(folder) => self.watch_head(id, folder, cx),
+            None => Task::ready(()),
+        });
+        if let Some(session) = self.session_mut(id) {
+            session.working = working;
+            if let Some(head_watch) = head_watch {
+                session._working_head_watch = head_watch;
+            }
+        }
         self.sync_changed_session(id, cx);
         cx.notify();
     }
@@ -6229,12 +6376,10 @@ impl AgentsWindow {
 
     fn render_session_title(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (icon, title, project, branch) = match self.active_session() {
-            Some(session) => (
-                session.harness.icon(),
-                session.title(cx),
-                session.project.as_ref(),
-                session.branch.clone(),
-            ),
+            Some(session) => {
+                let (folder, branch) = session.shown_checkout();
+                (session.harness.icon(), session.title(cx), folder, branch)
+            }
             None => {
                 let stored = self.store.read(cx).entry(self.active_session?)?;
                 (
@@ -7453,7 +7598,8 @@ fn missing_harness_message(harness: Harness) -> SharedString {
 
 #[cfg(test)]
 fn session_subtitle(session: &AgentSession) -> String {
-    folder_and_branch(&session.project, session.branch.as_ref())
+    let (folder, branch) = session.shown_checkout();
+    folder_and_branch(folder, branch.as_ref())
 }
 
 fn folder_and_branch(project: &Path, branch: Option<&SharedString>) -> String {
@@ -7578,5 +7724,7 @@ mod flicker_tests;
 mod saved_sessions_tests;
 #[cfg(test)]
 mod window_swap_tests;
+#[cfg(test)]
+mod working_folder_tests;
 #[cfg(test)]
 mod worktree_scenario_tests;
