@@ -1645,8 +1645,8 @@ pub(crate) fn search_field(
     cx: &App,
 ) -> Div {
     let is_focused = editor.focus_handle(cx).is_focused(window);
-    crate::field(cx)
-        .h(px(30.))
+    ui::field(cx)
+        .h(ui::SEARCH_FIELD_HEIGHT)
         .mx_2()
         .mb_1()
         .when(is_focused, |this| {
@@ -1671,24 +1671,12 @@ pub(crate) fn search_field(
 /// The fills of the sidebar's rows. The active session is marked in the colour of a control in
 /// use rather than of a selection, since the keyboard is in the session and not in the list.
 pub(crate) fn row_fills(cx: &App) -> ToolbarWidgetColors {
-    let on_frame = ToolbarWidgetColors::on_frame(cx);
-    if !ui::bar_is_glass(cx) {
-        return ToolbarWidgetColors::current(cx);
-    }
-    let is_light = cx.theme().appearance().is_light();
-    let fill = |opacity: f32| {
-        if is_light {
-            gpui::black().opacity(opacity)
-        } else {
-            gpui::white().opacity(opacity)
-        }
+    let (hover, open) = if cx.theme().appearance().is_light() {
+        (0.04, 0.08)
+    } else {
+        (0.05, 0.09)
     };
-    let (hover, open) = if is_light { (0.04, 0.08) } else { (0.05, 0.09) };
-    ToolbarWidgetColors {
-        hover: fill(hover),
-        open: fill(open),
-        ..on_frame
-    }
+    ui::light_fills(hover, open, cx)
 }
 
 /// What every list of sessions shows about one of them.

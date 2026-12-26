@@ -132,7 +132,6 @@ actions!(
     ]
 );
 
-const DEFAULT_SIDEBAR_WIDTH: Pixels = px(260.);
 const MIN_SIDEBAR_WIDTH: Pixels = px(200.);
 const MAX_SIDEBAR_WIDTH: Pixels = px(480.);
 /// What the sidebar leaves for the session beside it.
@@ -3056,7 +3055,7 @@ impl AgentsWindow {
             - IslandMetrics::current(cx).column_gap * 3.
             - MIN_CONTENT_WIDTH;
         self.sidebar_width
-            .unwrap_or(DEFAULT_SIDEBAR_WIDTH)
+            .unwrap_or(ui::SIDEBAR_WIDTH)
             .min(MAX_SIDEBAR_WIDTH)
             .min(room)
             .max(MIN_SIDEBAR_WIDTH)
@@ -7151,28 +7150,18 @@ fn folder_and_branch(project: &Path, branch: Option<&SharedString>) -> String {
     parts.join(" · ")
 }
 
-pub(crate) fn field(cx: &App) -> Div {
-    design::raised_card(GLASS_RADIUS_MEDIUM, cx)
-        .border_color(gpui::transparent_black())
-        .h_flex()
-        .flex_none()
-        .h_7()
-        .px_2()
-        .gap_1p5()
-}
-
 pub(crate) fn floating_card(cx: &App) -> Div {
     let fill = cx
         .theme()
         .colors()
         .editor_background
         .alpha(1.)
-        .blend(design::raised_fill(cx));
+        .blend(ui::raised_fill(cx));
     composer_card(cx).bg(fill)
 }
 
 pub(crate) fn composer_card(cx: &App) -> Div {
-    design::raised_card(design::CARD_RADIUS, cx)
+    ui::raised_card(design::CARD_RADIUS, cx)
         .v_flex()
         .w_full()
 }

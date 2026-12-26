@@ -1806,7 +1806,7 @@ impl Timeline {
                         .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
                 });
                 let bubble = has_text.then(|| {
-                    design::raised_card(design::BUBBLE_RADIUS, cx)
+                    ui::raised_card(design::BUBBLE_RADIUS, cx)
                         .border_color(gpui::transparent_black())
                         .debug_selector(move || format!("thread-bubble-{index}"))
                         .min_w_0()

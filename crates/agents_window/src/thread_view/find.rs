@@ -18,7 +18,6 @@ use super::{
     timeline::{Timeline, TimelineEvent},
 };
 use crate::{
-    field,
     text_style::{AgentText, text_field},
 };
 
@@ -378,7 +377,7 @@ impl Render for FindBar {
             let active = self.active.map_or(0, |active| active + 1);
             format!("{active}/{total}")
         });
-        field(cx)
+        ui::field(cx)
             .w(FIND_BAR_WIDTH)
             .debug_selector(|| "thread-find".into())
             .occlude()

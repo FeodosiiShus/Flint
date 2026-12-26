@@ -1,5 +1,4 @@
-use gpui::{App, Hsla, Pixels, px};
-use theme::ActiveTheme as _;
+use gpui::{Pixels, px};
 use ui::{GLASS_RADIUS_XLARGE, prelude::*};
 
 pub(crate) const COLUMN_WIDTH: Pixels = px(768.);
@@ -13,26 +12,6 @@ pub(crate) const CARD_RADIUS: Pixels = GLASS_RADIUS_XLARGE;
 pub(crate) const THUMBNAIL_HEIGHT: Pixels = px(80.);
 pub(crate) const THUMBNAIL_MAX_WIDTH: Pixels = px(144.);
 pub(crate) const ROUND_BUTTON_SIDE: Pixels = px(28.);
-
-const DARK_RAISED_LIGHT: f32 = 0.06;
-const LIGHT_RAISED_SHADE: f32 = 0.04;
-
-pub(crate) fn raised_fill(cx: &App) -> Hsla {
-    if cx.theme().appearance().is_light() {
-        gpui::black().opacity(LIGHT_RAISED_SHADE)
-    } else {
-        gpui::white().opacity(DARK_RAISED_LIGHT)
-    }
-}
-
-pub(crate) fn raised_card(corner_radius: Pixels, cx: &App) -> Div {
-    div()
-        .relative()
-        .rounded(corner_radius)
-        .border_1()
-        .border_color(cx.theme().colors().border_variant)
-        .bg(raised_fill(cx))
-}
 
 pub(crate) fn column() -> Div {
     div().mx_auto().w_full().min_w_0().max_w(COLUMN_WIDTH)

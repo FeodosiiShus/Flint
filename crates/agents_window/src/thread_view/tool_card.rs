@@ -122,7 +122,7 @@ impl Timeline {
                     })
             });
         let card = if needs_answer {
-            design::raised_card(design::CARD_RADIUS, cx)
+            ui::raised_card(design::CARD_RADIUS, cx)
                 .border_color(cx.theme().status().warning_border)
                 .overflow_hidden()
         } else {

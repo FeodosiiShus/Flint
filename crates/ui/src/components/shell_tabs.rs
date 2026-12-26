@@ -1,0 +1,436 @@
+use gpui::{AnyElement, Hsla, Interactivity, MouseButton, Rgba, Role, Stateful};
+use smallvec::SmallVec;
+
+use crate::prelude::*;
+use crate::{
+    GLASS_RADIUS_XSMALL, PILL_TAB_HEIGHT, PILL_TAB_PADDING, PILL_TAB_RADIUS, window_fills,
+};
+
+const SIDE_TAB_HEIGHT: Pixels = px(24.);
+const TAB_CONTENT_GAP: Pixels = px(8.);
+const SIDE_TAB_COUNT_GAP: Pixels = px(6.);
+const TAB_FOCUS_BORDER: Pixels = px(1.);
+/// How far the focus outline of a text tab stands around its text, without taking room.
+const SIDE_TAB_OUTLINE_PADDING: Pixels = px(3.);
+
+/// A tool window of a side as a bare word: the open one in the strong text colour, the others in
+/// the placeholder colour, none with a fill. Place them [`crate::SIDE_TAB_GAP`] apart.
+///
+/// Clicks, `Enter`, right clicks (`on_aux_click` or a [`crate::right_click_menu`] around it) and
+/// tooltips come from GPUI's interactive elements.
+#[derive(IntoElement)]
+pub struct SideTab {
+    base: Stateful<Div>,
+    label: SharedString,
+    selected: bool,
+    count: usize,
+    count_color: Color,
+}
+
+impl SideTab {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            base: focusable_tab(id.into()),
+            label: label.into(),
+            selected: false,
+            count: 0,
+            count_color: Color::Placeholder,
+        }
+    }
+
+    /// The number beside the name. Zero shows none.
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = count;
+        self
+    }
+
+    /// [`Color::Error`] for a number of errors.
+    pub fn count_color(mut self, color: Color) -> Self {
+        self.count_color = color;
+        self
+    }
+}
+
+impl InteractiveElement for SideTab {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.base.interactivity()
+    }
+}
+
+impl StatefulInteractiveElement for SideTab {}
+
+impl Toggleable for SideTab {
+    fn toggle_state(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+}
+
+impl RenderOnce for SideTab {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus_color = cx.theme().colors().border_focused;
+        let color = if self.selected {
+            Color::Default
+        } else {
+            Color::Placeholder
+        };
+        let count = (self.count > 0).then(|| {
+            Label::new(self.count.to_string())
+                .size(LabelSize::Small)
+                .color(self.count_color)
+        });
+
+        self.base
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(SIDE_TAB_HEIGHT)
+            .gap(SIDE_TAB_COUNT_GAP)
+            .px(SIDE_TAB_OUTLINE_PADDING)
+            .mx(-(SIDE_TAB_OUTLINE_PADDING + TAB_FOCUS_BORDER))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .rounded(GLASS_RADIUS_XSMALL)
+            .cursor_pointer()
+            .focus_visible(move |style| style.border_color(focus_color))
+            .role(Role::Tab)
+            .aria_label(self.label.clone())
+            .aria_selected(self.selected)
+            .child(Label::new(self.label).color(color))
+            .children(count)
+    }
+}
+
+/// The tab of a project or of a file: a light fill marks the open one. Place them
+/// [`crate::PILL_TAB_GAP`] apart.
+///
+/// The start slot takes an icon, the end slot a close button, a snake or a dot. It is an
+/// interactive element, so dragging, dropping, hover listeners and tooltips work on it. It styles
+/// its own hover, so don't call `hover` on it.
+#[derive(IntoElement)]
+pub struct PillTab {
+    base: Stateful<Div>,
+    selected: bool,
+    tint: Option<Hsla>,
+    start_slot: Option<AnyElement>,
+    end_slot: Option<AnyElement>,
+    children: SmallVec<[AnyElement; 1]>,
+}
+
+impl PillTab {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            base: focusable_tab(id.into()),
+            selected: false,
+            tint: None,
+            start_slot: None,
+            end_slot: None,
+            children: SmallVec::new(),
+        }
+    }
+
+    /// A colour the tab keeps also while it isn't open, such as the green of a test file.
+    pub fn tint(mut self, tint: impl Into<Option<Hsla>>) -> Self {
+        self.tint = tint.into();
+        self
+    }
+
+    pub fn start_slot(mut self, element: impl IntoElement) -> Self {
+        self.start_slot = Some(element.into_any_element());
+        self
+    }
+
+    pub fn end_slot(mut self, element: impl IntoElement) -> Self {
+        self.end_slot = Some(element.into_any_element());
+        self
+    }
+
+    fn fill(selected: bool, tint: Option<Hsla>, cx: &App) -> Option<Hsla> {
+        let open = selected.then(|| window_fills(cx).open);
+        match (tint, open) {
+            (Some(tint), Some(open)) => Some(layered(tint, open)),
+            (tint, open) => open.or(tint),
+        }
+    }
+}
+
+/// The one colour that looks like `top` painted over `bottom`.
+fn layered(bottom: Hsla, top: Hsla) -> Hsla {
+    let (bottom, top) = (Rgba::from(bottom), Rgba::from(top));
+    let alpha = top.a + bottom.a * (1. - top.a);
+    if alpha <= 0. {
+        return gpui::transparent_black();
+    }
+    let channel = |top_channel: f32, bottom_channel: f32| {
+        (top_channel * top.a + bottom_channel * bottom.a * (1. - top.a)) / alpha
+    };
+    Rgba {
+        r: channel(top.r, bottom.r),
+        g: channel(top.g, bottom.g),
+        b: channel(top.b, bottom.b),
+        a: alpha,
+    }
+    .into()
+}
+
+impl InteractiveElement for PillTab {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.base.interactivity()
+    }
+}
+
+impl StatefulInteractiveElement for PillTab {}
+
+impl Toggleable for PillTab {
+    fn toggle_state(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+}
+
+impl ParentElement for PillTab {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements)
+    }
+}
+
+impl RenderOnce for PillTab {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus_color = cx.theme().colors().border_focused;
+        let rest = Self::fill(self.selected, self.tint, cx);
+        let hovered = if self.selected {
+            rest
+        } else {
+            let hover = window_fills(cx).hover;
+            Some(self.tint.map_or(hover, |tint| layered(tint, hover)))
+        };
+
+        self.base
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(PILL_TAB_HEIGHT)
+            .px(PILL_TAB_PADDING - TAB_FOCUS_BORDER)
+            .gap(TAB_CONTENT_GAP)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .rounded(PILL_TAB_RADIUS)
+            .cursor_pointer()
+            .when_some(rest, |this, fill| this.bg(fill))
+            .hover(move |style| match hovered {
+                Some(fill) => style.bg(fill),
+                None => style,
+            })
+            .focus_visible(move |style| style.border_color(focus_color))
+            .role(Role::Tab)
+            .aria_selected(self.selected)
+            .children(self.start_slot)
+            .children(self.children)
+            .children(self.end_slot)
+    }
+}
+
+/// A tab the keyboard can reach. A click on it leaves the focus where it was.
+fn focusable_tab(id: ElementId) -> Stateful<Div> {
+    div()
+        .id(id)
+        .tab_index(0)
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{PILL_TAB_GAP, SIDE_TAB_GAP};
+    use gpui::{
+        AppContext as _, Context, FocusHandle, Modifiers, MouseDownEvent, MouseUpEvent, Render, TestAppContext,
+        VisualTestContext, point,
+    };
+    use std::time::Duration;
+
+    struct TooltipProbe;
+
+    impl Render for TooltipProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .debug_selector(|| "TAB_TOOLTIP".into())
+                .size(px(20.))
+        }
+    }
+
+    struct TabsProbe {
+        open: usize,
+        right_clicks: usize,
+        focus_handle: FocusHandle,
+    }
+
+    impl Render for TabsProbe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let side_tabs = ["Project", "Changes"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    SideTab::new(name, name)
+                        .debug_selector(move || format!("SIDE_TAB-{index}"))
+                        .toggle_state(self.open == index)
+                        .count(index * 5)
+                        .tooltip(|_, cx| cx.new(|_| TooltipProbe).into())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open = index;
+                            cx.notify();
+                        }))
+                        .on_aux_click(cx.listener(|this, _, _, _| this.right_clicks += 1))
+                });
+            let pill_tabs = ["web-app", "web-app-fix-login"]
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    PillTab::new(name)
+                        .debug_selector(move || format!("PILL_TAB-{index}"))
+                        .toggle_state(self.open == index)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open = index;
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .debug_selector(move || format!("PILL_TAB_NAME-{index}"))
+                                .child(Label::new(name)),
+                        )
+                });
+            div()
+                .track_focus(&self.focus_handle)
+                .p_4()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap_4()
+                .child(div().flex().gap(SIDE_TAB_GAP).children(side_tabs))
+                .child(div().flex().gap(PILL_TAB_GAP).children(pill_tabs))
+        }
+    }
+
+    fn open_probe(cx: &mut TestAppContext) -> (gpui::Entity<TabsProbe>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let (probe, cx) = cx.add_window_view(|_, cx| TabsProbe {
+            open: 0,
+            right_clicks: 0,
+            focus_handle: cx.focus_handle(),
+        });
+        cx.update(|window, cx| {
+            let focus_handle = probe.read(cx).focus_handle.clone();
+            window.focus(&focus_handle, cx);
+        });
+        cx.run_until_parked();
+        (probe, cx)
+    }
+
+    fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> gpui::Bounds<Pixels> {
+        cx.debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is drawn"))
+    }
+
+    fn fills_of(cx: &mut VisualTestContext, selector: &'static str) -> usize {
+        let tab = bounds(cx, selector);
+        let open = cx.update(|_, cx| window_fills(cx).open);
+        let (scale_factor, quads) =
+            cx.update(|window, _| (window.scale_factor(), window.painted_quads()));
+        let tab = tab.scale(scale_factor);
+        quads
+            .iter()
+            .filter(|quad| quad.bounds == tab && quad.background == open.into())
+            .count()
+    }
+
+    #[gpui::test]
+    fn pill_tabs_have_the_size_of_the_design_and_fill_only_the_open_one(cx: &mut TestAppContext) {
+        let (_, cx) = open_probe(cx);
+
+        let first = bounds(cx, "PILL_TAB-0");
+        let second = bounds(cx, "PILL_TAB-1");
+        let name = bounds(cx, "PILL_TAB_NAME-0");
+        assert_eq!(first.size.height, px(28.));
+        assert_eq!(name.left() - first.left(), px(10.));
+        assert_eq!(first.right() - name.right(), px(10.));
+        assert_eq!(second.left() - first.right(), px(2.));
+        assert_eq!(fills_of(cx, "PILL_TAB-0"), 1);
+        assert_eq!(fills_of(cx, "PILL_TAB-1"), 0);
+
+        cx.simulate_click(second.center(), Modifiers::none());
+        cx.simulate_mouse_move(point(px(0.), px(0.)), None, Modifiers::none());
+        cx.run_until_parked();
+
+        assert_eq!(fills_of(cx, "PILL_TAB-0"), 0);
+        assert_eq!(fills_of(cx, "PILL_TAB-1"), 1);
+    }
+
+    #[gpui::test]
+    fn side_tabs_stand_14_px_apart_without_a_fill(cx: &mut TestAppContext) {
+        let (_, cx) = open_probe(cx);
+
+        let first = bounds(cx, "SIDE_TAB-0");
+        let second = bounds(cx, "SIDE_TAB-1");
+        // Each outline reaches 4 px beyond its text on both sides.
+        assert_eq!(second.left() - first.right(), px(14. - 8.));
+        assert_eq!(fills_of(cx, "SIDE_TAB-0"), 0);
+    }
+
+    #[gpui::test]
+    fn a_click_opens_a_tab_and_leaves_the_focus(cx: &mut TestAppContext) {
+        let (probe, cx) = open_probe(cx);
+
+        let changes = bounds(cx, "SIDE_TAB-1").center();
+        cx.simulate_click(changes, Modifiers::none());
+
+        assert_eq!(probe.read_with(cx, |probe, _| probe.open), 1);
+        cx.update(|window, cx| {
+            assert!(probe.read(cx).focus_handle.is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn the_keyboard_reaches_and_opens_a_tab(cx: &mut TestAppContext) {
+        let (probe, cx) = open_probe(cx);
+
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.focus_next(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+
+        assert_eq!(probe.read_with(cx, |probe, _| probe.open), 1);
+    }
+
+    #[gpui::test]
+    fn a_tab_takes_a_right_click_and_shows_a_tooltip(cx: &mut TestAppContext) {
+        let (probe, cx) = open_probe(cx);
+        let position = bounds(cx, "SIDE_TAB-1").center();
+
+        cx.simulate_event(MouseDownEvent {
+            position,
+            button: MouseButton::Right,
+            click_count: 1,
+            ..Default::default()
+        });
+        cx.simulate_event(MouseUpEvent {
+            position,
+            button: MouseButton::Right,
+            click_count: 1,
+            ..Default::default()
+        });
+        assert_eq!(probe.read_with(cx, |probe, _| probe.right_clicks), 1);
+        assert_eq!(probe.read_with(cx, |probe, _| probe.open), 0);
+
+        cx.simulate_mouse_move(point(px(0.), px(0.)), None, Modifiers::none());
+        assert!(cx.debug_bounds("TAB_TOOLTIP").is_none());
+        cx.simulate_mouse_move(position, None, Modifiers::none());
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("TAB_TOOLTIP").is_some());
+    }
+}
