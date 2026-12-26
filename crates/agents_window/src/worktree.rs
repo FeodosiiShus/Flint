@@ -163,6 +163,7 @@ pub enum Committed {
 /// What the last commit has of those of `paths` that are not as the agent left them, each read in
 /// the repository that holds it, which need not be the one of the session's `folder`. A file
 /// in no repository whose own folder is gone, as with a removed worktree, is gone as a whole.
+/// Below the session's folder that only says that the agent deleted a folder, which stays listed.
 pub async fn committed_files(
     fs: &dyn Fs,
     folder: &Path,
@@ -172,10 +173,12 @@ pub async fn committed_files(
     let mut committed = HashMap::new();
     let mut repositories = BTreeMap::<&Path, Vec<PathBuf>>::new();
     // A disk that is not there says nothing about what was removed from it.
-    let is_disk_there = match folder.parent() {
-        Some(parent) => fs.is_dir(folder).await || fs.is_dir(parent).await,
-        None => true,
-    };
+    let is_folder_there = fs.is_dir(folder).await;
+    let is_disk_there = is_folder_there
+        || match folder.parent() {
+            Some(parent) => fs.is_dir(parent).await,
+            None => true,
+        };
     for path in paths.iter().filter(|path| path.is_absolute()) {
         let mut work_directory = None;
         for directory in path.ancestors().skip(1) {
@@ -196,6 +199,7 @@ pub async fn committed_files(
                 .or_default()
                 .push(path.clone());
         } else if is_disk_there
+            && !(is_folder_there && path.starts_with(folder))
             && let Some(parent) = path.parent()
             && matches!(fs.metadata(parent).await, Ok(None))
         {

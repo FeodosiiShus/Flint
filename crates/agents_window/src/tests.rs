@@ -1349,6 +1349,14 @@ pub(crate) mod window {
         )
         .await
         .expect("the worktree is removed");
+        for status in ["in_progress", "completed"] {
+            agent.update(
+                "s",
+                json!({"sessionUpdate": if status == "completed" { "tool_call_update" }
+                    else { "tool_call" }, "toolCallId": "remove",
+                    "title": "git worktree remove", "kind": "execute", "status": status}),
+            );
+        }
         assert_eq!(count(&mut cx), 0);
     }
 
