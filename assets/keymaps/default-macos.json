@@ -1962,7 +1962,8 @@
       "left": "agents_window::ModelHubPreviousProvider",
       "right": "agents_window::ModelHubNextProvider",
       "tab": "agents_window::ModelHubNextTab",
-      "shift-tab": "agents_window::ModelHubNextTab"
+      "shift-tab": "agents_window::ModelHubNextTab",
+      "cmd-e": "agents_window::ModelHubEffort"
     }
   }
 ]

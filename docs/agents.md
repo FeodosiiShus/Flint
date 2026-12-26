@@ -116,7 +116,11 @@ The files and pictures also work on the page where you start a session. The list
 In an omp session, `/model` or `/models`, or Models… in the ⋯ menu, opens a card above the message field. It has two tabs:
 
 - **Main model**: the model of this session and of new ones.
-- **Subagents**: the model of the agents that omp's `task` tool starts. `Same as the main model` removes your choice. Some of omp's agents name a model of their own: the card says which, and leads to Task agents, where you can change it.
+- **Subagents**: the model of the agents that omp's `task` tool starts. `Same as the main model` removes your choice of model, not your effort. Some of omp's agents name a model of their own: the card says which, and leads to Task agents, where you can change it.
+
+On the Subagents tab, **Reasoning effort** sets how much these agents think: click it, or press `⌘E`. It offers the levels of their model, and is missing for a model without any. `Agent's default` leaves the choice to each agent. With `Same as the main model` you can still set an effort of their own: the agents then use the main model saved in omp's settings. Choosing another model keeps the effort, and omp uses the nearest level the model has. The agent that starts a task can ask for another effort for it.
+
+omp 19.8.5 and later don't let subagents think harder than the thread that starts them, and run them with thinking off in a thread whose effort is off. The card says so when this applies. To let them use the effort you chose, run `omp config set task.capEffortAtParent false`.
 
 Type to search, move with the arrows, and press `Enter` to take the model or `Esc` to close. `←` and `→` change the provider while the search field is empty, and `Tab` switches between the two tabs.
 
