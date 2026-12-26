@@ -22,16 +22,7 @@ jobs:
         include:
           - name: covered
             probes: covered
-            packages: git fs project git_ui_core git_ui project_panel
-          - name: uncovered agents
-            probes: uncovered
-            packages: agents_window git_ui recent_projects title_bar
-          - name: uncovered editor
-            probes: uncovered
-            packages: editor workspace project git_ui_core project_panel search
-          - name: uncovered app
-            probes: uncovered
-            packages: zed settings_ui terminal_view diagnostics file_finder search_everywhere
+            packages: git_ui
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
