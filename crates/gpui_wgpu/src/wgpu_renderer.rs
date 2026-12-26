@@ -392,7 +392,13 @@ impl WgpuRenderer {
             .iter()
             .find(|f| surface_caps.formats.contains(f))
             .copied()
-            .or_else(|| surface_caps.formats.iter().find(|f| !f.is_srgb()).copied())
+            .or_else(|| {
+                surface_caps
+                    .formats
+                    .iter()
+                    .find(|f| !f.has_srgb_suffix())
+                    .copied()
+            })
             .or_else(|| surface_caps.formats.first().copied())
             .ok_or_else(|| {
                 anyhow::anyhow!(
@@ -460,6 +466,7 @@ impl WgpuRenderer {
             desired_maximum_frame_latency: 2,
             alpha_mode,
             view_formats: vec![],
+            color_space: wgpu::SurfaceColorSpace::Auto,
         };
         // Configure the surface immediately. The adapter selection process already validated
         // that this adapter can successfully configure this surface.
@@ -644,6 +651,7 @@ impl WgpuRendererCore {
             format: wgpu::TextureFormat::Rgba32Uint,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let capacity = u64::from(width) * u64::from(height) * INSTANCE_TEXTURE_TEXEL_SIZE;
@@ -966,6 +974,7 @@ impl WgpuRendererCore {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         (texture, view)
@@ -994,6 +1003,7 @@ impl WgpuRendererCore {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Some((texture, view))
@@ -1211,7 +1221,7 @@ impl WgpuRenderer {
             return false;
         }
 
-        frame.present();
+        core.resources.queue.present(frame);
         true
     }
 
@@ -1245,6 +1255,7 @@ impl WgpuRenderer {
                 format: core.target_format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         core.render_frame(scene, &view, size, premultiplied_alpha, wgpu::Color::BLACK)?;
@@ -1693,7 +1704,8 @@ impl WgpuRendererCore {
         let submission = self
             .resources()
             .queue
-            .submit(std::iter::once(encoder.finish()));
+            .submit(std::iter::once(encoder.finish()))
+            .context("Failed to submit the frame to the GPU")?;
         Ok(submission)
     }
 
@@ -2456,6 +2468,7 @@ impl WgpuHeadlessRenderer {
                     | wgpu::TextureUsages::COPY_SRC
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.render_target = Some(HeadlessRenderTarget { texture, view });
@@ -2588,6 +2601,10 @@ fn read_texture(
         .resources
         .queue
         .submit(std::iter::once(encoder.finish()));
+    anyhow::ensure!(
+        submission.is_some(),
+        "Failed to submit the readback to the GPU"
+    );
     let (sender, receiver) = std::sync::mpsc::channel();
     readback_buffer
         .slice(..)
@@ -2599,7 +2616,7 @@ fn read_texture(
     core.resources
         .device
         .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
+            submission_index: submission,
             timeout: Some(std::time::Duration::from_secs(30)),
         })
         .map_err(|error| anyhow::anyhow!("Failed to wait for rendering: {error}"))?;
@@ -2608,7 +2625,10 @@ fn read_texture(
         .map_err(|error| anyhow::anyhow!("Failed to receive headless mapping result: {error}"))?
         .map_err(|error| anyhow::anyhow!("Failed to map headless readback buffer: {error}"))?;
 
-    let mapped_data = readback_buffer.slice(..).get_mapped_range();
+    let mapped_data = readback_buffer
+        .slice(..)
+        .get_mapped_range()
+        .map_err(|error| anyhow::anyhow!("Failed to read headless readback buffer: {error}"))?;
     let pixel_capacity = usize::try_from(u64::from(bytes_per_row) * u64::from(height))
         .map_err(|_| anyhow::anyhow!("Readback image size exceeds addressable memory"))?;
     let mut pixels = Vec::with_capacity(pixel_capacity);

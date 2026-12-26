@@ -23,7 +23,7 @@ pub use animation::{
     surfaces_move,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use animation::{assert_outline_fades_in, assert_stands_still};
+pub use animation::{assert_fades_in, assert_outline_fades_in, assert_stands_still};
 pub use appearance::*;
 pub use background_image::*;
 pub use balloon_metrics::*;
