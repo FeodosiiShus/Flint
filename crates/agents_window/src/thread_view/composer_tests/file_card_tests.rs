@@ -250,3 +250,40 @@ async fn a_cards_menu_copies_its_path(cx: &mut TestAppContext) {
     click_at(cx, "MENU_ITEM-Copy Path");
     assert_eq!(copied(cx).as_deref(), Some("/code/app/build.zip"));
 }
+
+#[gpui::test]
+async fn the_disk_is_left_alone_while_the_answer_that_names_a_file_is_typed(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    write(&app_state, Path::new("/code/app/shot.png"), &png()).await;
+    let launcher = working_agent();
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    send(
+        &launcher,
+        says(json!({"type": "text", "text": "![shot](shot.png)"})),
+        cx,
+    );
+    assert_bounds(cx, "answer-1-file-0");
+    assert!(!has_bounds(cx, "answer-1-file-0-thumbnail-ready"));
+
+    send(&launcher, finished_tool("next", json!({})), cx);
+    assert_bounds(cx, "answer-1-file-0-thumbnail-ready");
+}
+
+/// An agent whose turn never ends on its own.
+fn working_agent() -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => {
+                agent.respond(id, json!({"protocolVersion": 1, "agentCapabilities": {}}))
+            }
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            _ => {}
+        }
+    }))
+}

@@ -123,8 +123,6 @@ fn message_is_long(text: &str) -> bool {
         || text.chars().count() > MESSAGE_FOLD_AFTER_LINES * MESSAGE_LINE_CHARS
 }
 
-type AnswerFiles = ((usize, usize), Rc<[AgentFile]>);
-
 pub(crate) enum TimelineEvent {
     OpenedSubagent(Option<EntryKey>),
     TextsChanged,
@@ -144,8 +142,8 @@ pub(crate) struct Timeline {
     runs: Vec<steps::Run>,
     waited_tools: HashSet<SharedString>,
     pub(super) messages: Vec<Option<UserMessageText>>,
-    /// The files of each answer, with the length of its text and the number of files sent with it.
-    text_files: RefCell<HashMap<EntityId, AnswerFiles>>,
+    /// The files of each answer.
+    text_files: RefCell<HashMap<EntityId, file_cards::AnswerFiles>>,
     /// The file card under the right click that is being handled, and whether its file is gone.
     pub(super) pressed_file: Option<(AgentFile, bool)>,
     /// What the rows show of a stored conversation until all of it is there.
@@ -1899,7 +1897,10 @@ impl Timeline {
                 let pictures = (!images.is_empty())
                     .then(|| render_pictures(&format!("answer-{index}"), images));
                 let files = self.answer_files(index, text, markdown.entity_id(), cx);
-                let cards = self.file_cards(&format!("answer-{index}"), &files, cx);
+                let thread = self.thread.read(cx);
+                let is_typing = matches!(thread.status, ThreadStatus::Working { .. })
+                    && index + 1 == thread.shown_entries().len();
+                let cards = self.file_cards(&format!("answer-{index}"), &files, is_typing, cx);
                 let has_attachments = pictures.is_some() || cards.is_some();
                 if text.is_empty() && has_attachments {
                     return v_flex()
@@ -1947,7 +1948,11 @@ impl Timeline {
                         .cloned(),
                     &directory,
                 );
-                let cards = self.file_cards(&format!("tool-{}", tool.id), &files, cx);
+                let is_running = matches!(
+                    tool.status,
+                    ToolCallStatus::Pending | ToolCallStatus::InProgress
+                );
+                let cards = self.file_cards(&format!("tool-{}", tool.id), &files, is_running, cx);
                 v_flex()
                     .w_full()
                     .min_w_0()
@@ -1973,36 +1978,21 @@ impl Timeline {
         cx: &App,
     ) -> Rc<[AgentFile]> {
         let thread = self.thread.read(cx);
-        let sent = thread.answer_files(index);
-        // Reading the text again for every frame would cost more the longer it gets.
-        let key = (text.len(), sent.len());
-        if let Some((known, files)) = self.text_files.borrow().get(&markdown)
-            && *known == key
-        {
-            return files.clone();
-        }
-        let directory = thread.directory.clone();
-        let files: Rc<[AgentFile]> = file_cards::resolved(
-            sent.iter()
-                .cloned()
-                .chain(file_cards::files_in_text(text, &directory)),
-            &directory,
-        )
-        .into();
         self.text_files
             .borrow_mut()
-            .insert(markdown, (key, files.clone()));
-        files
+            .entry(markdown)
+            .or_default()
+            .update(text, thread.answer_files(index), &thread.directory)
     }
 
     fn file_cards(
         &self,
         prefix: &str,
         files: &[AgentFile],
+        is_typing: bool,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let is_working = matches!(self.thread.read(cx).status, ThreadStatus::Working { .. });
-        file_cards::render_file_cards(prefix, files, is_working, cx.weak_entity())
+        file_cards::render_file_cards(prefix, files, is_typing, cx.weak_entity())
     }
 
     fn render_start_state(&self, cx: &App) -> Option<AnyElement> {
