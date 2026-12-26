@@ -46,7 +46,9 @@ enum LoadingPhase {
 ///
 /// h_flex()
 ///     .child(content)
-///     .when(self.gate.indicator_visible(), |this| this.child(SpinnerLabel::new()))
+///     .when(self.gate.indicator_visible(), |this| {
+///         this.child(ActivityIndicator::new(ActivityIndicatorKind::Running))
+///     })
 /// ```
 pub struct LoadingGate {
     phase: Rc<Cell<LoadingPhase>>,

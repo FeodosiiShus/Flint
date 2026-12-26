@@ -12003,6 +12003,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 name = "title_bar"
 version = "0.1.0"
 dependencies = [
+ "fs",
  "git",
  "git_ui_core",
  "gpui",
@@ -12013,6 +12014,7 @@ dependencies = [
  "serde",
  "settings",
  "smallvec",
+ "tempfile",
  "theme",
  "theme_settings",
  "ui",

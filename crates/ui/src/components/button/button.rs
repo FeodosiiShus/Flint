@@ -6,7 +6,7 @@ use crate::traits::animation_ext::CommonAnimationExt;
 use crate::{ButtonCommon, ButtonLike, ButtonSize, ButtonStyle, Icon, Label};
 use crate::{
     ButtonMetrics, Color, DynamicSpacing, ElevationIndex, KeyBinding, KeybindingPosition,
-    TintColor, prelude::*, ui_density,
+    prelude::*, ui_density,
 };
 
 /// An element that creates a button with a label and optional icons.
@@ -92,6 +92,7 @@ pub struct Button {
     truncate: bool,
     loading: bool,
     spread_content: bool,
+    leading: Option<AnyElement>,
 }
 
 impl Button {
@@ -117,6 +118,7 @@ impl Button {
             truncate: false,
             loading: false,
             spread_content: false,
+            leading: None,
         }
     }
 
@@ -251,6 +253,11 @@ impl Button {
         self
     }
 
+    pub(crate) fn leading(mut self, element: Option<AnyElement>) -> Self {
+        self.leading = element;
+        self
+    }
+
     pub(crate) fn spread_content(mut self, spread: bool) -> Self {
         self.spread_content = spread;
         self
@@ -263,11 +270,6 @@ impl Button {
 
     pub fn corner_radius(mut self, radius: Pixels) -> Self {
         self.base = self.base.corner_radius(radius);
-        self
-    }
-
-    pub fn focus_ring(mut self) -> Self {
-        self.base = self.base.focus_ring();
         self
     }
 }
@@ -482,10 +484,17 @@ impl RenderOnce for Button {
 
         let label_color = if is_disabled {
             Color::Disabled
-        } else if is_selected {
-            self.selected_label_color.unwrap_or(Color::Selected)
+        } else if is_selected && let Some(color) = self.selected_label_color {
+            color
         } else {
-            self.label_color.unwrap_or_default()
+            self.label_color.unwrap_or_else(|| {
+                let style = self
+                    .base
+                    .selected_style
+                    .filter(|_| is_selected)
+                    .unwrap_or(self.base.style);
+                style.text_color(cx)
+            })
         };
         let loading_icon_id = (self.base.id().clone(), "loading");
         let chrome_region = self.base.chrome_region;
@@ -504,7 +513,7 @@ impl RenderOnce for Button {
             None => DefiniteLength::from(DynamicSpacing::Base04.rems(cx)),
         };
         if let Some(minimum_width) = metrics.minimum_width {
-            self.base.base = self.base.base.min_w(minimum_width);
+            self.base.base = self.base.base.min_w(minimum_width).justify_center();
         }
 
         self.base.child(
@@ -518,7 +527,7 @@ impl RenderOnce for Button {
                         this.child(
                             Icon::new(IconName::LoadCircle)
                                 .size(loading_icon_size)
-                                .color(Color::Muted)
+                                .color(label_color)
                                 .with_keyed_rotate_animation(loading_icon_id, 2),
                         )
                     },
@@ -532,6 +541,7 @@ impl RenderOnce for Button {
                         })
                     },
                 )
+                .children(self.leading)
                 .child(
                     h_flex()
                         .when(self.truncate, |this| this.min_w_0().overflow_hidden())
@@ -582,144 +592,118 @@ impl Component for Button {
     }
 
     fn description() -> &'static str {
-        "A button triggers an event or action."
+        "Triggers an action. Its style says what the action means, its size where it stands."
     }
 
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
+        let states = |style: ButtonStyle, name: &'static str| {
+            let button = move |state: &'static str| {
+                Button::new(example_id(name, state), name)
+                    .style(style)
+                    .size(ButtonSize::Medium)
+                    .tab_index(0isize)
+            };
+            let example =
+                move |state: &'static str| single_example(state, button(state).into_any_element());
+            vec![
+                example("Rest"),
+                example("Mouse over it").state(ExampleState::Hovered),
+                example("Pressed").state(ExampleState::Pressed),
+                example("Keyboard focus").state(ExampleState::Focused),
+                single_example(
+                    "Can't be used",
+                    button("Can't be used").disabled(true).into_any_element(),
+                ),
+            ]
+        };
+        let toolbar = |id: &'static str| Button::new(id, "Fetch");
+
         v_flex()
-            .gap_6()
-            .children(vec![
+            .child(
+                example_group_with_title("Primary", states(ButtonStyle::Primary, "Commit"))
+                    .description("The main action, one per dialog or card. 28 px high."),
+            )
+            .child(
                 example_group_with_title(
-                    "Button Styles",
-                    vec![
-                        single_example(
-                            "Default",
-                            Button::new("default", "Default").into_any_element(),
-                        ),
-                        single_example(
-                            "Filled",
-                            Button::new("filled", "Filled")
-                                .style(ButtonStyle::Filled)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Subtle",
-                            Button::new("outline", "Subtle")
-                                .style(ButtonStyle::Subtle)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Tinted",
-                            Button::new("tinted_accent_style", "Accent")
-                                .style(ButtonStyle::Tinted(TintColor::Accent))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Transparent",
-                            Button::new("transparent", "Transparent")
-                                .style(ButtonStyle::Transparent)
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
+                    "Secondary",
+                    states(ButtonStyle::Secondary, "Always allow"),
+                )
+                .description("Other actions beside it."),
+            )
+            .child(
+                example_group_with_title("Danger", states(ButtonStyle::Danger, "Delete branch"))
+                    .description("Deletes or discards something for good."),
+            )
+            .child(
+                example_group_with_title("Ghost", states(ButtonStyle::Ghost, "Cancel"))
+                    .description("Everything else. No fill until the mouse is over it."),
+            )
+            .child(
                 example_group_with_title(
-                    "Tint Styles",
+                    "In a toolbar or a row",
                     vec![
+                        single_example("Rest", toolbar("rest").into_any_element()),
+                        single_example("Mouse over it", toolbar("hovered").into_any_element())
+                            .state(ExampleState::Hovered),
+                        single_example("Pressed", toolbar("pressed").into_any_element())
+                            .state(ExampleState::Pressed),
                         single_example(
-                            "Accent",
-                            Button::new("tinted_accent", "Accent")
-                                .style(ButtonStyle::Tinted(TintColor::Accent))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Error",
-                            Button::new("tinted_negative", "Error")
-                                .style(ButtonStyle::Tinted(TintColor::Error))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Warning",
-                            Button::new("tinted_warning", "Warning")
-                                .style(ButtonStyle::Tinted(TintColor::Warning))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Success",
-                            Button::new("tinted_positive", "Success")
-                                .style(ButtonStyle::Tinted(TintColor::Success))
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-                example_group_with_title(
-                    "Special States",
-                    vec![
-                        single_example(
-                            "Default",
-                            Button::new("default_state", "Default").into_any_element(),
-                        ),
-                        single_example(
-                            "Hovered",
-                            Button::new("hovered", "Hovered").into_any_element(),
-                        )
-                        .state(ExampleState::Hovered),
-                        single_example(
-                            "Pressed",
-                            Button::new("pressed", "Pressed").into_any_element(),
-                        )
-                        .state(ExampleState::Pressed),
-                        single_example(
-                            "Focused",
-                            Button::new("focused", "Focused")
-                                .tab_index(0isize)
-                                .into_any_element(),
+                            "Keyboard focus",
+                            toolbar("focused").tab_index(0isize).into_any_element(),
                         )
                         .state(ExampleState::Focused),
                         single_example(
-                            "Disabled",
-                            Button::new("disabled", "Disabled")
-                                .disabled(true)
-                                .into_any_element(),
+                            "Its menu is open",
+                            toolbar("open").toggle_state(true).into_any_element(),
                         ),
                         single_example(
-                            "Selected",
-                            Button::new("selected", "Selected")
-                                .toggle_state(true)
-                                .into_any_element(),
+                            "Can't be used",
+                            toolbar("disabled").disabled(true).into_any_element(),
                         ),
                     ],
-                ),
-                example_group_with_title(
-                    "Buttons with Icons",
-                    vec![
-                        single_example(
-                            "Start Icon",
-                            Button::new("icon_start", "Start Icon")
-                                .start_icon(Icon::new(IconName::Check))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "End Icon",
-                            Button::new("icon_end", "End Icon")
-                                .end_icon(Icon::new(IconName::Check))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Both Icons",
-                            Button::new("both_icons", "Both Icons")
-                                .start_icon(Icon::new(IconName::Check))
-                                .end_icon(Icon::new(IconName::ChevronDown))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Icon Color",
-                            Button::new("icon_color", "Icon Color")
-                                .start_icon(Icon::new(IconName::Check).color(Color::Accent))
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-            ])
+                )
+                .description("22 px high. The default size."),
+            )
+            .child(example_group_with_title(
+                "With icons and keys",
+                vec![
+                    single_example(
+                        "Icon",
+                        Button::new("icon", "Pull")
+                            .style(ButtonStyle::Secondary)
+                            .size(ButtonSize::Medium)
+                            .start_icon(Icon::new(IconName::ArrowDown))
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "Opens a menu",
+                        Button::new("menu", "main")
+                            .end_icon(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(IconSize::Small)
+                                    .color(Color::Muted),
+                            )
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "Works",
+                        Button::new("loading", "Pushing")
+                            .style(ButtonStyle::Primary)
+                            .size(ButtonSize::Medium)
+                            .loading(true)
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "Full width",
+                        Button::new("wide", "Create branch")
+                            .style(ButtonStyle::Primary)
+                            .size(ButtonSize::Medium)
+                            .full_width()
+                            .into_any_element(),
+                    )
+                    .width(px(200.)),
+                ],
+            ))
             .into_any_element()
     }
 }

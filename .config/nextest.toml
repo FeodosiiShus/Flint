@@ -60,6 +60,7 @@ path = "junit.xml"
 inherits = "ci"
 default-filter = '''
 package(gpui_apple)
+| (package(title_bar) & test(external_git_))
 | package(gpui_macos)
 | (package(gpui) & kind(lib) & (
     test(test_wrap_shaped_line)
