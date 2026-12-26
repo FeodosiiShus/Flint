@@ -1481,6 +1481,7 @@ pub mod test {
         pub nav_history: Option<ItemNavHistory>,
         pub tab_descriptions: Option<Vec<&'static str>>,
         pub tab_detail: Cell<Option<usize>>,
+        pub tab_label_color: Cell<Option<ui::Color>>,
         pub tab_activity: Option<ActivityIndicatorKind>,
         pub has_tab_editor: bool,
         serialize: Option<Box<dyn Fn() -> Option<Task<anyhow::Result<()>>>>>,
@@ -1585,6 +1586,7 @@ pub mod test {
                 nav_history: None,
                 tab_descriptions: None,
                 tab_detail: Default::default(),
+                tab_label_color: Default::default(),
                 tab_activity: None,
                 has_tab_editor: false,
                 workspace_id: Default::default(),
@@ -1706,6 +1708,7 @@ pub mod test {
 
         fn tab_content(&self, params: TabContentParams, _window: &Window, _cx: &App) -> AnyElement {
             self.tab_detail.set(params.detail);
+            self.tab_label_color.set(params.label_color);
             gpui::div().into_any_element()
         }
 
@@ -1795,6 +1798,7 @@ pub mod test {
                     nav_history: None,
                     tab_descriptions: None,
                     tab_detail: Default::default(),
+                    tab_label_color: Default::default(),
                     tab_activity: self.tab_activity,
                     has_tab_editor: self.has_tab_editor,
                     workspace_id: self.workspace_id,

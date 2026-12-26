@@ -6748,7 +6748,7 @@ const BOTTOM_BREADCRUMB_SEPARATOR_WIDTH: f32 = 11.;
 /// Puts the first name 16 px from the island's edge, under the line numbers.
 const BOTTOM_BREADCRUMB_LEFT_GAP: f32 = 15.;
 /// The room below the names, which keeps them clear of the island's rounded corner.
-const BOTTOM_BREADCRUMB_BOTTOM_GAP: f32 = 4.;
+const BOTTOM_BREADCRUMB_BOTTOM_GAP: f32 = 2.;
 
 fn bottom_breadcrumb_strip_min_height(window: &Window, cx: &App) -> Pixels {
     let mut text_style = window.text_style();
@@ -6771,9 +6771,9 @@ fn render_bottom_breadcrumb_strip(
 
     let crumbs = segments.into_iter().enumerate().map(|(index, segment)| {
         let color = if index == last_crumb_index {
-            Color::Default
-        } else {
             Color::Muted
+        } else {
+            Color::Placeholder
         };
         div()
             .flex_none()
@@ -6804,6 +6804,7 @@ fn render_bottom_breadcrumb_strip(
 
     let crumb_row = h_flex()
         .id("breadcrumb_strip")
+        .debug_selector(|| "breadcrumb_row".into())
         .w_full()
         .pl(px(BOTTOM_BREADCRUMB_LEFT_GAP))
         .min_h(bottom_breadcrumb_strip_min_height(window, cx))

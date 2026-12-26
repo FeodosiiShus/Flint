@@ -113,6 +113,15 @@ fn side_tab_label_color(selected: bool, cx: &App) -> Color {
     }
 }
 
+/// The colour of the name on a [`PillTab`], for whoever builds what the tab shows.
+pub fn pill_tab_label_color(open: bool, cx: &App) -> Color {
+    if open {
+        Color::Custom(strong_text(cx))
+    } else {
+        Color::Muted
+    }
+}
+
 /// The tab of a project or of a file: a light fill marks the open one. Place them
 /// [`crate::PILL_TAB_GAP`] apart.
 ///
@@ -499,6 +508,19 @@ mod tests {
                 assert!(open.l > text.l);
             }
             assert_eq!(side_tab_label_color(false, cx), Color::Placeholder);
+        });
+    }
+
+    #[gpui::test]
+    fn the_name_on_an_open_pill_tab_is_stronger_than_on_the_others(cx: &mut TestAppContext) {
+        let (_, cx) = open_probe(cx);
+
+        cx.update(|_, cx| {
+            assert_eq!(
+                pill_tab_label_color(true, cx),
+                Color::Custom(strong_text(cx))
+            );
+            assert_eq!(pill_tab_label_color(false, cx), Color::Muted);
         });
     }
 
