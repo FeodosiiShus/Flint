@@ -36,7 +36,7 @@ use super::{
         image_marker, images_still_marked, next_image_number, pick_files, without_markers,
     },
     child_session_view::SubagentClocks,
-    elicitation_card::{ElicitationCard, request_header, request_inset},
+    elicitation_card::{ElicitationCard, request_inset},
     format::{
         format_cost, format_credits, format_duration, format_tokens, live_rate_label,
         turn_rate_label,
@@ -45,7 +45,9 @@ use super::{
     model_picker::{ModelPickerDelegate, model_button_label},
     named,
     omp_panel::{OmpTab, add_omp_menu_entries},
-    permission_prompts::{PermissionPrompts, is_in_transcript},
+    permission_prompts::{
+        PermissionPrompts, command_box, is_in_transcript, question_header, question_title,
+    },
     prompt_history::{Recall, RecalledPrompt},
     pulse::Pulses,
     session_controls::{SessionPickerDelegate, history_entry_label},
@@ -822,33 +824,19 @@ impl ComposerArea {
                     )
                     .into_any_element()
                 });
-                let title = div()
-                    .w_full()
-                    .min_w_0()
-                    .child(Label::new(permission.title.clone()).weight(gpui::FontWeight::MEDIUM));
-                composer_card(cx)
+                let details = self
+                    .render_permission_details(index, permission, window, cx)
+                    .unwrap_or_else(|| {
+                        command_box(permission.title.clone().into(), cx).into_any_element()
+                    });
+                design::question_card(cx)
                     .debug_selector(move || format!("permission-card-{index}"))
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(cx.theme().status().warning_border)
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .p_3()
-                            .gap_3()
-                            .child(request_header(
-                                IconName::Warning,
-                                Color::Warning,
-                                title,
-                                PermissionPrompts::asked_by(thread, permission),
-                                show,
-                                cx,
-                            ))
-                            .children(
-                                self.render_permission_details(index, permission, window, cx),
-                            ),
-                    )
+                    .flex()
+                    .flex_col()
+                    .p_3()
+                    .gap_3()
+                    .child(question_header(question_title(thread, permission), show))
+                    .child(details)
                     .child(PermissionPrompts::render_answers(
                         &self.permission_prompts,
                         index,
@@ -893,6 +881,7 @@ impl ComposerArea {
                         &format!("permission-{}", permission.request_id),
                         &sections,
                         &thread.directory,
+                        None,
                         window,
                         cx,
                     )

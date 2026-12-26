@@ -129,7 +129,15 @@ pub(super) fn is_unfinished(entry: &ThreadEntry) -> bool {
 
 pub(super) fn live_words(entry: &ThreadEntry) -> Option<SharedString> {
     match entry {
-        ThreadEntry::Tool(tool) => Some(super::format::tool_label(tool)),
+        ThreadEntry::Tool(tool) => {
+            let label = super::format::tool_label(tool);
+            Some(match label.strip_prefix("$ ") {
+                Some(command) if tool.kind == ToolKind::Execute => {
+                    format!("Running {command}").into()
+                }
+                _ => label,
+            })
+        }
         ThreadEntry::Thought { duration: None, .. } => Some("Thinking".into()),
         ThreadEntry::Thought { .. }
         | ThreadEntry::User { .. }

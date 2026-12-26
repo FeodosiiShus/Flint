@@ -1,14 +1,16 @@
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::{AnyElement, Context, SharedString, Window};
 use theme::ActiveTheme as _;
-use ui::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, Tooltip, prelude::*};
+use ui::{GLASS_RADIUS_SMALL, Tooltip, prelude::*};
 use util::paths::PathWithPosition;
 
 use super::{
     child_session_view::SubagentState,
     format::{format_duration, line_counts, tool_icon},
     links,
-    permission_prompts::{PermissionPrompts, is_in_transcript},
+    permission_prompts::{
+        PermissionPrompts, command_box, is_in_transcript, question_header, question_title,
+    },
     timeline::{CardPart, EntryKey, Timeline, tool_detail},
     tool_body::{PreparedTool, ToolLook, ToolSummary, render_sections},
 };
@@ -16,7 +18,6 @@ use crate::{design, thread::ToolEntry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ToolHeaderStyle {
-    Card { needs_answer: bool },
     TopLevel,
     Rail,
 }
@@ -31,13 +32,19 @@ impl Timeline {
     ) -> AnyElement {
         let thread = self.thread.read(cx);
         let colors = cx.theme().colors();
-        let answers = thread
+        let asked = thread
             .permissions
             .iter()
             .enumerate()
             .filter(|(_, permission)| {
                 permission.tool_call_id == tool.id && is_in_transcript(thread, permission)
             })
+            .collect::<Vec<_>>();
+        let question = asked
+            .first()
+            .map(|(_, permission)| question_title(thread, permission));
+        let answers = asked
+            .into_iter()
             .map(|(card, permission)| {
                 PermissionPrompts::render_placed_answers(
                     &self.permission_prompts,
@@ -64,76 +71,89 @@ impl Timeline {
                 tool: tool.id.clone(),
                 subagent: subagent.id.clone(),
             });
-        let header = self.render_tool_header(
-            index,
-            tool,
-            summary,
-            if needs_answer {
-                ToolHeaderStyle::Card { needs_answer }
-            } else {
-                ToolHeaderStyle::TopLevel
-            },
-            opened,
-            started_subagent,
-            cx,
-        );
+
         let plan = (tool.kind == ToolKind::SwitchMode)
             .then(|| self.card_text(key, CardPart::Plan, cx))
             .flatten();
         // The subagents' own view says more than the call's body.
-        let body = prepared
+        let sections = prepared
             .sections
             .as_ref()
-            .filter(|sections| !sections.is_empty() && prepared.subagents.is_empty())
-            .map(|sections| {
-                v_flex()
-                    .debug_selector(move || format!("thread-tool-body-{index}"))
-                    .w_full()
-                    .min_w_0()
-                    .gap_2()
-                    .map(|this| {
-                        if needs_answer {
-                            this.p_2()
-                                .border_t_1()
-                                .border_color(colors.border_variant.opacity(0.6))
-                        } else {
-                            this.ml(px(7.))
-                                .my_1()
-                                .pl(px(16.))
-                                .border_l_1()
-                                .border_color(colors.border_variant)
-                        }
-                    })
-                    .map(|this| match plan {
-                        Some(plan) => this.child(
-                            div()
-                                .debug_selector(move || format!("thread-plan-{index}"))
-                                .w_full()
-                                .min_w_0()
-                                .child(plan),
-                        ),
-                        None => this.children(render_sections(
-                            &format!("tool-{}", tool.id),
-                            sections,
-                            &thread.directory,
-                            window,
-                            cx,
-                        )),
-                    })
-            });
-        let card = if needs_answer {
-            design::raised_card(design::CARD_RADIUS, cx)
-                .border_color(cx.theme().status().warning_border)
-                .overflow_hidden()
-        } else {
-            div()
+            .filter(|sections| !sections.is_empty() && prepared.subagents.is_empty());
+        // A question says above the box what is in it, unless the box holds just the command.
+        let is_shown_by_box = summary.command;
+        let body = sections.map(|sections| {
+            v_flex()
+                .debug_selector(move || format!("thread-tool-body-{index}"))
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .when(!needs_answer, |this| {
+                    this.ml(px(7.))
+                        .my_1()
+                        .pl(px(16.))
+                        .border_l_1()
+                        .border_color(colors.border_variant)
+                })
+                .map(|this| match plan {
+                    Some(plan) => this.child(
+                        div()
+                            .debug_selector(move || format!("thread-plan-{index}"))
+                            .w_full()
+                            .min_w_0()
+                            .child(plan),
+                    ),
+                    None => this.children(render_sections(
+                        &format!("tool-{}", tool.id),
+                        sections,
+                        &thread.directory,
+                        None,
+                        window,
+                        cx,
+                    )),
+                })
+        });
+        let card = match question {
+            Some(title) => {
+                let context = (sections.is_some() && !is_shown_by_box).then(|| {
+                    let label = Label::new(summary.label.clone())
+                        .color(Color::Muted)
+                        .truncate();
+                    match &summary.location {
+                        Some(location) => self.render_location(index, location, label, cx),
+                        None => div().min_w_0().child(label).into_any_element(),
+                    }
+                });
+                let body = body.map_or_else(
+                    || command_box(summary.label.clone(), cx).into_any_element(),
+                    IntoElement::into_any_element,
+                );
+                design::question_card(cx)
+                    .p_3()
+                    .gap_3()
+                    .child(
+                        question_header(title, None)
+                            .debug_selector(move || format!("thread-tool-header-{index}")),
+                    )
+                    .children(context)
+                    .child(body)
+            }
+            None => div()
+                .child(self.render_tool_header(
+                    index,
+                    tool,
+                    summary,
+                    ToolHeaderStyle::TopLevel,
+                    opened,
+                    started_subagent,
+                    cx,
+                ))
+                .children(body),
         };
         card.v_flex()
             .debug_selector(move || format!("thread-tool-{index}"))
             .w_full()
             .min_w_0()
-            .child(header)
-            .children(body)
             .children(answers)
             .into_any_element()
     }
@@ -164,7 +184,14 @@ impl Timeline {
             .w_full()
             .min_w_0()
             .child(header)
-            .children(self.render_tool_sections(index, tool, &prepared, window, cx))
+            .children(self.render_tool_sections(
+                index,
+                tool,
+                &prepared,
+                Some(&prepared.summary.label),
+                window,
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -173,6 +200,7 @@ impl Timeline {
         index: usize,
         tool: &ToolEntry,
         prepared: &PreparedTool,
+        title: Option<&str>,
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
@@ -191,6 +219,7 @@ impl Timeline {
                     &format!("tool-{}", tool.id),
                     sections,
                     &self.thread.read(cx).directory,
+                    title,
                     window,
                     cx,
                 )),
@@ -234,9 +263,7 @@ impl Timeline {
     ) -> AnyElement {
         let colors = cx.theme().colors();
         let key = EntryKey::Tool(tool.id.clone());
-        let is_card = matches!(style, ToolHeaderStyle::Card { .. });
         let is_rail = style == ToolHeaderStyle::Rail;
-        let needs_answer = matches!(style, ToolHeaderStyle::Card { needs_answer: true });
         let counts = summary
             .counts
             .map(|(added, removed)| line_counts(added, removed));
@@ -251,8 +278,7 @@ impl Timeline {
                     .debug_selector(move || format!("thread-tool-detail-{index}"))
                     .child(tool_detail(detail))
             });
-        let label = if is_rail && tool.kind == ToolKind::Execute && summary.label.starts_with("$ ")
-        {
+        let label = if is_rail && summary.command {
             Label::new(summary.label.clone())
                 .size(LabelSize::Small)
                 .buffer_font(cx)
@@ -261,11 +287,7 @@ impl Timeline {
         } else {
             Label::new(summary.label.clone())
                 .size(LabelSize::Default)
-                .color(if is_card {
-                    Color::Default
-                } else {
-                    Color::Muted
-                })
+                .color(Color::Muted)
                 .truncate()
         };
         let label = match &summary.location {
@@ -280,9 +302,7 @@ impl Timeline {
             .min_w_0()
             .gap_2()
             .map(|this| {
-                if is_card {
-                    this.px_2p5().py_1p5().rounded(GLASS_RADIUS_MEDIUM - px(1.))
-                } else if is_rail {
+                if is_rail {
                     this.min_h(px(28.))
                 } else {
                     this.rounded(GLASS_RADIUS_SMALL)
@@ -318,13 +338,6 @@ impl Timeline {
                 .children(detail)
                 .children(background_time)
                 .children(counts)
-                .when(needs_answer, |this| {
-                    this.child(
-                        Icon::new(IconName::Warning)
-                            .size(IconSize::Small)
-                            .color(Color::Warning),
-                    )
-                })
                 .when(summary.expandable, |this| {
                     this.child(
                         Icon::new(if opened {

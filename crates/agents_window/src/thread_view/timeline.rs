@@ -1378,7 +1378,7 @@ impl Timeline {
         location: Option<&PathWithPosition>,
         cx: &App,
     ) -> AnyElement {
-        let error = cx.theme().status().error;
+        let error = design::failure_color(cx);
         let words = |text: SharedString, failed: Option<Range<usize>>| {
             div()
                 .min_w_0()
@@ -1454,7 +1454,7 @@ impl Timeline {
             cx,
         );
         let body = self
-            .render_tool_sections(index, tool, &prepared, window, cx)
+            .render_tool_sections(index, tool, &prepared, None, window, cx)
             .map(|sections| {
                 if steps::is_edit(tool) {
                     div().mt(px(8.)).child(sections)

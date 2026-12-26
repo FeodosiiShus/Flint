@@ -77,28 +77,97 @@ pub(crate) fn copyable(
 #[derive(Debug)]
 pub(crate) struct PreparedDiff {
     lines: Arc<[DiffLine]>,
-    numbers: Vec<Option<usize>>,
+    rows: Vec<DiffRow>,
+    /// The lines cut off at the end.
+    hidden: usize,
     /// The width of the longest shown line, in characters.
     longest_line: usize,
     gutter_digits: usize,
 }
 
+/// One row of a drawn diff: a line with its number in the file, or the gap between two hunks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DiffRow {
+    line: Option<usize>,
+    number: Option<usize>,
+}
+
+/// The rows of a diff in the conversation: no hunk headers, and every removed line right before
+/// the line that replaced it.
+fn paired_rows(lines: &[DiffLine], numbers: &[Option<usize>]) -> Vec<DiffRow> {
+    let row = |index: usize| DiffRow {
+        line: Some(index),
+        number: numbers.get(index).copied().flatten(),
+    };
+    let mut rows: Vec<DiffRow> = Vec::with_capacity(numbers.len());
+    let mut index = 0;
+    while index < numbers.len() {
+        match lines.get(index) {
+            Some(DiffLine::Hunk(_)) => {
+                if !rows.is_empty() {
+                    rows.push(DiffRow {
+                        line: None,
+                        number: None,
+                    });
+                }
+                index += 1;
+            }
+            Some(DiffLine::Removed(_) | DiffLine::Added(_)) => {
+                let run = |from: usize, removed: bool| {
+                    (from..numbers.len())
+                        .take_while(|at| match lines.get(*at) {
+                            Some(DiffLine::Removed(_)) => removed,
+                            Some(DiffLine::Added(_)) => !removed,
+                            _ => false,
+                        })
+                        .count()
+                };
+                let removed = run(index, true);
+                let added = run(index + removed, false);
+                for pair in 0..removed.max(added) {
+                    if pair < removed {
+                        rows.push(row(index + pair));
+                    }
+                    if pair < added {
+                        rows.push(row(index + removed + pair));
+                    }
+                }
+                index += removed + added;
+            }
+            _ => {
+                rows.push(row(index));
+                index += 1;
+            }
+        }
+    }
+    rows
+}
+
 impl PreparedDiff {
     pub(crate) fn new(lines: Arc<[DiffLine]>) -> Rc<Self> {
-        Self::cut(lines, MAX_SHOWN_LINES)
+        let mut numbers = diff_line_numbers(&lines);
+        numbers.truncate(MAX_SHOWN_LINES);
+        let rows = paired_rows(&lines, &numbers);
+        Self::of(lines, rows, MAX_SHOWN_LINES)
     }
 
     /// Shows every line, for the review.
     pub(crate) fn whole(lines: Arc<[DiffLine]>) -> Rc<Self> {
-        Self::cut(lines, usize::MAX)
+        let rows = diff_line_numbers(&lines)
+            .into_iter()
+            .enumerate()
+            .map(|(line, number)| DiffRow {
+                line: Some(line),
+                number,
+            })
+            .collect();
+        Self::of(lines, rows, usize::MAX)
     }
 
-    fn cut(lines: Arc<[DiffLine]>, max_lines: usize) -> Rc<Self> {
-        let mut numbers = diff_line_numbers(&lines);
-        numbers.truncate(max_lines);
-        let longest_line = lines
+    fn of(lines: Arc<[DiffLine]>, rows: Vec<DiffRow>, max_lines: usize) -> Rc<Self> {
+        let longest_line = rows
             .iter()
-            .take(max_lines)
+            .filter_map(|row| lines.get(row.line?))
             .map(|line| match line {
                 DiffLine::Hunk(text) => line_width(text),
                 DiffLine::Context(text) | DiffLine::Added(text) | DiffLine::Removed(text) => {
@@ -107,15 +176,17 @@ impl PreparedDiff {
             })
             .max()
             .unwrap_or(0);
-        let gutter_digits = numbers
+        let gutter_digits = rows
             .iter()
-            .flatten()
+            .filter_map(|row| row.number)
             .max()
             .map_or(0, |number| number.to_string().len())
             .max(MIN_GUTTER_DIGITS);
+        let hidden = lines.len().saturating_sub(max_lines);
         Rc::new(Self {
             lines,
-            numbers,
+            rows,
+            hidden,
             longest_line,
             gutter_digits,
         })
@@ -126,7 +197,7 @@ impl PreparedDiff {
     }
 
     fn shown(&self) -> usize {
-        self.numbers.len()
+        self.rows.len()
     }
 
     /// The whole diff as `diff -u` prints it.
@@ -256,7 +327,7 @@ pub(crate) fn render_diff(
     window: &Window,
     cx: &App,
 ) -> AnyElement {
-    let hidden = diff.lines.len().saturating_sub(diff.shown());
+    let hidden = diff.hidden;
     let character_width = AgentText::Code.character_width(window, cx);
     let gutter_width = character_width * diff.gutter_digits as f32 + px(12.);
     let rows = DiffRows {
@@ -306,8 +377,20 @@ impl DiffRows {
     fn render_row(&self, index: usize, cx: &App) -> Option<AnyElement> {
         let colors = cx.theme().colors();
         let status = cx.theme().status();
-        let number = self.diff.numbers.get(index).copied().flatten();
-        let (prefix, text, background, color) = match self.diff.lines.get(index)? {
+        let row = self.diff.rows.get(index)?;
+        let number = row.number;
+        let Some(line) = row.line else {
+            return Some(
+                div()
+                    .size_full()
+                    .pl(self.gutter_width)
+                    .line_height(self.row_height)
+                    .text_color(colors.text_muted)
+                    .child("⋯")
+                    .into_any_element(),
+            );
+        };
+        let (prefix, text, background, color) = match self.diff.lines.get(line)? {
             DiffLine::Hunk(text) => ("", text, None, colors.text_muted),
             DiffLine::Context(text) => (" ", text, None, colors.text),
             DiffLine::Added(text) => (
@@ -619,6 +702,7 @@ pub(super) fn render_command(
     id: impl Into<SharedString>,
     selector: &'static str,
     command: &SharedString,
+    show_command: bool,
     output: Option<&PreparedOutput>,
     cx: &App,
 ) -> AnyElement {
@@ -629,27 +713,21 @@ pub(super) fn render_command(
         id.clone(),
         code_panel(cx)
             .debug_selector(|| selector.into())
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_start()
-                    .gap_1()
-                    .child(div().flex_none().text_color(colors.text_accent).child("$"))
-                    .child(
-                        div()
-                            .debug_selector(|| "command-text".into())
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .text_color(colors.text)
-                            .child(SelectableText::new(
-                                format!("{id}-command"),
-                                command.clone(),
-                                colors.text,
-                            )),
-                    ),
-            )
+            .when(show_command, |panel| {
+                panel.child(
+                    div()
+                        .debug_selector(|| "command-text".into())
+                        .w_full()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(colors.text)
+                        .child(SelectableText::new(
+                            format!("{id}-command"),
+                            command.clone(),
+                            colors.text,
+                        )),
+                )
+            })
             .children(
                 output
                     .map(|output| output_lines(&id, output, cx))

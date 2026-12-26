@@ -34,6 +34,23 @@ pub(crate) fn raised_card(corner_radius: Pixels, cx: &App) -> Div {
         .bg(raised_fill(cx))
 }
 
+/// A question that waits for an answer: warm, so that it stands out from what only reports.
+pub(crate) fn question_card(cx: &App) -> Div {
+    let warning = cx.theme().status().warning;
+    raised_card(CARD_RADIUS, cx)
+        .border_color(warning.opacity(0.4))
+        .bg(warning.opacity(0.06))
+}
+
+/// The colour of "failed", softer than the theme's pure error red.
+pub(crate) fn failure_color(cx: &App) -> Hsla {
+    if cx.theme().appearance().is_light() {
+        gpui::rgb(0xc0453a).into()
+    } else {
+        gpui::rgb(0xe5756a).into()
+    }
+}
+
 pub(crate) fn column() -> Div {
     div().mx_auto().w_full().min_w_0().max_w(COLUMN_WIDTH)
 }
