@@ -108,7 +108,7 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - name: Check that files and functions don't grow too long
+      - name: Check the limits for code
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
@@ -116,13 +116,23 @@ jobs:
           if [ "$EVENT_NAME" = "pull_request" ]; then
             arguments+=(--base HEAD^1)
           fi
-          script/check-code-size "${arguments[@]}"
+          script/check-code-limits "${arguments[@]}"
 
       - name: Check formatting
         if: ${{ !cancelled() }}
         run: |
           rustup toolchain install
           cargo fmt --all -- --check
+
+      - name: Install cargo-shear
+        if: ${{ !cancelled() }}
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        with:
+          tool: cargo-shear
+
+      - name: Check for unused dependencies
+        if: ${{ !cancelled() }}
+        run: cargo shear --locked --deny-warnings
 
   check-app:
     name: Check app

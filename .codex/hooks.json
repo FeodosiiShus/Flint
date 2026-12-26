@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "hook=\"$(git rev-parse --show-toplevel)/script/check-code-limits\"; [ ! -f \"$hook\" ] || python3 \"$hook\" --hook",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "apply_patch|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "hook=\"$(git rev-parse --show-toplevel)/script/check-code-limits\"; [ ! -f \"$hook\" ] || python3 \"$hook\" --hook",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

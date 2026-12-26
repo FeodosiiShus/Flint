@@ -173,7 +173,7 @@ class SelectionTest(PlanTest):
         self.assertEqual(self.rerun_jobs(), {"format", "check-app", "clippy"})
 
     def test_the_record_of_long_files_only_repeats_the_check_that_reads_it(self):
-        for path in ci_plan.CODE_SIZE_FILES:
+        for path in ci_plan.CODE_LIMITS_FILES:
             self.write(path, "changed\n")
             self.assertEqual(self.retested(), set())
             self.assertEqual(self.rerun_jobs(), {"format"})

@@ -1,0 +1,655 @@
+#!/usr/bin/env python3
+"""Keep Rust files and functions short and simple, for every agent and person in the same way.
+
+The rules are in `LIMITS` and `BANNED`. What broke them before they existed is recorded in
+`.config/code-limits.txt` and may only become less. The state on `main` decides, so editing the
+record doesn't help, and there is no way to switch a rule off in the code.
+
+    script/check-code-limits            compare with where the branch left origin/main
+    script/check-code-limits --update   record what became less, moved or disappeared
+    script/check-code-limits --hook     for coding agents: check an edited file, or all before a push
+"""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+from collections import Counter
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from functools import cached_property
+from pathlib import Path
+
+REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
+RECORD = ".config/code-limits.txt"
+
+FILE_LINES = 1000
+TEST_FILE_LINES = 1500
+FUNCTION_LIMITS = {"lines": 150, "complexity": 40}
+
+# Lints that do the same as a rule here, and groups that contain them.
+IGNORES = re.compile(
+    r"\b(?:warnings|clippy::(?:all|restriction|pedantic|nursery|suspicious|correctness|complexity"
+    r"|too_many_lines|cognitive_complexity|excessive_nesting|unwrap_used|get_unwrap"
+    r"|let_underscore_must_use|let_underscore_untyped))\b"
+)
+
+RECORD_HEADER = """\
+# What is over the limits of script/check-code-limits. It may only become less.
+# Never edit this by hand: run `script/check-code-limits --update`.
+"""
+
+TEST_PATH = re.compile(
+    r"(?:^|/)(?:tests?|benches|examples|test_support|fake\w*)(?:/|\.rs$)"
+    r"|_(?:tests?|test_support|bench)\.rs$|^crates/performance_checks/|^tooling/|^script/"
+)
+TOKEN = re.compile(
+    r"""
+      //[^\n]*
+    | (?P<block_comment>/\*)
+    | \b[bc]?r(?P<hashes>\#*)".*?"(?P=hashes)
+    | "(?:[^"\\]|\\.)*"
+    | '(?:[^'\\\n]|\\(?:u\{[^}]*\}|x..|.))'
+    | (?P<attribute>\#!?\[)
+    | (?P<item>^[ \t]*(?:unsafe[ \t]+)?impl\b | \b(?:fn|mod|trait)\s+(?:r\#)?\w+)
+    | (?P<control>\b(?:if|match|while|loop|for)\b(?!\s*<))
+    | (?P<alternative>\}\s*else\b(?:\s+if\b)?)
+    | (?P<operator>&&|\|\||=>)
+    | (?P<unwrap>\.\s*unwrap\s*\(\s*\))
+    | (?P<discarded>\blet\s+_\s*(?::[^=;]+)?=)
+    | (?P<include>\binclude!)
+    | (?P<bracket>[()\[\]])
+    | (?P<brace>[{};])
+    """,
+    re.DOTALL | re.MULTILINE | re.VERBOSE,
+)
+BLOCK_COMMENT_EDGE = re.compile(r"/\*|\*/")
+ATTRIBUTE = re.compile(r"(?:\"(?:[^\"\\]|\\.)*\"|[^\]\"])*", re.DOTALL)
+TEST_ATTRIBUTE = re.compile(r"(?<!not\()\btest\b(?!-support)")
+MODULE_PATH = re.compile(r"\bpath\s*=\s*\"([^\"]+)\"")
+CLOSURE_START = ("(", ",", "=", "move", "{", "}", ":", ";", "return")
+
+BANNED = {
+    "unwrap": (
+        "`.unwrap()` crashes the app. Return the error with `?`, handle the empty case, or, "
+        "if it can't happen, say why with `.expect(\"...\")`"
+    ),
+    "discarded": (
+        "`let _ =` hides errors and drops tasks. Return the error with `?`, use `.log_err()`, "
+        "store the task, or write `.ok()` if the failure doesn't matter"
+    ),
+    "include": "`include!` hides code from this check. Use a module",
+    "unformatted": "`rustfmt::skip` hides code from this check. Remove it",
+    "ignored": "Fix the code instead: ignoring this lint is not allowed and doesn't help",
+}
+
+
+@dataclass(frozen=True)
+class Function:
+    name: str
+    line: int
+    lines: int
+    complexity: int
+
+    @property
+    def last_name(self) -> str:
+        return self.name.rpartition("::")[2]
+
+
+@dataclass
+class Scope:
+    """An open brace: an item, the body of a control statement or another block."""
+
+    kind: str
+    name: str = ""
+    start: int = 0
+    is_test: bool = False
+    brackets: int = 0
+    # Of a function:
+    complexity: int = 0
+    nesting: int = 0
+
+
+@dataclass
+class Scan:
+    functions: list[Function] = field(default_factory=list)
+    # The lines of each use of something in `BANNED`.
+    banned: dict[str, list[int]] = field(default_factory=lambda: {name: [] for name in BANNED})
+    module_paths: list[str] = field(default_factory=list)
+
+
+def end_of_block_comment(text: str, position: int) -> int:
+    depth = 0
+    for edge in BLOCK_COMMENT_EDGE.finditer(text, position):
+        depth += 1 if edge[0] == "/*" else -1
+        if depth == 0:
+            return edge.end()
+    return len(text)
+
+
+def implemented_type(header: str) -> str:
+    """`Vec` for `impl<T: Clone> Extend<T> for collections::Vec<T> where ...`."""
+    while (shorter := re.sub(r"<[^<>]*>", "", header.replace("->", ""))) != header:
+        header = shorter
+    header = re.split(r"\bwhere\b", header)[0]
+    names = re.findall(r"\w+", header.split(" for ")[-1])
+    return names[-1] if names else "impl"
+
+
+def scan(text: str, is_test_file: bool) -> Scan:
+    """Finds the functions and counts their cognitive complexity: every branch, loop and change of
+    `&&` and `||` adds one, and a branch or loop adds one more for each that it is inside of."""
+    result = Scan()
+    scopes = [Scope("file", is_test=is_test_file)]
+    functions: list[Scope] = []
+    item: Scope | None = None
+    is_test_item = False
+    # The open brackets where a control statement waits for its body.
+    control: int | None = None
+    operator: str | None = None
+    brackets = 0
+    position = 0
+
+    def line_of(offset: int) -> int:
+        return text.count("\n", 0, offset) + 1
+
+    def close_scope(end: int) -> None:
+        nonlocal brackets
+        if len(scopes) == 1:
+            return
+        scope = scopes.pop()
+        brackets = scope.brackets
+        if scope.kind == "control":
+            functions[-1].nesting -= 1
+        elif scope.kind == "fn":
+            functions.pop()
+            name = "::".join([outer.name for outer in scopes if outer.name] + [scope.name])
+            lines = text.count("\n", scope.start, end) + 1
+            result.functions.append(
+                Function(name, line_of(scope.start), lines, scope.complexity)
+            )
+
+    while token := TOKEN.search(text, position):
+        position = token.end()
+        kind = token.lastgroup
+        if kind == "block_comment":
+            position = end_of_block_comment(text, token.start())
+        elif kind == "attribute":
+            attribute = ATTRIBUTE.match(text, position)[0]
+            position += len(attribute)
+            brackets += 1
+            is_test_item |= TEST_ATTRIBUTE.search(attribute) is not None
+            result.module_paths += MODULE_PATH.findall(attribute)
+            if re.search(r"\brustfmt(?:::|_)skip\b", attribute):
+                result.banned["unformatted"].append(line_of(token.start()))
+            if re.search(r"\b(?:allow|expect)\b", attribute) and IGNORES.search(attribute):
+                result.banned["ignored"].append(line_of(token.start()))
+        elif kind == "bracket":
+            brackets += 1 if token["bracket"] in "([" else -1
+        elif kind == "item":
+            if item and item.kind == "fn":
+                continue
+            keyword = token["item"].strip()
+            if keyword.endswith("impl"):
+                item = Scope("impl", start=position)
+            else:
+                item_kind, name = keyword.split(None, 1)
+                item = Scope(item_kind, name.removeprefix("r#"), token.start())
+        elif kind == "brace" and token["brace"] == "{":
+            operator = None
+            scope = item or Scope("block")
+            scope.brackets = brackets
+            scope.is_test = scopes[-1].is_test or (item is not None and is_test_item)
+            if scope.kind == "impl":
+                scope.name = implemented_type(text[scope.start : token.start()])
+            elif scope.kind == "fn":
+                functions.append(scope)
+            elif item is None and control == brackets and functions:
+                scope.kind = "control"
+                functions[-1].nesting += 1
+                control = None
+            if item:
+                item = None
+                is_test_item = False
+            scopes.append(scope)
+        elif kind == "brace" and token["brace"] == "}":
+            operator = None
+            is_test_item = False
+            close_scope(position)
+        elif kind == "brace":
+            operator = None
+            # Not the one in `[u8; 4]`.
+            if brackets <= scopes[-1].brackets:
+                item = None
+                control = None
+                is_test_item = False
+        elif item and item.kind != "mod":
+            continue
+        elif kind == "alternative":
+            close_scope(position)
+            control = brackets
+            operator = None
+            if functions:
+                functions[-1].complexity += 1
+        elif kind in ("unwrap", "discarded"):
+            # Settings are read from the default file, which has a value for each of them.
+            is_setting = functions and functions[-1].name == "from_settings" and kind == "unwrap"
+            if not scopes[-1].is_test and not is_setting:
+                result.banned[kind].append(line_of(token.start()))
+        elif kind == "include":
+            result.banned[kind].append(line_of(token.start()))
+        elif kind == "control" and functions:
+            control = brackets
+            operator = None
+            functions[-1].complexity += 1 + functions[-1].nesting
+        elif kind == "operator" and functions:
+            if token["operator"] == "=>":
+                operator = None
+                if control == brackets:
+                    # The `if` of a match arm has no body of its own.
+                    control = None
+                    functions[-1].complexity -= 1 + functions[-1].nesting
+            elif token["operator"] != operator:
+                before = text[max(0, token.start() - 20) : token.start()].rstrip()
+                if not before.endswith(CLOSURE_START):
+                    operator = token["operator"]
+                    functions[-1].complexity += 1
+    return result
+
+
+@dataclass(frozen=True)
+class Source:
+    path: str
+    text: str
+
+    @property
+    def lines(self) -> int:
+        return self.text.count("\n") + (bool(self.text) and not self.text.endswith("\n"))
+
+    @property
+    def is_test(self) -> bool:
+        return TEST_PATH.search(self.path) is not None
+
+    @property
+    def limit(self) -> int:
+        return TEST_FILE_LINES if self.is_test else FILE_LINES
+
+    @cached_property
+    def scan(self) -> Scan:
+        return scan(self.text, self.is_test)
+
+
+@dataclass(frozen=True)
+class Problem:
+    path: str
+    text: str
+
+
+@dataclass(frozen=True)
+class Baseline:
+    """What was there before."""
+
+    files: dict[str, int]
+    # The path, the name and the value of all functions, for each metric.
+    functions: dict[str, list[tuple[str, str, int]]]
+    banned: dict[str, Counter[str]]
+    # The source lines of each file, to tell new uses from old ones.
+    source_lines: dict[str, set[str]]
+
+
+def git(*arguments: str, check: bool = True) -> str | None:
+    completed = subprocess.run(
+        ["git", *arguments], cwd=REPOSITORY_ROOT, capture_output=True, check=False
+    )
+    if completed.returncode == 0:
+        return completed.stdout.decode(errors="replace")
+    if check:
+        sys.exit(f"git {' '.join(arguments)}: {completed.stderr.decode(errors='replace')}")
+    return None
+
+
+def is_rust(path: str) -> bool:
+    return path.endswith(".rs")
+
+
+def read_sources(paths: list[str]) -> list[Source]:
+    files = ((path, REPOSITORY_ROOT / path) for path in paths)
+    return [
+        Source(path, file.read_text(encoding="utf-8", errors="replace"))
+        for path, file in files
+        if file.is_file() and not file.is_symlink()
+    ]
+
+
+def all_paths() -> list[str]:
+    listing = git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    return sorted({path for path in listing.split("\0") if is_rust(path)})
+
+
+def changed_paths(base: str) -> tuple[list[str], dict[str, str]]:
+    """The files that differ from `base`, and for each old path where the file is now."""
+    fields = iter(git("diff", "-z", "--name-status", "--find-renames", base, "--").split("\0"))
+    changed = set(git("ls-files", "-z", "--others", "--exclude-standard").split("\0"))
+    now_at = {}
+    for status in fields:
+        if not status:
+            break
+        path = next(fields)
+        now_at[path] = next(fields) if status[0] in "RC" else path
+        changed |= {path, now_at[path]}
+    return sorted(filter(is_rust, changed)), {
+        old: new for old, new in now_at.items() if is_rust(old)
+    }
+
+
+def baseline_of_revision(base: str, now_at: dict[str, str]) -> Baseline:
+    sources = [
+        Source(new, text)
+        for old, new in now_at.items()
+        if (text := git("show", f"{base}:{old}", check=False)) is not None
+    ]
+    return Baseline(
+        {source.path: source.lines for source in sources},
+        {
+            metric: [
+                (source.path, function.name, getattr(function, metric))
+                for source in sources
+                for function in source.scan.functions
+            ]
+            for metric in FUNCTION_LIMITS
+        },
+        {
+            name: Counter({source.path: len(source.scan.banned[name]) for source in sources})
+            for name in BANNED
+        },
+        {source.path: set(map(str.strip, source.text.splitlines())) for source in sources},
+    )
+
+
+def parse_record(text: str) -> Baseline:
+    baseline = Baseline(
+        {}, {metric: [] for metric in FUNCTION_LIMITS}, {name: Counter() for name in BANNED}, {}
+    )
+    for line in text.splitlines():
+        match line.split():
+            case [path, "lines", value]:
+                baseline.files[path] = int(value)
+            case [path, name, value] if name in BANNED:
+                baseline.banned[name][path] = int(value)
+            case [path, name, metric, value] if metric in FUNCTION_LIMITS:
+                baseline.functions[metric].append((path, name, int(value)))
+    return baseline
+
+
+def record_of(source: Source) -> list[str]:
+    entries = [f"{source.path} lines {source.lines}"] if source.lines > source.limit else []
+    entries += [
+        f"{source.path} {name} {len(lines)}" for name, lines in source.scan.banned.items() if lines
+    ]
+    return entries + sorted(
+        f"{source.path} {function.name} {metric} {value}"
+        for function in source.scan.functions
+        for metric, limit in FUNCTION_LIMITS.items()
+        if (value := getattr(function, metric)) > limit
+    )
+
+
+def module_folder(path: Path) -> Path:
+    """Where the modules that `path` declares are."""
+    crate = path.parent.parent.name if path.parent.name == "src" else None
+    if path.stem in ("mod", "lib", "main") or path.stem == crate:
+        return path.parent
+    return path.with_suffix("")
+
+
+def long_file_problem(source: Source, allowed: int) -> Problem:
+    path = Path(source.path)
+    folder = module_folder(path)
+    if allowed > source.limit:
+        text = (
+            f"grew from {allowed} to {source.lines} lines; it is over the limit of "
+            f"{source.limit} and may only get shorter"
+        )
+    else:
+        text = f"has {source.lines} lines, the limit is {source.limit}"
+    module = f"`{folder}/<topic>.rs` with `mod <topic>;` in `{path.name}`"
+    if source.is_test:
+        advice = f"Move the tests of one topic to {module}."
+    else:
+        advice = (
+            f"Move one topic (a type with its `impl`, or a group of methods in their own `impl` "
+            f"block) to {module}. Name the module after what it does, not `utils` or `part2`. "
+            f"Its tests go into `{folder}/<topic>/tests.rs`, declared there with "
+            f"`#[cfg(test)] mod tests;`."
+        )
+    return Problem(source.path, f"{source.path}: {text}.\n  {advice}")
+
+
+def function_problem(path: str, function: Function, metric: str, before: int | None) -> Problem:
+    value = getattr(function, metric)
+    limit = FUNCTION_LIMITS[metric]
+    if metric == "lines":
+        thing, less = "lines", "shorter"
+        advice = (
+            "Move steps that make sense on their own into functions named after what they do; "
+            "in a test, move the setup into a helper."
+        )
+    else:
+        thing, less = "points of complexity (branches and loops, more the deeper they are)", "less"
+        advice = (
+            "Return early instead of nesting, and move the body of a loop or of a large branch "
+            "into a function named after what it does."
+        )
+    if before is not None and before > limit:
+        text = f"grew from {before} to {value} {thing} and may only get {less}"
+    else:
+        text = f"has {value} {thing}, the limit is {limit}"
+    return Problem(path, f"{path}:{function.line}: `{function.name}` {text}.\n  {advice}")
+
+
+def function_problems(
+    sources: list[Source], metric: str, functions: list[tuple[str, str, int]]
+) -> Iterator[Problem]:
+    before: dict[tuple[str, str], list[int]] = {}
+    for path, name, value in functions:
+        before.setdefault((path, name), []).append(value)
+    unmatched = []
+    for source in sources:
+        for function in sorted(source.scan.functions, key=lambda it: -getattr(it, metric)):
+            value = getattr(function, metric)
+            if value <= FUNCTION_LIMITS[metric]:
+                break
+            same_name = before.get((source.path, function.name), [])
+            if enough := [candidate for candidate in same_name if candidate >= value]:
+                same_name.remove(min(enough))
+            else:
+                unmatched.append((source.path, function, value, max(same_name, default=None)))
+
+    # A function may be renamed in its file, or moved to another one under the same name.
+    left = [(*key, value) for key, values in before.items() for value in values]
+    for path, function, value, value_before in unmatched:
+        origins = [
+            (name.rpartition("::")[2] != function.last_name, candidate, old_path, name)
+            for old_path, name, candidate in left
+            if value_before is None
+            and candidate >= value
+            and (old_path == path or name.rpartition("::")[2] == function.last_name)
+        ]
+        if origins:
+            _, candidate, old_path, name = min(origins)
+            left.remove((old_path, name, candidate))
+        else:
+            yield function_problem(path, function, metric, value_before)
+
+
+def banned_problems(sources: list[Source], baseline: Baseline) -> Iterator[Problem]:
+    for name, advice in BANNED.items():
+        before = baseline.banned[name]
+        now = Counter({source.path: len(source.scan.banned[name]) for source in sources})
+        # Code may be moved to another file.
+        if now.total() <= before.total():
+            continue
+        for source in sources:
+            if now[source.path] <= before[source.path]:
+                continue
+            text = source.text.splitlines()
+            old = baseline.source_lines.get(source.path, set())
+            lines = source.scan.banned[name]
+            lines = [line for line in lines if text[line - 1].strip() not in old] or lines
+            shown = ", ".join(map(str, lines[:10])) + (", ..." if len(lines) > 10 else "")
+            place = f"{source.path}:{shown}" if len(lines) == 1 else f"{source.path}, lines {shown}"
+            yield Problem(source.path, f"{place}: {advice}.")
+
+
+def find_problems(sources: list[Source], baseline: Baseline) -> list[Problem]:
+    problems = []
+    for source in sources:
+        allowed = max(source.limit, baseline.files.get(source.path, 0))
+        if source.path.endswith("/mod.rs") and source.path not in baseline.files:
+            folder = Path(source.path).parent
+            text = f"{source.path}: name it `{folder}.rs`, not `mod.rs`."
+            problems.append(Problem(source.path, text))
+        if source.lines > allowed:
+            problems.append(long_file_problem(source, allowed))
+        problems += [
+            Problem(source.path, f"{source.path}: the module `{target}` has to end in `.rs`.")
+            for target in source.scan.module_paths
+            if not is_rust(target)
+        ]
+    for metric in FUNCTION_LIMITS:
+        problems += function_problems(sources, metric, baseline.functions[metric])
+    return problems + list(banned_problems(sources, baseline))
+
+
+def manifest_problems() -> list[Problem]:
+    problems = []
+    for path in sorted((REPOSITORY_ROOT / "crates").glob("*/Cargo.toml")):
+        if not re.search(r"^\[lints\]\s*\nworkspace = true$", path.read_text(), re.MULTILINE):
+            relative = path.relative_to(REPOSITORY_ROOT).as_posix()
+            text = f"{relative}: add `[lints]` with `workspace = true`."
+            problems.append(Problem(relative, text))
+    return problems
+
+
+def outdated_record(sources: list[Source], record: str, paths: set[str] | None) -> list[str]:
+    """Files that nobody touched are left out: two merged pull requests can leave them behind."""
+    recorded: dict[str, list[str]] = {}
+    for line in record.splitlines():
+        if line and not line.startswith("#"):
+            recorded.setdefault(line.split()[0], []).append(line)
+    actual = {source.path: entries for source in sources if (entries := record_of(source))}
+    return [
+        path
+        for path in sorted(recorded.keys() | actual.keys())
+        if (paths is None or path in paths)
+        and sorted(recorded.get(path, [])) != sorted(actual.get(path, []))
+    ]
+
+
+def find_base(requested: str | None) -> str | None:
+    if requested:
+        return git("rev-parse", "--verify", f"{requested}^{{commit}}").strip()
+    return (git("merge-base", "HEAD", "origin/main", check=False) or "").strip() or None
+
+
+def read_record() -> str:
+    path = REPOSITORY_ROOT / RECORD
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def report(problems: list[Problem], end: str) -> None:
+    print("\n".join(problem.text for problem in problems) + f"\n\n{end}", file=sys.stderr)
+
+
+def changes(requested_base: str | None) -> tuple[list[Source], Baseline, set[str] | None]:
+    if base := find_base(requested_base):
+        paths, now_at = changed_paths(base)
+        return read_sources(paths), baseline_of_revision(base, now_at), set(paths)
+    return read_sources(all_paths()), parse_record(read_record()), None
+
+
+def check(requested_base: str | None, update: bool = False) -> bool:
+    sources, baseline, paths = changes(requested_base)
+    if problems := manifest_problems() + find_problems(sources, baseline):
+        report(
+            problems,
+            f"Fix the code. Editing {RECORD}, the limits or lint levels doesn't help: "
+            "this check compares with main.",
+        )
+        return False
+    if update:
+        lines = [line for source in read_sources(all_paths()) for line in record_of(source)]
+        (REPOSITORY_ROOT / RECORD).write_text(
+            RECORD_HEADER + "".join(f"{line}\n" for line in lines), encoding="utf-8"
+        )
+    elif outdated := outdated_record(sources, read_record(), paths):
+        print(
+            f"{RECORD} is out of date for:\n  " + "\n  ".join(outdated) + "\n"
+            "The code is fine. Run `script/check-code-limits --update` and commit the file.",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+def edited_paths(event: dict) -> set[str]:
+    tool_input = event.get("tool_input", {})
+    paths = [tool_input.get("file_path"), tool_input.get("path"), *tool_input.get("paths", [])]
+    # Codex only gives the patch.
+    patch = tool_input.get("command")
+    if isinstance(patch, str):
+        paths += re.findall(r"^\*\*\* (?:(?:Add|Update) File|Move to): (.+?)\s*$", patch, re.MULTILINE)
+    directory = Path(event.get("cwd") or REPOSITORY_ROOT)
+    resolved = [(directory / path).resolve() for path in paths if path]
+    return {
+        path.relative_to(REPOSITORY_ROOT).as_posix()
+        for path in resolved
+        if is_rust(path.name) and path.is_relative_to(REPOSITORY_ROOT)
+    }
+
+
+def check_edited_files(paths: set[str]) -> bool:
+    sources = [
+        source
+        for source in read_sources(sorted(paths))
+        if git("check-ignore", "--quiet", source.path, check=False) is None
+    ]
+    base = find_base(None)
+    if base:
+        baseline = baseline_of_revision(base, {source.path: source.path for source in sources})
+    else:
+        baseline = parse_record(read_record())
+    if not find_problems(sources, baseline):
+        return True
+    # Perhaps the code comes from another file.
+    changed_sources, baseline, _ = changes(None)
+    problems = [it for it in find_problems(changed_sources, baseline) if it.path in paths]
+    if problems:
+        report(problems, "Fix this now: the pull request fails with the same message.")
+    return not problems
+
+
+def run_hook(event: dict) -> bool:
+    if event.get("tool_name", "").lower() != "bash":
+        return check_edited_files(edited_paths(event))
+    if re.search(r"\bgit\b[^\n;&|]*\spush\b", event.get("tool_input", {}).get("command", "")):
+        return check(None)
+    return True
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="script/check-code-limits")
+    parser.add_argument("--base", help="the commit to compare with")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--update", action="store_true")
+    mode.add_argument("--hook", action="store_true")
+    arguments = parser.parse_args()
+    if arguments.hook:
+        # Exit status 2 shows the message to the agent, and refuses a command that hasn't run yet.
+        sys.exit(0 if run_hook(json.load(sys.stdin)) else 2)
+    sys.exit(0 if check(arguments.base, arguments.update) else 1)
+
+
+if __name__ == "__main__":
+    main()

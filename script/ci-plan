@@ -43,10 +43,10 @@ PACKAGES_READING_PATH_PREFIXES = {
 SCANNED_SOURCE_PREFIX = "crates/"
 SCANNED_SOURCE_SUFFIX = ".rs"
 SOURCE_SCANNING_PACKAGE = "ui"
-CODE_SIZE_FILES = ("script/check-code-size", ".config/oversized-code.txt")
+CODE_LIMITS_FILES = ("script/check-code-limits", ".config/code-limits.txt")
 UNCHECKED_FILES = frozenset(
     {
-        *CODE_SIZE_FILES,
+        *CODE_LIMITS_FILES,
         ".config/typos.toml",
         ".gitignore",
         ".prettierrc",
@@ -54,7 +54,15 @@ UNCHECKED_FILES = frozenset(
         "LICENSE-GPL",
     }
 )
-UNCHECKED_PREFIXES = (".agents/", ".claude/", ".github/", ".zed/", "script/")
+UNCHECKED_PREFIXES = (
+    ".agents/",
+    ".claude/",
+    ".codex/",
+    ".github/",
+    ".omp/",
+    ".zed/",
+    "script/",
+)
 UNCHECKED_SUFFIXES = (".md",)
 
 DYLINT_PACKAGE = "title_bar"
@@ -275,8 +283,8 @@ class Snapshot:
         """None when the workspace has nothing for the job to check."""
         match job:
             case "format":
-                code_size = [self.source_digests.get(path) for path in CODE_SIZE_FILES]
-                inputs: object = [self.global_digest, self.rust_files, self.lint_files, code_size]
+                code_limits = [self.source_digests.get(path) for path in CODE_LIMITS_FILES]
+                inputs: object = [self.global_digest, self.rust_files, self.lint_files, code_limits]
             case "check-app":
                 names = [name for name in APP_PACKAGES if name in self.packages]
                 inputs = [self.inputs(name, with_tests=False) for name in names]
