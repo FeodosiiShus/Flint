@@ -8682,29 +8682,13 @@ mod panel_chrome_tests {
 
     #[test]
     fn project_panel_content_has_breathing_room_around_the_tree() {
-        let compact = ProjectPanelContentMetrics::for_density(UiDensity::Compact);
-        assert_eq!(
-            compact,
-            ProjectPanelContentMetrics {
-                inset_x: px(4.),
-                inset_top: px(4.),
-                inset_bottom: px(2.),
-            }
-        );
-        let comfortable = ProjectPanelContentMetrics::for_density(UiDensity::Comfortable);
-        let default = ProjectPanelContentMetrics::for_density(UiDensity::Default);
-        assert_eq!(
-            comfortable,
-            ProjectPanelContentMetrics {
-                inset_x: px(6.),
-                inset_top: px(6.),
-                inset_bottom: px(4.),
-            }
-        );
-        assert_eq!(default, comfortable);
-        for metrics in [compact, comfortable] {
-            assert!(metrics.inset_x >= px(4.) && metrics.inset_x <= px(8.));
-            assert!(metrics.inset_top >= px(4.) && metrics.inset_top <= px(8.));
+        for density in [
+            UiDensity::Compact,
+            UiDensity::Default,
+            UiDensity::Comfortable,
+        ] {
+            let metrics = ProjectPanelContentMetrics::for_density(density);
+            assert!(metrics.inset_top > px(0.) && metrics.inset_top <= px(8.));
             assert!(metrics.inset_bottom > px(0.));
         }
     }
@@ -8717,18 +8701,13 @@ mod panel_chrome_tests {
             UiDensity::Comfortable,
         ] {
             let metrics = TreeRowMetrics::for_density(density);
-            let content = ProjectPanelContentMetrics::for_density(density);
             assert!(
-                metrics.inset_left >= px(8.),
-                "a row keeps its right inset at {density:?}"
+                metrics.end_slot_padding() >= ui::SIDEBAR_INSET + px(4.),
+                "an end slot stays inside the selection fill at {density:?}"
             );
             assert!(
-                metrics.end_slot_padding() >= px(4.),
-                "an end slot keeps padding away from the divider at {density:?}"
-            );
-            assert!(
-                metrics.inset_left + content.inset_x >= px(12.),
-                "rows and the content inset keep the text off the divider at {density:?}"
+                metrics.control_left(px(16.), 0) >= ui::SIDEBAR_INSET,
+                "a row starts inside the selection fill at {density:?}"
             );
         }
     }

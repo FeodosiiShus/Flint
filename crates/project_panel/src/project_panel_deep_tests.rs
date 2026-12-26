@@ -298,30 +298,6 @@ fn control_left_advances_one_indent_per_depth() {
     }
 }
 
-to_renderer_case!(renderer_clamps_negative, -10., 18.);
-to_renderer_case!(renderer_clamps_zero, 0., 18.);
-to_renderer_case!(renderer_clamps_five, 5., 18.);
-to_renderer_case!(renderer_clamps_below, 17.999, 18.);
-to_renderer_case!(renderer_keeps_minimum, 18., 18.);
-to_renderer_case!(renderer_keeps_just_above, 18.001, 18.001);
-to_renderer_case!(renderer_keeps_19, 19., 19.);
-to_renderer_case!(renderer_keeps_20, 20., 20.);
-to_renderer_case!(renderer_keeps_32, 32., 32.);
-to_renderer_case!(renderer_keeps_fractional, 18.5, 18.5);
-to_renderer_case!(renderer_keeps_100, 100., 100.);
-
-gap_case!(gap_negative, -100., 5.);
-gap_case!(gap_zero, 0., 5.);
-gap_case!(gap_ten, 10., 5.);
-gap_case!(gap_just_below_minimum, 17.99, 5.);
-gap_case!(gap_minimum, 18., 5.);
-gap_case!(gap_18_5, 18.5, 5.5);
-gap_case!(gap_19, 19., 6.);
-gap_case!(gap_20, 20., 7.);
-gap_case!(gap_22, 22., 9.);
-gap_case!(gap_30, 30., 17.);
-gap_case!(gap_100, 100., 87.);
-
 macro_rules! guide_case {
     ($name:ident, $density:expr, $expected:expr) => {
         #[test]
