@@ -8,7 +8,8 @@ pub use gpui::{
 };
 
 pub use component::{
-    Component, ComponentScope, example_group, example_group_with_title, single_example,
+    Component, ComponentScope, ExampleState, example_group, example_group_with_title,
+    single_example,
 };
 pub use ui_macros::RegisterComponent;
 
