@@ -2383,12 +2383,19 @@ mod design_pixels {
     }
 
     fn design_picture(color: [u8; 3]) -> std::sync::Arc<gpui::Image> {
-        let pixels = image::RgbaImage::from_pixel(196, 118, image::Rgba([color[0], color[1], color[2], 255]));
+        let pixels = image::RgbaImage::from_pixel(
+            196,
+            118,
+            image::Rgba([color[0], color[1], color[2], 255]),
+        );
         let mut png = std::io::Cursor::new(Vec::new());
         pixels
             .write_to(&mut png, image::ImageFormat::Png)
             .expect("the picture is encoded");
-        std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png.into_inner()))
+        std::sync::Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Png,
+            png.into_inner(),
+        ))
     }
 
     fn open_design_conversation(
@@ -2415,7 +2422,10 @@ mod design_pixels {
         for (theme_name, theme_key) in [("One Light", "light"), ("Eva Dark", "dark")] {
             set_theme(project, theme_name);
             settle_window(agents);
-            save(&capture_window(agents), &format!("agents-window-{name}-{theme_key}"));
+            save(
+                &capture_window(agents),
+                &format!("agents-window-{name}-{theme_key}"),
+            );
         }
     }
 
@@ -2424,7 +2434,10 @@ mod design_pixels {
             eprintln!("{selector} is not drawn");
             return;
         };
-        agents.simulate_click(bounds.origin + point(px(40.), bounds.size.height / 2.), Modifiers::none());
+        agents.simulate_click(
+            bounds.origin + point(px(40.), bounds.size.height / 2.),
+            Modifiers::none(),
+        );
         settle_window(agents);
     }
 

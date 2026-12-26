@@ -1,6 +1,6 @@
 use acp::AgentTransport;
 use futures::{StreamExt as _, channel::mpsc, stream};
-use gpui::BackgroundExecutor;
+use gpui::{BackgroundExecutor, Image};
 use serde_json::{Value, json};
 
 use super::*;
@@ -121,10 +121,12 @@ fn design_replies_to(message: &Value) -> Vec<Value> {
             "content": {"type": "text", "text": text}}))
     };
     let tool = |id: &str, title: &str, kind: &str, status: &str| {
-        update(json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": title,
+        update(
+            json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": title,
             "kind": kind, "status": status, "rawInput": {"command": title},
             "content": [{"type": "content", "content": {"type": "text",
-                "text": "Finished `dev` profile [unoptimized + debuginfo] target(s) in 2m 54s\n0 errors"}}]}))
+                "text": "Finished `dev` profile [unoptimized + debuginfo] target(s) in 2m 54s\n0 errors"}}]}),
+        )
     };
     match message["method"].as_str() {
         Some("initialize") => vec![answer(json!({"protocolVersion": 1,
@@ -133,20 +135,25 @@ fn design_replies_to(message: &Value) -> Vec<Value> {
         Some("session/prompt") if message.to_string().contains("Push") => vec![
             text("The branch is ready."),
             json!({"jsonrpc": "2.0", "id": "ask-1", "method": "session/request_permission",
-                "params": {"sessionId": SESSION_ID,
-                    "toolCall": {"toolCallId": "push", "title": "git push origin main",
-                        "kind": "execute", "status": "pending",
-                        "rawInput": {"command": "git push origin main"}},
-                    "options": [
-                        {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
-                        {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
-                        {"optionId": "no", "name": "Deny", "kind": "reject_once"}
-                    ]}}),
+            "params": {"sessionId": SESSION_ID,
+                "toolCall": {"toolCallId": "push", "title": "git push origin main",
+                    "kind": "execute", "status": "pending",
+                    "rawInput": {"command": "git push origin main"}},
+                "options": [
+                    {"optionId": "once", "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
+                    {"optionId": "no", "name": "Deny", "kind": "reject_once"}
+                ]}}),
         ],
         Some("session/prompt") => vec![
             tool("run-1", "git status", "execute", "completed"),
             tool("read-1", "Read 3.log", "read", "completed"),
-            tool("search-1", "Searched for core-graphics", "search", "completed"),
+            tool(
+                "search-1",
+                "Searched for core-graphics",
+                "search",
+                "completed",
+            ),
             text(
                 "The macOS build is queued for `127bf4fda5`. I put the workflow back and look \
                  at how the local compile ended. See https://github.com/example/project/pull/40",
@@ -154,11 +161,13 @@ fn design_replies_to(message: &Value) -> Vec<Value> {
             tool("run-2", "cargo fmt", "execute", "completed"),
             tool("run-3", "cargo clippy", "execute", "failed"),
             text("I change the versions in the draft worktree only: `cocoa` and `core-text`."),
-            update(json!({"sessionUpdate": "tool_call", "toolCallId": "edit", "title": "Edit Cargo.toml",
+            update(
+                json!({"sessionUpdate": "tool_call", "toolCallId": "edit", "title": "Edit Cargo.toml",
                 "kind": "edit", "status": "completed", "locations": [{"path": "Cargo.toml"}],
                 "content": [{"type": "diff", "path": "/Cargo.toml",
                     "oldText": "[workspace.dependencies]\ncocoa = \"=0.26.0\"\n",
-                    "newText": "[workspace.dependencies]\ncocoa = \"=0.26.1\"\n"}]})),
+                    "newText": "[workspace.dependencies]\ncocoa = \"=0.26.1\"\n"}]}),
+            ),
             update(json!({"sessionUpdate": "plan", "entries": [
                 {"content": "List the open pull requests", "priority": "medium", "status": "completed"},
                 {"content": "Read diffs, reviews and CI", "priority": "medium", "status": "in_progress"},
