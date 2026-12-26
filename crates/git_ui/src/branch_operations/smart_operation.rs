@@ -511,7 +511,10 @@ impl Render for SmartOperationDialog {
         let operation = self.operation;
         let force_label = operation.force_label().filter(|_| self.offers_force);
         let force_warning = force_label.map(|label| {
-            Label::new(format!("{label} discards your changes in these files.")).color(Color::Muted)
+            Label::new(format!(
+                "{label} discards your changes in these files. This can't be undone."
+            ))
+            .color(Color::Muted)
         });
         let force_button = force_label.map(|label| {
             DialogButton::new("smart-operation-force", label)

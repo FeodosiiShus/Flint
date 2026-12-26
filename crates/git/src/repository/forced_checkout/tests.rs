@@ -88,16 +88,39 @@ async fn discarding_touches_only_the_listed_files_and_restoring_undoes_it(cx: &m
     assert_eq!(git(cx, root, &["status", "--porcelain"]).await, " M f1\n");
     assert_eq!(read(root, "f1").as_deref(), Some("keep\n"));
 
-    repository
+    let restored = repository
         .restore(discarded, Arc::default())
         .await
         .expect("the changes come back");
+    assert!(restored);
 
     assert_eq!(git(cx, root, &["status", "--porcelain"]).await, status);
     // Line feeds only, although `core.autocrlf` would have git write CRLF.
     assert_eq!(read(root, "both").as_deref(), Some("unstaged\n"));
     assert_eq!(read(root, "f[1]").as_deref(), Some("discard\n"));
     assert_eq!(git(cx, root, &["show", ":both"]).await, "staged\n");
+    assert_eq!(git(cx, root, &["stash", "list"]).await, "");
+}
+
+#[gpui::test]
+async fn nothing_is_restored_once_head_has_moved(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let root = directory.path();
+    let repository = repository(cx, root).await;
+    let files = changed_files(cx, root).await;
+
+    let discarded = repository
+        .discard(files, Arc::default())
+        .await
+        .expect("the changes are discarded");
+    git(cx, root, &["switch", "-q", "-c", "elsewhere"]).await;
+    let restored = repository
+        .restore(discarded, Arc::default())
+        .await
+        .expect("git answers");
+
+    assert!(!restored);
+    assert_eq!(git(cx, root, &["status", "--porcelain"]).await, " M f1\n");
     assert_eq!(git(cx, root, &["stash", "list"]).await, "");
 }
 

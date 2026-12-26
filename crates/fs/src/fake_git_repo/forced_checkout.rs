@@ -35,8 +35,8 @@ impl ForcedCheckout for FakeGitRepository {
         &self,
         _discarded: DiscardedChanges,
         _env: Arc<HashMap<String, String>>,
-    ) -> BoxFuture<'_, Result<()>> {
-        async { Ok(()) }.boxed()
+    ) -> BoxFuture<'_, Result<bool>> {
+        async { Ok(true) }.boxed()
     }
 
     fn forget(

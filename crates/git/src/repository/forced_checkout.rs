@@ -28,6 +28,8 @@ pub struct DiscardedChanges {
     files: Vec<SavedFile>,
     /// A stash of the index and the worktree, listed in `git stash list` until it is forgotten.
     stash: Option<String>,
+    /// The commit and the branch `HEAD` was on.
+    head: String,
 }
 
 #[derive(Debug)]
@@ -59,7 +61,11 @@ pub trait ForcedCheckout: Send + Sync {
         env: Environment,
     ) -> BoxFuture<'_, Result<DiscardedChanges>>;
 
-    fn restore(&self, discarded: DiscardedChanges, env: Environment) -> BoxFuture<'_, Result<()>>;
+    /// Gives the changes back after a checkout that failed. Returns `false`, having written
+    /// nothing, if `HEAD` moved all the same, as it does when a `post-checkout` hook fails: the
+    /// old content would turn into staged reverts of the new branch.
+    fn restore(&self, discarded: DiscardedChanges, env: Environment)
+    -> BoxFuture<'_, Result<bool>>;
 
     fn forget(&self, discarded: DiscardedChanges, env: Environment) -> BoxFuture<'_, Result<()>>;
 }
@@ -97,14 +103,24 @@ impl ForcedCheckout for RealGitRepository {
             .boxed()
     }
 
-    fn restore(&self, discarded: DiscardedChanges, env: Environment) -> BoxFuture<'_, Result<()>> {
+    fn restore(
+        &self,
+        discarded: DiscardedChanges,
+        env: Environment,
+    ) -> BoxFuture<'_, Result<bool>> {
         let git = self.git_binary_in_worktree();
         let work_directory = self.working_directory();
         self.executor
             .spawn(async move {
                 let git = git?;
+                if current_head(&git, &env).await? != discarded.head {
+                    // A stash that stays behind loses nothing.
+                    drop_stash(&git, &discarded, &env).await.log_err();
+                    return Ok(false);
+                }
                 restore(&git, &work_directory?, &discarded, &env).await?;
-                drop_stash(&git, &discarded, &env).await
+                drop_stash(&git, &discarded, &env).await?;
+                Ok(true)
             })
             .boxed()
     }
@@ -205,8 +221,13 @@ async fn discard(
             Ok(SavedFile { path, content })
         })
         .collect::<Result<Vec<_>>>()?;
+    let head_reference = current_head(git, env).await?;
     let stash = store_stash(git, env).await?;
-    let discarded = DiscardedChanges { files, stash };
+    let discarded = DiscardedChanges {
+        files,
+        stash,
+        head: head_reference,
+    };
 
     let removed = async {
         run_pathspec_command(
@@ -225,6 +246,16 @@ async fn discard(
         return Err(error);
     }
     Ok(discarded)
+}
+
+async fn current_head(git: &GitBinary, env: &HashMap<String, String>) -> Result<String> {
+    let arguments = ["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"];
+    let output = ensure_git_success(
+        git.build_stable_command_with_env(&arguments, env)
+            .output()
+            .await?,
+    )?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 async fn store_stash(git: &GitBinary, env: &HashMap<String, String>) -> Result<Option<String>> {

@@ -40,7 +40,7 @@ impl Repository {
     pub fn restore_after_checkout(
         &mut self,
         discarded: DiscardedChanges,
-    ) -> oneshot::Receiver<Result<()>> {
+    ) -> oneshot::Receiver<Result<bool>> {
         self.send_forced_checkout_step("restore_after_checkout", move |forced, env| {
             forced.restore(discarded, env)
         })

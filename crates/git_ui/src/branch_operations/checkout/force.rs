@@ -90,10 +90,18 @@ async fn force_step(
             let restoring = context.repository.update(cx, |repository, _| {
                 repository.restore_after_checkout(discarded)
             });
-            if let Err(restore_error) = receive(restoring).await {
-                report_failure(&context, &run, &error, cx);
-                integrate::notify_failure(&context, NOT_RESTORED_TITLE, &restore_error, cx);
-                return false;
+            match receive(restoring).await {
+                Ok(true) => {}
+                // The branch was switched anyway, so only the failure is left to show.
+                Ok(false) => {
+                    report_failure(&context, &run, &error, cx);
+                    return false;
+                }
+                Err(restore_error) => {
+                    report_failure(&context, &run, &error, cx);
+                    integrate::notify_failure(&context, NOT_RESTORED_TITLE, &restore_error, cx);
+                    return false;
+                }
             }
             match newly_overwritten(&error) {
                 Some(new_files) => {

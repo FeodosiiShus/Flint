@@ -197,3 +197,30 @@ async fn a_change_made_while_the_dialog_is_open_is_asked_about_again(cx: &mut Te
     assert_eq!(read_file(root.join("later.txt")), "typed meanwhile");
     assert_nothing_switched(&root).await;
 }
+
+#[gpui::test]
+async fn a_failing_post_checkout_hook_does_not_bring_the_old_content_onto_the_new_branch(
+    cx: &mut TestAppContext,
+) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (mut fixture, root) = dirty_repository(cx).await;
+    git(&root, &["config", "core.hooksPath", ".git/hooks"]).await;
+    let hooks = root.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).expect("the hooks directory is created");
+    write(
+        &hooks,
+        "post-checkout",
+        "#!/bin/sh\necho hook failed >&2\nexit 1\n",
+    );
+    std::fs::set_permissions(
+        hooks.join("post-checkout"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .expect("the hook is executable");
+    fixture.start(|context, window, cx| checkout(context, RefTarget::local("topic"), window, cx));
+
+    force_checkout(&mut fixture, "Could not checkout topic").await;
+
+    assert_only_listed_changes_discarded(&root, "topic").await;
+}
