@@ -763,7 +763,7 @@ fn save_search(project: &mut Project, name: &str) {
         .cx
         .debug_bounds("picker_shell_surface")
         .expect("search everywhere is open");
-    let scale = DEFAULT_CONFIGURATION.scale;
+    let scale = SCALE;
     let pixels = |value: Pixels| (f32::from(value) * scale).round() as u32;
     image::imageops::crop_imm(
         &image,
@@ -820,6 +820,7 @@ fn draws_the_windows_of_the_design_pictures_with_search() {
             &mut project,
             Configuration {
                 window: WINDOW,
+                scale: SCALE,
                 ..DEFAULT_CONFIGURATION
             },
         );
@@ -845,6 +846,7 @@ fn draws_the_windows_of_the_design_pictures_with_search() {
             &mut project,
             Configuration {
                 window: size(px(500.), px(600.)),
+                scale: SCALE,
                 ..DEFAULT_CONFIGURATION
             },
         );
@@ -855,6 +857,7 @@ fn draws_the_windows_of_the_design_pictures_with_search() {
             &mut project,
             Configuration {
                 window: WINDOW,
+                scale: SCALE,
                 ..DEFAULT_CONFIGURATION
             },
         );
