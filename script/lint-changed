@@ -64,7 +64,7 @@ if [[ "$MODE" == push ]]; then
     compgen -G "target/dylint/target/$toolchain-*/debug/deps/libgpui-*" > /dev/null &&
         command -v cargo-dylint > /dev/null || leave_to_ci "Dylint"
     # Incremental data would double the space that the build takes.
-    run Dylint env CARGO_INCREMENTAL=0 DYLINT_RUSTFLAGS="-D file_too_long" \
+    run Dylint env CARGO_INCREMENTAL=0 DYLINT_RUSTFLAGS="-A warnings -D file_too_long" \
         cargo dylint --all -- --locked --all-targets "${packages[@]}"
 fi
 echo "$state" > "$passed"
