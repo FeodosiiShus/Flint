@@ -50,7 +50,7 @@ pub struct WorkspaceSettingsContent {
     ///
     /// Default: enabled, after 15 seconds
     pub autosave_when_idle: Option<AutosaveWhenIdleContent>,
-    /// Controls previous session restoration in freshly launched Zed instance.
+    /// Controls previous session restoration in freshly launched Flint instance.
     /// Values: empty_tab, last_workspace, last_session, launchpad
     /// Default: last_session
     pub restore_on_startup: Option<RestoreOnStartupBehavior>,
@@ -86,19 +86,19 @@ pub struct WorkspaceSettingsContent {
     ///
     /// Default: auto ("on" on macOS, "off" otherwise)
     pub when_closing_with_no_tabs: Option<CloseWindowWhenNoItems>,
-    /// Whether to optimize Zed's interface for assistive technology such as
+    /// Whether to optimize Flint's interface for assistive technology such as
     /// screen readers.
     ///
     /// Default: false
     pub accessible_mode: Option<bool>,
     /// Whether to use the system provided dialogs for Open and Save As.
-    /// When set to false, Zed will use the built-in keyboard-first pickers.
+    /// When set to false, Flint will use the built-in keyboard-first pickers.
     ///
     /// Default: true
     pub use_system_path_prompts: Option<bool>,
     /// Whether to use the system provided prompts.
-    /// When set to false, Zed will use the built-in prompts.
-    /// Note that this setting has no effect on Linux, where Zed will always
+    /// When set to false, Flint will use the built-in prompts.
+    /// Note that this setting has no effect on Linux, where Flint will always
     /// use the built-in prompts.
     ///
     /// Default: true
@@ -166,7 +166,7 @@ pub struct WorkspaceSettingsContent {
     ///
     /// Default: ` — `
     pub window_title_separator: Option<String>,
-    /// Controls whether Zed or the window manager or compositor draws window decorations on Linux.
+    /// Controls whether Flint or the window manager or compositor draws window decorations on Linux.
     ///
     /// Default: client
     pub window_decorations: Option<WindowDecorations>,
@@ -392,7 +392,7 @@ pub enum FullscreenMode {
     Simple,
 }
 
-/// Configures what draws Zed's window decorations on Linux.
+/// Configures what draws Flint's window decorations on Linux.
 /// This setting has no effect on other platforms.
 #[derive(
     Copy,
@@ -409,7 +409,7 @@ pub enum FullscreenMode {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum WindowDecorations {
-    /// Zed draws its own window decorations/titlebar (client-side decoration).
+    /// Flint draws its own window decorations/titlebar (client-side decoration).
     #[default]
     Client,
     /// The window manager or compositor draws the server-side window
@@ -467,7 +467,7 @@ impl CloseWindowWhenNoItems {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum CliDefaultOpenBehavior {
-    /// Open directories as a new workspace in the current Zed window's sidebar.
+    /// Open directories as a new workspace in the current Flint window's sidebar.
     #[default]
     #[strum(serialize = "Add to Existing Window")]
     ExistingWindow,
@@ -492,7 +492,7 @@ pub enum CliDefaultOpenBehavior {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum DefaultOpenBehavior {
-    /// Open projects in the current Zed window.
+    /// Open projects in the current Flint window.
     #[default]
     #[strum(serialize = "Add to Existing Window")]
     ExistingWindow,
@@ -522,7 +522,7 @@ pub enum RestoreOnStartupBehavior {
     EmptyTab,
     /// Restore the workspace that was closed last.
     LastWorkspace,
-    /// Restore all workspaces that were open when quitting Zed.
+    /// Restore all workspaces that were open when quitting Flint.
     #[default]
     LastSession,
     /// Show the launchpad with recent projects (no tabs).
