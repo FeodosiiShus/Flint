@@ -59,17 +59,17 @@ It stops at the first failed job and prints the reason. The last lines name the 
 
 To debug a test by hand:
 
-| What                                                          | Command                                                                          |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| One crate, or one test in it                                  | `bash script/local-ci-tests -p <crate> [<test name>]`                            |
-| The app crate                                                 | `bash script/local-ci-tests -p zed --bin flint [<test name>]`                    |
-| Everything your changes affect                                | `bash script/local-ci-tests --affected`                                          |
-| The same, compared with a branch                              | `bash script/local-ci-tests --affected --base origin/main`                       |
-| Tests that need macOS, for crates changed since `origin/main` | `bash script/local-ci-tests --macos`                                             |
-| All tests that need macOS                                     | `bash script/local-ci-tests --macos --all`                                       |
+| What                                                          | Command                                                       |
+| ------------------------------------------------------------- | ------------------------------------------------------------- |
+| One crate, or one test in it                                  | `bash script/local-ci-tests -p <crate> [<test name>]`         |
+| The app crate                                                 | `bash script/local-ci-tests -p zed --bin flint [<test name>]` |
+| Everything your changes affect                                | `bash script/local-ci-tests --affected`                       |
+| The same, compared with a branch                              | `bash script/local-ci-tests --affected --base origin/main`    |
+| Tests that need macOS, for crates changed since `origin/main` | `bash script/local-ci-tests --macos`                          |
+| All tests that need macOS                                     | `bash script/local-ci-tests --macos --all`                    |
 | The tests that open windows and take the focus                | `bash script/local-ci-tests -p gpui_macos --test window_activation -- --ignored` |
-| The app in a finished DMG                                     | `script/test-mac-app <path to the DMG>`                                          |
-| The scripts in `script/`                                      | `python3 -m unittest discover -s script/tests`                                   |
+| The app in a finished DMG                                     | `script/test-mac-app <path to the DMG>`                       |
+| The scripts in `script/`                                      | `python3 -m unittest discover -s script/tests`                |
 
 `bash script/check-static` runs the checks that build nothing: formatting, typos, shell scripts, keymaps, licenses, protobuf files and unused dependencies. It needs `typos`, `shellcheck`, `pnpm`, `buf` and `cargo-shear`. To run it before every commit, save this as `.git/hooks/pre-commit` and make the file executable:
 
@@ -86,13 +86,13 @@ exec bash script/check-static
 
 ## Continuous integration
 
-| Workflow                                                    | When it runs                                                       | What it does                                                                                                                                            |
-| ----------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`checks.yml`](../.github/workflows/checks.yml)             | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu |
-| [`mutants.yml`](../.github/workflows/mutants.yml)           | On pull requests that change Rust code                             | Reports [which changed lines the tests don't check](#find-weak-tests)                                                                                   |
-| [`build-macos.yml`](../.github/workflows/build-macos.yml)   | By hand                                                            | The macOS tests, the app, and a test of that app, on one Mac runner                                                                                     |
-| [`measure-main.yml`](../.github/workflows/measure-main.yml) | On every push to `main`                                            | Measures the speed of `main`, for pull requests to compare with                                                                                         |
-| [`warm-cache.yml`](../.github/workflows/warm-cache.yml)     | Twice a week, and when dependencies or toolchains change on `main` | Fills the build caches that pull requests use                                                                                                           |
+| Workflow                                                  | When it runs                                                       | What it does                                                                                                            |
+| --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu |
+| [`mutants.yml`](../.github/workflows/mutants.yml)         | On pull requests that change Rust code                             | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
+| [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The macOS tests, the app, and a test of that app, on one Mac runner                                                     |
+| [`measure-main.yml`](../.github/workflows/measure-main.yml) | On every push to `main` | Measures the speed of `main`, for pull requests to compare with |
+| [`warm-cache.yml`](../.github/workflows/warm-cache.yml)   | Twice a week, and when dependencies or toolchains change on `main` | Fills the build caches that pull requests use                                                                           |
 
 Pushes to `main` and to branches without a pull request are not checked.
 
