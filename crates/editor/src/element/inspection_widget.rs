@@ -58,7 +58,8 @@ impl SeverityGroup {
 
     fn color(self) -> Color {
         match self {
-            Self::Errors => Color::Error,
+            // The soft red of the error counts elsewhere in the window.
+            Self::Errors => Color::VersionControlDeleted,
             Self::Warnings => Color::Warning,
             Self::WeakWarnings => Color::Info,
         }
@@ -747,7 +748,11 @@ mod tests {
         assert_eq!(
             model.status,
             StatusContent::Severities(SmallVec::from_vec(vec![
-                severity(IconName::InspectionsErrorEmpty, Color::Error, 2),
+                severity(
+                    IconName::InspectionsErrorEmpty,
+                    Color::VersionControlDeleted,
+                    2
+                ),
                 severity(IconName::Warning, Color::Warning, 3),
                 severity(IconName::Warning, Color::Info, 4),
             ])),
@@ -805,7 +810,7 @@ mod tests {
             with_errors.status,
             StatusContent::Severities(SmallVec::from_vec(vec![severity(
                 IconName::InspectionsErrorEmpty,
-                Color::Error,
+                Color::VersionControlDeleted,
                 1
             )])),
             "below full highlighting errors use the outline icon"
@@ -1044,7 +1049,11 @@ mod tests {
     fn inspection_widget_severity_icons_are_16_px_without_padding(cx: &mut TestAppContext) {
         init_test(cx, |_| {});
         let cx = cx.add_empty_window();
-        let error = severity(IconName::InspectionsErrorEmpty, Color::Error, 1);
+        let error = severity(
+            IconName::InspectionsErrorEmpty,
+            Color::VersionControlDeleted,
+            1,
+        );
         let warning = severity(IconName::Warning, Color::Warning, 1);
         let mut widths = None;
         cx.draw(

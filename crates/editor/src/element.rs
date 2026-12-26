@@ -5,8 +5,8 @@ mod inspection_widget;
 mod mouse;
 
 use gutter_geometry::{
-    VcsMarkerPlacement, crease_toggle_x, gutter_button_x, gutter_separator_bounds,
-    left_edge_strip_width, line_number_button_x, line_number_font_size,
+    VcsMarkerPlacement, crease_toggle_x, gutter_button_x, left_edge_strip_width,
+    line_number_button_x, line_number_font_size,
 };
 #[cfg(test)]
 pub(crate) use header::StickyHeader;
@@ -4903,15 +4903,6 @@ impl EditorElement {
                             size: size(px(1.), layout.position_map.text_hitbox.size.height),
                         }),
                         color,
-                    ));
-                }
-
-                if layout.gutter_hitbox.size.width > Pixels::ZERO {
-                    window.paint_quad(fill(
-                        window.pixel_snap_bounds(gutter_separator_bounds(
-                            layout.gutter_hitbox.bounds,
-                        )),
-                        cx.theme().colors().editor_indent_guide,
                     ));
                 }
             }
@@ -11444,7 +11435,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_gutter_separator_and_right_margin_use_the_theme_line_colors(cx: &mut TestAppContext) {
+    fn test_the_gutter_has_no_separator_and_the_right_margin_uses_its_theme_color(
+        cx: &mut TestAppContext,
+    ) {
         init_test(cx, |_| {});
         update_test_language_settings(cx, &|settings| {
             settings.defaults.preferred_line_length = Some(20);
@@ -11505,23 +11498,15 @@ mod tests {
         };
         let separators = one_pixel_lines(separator_color);
         let margins = one_pixel_lines(margin_color);
-        assert_eq!(
-            separators.len(),
-            1,
-            "IntelliJ's New UI draws the gutter separator as one line in INDENT_GUIDE, which \
-             Flint's editor.indent_guide carries: {separators:?}"
+        assert!(
+            separators.is_empty(),
+            "the design has no line between the gutter and the code: {separators:?}"
         );
         assert_eq!(
             margins.len(),
             1,
             "the right margin is one line in RIGHT_MARGIN_COLOR, Flint's editor.wrap_guide: \
              {margins:?}"
-        );
-        assert!(
-            separators[0] < margins[0],
-            "the gutter separator {:?} sits left of the right margin {:?}",
-            separators[0],
-            margins[0]
         );
     }
 

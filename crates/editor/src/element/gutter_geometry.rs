@@ -301,16 +301,6 @@ fn left_edge_deleted_marker_width(setting: GitGutterWidth, line_height: Pixels) 
     }
 }
 
-pub(super) fn gutter_separator_bounds(gutter_bounds: Bounds<Pixels>) -> Bounds<Pixels> {
-    Bounds::new(
-        point(
-            gutter_bounds.right() - GUTTER_SEPARATOR_WIDTH,
-            gutter_bounds.top(),
-        ),
-        size(GUTTER_SEPARATOR_WIDTH, gutter_bounds.size.height),
-    )
-}
-
 pub(crate) fn line_number_font_size(buffer_font_size: Pixels) -> Pixels {
     (buffer_font_size + LINE_NUMBER_FONT_SIZE_DELTA).max(MINIMUM_LINE_NUMBER_FONT_SIZE)
 }
@@ -737,16 +727,6 @@ mod tests {
         assert_eq!(
             left_edge_deleted_marker_width(GitGutterWidth::Custom(PixelSetting(0.0)), px(22.0)),
             px(0.0),
-        );
-    }
-
-    #[test]
-    fn intellij_gutter_separator_is_one_pixel_at_the_gutter_edge() {
-        let gutter_bounds = Bounds::new(gutter_origin(), size(GUTTER_WIDTH, px(300.)));
-
-        assert_eq!(
-            gutter_separator_bounds(gutter_bounds),
-            Bounds::new(point(px(69.), px(5.)), size(px(1.), px(300.))),
         );
     }
 
