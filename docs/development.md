@@ -47,13 +47,13 @@ When the volume is full, builds stop with "No space left on device". `cargo clea
 
 ## Test
 
-The tests run in GitHub Actions for every pull request, so there is no need to run them on your own machine. After pushing, wait for the result with:
+The tests run in GitHub Actions for every pull request, so there is no need to run them on your own machine. Open a pull request as a draft while you work on it: a draft gets only [quick checks](#continuous-integration). After pushing, wait for the result with:
 
 ```sh
 script/ci-watch checks
 ```
 
-It stops at the first failed job and prints the reason. The last lines name the commit, the run and what to do next. `replaced` means that the branch has a newer commit, so the result doesn't count.
+It stops at the first failed job and prints the reason. The last lines name the commit, the run and what to do next. `replaced` means that the branch has a newer commit, so the result doesn't count. `passed (draft checks only)` means that the full checks are still missing: mark the pull request as ready to start them. `script/ci-watch merge <number>` merges only after the full checks of the latest commit passed.
 
 `script/ci-watch status` shows the newest checks and macOS build of the current branch without waiting, and whether they belong to its latest commit. Add `--ref <branch>` for another branch.
 
@@ -107,7 +107,7 @@ Code that is only compiled on macOS isn't checked on pull requests, because they
 
 | Workflow                                                  | When it runs                                                       | What it does                                                                                                            |
 | --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu |
+| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu. For a draft only the formatting and the tests of the crates it edits |
 | [`mutants.yml`](../.github/workflows/mutants.yml)         | After the checks of a pull request that changes Rust code passed   | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
 | [`coverage.yml`](../.github/workflows/coverage.yml)       | Every Sunday on `main`, or by hand                                 | Reports [where tests are missing the most](#find-code-without-tests)                                                    |
 | [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The macOS tests, the app, and a test of that app, on one Mac runner                                                     |
@@ -119,6 +119,7 @@ Pushes to `main` and to branches without a pull request are not checked.
 [`script/ci-plan`](../script/ci-plan) decides what a pull request has to run and splits the tests into at most 5 parallel jobs. A check is skipped when nothing it depends on differs from `main`, or when it already passed for the same code earlier in the same pull request:
 
 - A change to a crate runs its tests and those of the crates built on it. A change that is only in tests runs just that crate.
+- A draft leaves out the crates that are only built on the edited ones, and every check except formatting. They run once the pull request is marked as ready, even without a new commit. Turning it back into a draft cancels them.
 - After a failure, the next push repeats what failed and what the push changed.
 - A new version number, or one updated dependency, only affects the crates that use it.
 - Changes to the checks themselves, to the toolchain or to build profiles run everything. So does starting the workflow by hand.
