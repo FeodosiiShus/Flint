@@ -12,6 +12,17 @@ use super::*;
 
 const NEW_BRANCH: &str = "test/agents-local";
 
+/// What happens around the window before the branch is checked out.
+#[derive(Clone, Copy, PartialEq)]
+enum Around {
+    /// The Agents window watches the Git directory of a session's folder beside the editor.
+    SessionWatches,
+    /// It stops watching, as when the session moves to another folder or is put to sleep.
+    SessionStopsWatching,
+    /// The window is in the background and another project is open.
+    Background,
+}
+
 #[allow(clippy::disallowed_methods)]
 fn git(directory: &Path, arguments: &[&str]) {
     let output = std::process::Command::new("git")
@@ -47,7 +58,12 @@ async fn wait_for_widget(branch: &str, cx: &mut VisualTestContext) {
     panic!("the title bar never showed {branch}");
 }
 
-async fn check_out_outside(folder: &Path, git_directory: &Path, cx: &mut TestAppContext) {
+async fn check_out_outside(
+    folder: &Path,
+    git_directory: &Path,
+    around: Around,
+    cx: &mut TestAppContext,
+) {
     cx.executor().allow_parking();
     cx.update(|cx| {
         AppState::test(cx);
@@ -65,8 +81,20 @@ async fn check_out_outside(folder: &Path, git_directory: &Path, cx: &mut TestApp
     });
     cx.update(|window, _| window.activate_window());
     wait_for_widget("main", cx).await;
-    // The Agents window watches the Git directory of a session's folder beside the editor.
-    let _agents_watch = fs.watch(git_directory, Duration::from_millis(100)).await;
+    let mut session_watch = Some(fs.watch(git_directory, Duration::from_millis(100)).await);
+    let (_other_directory, other) = repository();
+    let _other_project = match around {
+        Around::SessionWatches => None,
+        Around::SessionStopsWatching => {
+            session_watch.take();
+            None
+        }
+        Around::Background => {
+            cx.deactivate_window();
+            Some(Project::test(fs.clone(), [other.as_path()], cx).await)
+        }
+    };
+    cx.run_until_parked();
 
     git(folder, &["checkout", "-b", NEW_BRANCH]);
     std::fs::write(folder.join("a.txt"), "two\n").expect("the file is written");
@@ -103,7 +131,7 @@ fn repository() -> (tempfile::TempDir, std::path::PathBuf) {
 #[gpui::test]
 async fn external_git_branch_of_a_folder_shows(cx: &mut TestAppContext) {
     let (_directory, app) = repository();
-    check_out_outside(&app, &app.join(".git"), cx).await;
+    check_out_outside(&app, &app.join(".git"), Around::SessionWatches, cx).await;
 }
 
 #[gpui::test]
@@ -116,7 +144,13 @@ async fn external_git_branch_of_a_linked_worktree_shows(cx: &mut TestAppContext)
     // Until the linked worktree is on `main`, as the other test starts.
     git(&app, &["checkout", "--detach"]);
     git(&linked, &["checkout", "main"]);
-    check_out_outside(&linked, &app.join(".git/worktrees/linked"), cx).await;
+    check_out_outside(
+        &linked,
+        &app.join(".git/worktrees/linked"),
+        Around::SessionWatches,
+        cx,
+    )
+    .await;
 }
 
 #[cfg(unix)]
@@ -125,5 +159,30 @@ async fn external_git_branch_of_a_folder_opened_through_a_symlink_shows(cx: &mut
     let (_directory, app) = repository();
     let link = app.with_file_name("link");
     std::os::unix::fs::symlink(&app, &link).expect("the link is made");
-    check_out_outside(&link, &app.join(".git"), cx).await;
+    check_out_outside(&link, &app.join(".git"), Around::SessionWatches, cx).await;
+}
+
+#[gpui::test]
+async fn external_git_branch_shows_after_a_session_stops_watching(cx: &mut TestAppContext) {
+    let (_directory, app) = repository();
+    check_out_outside(&app, &app.join(".git"), Around::SessionStopsWatching, cx).await;
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn external_git_branch_shows_through_a_symlink_after_a_session_stops_watching(
+    cx: &mut TestAppContext,
+) {
+    let (_directory, app) = repository();
+    let link = app.with_file_name("link");
+    std::os::unix::fs::symlink(&app, &link).expect("the link is made");
+    check_out_outside(&link, &app.join(".git"), Around::SessionStopsWatching, cx).await;
+}
+
+#[gpui::test]
+async fn external_git_branch_shows_in_the_background_beside_another_project(
+    cx: &mut TestAppContext,
+) {
+    let (_directory, app) = repository();
+    check_out_outside(&app, &app.join(".git"), Around::Background, cx).await;
 }
