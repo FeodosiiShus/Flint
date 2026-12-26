@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 # Lists the functions of a crate that are complex and that the tests run the least, with the lines
-# that never run. Takes the newest report of the Coverage workflow and needs `cargo-crap`.
+# that never run. Takes the newest report of main from the Coverage workflow. Needs `cargo-crap`.
 #   script/weak-spots <crate> [<count>]
 set -euo pipefail
 cd "$(dirname "$0")/.."
+crate="${1:?name a crate}"
 
+artifact="$(gh api "repos/{owner}/{repo}/actions/artifacts?name=coverage&per_page=100" --jq \
+    '[.artifacts[] | select(.workflow_run.head_branch == "main" and (.expired | not))][0].id // empty')"
+if [[ -z "$artifact" ]]; then
+    echo "main has no coverage report. Start one, which takes about 45 minutes:" >&2
+    echo "  gh workflow run coverage.yml --ref main" >&2
+    exit 1
+fi
 directory="$(mktemp -d)"
 trap 'rm -rf "$directory"' EXIT
-artifact="$(gh api "repos/{owner}/{repo}/actions/artifacts?name=coverage&per_page=1" --jq '.artifacts[0].id')"
 gh api "repos/{owner}/{repo}/actions/artifacts/${artifact}/zip" > "${directory}/coverage.zip"
 unzip -q "${directory}/coverage.zip" lcov.info -d "$directory"
-cargo crap --lcov "${directory}/lcov.info" --package "${1:?name a crate}" --top "${2:-10}" --missing skip
+cargo crap --lcov "${directory}/lcov.info" --package "$crate" --top "${2:-10}" --missing skip

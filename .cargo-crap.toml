@@ -1,11 +1,35 @@
 # https://github.com/minikin/cargo-crap: finds complex functions without tests.
 uncovered-hints = true
+
+# Fakes for tests that share a file with code of the app.
+allow = ["Fake*::*", "Test*::*"]
+
 exclude = [
-    # Not in the app: it is only built for macOS, and these are for Linux or for the tests.
+    # Crates that the app for macOS doesn't contain.
     "crates/gpui_linux/**",
     "crates/gpui_wgpu/**",
     "crates/performance_checks/**",
     "crates/bench_metrics/**",
     "crates/extension_api/**",
     "tooling/**",
+    "**/build.rs",
+    # Code for tests and benchmarks behind the features test-support and bench-support.
+    "**/test.rs",
+    "**/test/**",
+    "**/test_app.rs",
+    "**/test_context.rs",
+    "**/test_support.rs",
+    "**/bench_context.rs",
+    "**/bench_support.rs",
+    "**/fake_git_repo.rs",
+    "**/headless_app_context.rs",
+    "**/property_test.rs",
+    "**/randomized_element_tree.rs",
+    "**/standard_conformance.rs",
+    "**/visual_test.rs",
+    "**/visual_test_context.rs",
+    # Code for other systems.
+    "**/scap_screen_capture.rs",
+    "crates/net/**",
+    "crates/ztracing/src/web.rs",
 ]

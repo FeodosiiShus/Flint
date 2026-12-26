@@ -45,6 +45,7 @@ SCANNED_SOURCE_SUFFIX = ".rs"
 SOURCE_SCANNING_PACKAGE = "ui"
 UNCHECKED_FILES = frozenset(
     {
+        ".cargo-crap.toml",
         ".config/typos.toml",
         ".gitignore",
         ".prettierrc",

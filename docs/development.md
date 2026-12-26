@@ -173,14 +173,16 @@ The first form takes the lines that differ from `origin/main`, the second a whol
 
 - the functions that are the most dangerous to change. [cargo-crap](https://github.com/minikin/cargo-crap) scores them: the more branches a function has and the fewer of its lines run, the higher it is. The last column has the lines that never run;
 - the files that change the most, from [hotspots](https://github.com/Stephen-Collins-tech/hotspots). A function on the first list in one of these files is the best place to start;
-- how many functions of each crate Linux doesn't compile. Most are only in the app for macOS, so nothing is known about their tests.
+- how many functions of each crate the tests on Linux don't compile, almost always because they are only for macOS. Nothing is known about their tests.
 
-To get the list for one crate from the newest report:
+To get the list for one crate from the newest report of `main`:
 
 ```sh
 cargo install --locked cargo-crap
 script/weak-spots <crate>
 ```
+
+Code for tests and for other systems is left out in [`.cargo-crap.toml`](../.cargo-crap.toml).
 
 A line that runs isn't always checked, which is what [mutants](#find-weak-tests) are for. To measure again, start the workflow under Actions → Coverage → Run workflow.
 

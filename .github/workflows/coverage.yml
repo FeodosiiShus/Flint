@@ -12,7 +12,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -27,6 +26,9 @@ jobs:
     name: Plan coverage
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     env:
       # Reading the manifests works with any version, and the runner already has this one.
       RUSTUP_TOOLCHAIN: stable
@@ -165,12 +167,13 @@ jobs:
             echo "## Files that change the most"
             echo
             echo '```'
-            hotspots "$GITHUB_WORKSPACE" --top 20
+            hotspots "$GITHUB_WORKSPACE" --top 20 \
+              --exclude "**/tests/**" --exclude "**/*tests.rs" --exclude "**/*_tests/**"
             echo '```'
             echo
             echo "## Not measured"
             echo
-            echo "Linux doesn't compile these functions. Most of them are only in the app for macOS."
+            echo "The tests on Linux don't compile these functions, almost always because they are only for macOS."
             echo
             echo "| Crate | Functions |"
             echo "| --- | ---: |"
