@@ -7609,6 +7609,28 @@ mod tests {
         assert_eq!(unsaved_texts(cx), ["more notes"]);
     }
 
+    fn dump(cx: &mut TestAppContext, label: &str) {
+        let db = cx.update(|cx| workspace::WorkspaceDb::global(cx));
+        let rows = db
+            .select::<(i64, Option<String>, Option<String>, Option<i64>)>(
+                "SELECT workspace_id, paths, session_id, window_id FROM workspaces",
+            )
+            .unwrap()()
+        .unwrap();
+        eprintln!("DUMP {label} workspaces {rows:?}");
+        let editors = db
+            .select::<(i64, i64, Option<String>)>(
+                "SELECT item_id, workspace_id, contents FROM editors",
+            )
+            .unwrap()()
+        .unwrap();
+        eprintln!("DUMP {label} editors {editors:?}");
+        let session = cx.update(|cx| {
+            AppState::global(cx).session.read(cx).id().to_string()
+        });
+        eprintln!("DUMP {label} session {session}");
+    }
+
     #[gpui::test]
     async fn test_quitting_while_windows_are_restored_loses_nothing(cx: &mut TestAppContext) {
         const TICKS_BETWEEN_QUITS: usize = 40;
@@ -7645,7 +7667,13 @@ mod tests {
                 } else {
                     quit_and_start_again(&app_state, cx).await;
                 }
+                if crash && ticks_before_quit == 280 {
+                    dump(cx, "after crash");
+                }
                 restore_last_session(&app_state, cx).await;
+                if crash && ticks_before_quit == 280 {
+                    dump(cx, "after restore");
+                }
                 assert_eq!(
                     (unsaved_texts(cx), open_projects(cx), cx.windows().len()),
                     (expected_texts.clone(), expected_projects.clone(), 2),
