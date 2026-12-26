@@ -73,4 +73,6 @@ pub(crate) fn browse_files_button(
 }
 
 #[cfg(test)]
+mod resize_tests;
+#[cfg(test)]
 mod tests;
