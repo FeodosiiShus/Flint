@@ -31,7 +31,10 @@ use futures::{
 };
 use git::GitHostingProviderRegistry;
 use git_ui::clone::clone_and_open;
-use gpui::{App, AppContext, Application, AsyncApp, QuitMode, Task, TaskExt, UpdateGlobal as _};
+use gpui::{
+    App, AppContext, Application, AsyncApp, Context, QuitMode, Task, TaskExt, UpdateGlobal as _,
+    Window,
+};
 use gpui_platform;
 
 use gpui_tokio::Tokio;
@@ -1095,41 +1098,44 @@ pub(crate) async fn restore_or_create_workspace(
                     Default::default(),
                     app_state.clone(),
                     cx,
-                    |workspace, window, cx| {
-                        let restore_on_startup =
-                            WorkspaceSettings::get_global(cx).restore_on_startup;
-                        match restore_on_startup {
-                            workspace::RestoreOnStartupBehavior::Launchpad => {}
-                            _ => {
-                                Editor::new_file(workspace, &Default::default(), window, cx);
-                            }
-                        }
-                    },
+                    show_empty_file_at_once,
                 )
             })
             .await?;
         }
     } else {
         cx.update(|cx| {
-            workspace::open_new(
-                Default::default(),
-                app_state,
-                cx,
-                |workspace, window, cx| {
-                    let restore_on_startup = WorkspaceSettings::get_global(cx).restore_on_startup;
-                    match restore_on_startup {
-                        workspace::RestoreOnStartupBehavior::Launchpad => {}
-                        _ => {
-                            Editor::new_file(workspace, &Default::default(), window, cx);
-                        }
-                    }
-                },
-            )
+            workspace::open_new(Default::default(), app_state, cx, show_empty_file_at_once)
         })
         .await?;
     }
 
     Ok(())
+}
+
+/// What a launch without a project shows, unless the start page was asked for. The file is there
+/// before the first frame: [`Editor::new_file`] adds it later, and some platforms show a window as
+/// soon as it exists, with the start page until then.
+fn show_empty_file_at_once(
+    workspace: &mut workspace::Workspace,
+    window: &mut Window,
+    cx: &mut Context<workspace::Workspace>,
+) {
+    match WorkspaceSettings::get_global(cx).restore_on_startup {
+        workspace::RestoreOnStartupBehavior::Launchpad => return,
+        workspace::RestoreOnStartupBehavior::LastSession
+        | workspace::RestoreOnStartupBehavior::LastWorkspace
+        | workspace::RestoreOnStartupBehavior::EmptyTab => {}
+    }
+    let project = workspace.project().clone();
+    let buffer = project.update(cx, |project, cx| {
+        project.create_local_buffer("", None, true, cx)
+    });
+    buffer.update(cx, |buffer, _| {
+        buffer.set_content_language_detection_enabled(true)
+    });
+    let editor = cx.new(|cx| Editor::for_buffer(buffer, Some(project), window, cx));
+    workspace.add_item_to_active_pane(Box::new(editor), None, true, window, cx);
 }
 
 async fn restorable_workspaces(
