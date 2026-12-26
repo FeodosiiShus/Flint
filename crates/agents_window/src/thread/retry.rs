@@ -105,6 +105,21 @@ impl AgentThread {
         }
     }
 
+    /// Without a turn there is no such line, so the transcript says it.
+    pub(super) fn note_omp_retry(&mut self, line: String) {
+        if self.turn.is_some() {
+            self.note_retry(line);
+        } else {
+            self.push_notice(line, false);
+        }
+    }
+
+    pub(super) fn end_omp_retry(&mut self) {
+        if let Some(turn) = &mut self.turn {
+            turn.retry = None;
+        }
+    }
+
     /// The agent goes on once it says or starts something. Updates of tools it
     /// started before can come from work in the background meanwhile.
     pub(super) fn end_retry(&mut self, update: &SessionUpdate) {

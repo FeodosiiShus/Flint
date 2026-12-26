@@ -2865,6 +2865,43 @@ async fn omp_progress_shows_in_the_transcript(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn omp_retries_show_in_the_line_that_says_it_works(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start_harness(Harness::Omp, &launcher, Some("fix it"), None, cx);
+    cx.run_until_parked();
+    let agent = launcher.agent();
+    let notify = |method: &str, params: Value| {
+        agent.send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    };
+    for attempt in 1..=2 {
+        notify(
+            "_omp/retry/start",
+            json!({"sessionId": "session-1", "attempt": attempt, "maxAttempts": 5,
+                "errorMessage": "overloaded"}),
+        );
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.retry_line().as_deref(),
+            Some("Retrying (2/5) after: overloaded")
+        );
+        assert!(
+            !summary(thread).iter().any(|line| line.contains("Retrying")),
+            "{:?}",
+            summary(thread)
+        );
+    });
+
+    notify(
+        "_omp/retry/end",
+        json!({"sessionId": "session-1", "success": true}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| assert_eq!(thread.retry_line(), None));
+}
+
+#[gpui::test]
 async fn commands_without_names_are_left_out(cx: &mut TestAppContext) {
     let launcher = agent(|_, _| {});
     let thread = start_harness(Harness::Codex, &launcher, None, None, cx);
