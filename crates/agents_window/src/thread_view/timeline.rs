@@ -166,8 +166,9 @@ pub(crate) struct Timeline {
     /// The answer that is still being written.
     streamed_answer: Option<Entity<Markdown>>,
     named_files: Entity<NamedFiles>,
-    /// The status the last row shows.
+    /// The status and the retry the last row shows.
     shown_status: ThreadStatus,
+    shown_retry: Option<SharedString>,
     #[cfg(test)]
     pub(crate) renders: usize,
     #[cfg(test)]
@@ -192,9 +193,11 @@ impl Timeline {
             cx.subscribe(&thread, |this, _, event, cx| this.follow_thread(event, cx)),
             cx.observe(&thread, |this, thread, cx| {
                 this.sync_streamed_answer(cx);
-                let status = &thread.read(cx).status;
-                if this.shown_status != *status {
-                    this.shown_status = status.clone();
+                let thread = thread.read(cx);
+                let retry = thread.retry_line();
+                if this.shown_status != thread.status || this.shown_retry != retry {
+                    this.shown_status = thread.status.clone();
+                    this.shown_retry = retry;
                     let last_row = this.keys.len();
                     this.list.remeasure_items(last_row..last_row + 1);
                     cx.notify();
@@ -232,6 +235,7 @@ impl Timeline {
             streamed_answer: None,
             named_files,
             shown_status,
+            shown_retry: None,
             #[cfg(test)]
             renders: 0,
             #[cfg(test)]
