@@ -1567,3 +1567,45 @@ async fn project_panel_context_menu_on_right_dock_opens_towards_the_center(
         assert_eq!(anchor, Anchor::TopRight);
     });
 }
+
+#[test]
+fn an_open_directory_leaves_its_colour_to_the_rows_below() {
+    let status = GitSummary {
+        worktree: git::status::TrackedSummary {
+            added: 1,
+            modified: 1,
+            deleted: 1,
+        },
+        untracked: 1,
+        conflict: 1,
+        ..GitSummary::default()
+    };
+    let open = directory_label_status(status, true);
+    assert_eq!(open.worktree, git::status::TrackedSummary::default());
+    assert_eq!(open.untracked, 0);
+    assert_eq!(
+        open.conflict, 1,
+        "a conflict stays visible on the way to it"
+    );
+
+    let closed = directory_label_status(status, false);
+    assert_eq!(
+        entry_git_aware_label_color(closed, false, false),
+        Color::Conflict
+    );
+}
+
+#[test]
+fn a_closed_directory_with_a_deleted_file_reads_as_changed() {
+    let status = GitSummary {
+        worktree: git::status::TrackedSummary {
+            deleted: 1,
+            ..Default::default()
+        },
+        ..GitSummary::default()
+    };
+    assert_eq!(
+        entry_git_aware_label_color(directory_label_status(status, false), false, false),
+        Color::Modified
+    );
+}

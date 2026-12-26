@@ -231,6 +231,7 @@ impl ChangesPanel {
             .debug_selector(|| "git_changes_summary".into())
             .flex_none()
             .h(ROW_HEIGHT)
+            .mb(px(3.))
             .px(ui::SIDEBAR_INSET + TEXT_INSET)
             .gap_2()
             .overflow_hidden()
