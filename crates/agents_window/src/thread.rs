@@ -899,6 +899,8 @@ pub struct ComputedDiff {
     pub state: DiffState,
     /// The line where the text is, if the agent told it.
     line: Option<u32>,
+    /// The path the file had before it was renamed to the diff's.
+    pub(crate) renamed_from: Option<PathBuf>,
 }
 
 impl ComputedDiff {
@@ -920,6 +922,7 @@ impl ComputedDiff {
             removed,
             state: DiffState::Ready,
             line: None,
+            renamed_from: None,
         }
     }
 
@@ -950,6 +953,7 @@ impl ComputedDiff {
             removed: 0,
             state,
             line: None,
+            renamed_from: None,
         }
     }
 
@@ -963,6 +967,26 @@ impl ComputedDiff {
             self.removed = previous.removed;
         }
         self
+    }
+
+    /// A file that moved to the diff's path. One whose text is the same has no lines to
+    /// compare, however large it is.
+    fn renamed(file: FileDiff, renamed_from: Option<PathBuf>) -> Self {
+        let mut diff = if file.old_text.as_ref() == Some(&file.new_text) {
+            Self {
+                file: Arc::new(file),
+                lines: Arc::from([]),
+                added: 0,
+                removed: 0,
+                state: DiffState::Ready,
+                line: None,
+                renamed_from: None,
+            }
+        } else {
+            Self::deferred(file)
+        };
+        diff.renamed_from = renamed_from;
+        diff
     }
 
     fn joined(edits: &[&Self]) -> Self {
@@ -1004,6 +1028,7 @@ impl ComputedDiff {
                 DiffState::Ready
             },
             line: None,
+            renamed_from: None,
         }
     }
 
@@ -1577,6 +1602,7 @@ pub(in crate::thread) struct TranscriptState {
     children: ChildSessions,
     changed_files: Vec<ComputedDiff>,
     changed_file_sources: Vec<ChangedFileSource>,
+    renamed_sources: Vec<(PathBuf, ChangedFileSource)>,
     recorded_changes: omp::change_log::RecordedChanges,
     command_changes: command_changes::CommandChanges,
     committed_edits: HashMap<PathBuf, CommittedFile>,
@@ -1889,6 +1915,8 @@ pub struct AgentThread {
     changed_files: Vec<ComputedDiff>,
     /// What each of the changed files was worked out from.
     changed_file_sources: Vec<ChangedFileSource>,
+    /// The old paths of renamed files, which are not listed on their own.
+    renamed_sources: Vec<(PathBuf, ChangedFileSource)>,
     /// Whether a tool changed so that the changed files may be others now.
     changed_files_are_stale: bool,
     subagents_changed: bool,
@@ -2156,6 +2184,7 @@ impl AgentThread {
             supports_steering: false,
             changed_files: Vec::new(),
             changed_file_sources: Vec::new(),
+            renamed_sources: Vec::new(),
             changed_files_are_stale: false,
             subagents_changed: false,
             finished_subagent_work: (0, 0),
@@ -4678,11 +4707,17 @@ impl AgentThread {
     pub(crate) fn uncommitted_files(&self) -> Vec<UncommittedFile> {
         self.changed_files
             .iter()
+            .map(|diff| diff.path())
             .zip(&self.changed_file_sources)
-            .map(|(diff, source)| UncommittedFile {
-                path: diff.path().to_path_buf(),
+            .chain(
+                self.renamed_sources
+                    .iter()
+                    .map(|(path, source)| (path.as_path(), source)),
+            )
+            .map(|(path, source)| UncommittedFile {
+                path: path.to_path_buf(),
                 edits: source.edits.clone(),
-                written: self.written_by_omp(diff.path()),
+                written: self.written_by_omp(path),
                 taken_back_after: None,
             })
             .collect()
@@ -4899,6 +4934,8 @@ impl AgentThread {
             .changed_files
             .iter()
             .zip(&self.changed_file_sources)
+            // Its texts are those of two files.
+            .filter(|(diff, _)| diff.renamed_from.is_none())
             .map(|(diff, source)| (diff.path(), (diff, source)))
             .collect::<HashMap<_, _>>();
         let files_of_tools = files
@@ -5001,8 +5038,12 @@ impl AgentThread {
                 Some((diff, source))
             })
             .collect::<Vec<_>>();
-        let (changed_files, sources): (Vec<_>, Vec<_>) =
-            recorded_files.into_iter().chain(files_of_tools).unzip();
+        let mut listed = recorded_files
+            .into_iter()
+            .chain(files_of_tools)
+            .collect::<Vec<_>>();
+        self.renamed_sources = self.join_renames(&mut listed, &mut pending);
+        let (changed_files, sources): (Vec<_>, Vec<_>) = listed.into_iter().unzip();
         let has_new_writes = !self
             .changed_file_writes()
             .eq(sources.iter().map(|source| source.writes));
@@ -5012,6 +5053,117 @@ impl AgentThread {
         }
         self.changed_file_sources = sources;
         self.schedule_diffs(pending, cx);
+    }
+
+    /// Makes one entry of a file that a command renamed, out of the one of its old path and the
+    /// one of its new path, and returns what the old paths were listed for.
+    fn join_renames(
+        &self,
+        listed: &mut Vec<(ComputedDiff, ChangedFileSource)>,
+        pending: &mut Vec<ComputedDiff>,
+    ) -> Vec<(PathBuf, ChangedFileSource)> {
+        let changes = &self.command_changes.files;
+        if changes.iter().all(|change| change.renamed_from.is_none()) {
+            return Vec::new();
+        }
+        // A folder of hundreds of files can be renamed, and this runs for every streamed chunk.
+        let removals = changes
+            .iter()
+            .filter(|change| change.is_removal)
+            .map(|change| ((change.turn, change.diff.path()), change))
+            .collect::<HashMap<_, _>>();
+        let indices = listed
+            .iter()
+            .enumerate()
+            .map(|(index, (diff, _))| (diff.path().to_path_buf(), index))
+            .collect::<HashMap<_, _>>();
+        let previous_renames = self
+            .changed_files
+            .iter()
+            .filter(|diff| diff.renamed_from.is_some())
+            .map(|diff| (diff.path(), diff))
+            .collect::<HashMap<_, _>>();
+        let mut merged = HashSet::new();
+        for change in changes {
+            let Some(old_path) = change.renamed_from.as_deref() else {
+                continue;
+            };
+            let Some(removal) = removals.get(&(change.turn, old_path)) else {
+                continue;
+            };
+            let (Some(&old_index), Some(&new_index)) =
+                (indices.get(old_path), indices.get(change.diff.path()))
+            else {
+                continue;
+            };
+            if merged.contains(&old_index) || merged.contains(&new_index) {
+                continue;
+            }
+            let (Some((old, old_source)), Some((new, new_source))) =
+                (listed.get(old_index), listed.get(new_index))
+            else {
+                continue;
+            };
+            // Neither a file made again at the old path, nor one whose new path holds only parts
+            // of its text, is a rename any more.
+            let is_rename = old_source
+                .edits
+                .last()
+                .is_some_and(|edit| Arc::ptr_eq(edit, &removal.diff.file))
+                && new.file.old_text.is_none()
+                && new_source.excerpts.len() <= 1;
+            if !is_rename {
+                continue;
+            }
+            let renamed_from = match (&old.renamed_from, &old.file.old_text) {
+                (Some(first_path), _) => Some(first_path.clone()),
+                (None, Some(_)) => Some(old_path.to_path_buf()),
+                // The file is new, wherever it is now.
+                (None, None) => None,
+            };
+            if renamed_from.is_some() {
+                let previous = previous_renames.get(change.diff.path()).filter(|previous| {
+                    previous.renamed_from == renamed_from
+                        && previous.file.old_text == old.file.old_text
+                        && previous.file.new_text == new.file.new_text
+                });
+                let diff = match previous {
+                    Some(previous) => ComputedDiff::clone(previous),
+                    None => ComputedDiff::renamed(
+                        FileDiff {
+                            path: new.file.path.clone(),
+                            old_text: old.file.old_text.clone(),
+                            new_text: new.file.new_text.clone(),
+                        },
+                        renamed_from,
+                    ),
+                };
+                if diff.state == DiffState::Pending {
+                    pending.push(diff.clone());
+                }
+                if let Some((new, _)) = listed.get_mut(new_index) {
+                    *new = diff;
+                }
+            }
+            merged.insert(old_index);
+        }
+        let mut renamed_sources = Vec::new();
+        let mut index = 0;
+        listed.retain_mut(|(diff, source)| {
+            let keep = !merged.contains(&index);
+            if !keep {
+                let source = ChangedFileSource {
+                    edits: std::mem::take(&mut source.edits),
+                    writes: source.writes,
+                    waits_for_edits: false,
+                    excerpts: Vec::new(),
+                };
+                renamed_sources.push((diff.path().to_path_buf(), source));
+            }
+            index += 1;
+            keep
+        });
+        renamed_sources
     }
 
     /// Works `files` out in the background, except for those that already are.
@@ -5071,7 +5223,9 @@ impl AgentThread {
             .collect::<HashMap<_, _>>();
         let apply = |diff: &mut ComputedDiff| match computed.get(&Arc::as_ptr(&diff.file)) {
             Some(computed) => {
+                let renamed_from = diff.renamed_from.take();
                 *diff = computed.clone();
+                diff.renamed_from = renamed_from;
                 true
             }
             None => false,

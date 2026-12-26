@@ -52,7 +52,11 @@ pub(super) struct CommandChange {
     /// The last edit of a tool before the change.
     pub after: Option<Arc<FileDiff>>,
     pub writes: usize,
-    turn: Instant,
+    pub(super) turn: Instant,
+    /// Whether the file is gone.
+    pub(super) is_removal: bool,
+    /// The file that was removed in the same turn and had this one's text.
+    pub(super) renamed_from: Option<PathBuf>,
     /// Set if Git no longer reported the file when the change was found, as after
     /// `git checkout -- .`. It is as in this commit without having been committed.
     clean_at: Option<Option<String>>,
@@ -329,6 +333,7 @@ impl CommandCheck {
                 }
             }
         }
+        pair_renames(&mut changes.files);
         Ok(changes)
     }
 
@@ -524,6 +529,7 @@ impl CommandCheck {
             },
             None => known.and_then(|known| known.after.clone()),
         };
+        let is_removal = now.is_none();
         let file = FileDiff {
             path,
             old_text: before,
@@ -545,8 +551,54 @@ impl CommandCheck {
             after,
             writes,
             turn: self.start.started,
+            is_removal,
+            renamed_from: None,
             clean_at: None,
         })
+    }
+}
+
+/// Finds the files that are new with the whole text of a removed one. Empty files say nothing
+/// about where they came from.
+fn pair_renames(changes: &mut [CommandChange]) {
+    let mut removed = HashMap::<&str, Vec<&Path>>::new();
+    for change in changes.iter().filter(|change| change.is_removal) {
+        if let Some(text) = change.diff.file.old_text.as_deref()
+            && !text.is_empty()
+        {
+            removed.entry(text).or_default().push(change.diff.path());
+        }
+    }
+    let mut renames = HashMap::new();
+    // Of several files with one text, the one of the same name has moved here, so those are
+    // paired before any other takes it.
+    for needs_same_name in [true, false] {
+        for (index, change) in changes.iter().enumerate() {
+            if change.is_removal
+                || change.diff.file.old_text.is_some()
+                || renames.contains_key(&index)
+            {
+                continue;
+            }
+            let Some(paths) = removed.get_mut(change.diff.file.new_text.as_str()) else {
+                continue;
+            };
+            let position = if needs_same_name {
+                paths
+                    .iter()
+                    .position(|path| path.file_name() == change.diff.path().file_name())
+            } else {
+                (!paths.is_empty()).then_some(0)
+            };
+            if let Some(position) = position {
+                renames.insert(index, paths.remove(position).to_path_buf());
+            }
+        }
+    }
+    for (index, old_path) in renames {
+        if let Some(change) = changes.get_mut(index) {
+            change.renamed_from = Some(old_path);
+        }
     }
 }
 

@@ -33,8 +33,8 @@ use crate::{
     text_style::AgentText,
     thread::{AgentThread, DiffLine, DiffState, FileDiff, ThreadEntry, ThreadEvent},
     thread_view::{
-        KnownCounts, PreparedDiff, TextMetrics, copyable, files_changed_label, line_counts, named,
-        relative_path, render_diff, sum_of_counts,
+        KnownCounts, PreparedDiff, TextMetrics, change_name, copyable, files_changed_label,
+        line_counts, named, relative_path, render_diff, sum_of_counts,
     },
 };
 
@@ -161,6 +161,7 @@ struct ChangedFile {
     /// Shared with the thread: every streamed chunk refreshes the changes, which must not copy
     /// the files' texts each time.
     diff: Arc<FileDiff>,
+    renamed_from: Option<PathBuf>,
     lines: Arc<[DiffLine]>,
     added: usize,
     removed: usize,
@@ -669,6 +670,7 @@ impl Inspector {
                     .unwrap_or((computed.added, computed.removed));
                 ChangedFile {
                     diff,
+                    renamed_from: computed.renamed_from.clone(),
                     lines: computed.lines.clone(),
                     added,
                     removed,
@@ -1302,9 +1304,13 @@ impl Inspector {
                                 .cursor_pointer()
                                 .hover(|style| style.underline())
                                 .child(
-                                    Label::new(relative_path(&change.diff.path, &self.directory))
-                                        .size(LabelSize::Default)
-                                        .truncate(),
+                                    Label::new(change_name(
+                                        &change.diff.path,
+                                        change.renamed_from.as_deref(),
+                                        &self.directory,
+                                    ))
+                                    .size(LabelSize::Default)
+                                    .truncate(),
                                 )
                                 .tooltip(Tooltip::text("Open File"))
                                 .on_click(cx.listener(move |this, _, window, cx| {

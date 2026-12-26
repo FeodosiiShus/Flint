@@ -57,7 +57,7 @@ pub(crate) use composer::paint_keywords;
 #[cfg(test)]
 pub(crate) use format::tool_label;
 pub(crate) use format::{
-    KnownCounts, files_changed_label, line_counts, relative_path, sum_of_counts,
+    KnownCounts, change_name, files_changed_label, line_counts, relative_path, sum_of_counts,
 };
 
 use child_session_view::SubagentClocks;

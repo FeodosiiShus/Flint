@@ -1260,3 +1260,15 @@ fn total_counts_are_those_of_the_diffs_compared_so_far() {
     assert_eq!(too_large.state, DiffState::TooLarge);
     assert_eq!(total_counts_if_known(&[too_large]), None);
 }
+
+#[test]
+fn change_name_shows_the_path_a_file_was_renamed_from() {
+    let directory = Path::new("/code/app");
+    let path = Path::new("/code/app/src/core.rs");
+    let old_path = Path::new("/code/app/src/big.rs");
+    assert_eq!(
+        change_name(path, Some(old_path), directory),
+        "src/big.rs → src/core.rs"
+    );
+    assert_eq!(change_name(path, None, directory), "src/core.rs");
+}

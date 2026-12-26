@@ -21,7 +21,7 @@ use super::{
     },
     child_session_view::{ListedSubagent, SubagentState, listed_subagents},
     composer::{ComposerArea, ComposerDraft, ComposerEvent},
-    format::{KnownCounts, line_counts, relative_path, total_counts_if_known},
+    format::{KnownCounts, change_name, line_counts, total_counts_if_known},
     named,
 };
 use crate::{
@@ -628,9 +628,13 @@ impl ComposerArea {
                         .hover(|style| style.bg(hover))
                         .child(file_icon(&diff.file.path, cx))
                         .child(
-                            Label::new(relative_path(&diff.file.path, &thread.directory))
-                                .size(LabelSize::Small)
-                                .truncate(),
+                            Label::new(change_name(
+                                &diff.file.path,
+                                diff.renamed_from.as_deref(),
+                                &thread.directory,
+                            ))
+                            .size(LabelSize::Small)
+                            .truncate(),
                         )
                         .child(div().flex_1())
                         .children(

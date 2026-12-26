@@ -12,6 +12,7 @@ use crate::{
     harness::Harness,
     sidebar::tests::{end_turn, silent_agent},
     tests::window::{add_session, init, open},
+    thread::DiffState,
     thread_store::ThreadId,
 };
 
@@ -232,13 +233,12 @@ async fn files_that_commands_change_are_in_the_changes(cx: &mut TestAppContext) 
         &[
             ("both.rs", Some("one\nmine\n"), "one\nmine\nits\n"),
             ("gone.rs", Some("gone\n"), ""),
-            ("moved.rs", Some("moved\n"), ""),
             ("new.rs", None, "new\n"),
             ("sed.rs", Some("one\ntwo\n"), "one\nTWO\n"),
-            ("there.rs", None, "moved\n"),
+            ("there.rs", Some("moved\n"), "moved\n"),
         ],
     );
-    assert_eq!(checkout.shown_lines(id), (4, 3));
+    assert_eq!(checkout.shown_lines(id), (3, 2));
 }
 
 #[gpui::test]
@@ -756,4 +756,107 @@ async fn files_a_background_command_writes_after_the_turn_are_in_the_changes(
             "_meta": {"terminal_exit": {"terminal_id": "generate", "exit_code": 0}}}),
     );
     checkout.assert_changes(id, &[("gen.rs", None, "made\n")]);
+}
+
+#[gpui::test]
+async fn a_renamed_file_is_one_change_until_committed(cx: &mut TestAppContext) {
+    let mut checkout = Checkout::new(&[("big.rs", "one\ntwo\n")], cx).await;
+    let id = checkout.start(Harness::ClaudeCode);
+    let fs: &dyn fs::Fs = checkout.fs.as_ref();
+    fs.rename(
+        &Path::new(FOLDER).join("big.rs"),
+        &Path::new(FOLDER).join("core.rs"),
+        RenameOptions::default(),
+    )
+    .await
+    .expect("the file is there");
+    checkout.run_command("git mv big.rs core.rs");
+
+    let renamed = [("core.rs", Some("one\ntwo\n"), "one\ntwo\n")];
+    checkout.assert_changes(id, &renamed);
+    assert_eq!(checkout.shown_lines(id), (0, 0));
+    let renamed_from = checkout.view.read_with(&checkout.cx, |this, cx| {
+        let session = this.session(id).expect("the session is there");
+        session
+            .thread
+            .read(cx)
+            .changed_diffs()
+            .iter()
+            .map(|diff| diff.renamed_from.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(renamed_from, [Some(Path::new(FOLDER).join("big.rs"))]);
+
+    end_turn(&checkout.agent());
+    checkout.assert_changes(id, &renamed);
+    checkout.commit(&[("core.rs", "one\ntwo\n")], "second");
+    checkout.run_command("git commit -m rename");
+    checkout.assert_changes(id, &[]);
+}
+
+async fn rename(checkout: &mut Checkout, from: &str, to: &str) {
+    let fs: &dyn fs::Fs = checkout.fs.as_ref();
+    fs.rename(
+        &Path::new(FOLDER).join(from),
+        &Path::new(FOLDER).join(to),
+        RenameOptions::default(),
+    )
+    .await
+    .expect("the file is there");
+    checkout.run_command("git mv");
+}
+
+#[gpui::test]
+async fn a_renamed_large_file_has_no_changed_lines(cx: &mut TestAppContext) {
+    let text = "a line of a large file\n".repeat(70_000);
+    let mut checkout = Checkout::new(&[("big.rs", text.as_str())], cx).await;
+    let id = checkout.start(Harness::ClaudeCode);
+    rename(&mut checkout, "big.rs", "core.rs").await;
+    checkout.settle();
+
+    let diffs = checkout.view.read_with(&checkout.cx, |this, cx| {
+        let session = this.session(id).expect("the session is there");
+        session
+            .thread
+            .read(cx)
+            .changed_diffs()
+            .iter()
+            .map(|diff| (diff.state, diff.added, diff.removed))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(diffs, [(DiffState::Ready, 0, 0)]);
+}
+
+#[gpui::test]
+async fn a_renamed_file_that_is_then_deleted_is_not_a_rename(cx: &mut TestAppContext) {
+    let mut checkout = Checkout::new(&[("big.rs", "one\n")], cx).await;
+    let id = checkout.start(Harness::ClaudeCode);
+    rename(&mut checkout, "big.rs", "core.rs").await;
+    end_turn(&checkout.agent());
+    checkout.settle();
+
+    checkout.start_turn(id);
+    let fs: &dyn fs::Fs = checkout.fs.as_ref();
+    fs.remove_file(&Path::new(FOLDER).join("core.rs"), RemoveOptions::default())
+        .await
+        .expect("the file is there");
+    checkout.run_command("rm core.rs");
+    // The new path left the list with its file, so what took it away is listed by itself.
+    checkout.assert_changes(
+        id,
+        &[
+            ("big.rs", Some("one\n"), ""),
+            ("core.rs", Some("one\n"), ""),
+        ],
+    );
+    let is_renamed = checkout.view.read_with(&checkout.cx, |this, cx| {
+        let session = this.session(id).expect("the session is there");
+        session
+            .thread
+            .read(cx)
+            .changed_diffs()
+            .iter()
+            .any(|diff| diff.renamed_from.is_some())
+    });
+    assert!(!is_renamed);
 }

@@ -103,6 +103,15 @@ pub(crate) fn files_changed_label(count: usize) -> String {
     }
 }
 
+/// [`relative_path`] of a changed file, after the path it was renamed from.
+pub(crate) fn change_name(path: &Path, renamed_from: Option<&Path>, directory: &Path) -> String {
+    let name = relative_path(path, directory);
+    match renamed_from {
+        Some(old_path) => format!("{} → {name}", relative_path(old_path, directory)),
+        None => name,
+    }
+}
+
 pub(crate) fn relative_path(path: &Path, directory: &Path) -> String {
     path.strip_prefix(directory)
         .unwrap_or(path)
