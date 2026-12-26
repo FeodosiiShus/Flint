@@ -8,6 +8,8 @@ mod color_contrast;
 mod constants;
 mod control_characters;
 mod corner_solver;
+#[cfg(feature = "test-support")]
+pub mod design_pictures;
 mod format_distance;
 mod search_input;
 mod with_rem_size;
