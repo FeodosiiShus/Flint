@@ -341,7 +341,6 @@ mod tests {
     use settings::PixelSetting;
 
     const LINE_HEIGHT: Pixels = px(20.);
-    const GUTTER_WIDTH: Pixels = px(60.);
     const MARKER_X: Pixels = px(54.);
     const JETBRAINS_MONO_12_DIGIT_ADVANCE: Pixels = px(7.2);
 
