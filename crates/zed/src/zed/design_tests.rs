@@ -2377,7 +2377,97 @@ mod design_pixels {
             agents.simulate_click(new_session.center(), Modifiers::none());
             settle_window(&mut agents);
             save(&capture_window(&mut agents), "agents-window-start-page");
+
+            save_design_states(&mut project, &mut agents);
         });
+    }
+
+    fn design_picture(color: [u8; 3]) -> std::sync::Arc<gpui::Image> {
+        let pixels = image::RgbaImage::from_pixel(196, 118, image::Rgba([color[0], color[1], color[2], 255]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        pixels
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("the picture is encoded");
+        std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png.into_inner()))
+    }
+
+    fn open_design_conversation(
+        project: &mut Project,
+        prompt: &str,
+        pictures: Vec<std::sync::Arc<gpui::Image>>,
+    ) -> VisualTestContext {
+        let code_window = project.cx.update(|window, _| window.window_handle());
+        let agents_window = TestAppContext::update(&mut project.cx, |cx| {
+            agents_window::test_support::open_with_design_conversation(
+                prompt,
+                pictures,
+                code_window,
+                cx,
+            )
+        })
+        .expect("the agents window opens");
+        let mut agents = VisualTestContext::from_window(agents_window, &project.cx);
+        settle_window(&mut agents);
+        agents
+    }
+
+    fn save_both_themes(project: &mut Project, agents: &mut VisualTestContext, name: &str) {
+        for (theme_name, theme_key) in [("One Light", "light"), ("Eva Dark", "dark")] {
+            set_theme(project, theme_name);
+            settle_window(agents);
+            save(&capture_window(agents), &format!("agents-window-{name}-{theme_key}"));
+        }
+    }
+
+    fn click_if_drawn(agents: &mut VisualTestContext, selector: &'static str) {
+        let Some(bounds) = agents.debug_bounds(selector) else {
+            eprintln!("{selector} is not drawn");
+            return;
+        };
+        agents.simulate_click(bounds.origin + point(px(40.), bounds.size.height / 2.), Modifiers::none());
+        settle_window(agents);
+    }
+
+    fn save_design_states(project: &mut Project, agents: &mut VisualTestContext) {
+        let pictures = || {
+            vec![
+                design_picture([70, 100, 160]),
+                design_picture([120, 80, 140]),
+                design_picture([60, 130, 115]),
+            ]
+        };
+        *agents = open_design_conversation(
+            project,
+            "See what else in the repo we can prepare and update",
+            pictures(),
+        );
+        save_both_themes(project, agents, "working");
+        for picture in pictures() {
+            agents.write_to_clipboard(gpui::ClipboardItem::new_image(&picture));
+            agents.simulate_keystrokes("cmd-v");
+            settle_window(agents);
+        }
+        agents.simulate_input("Suggest design improvements for our app");
+        settle_window(agents);
+        save_both_themes(project, agents, "composer-pictures");
+        agents.simulate_keystrokes("enter");
+        settle_window(agents);
+        save_both_themes(project, agents, "queued");
+
+        let conversation = agents_bounds(agents, "thread-timeline");
+        agents.simulate_event(ScrollWheelEvent {
+            position: conversation.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(10_000.))),
+            ..ScrollWheelEvent::default()
+        });
+        settle_window(agents);
+        save_both_themes(project, agents, "top");
+        click_if_drawn(agents, "thread-steps-1");
+        click_if_drawn(agents, "thread-tool-header-1");
+        save_both_themes(project, agents, "opened-steps");
+
+        *agents = open_design_conversation(project, "Push the branch", Vec::new());
+        save_both_themes(project, agents, "permission");
     }
 
     #[test]
