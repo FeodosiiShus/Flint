@@ -308,3 +308,62 @@ async fn omp_starts_once_in_the_mode_picked_on_the_start_page(cx: &mut TestAppCo
         "{sessions:?}"
     );
 }
+
+fn autopilot(current: &str) -> Value {
+    json!([{
+        "id": "autopilot", "name": "Autopilot", "category": "other", "type": "select",
+        "currentValue": current,
+        "options": [{"value": "on", "name": "On"}, {"value": "off", "name": "Off"}],
+    }])
+}
+
+#[gpui::test]
+async fn kiros_spawned_session_asks_as_the_one_that_spawned_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    keep_modes(
+        Harness::KiroCli,
+        "yolo",
+        &[("on", "Ask"), ("yolo", "YOLO")],
+        cx,
+    );
+    keep("agents_window_last_mode_kiro-cli", "on", cx);
+    let launcher = Arc::new(FakeLauncher::new(
+        |message: &Value, agent: &FakeAgentHandle| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                Some("session/new") => agent.respond(
+                    id,
+                    json!({"sessionId": "s", "configOptions": autopilot("off")}),
+                ),
+                Some("session/set_config_option") => {
+                    let value = message["params"]["value"].as_str().unwrap_or_default();
+                    agent.respond(id, json!({"configOptions": autopilot(value)}))
+                }
+                Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+                _ => {}
+            }
+        },
+    ));
+    let (view, mut cx) = open_start_page(Harness::KiroCli, launcher, &[], app_state, cx).await;
+    send_prompt(&mut cx);
+    let source = view.read_with(&cx, |this, _| this.sessions[0].thread.clone());
+    source.read_with(&cx, |thread, _| assert!(!thread.approves_all_tools()));
+
+    source.update(&mut cx, |thread, cx| {
+        thread.send("/spawn review the diff".into(), cx)
+    });
+    cx.run_until_parked();
+
+    view.read_with(&cx, |this, cx| {
+        assert_eq!(this.sessions.len(), 2);
+        let spawned = this.sessions[0].thread.read(cx);
+        assert!(!spawned.approves_all_tools());
+        assert_eq!(
+            spawned
+                .access_option()
+                .map(|option| option.current.as_ref()),
+            Some("on")
+        );
+    });
+}

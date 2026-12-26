@@ -153,6 +153,17 @@ impl TranscriptTail {
         self.0.is_empty()
     }
 
+    /// What the user and the agent said, the earliest first.
+    pub(crate) fn messages(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().filter_map(|entry| match entry {
+            TailEntry::User { text } | TailEntry::Assistant { text } => Some(text.as_ref()),
+            TailEntry::Thought { .. }
+            | TailEntry::Tool(_)
+            | TailEntry::Notice { .. }
+            | TailEntry::TurnEnd(_) => None,
+        })
+    }
+
     pub(crate) fn encode(&self) -> Result<Vec<u8>> {
         let json = serde_json::to_vec(self).context("writing the end of a conversation")?;
         zstd::encode_all(json.as_slice(), COMPRESSION_LEVEL)

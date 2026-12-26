@@ -60,7 +60,7 @@ If an agent stops working by itself, Retry starts it again in the same session. 
 
 ## History
 
-The button at the bottom of the sidebar, or `⇧⌘H`, shows the sessions you started in Flint, including closed ones. Search them, open or restore one, or delete it. Deleting also removes the session from the agent if the agent supports that; omp doesn't, so there it disappears only from Flint. Deleting the last session in a linked worktree asks whether to delete the worktree too; its branch stays. A worktree with uncommitted changes is not deleted; files that git ignores go with it, and the question names them. One with submodules is also kept if a submodule has ignored files or commits that no remote has.
+The button at the bottom of the sidebar, or `⇧⌘H`, shows the sessions you started in Flint, including closed ones. Search them, open or restore one, or delete it. Search looks in the name, branch and project of a session and in what you and the agent said in it, ignoring case; what you type has to appear as it is. Sessions found by the conversation are listed under **In Conversations**, below the others, with the line that matched. Only the end of each conversation that Flint keeps on your Mac is searched: at most the last 60 entries (tool calls count too) and 128 KB. Earlier messages, thoughts and tool output aren't found, nor are sessions for which nothing is saved yet. Deleting also removes the session from the agent if the agent supports that; omp doesn't, so there it disappears only from Flint. Deleting the last session in a linked worktree asks whether to delete the worktree too; its branch stays. A worktree with uncommitted changes is not deleted; files that git ignores go with it, and the question names them. One with submodules is also kept if a submodule has ignored files or commits that no remote has.
 
 The whole conversation belongs to the agent. Flint keeps the list of sessions and, on your Mac, the end of each conversation, so that it can show it right away. If an agent can't load an old session, or the agent or the session's folder is gone, this end is all you see of it. Deleting a session deletes it too.
 
@@ -84,7 +84,7 @@ The page that starts a session has the same drop-down under its message field. T
 
 The page shows the modes the agent offered last. For an agent that hasn't run yet, it has only the mode in the table.
 
-A mode you change in the drop-down under a conversation counts for that session only.
+A mode you change in the drop-down under a conversation counts for that session only. A session that Kiro CLI's `/spawn` starts gets the mode of the session that asked for it.
 
 Claude Code and Codex leave out the modes that your administrator doesn't allow. Claude Code still asks before a few commands in Bypass permissions, such as one that deletes your home folder, and the deny rules in its settings go on to apply.
 
@@ -163,7 +163,7 @@ In a Git repository, the changed files include those that commands change, such 
 
 In the conversation, the commands, reads, searches and thoughts between two answers are one line, such as "Read 1 file, ran 2 commands". Click it to see each step, and a step to see the whole command and its output. While the agent works, the line names the step that runs now. Changed files have a line of their own, a step that failed is counted in red, and a question is always in sight. A command that Flint can't put into words is shown as it is. A step that you stopped or didn't allow says Stopped or Denied. Pictures that a step returned, such as screenshots, are there too. A click on the name of the file opens it at the line that the agent worked on. The line under the message field names the folder and the branch that is checked out there now.
 
-When the connection drops or the model's servers are overloaded, Claude Code and Codex send the request again by themselves. Meanwhile the end of the conversation says that the agent retries and why, until the answer goes on.
+When the connection drops or the model's servers are overloaded, Claude Code, Codex and omp send the request again by themselves. Meanwhile the end of the conversation says that the agent retries and why, until the answer goes on.
 
 Work that goes on in the background is shown in its step and above the message field, with a Stop button where the agent lets Flint stop it; a message you send meanwhile gets a new answer at once, and in omp the conversation says when that answer waits for the background work. Pictures you sent stay with their messages when you open the conversation again.
 

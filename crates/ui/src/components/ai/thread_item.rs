@@ -147,6 +147,7 @@ pub struct ThreadItem {
     action_slot: Option<AnyElement>,
     base_bg: Option<Hsla>,
     fills: Option<ToolbarWidgetColors>,
+    excerpt: Option<(SharedString, Vec<usize>)>,
 }
 
 impl ThreadItem {
@@ -158,6 +159,7 @@ impl ThreadItem {
             icon_color: None,
             icon_visible: true,
             custom_icon_from_external_svg: None,
+            excerpt: None,
             title: title.into(),
             title_slot: None,
             title_label_color: None,
@@ -248,6 +250,16 @@ impl ThreadItem {
 
     pub fn title_slot(mut self, element: impl IntoElement) -> Self {
         self.title_slot = Some(element.into_any_element());
+        self
+    }
+
+    /// A line under the others, such as the place where a search matched.
+    pub fn excerpt(
+        mut self,
+        text: impl Into<SharedString>,
+        highlight_positions: Vec<usize>,
+    ) -> Self {
+        self.excerpt = Some((text.into(), highlight_positions));
         self
     }
 
@@ -749,6 +761,21 @@ impl RenderOnce for ThreadItem {
                                     .color(Color::Muted),
                             )
                         }),
+                )
+            })
+            .when_some(self.excerpt, |this, (text, positions)| {
+                this.child(
+                    h_flex()
+                        .debug_selector(|| "thread-item-excerpt".into())
+                        .min_w_0()
+                        .gap_1p5()
+                        .child(icon_container()) // Icon Spacing
+                        .child(
+                            HighlightedLabel::new(text, positions)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
                 )
             })
             .when(!has_title_slot, |this| {
