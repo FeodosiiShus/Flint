@@ -737,7 +737,7 @@ fn draws_the_windows_of_the_design_pictures() {
     });
 }
 
-fn save_search(project: &mut Project, name: &str) {
+fn save_window(project: &mut Project, name: &str) -> image::RgbaImage {
     for _ in 0..FRAMES_UNTIL_A_MENU_TAKES_FOCUS {
         project.cx.run_until_parked();
         project.cx.executor().advance_clock(SETTLE);
@@ -759,6 +759,12 @@ fn save_search(project: &mut Project, name: &str) {
     image
         .save(directory.join(format!("{name}.png")))
         .expect("the image is saved");
+    image
+}
+
+fn save_search(project: &mut Project, name: &str) {
+    let image = save_window(project, name);
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/design-pictures");
     let surface = project
         .cx
         .debug_bounds("picker_shell_surface")
@@ -808,12 +814,26 @@ fn draws_the_windows_of_the_design_pictures_with_search() {
 
     run_design_test_with_renderer(gpui_platform::current_headless_renderer, async |cx| {
         let (mut project, fs) = open_web_app(cx).await;
-        for file in [
+        project.cx.update(|_, cx| {
+            for keymap in [
+                "keymaps/default-macos.json",
+                "keymaps/macos/jetbrains.json",
+                "keymaps/specific-overrides-macos.json",
+            ] {
+                cx.bind_keys(
+                    settings::KeymapFile::load_asset_allow_partial_failure(keymap, cx)
+                        .expect("the shipped keymap loads"),
+                );
+            }
+        });
+        // Empty files, so that a query matches names only, as in the design.
+        let components = [
             "packages/ui/src/button.tsx",
             "packages/ui/src/button.module.css",
             "packages/ui/src/button.test.tsx",
             "packages/ui/src/icon-button.tsx",
-        ] {
+        ];
+        for file in components {
             fs.insert_file(Path::new(ROOT).join(file), Vec::new()).await;
         }
         apply(
@@ -828,6 +848,10 @@ fn draws_the_windows_of_the_design_pictures_with_search() {
 
         search_everywhere_of(&mut project, "button", Tab::All);
         save_search(&mut project, "search-results");
+        project.cx.dispatch_action(menu::Cancel);
+        for file in components {
+            open_file(&mut project, file, 1).await;
+        }
         search_everywhere_of(&mut project, "", Tab::All);
         save_search(&mut project, "search-recent");
         search_everywhere_of(&mut project, "qqqqqq", Tab::All);
@@ -836,6 +860,23 @@ fn draws_the_windows_of_the_design_pictures_with_search() {
         save_search(&mut project, "search-actions");
         search_everywhere_of(&mut project, "css", Tab::Text);
         save_search(&mut project, "search-text");
+
+        fs.insert_file(
+            Path::new(ROOT).join("packages/ui/src/button.tsx"),
+            BUTTON.into(),
+        )
+        .await;
+        settle(&mut project);
+        search_everywhere_of(&mut project, "button", Tab::All);
+        save_search(&mut project, "search-sections");
+
+        project.cx.dispatch_action(menu::Cancel);
+        settle(&mut project);
+        focus_panel::<search_everywhere::SearchPanel>(&mut project);
+        project.cx.simulate_input("button");
+        save_window(&mut project, "search-panel");
+        focus_panel::<search_everywhere::SearchPanel>(&mut project);
+        project.cx.dispatch_action(menu::Cancel);
 
         search_everywhere_of(&mut project, "button", Tab::Files);
         toggle_preview(&mut project);
