@@ -47,6 +47,11 @@ pub(super) fn excerpt(message: &str, query: &str) -> Option<Excerpt> {
         .take(CHARACTERS_BEFORE)
         .last()
         .map_or(first, |(offset, _)| offset);
+    let start = if start < first && message.get(start..)?.starts_with(' ') {
+        start + 1
+    } else {
+        start
+    };
     let end = message
         .get(first..)?
         .char_indices()
