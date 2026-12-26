@@ -544,3 +544,71 @@ async fn commands_of_a_subagent_in_its_own_worktree_change_files(cx: &mut TestAp
         checkout.settle();
     }
 }
+
+#[gpui::test]
+async fn a_subagent_that_only_talks_does_not_compare_again(cx: &mut TestAppContext) {
+    let mut checkout = Checkout::new(&[("a.rs", "one\n"), ("b.rs", "one\n")], cx).await;
+    let id = checkout.start(Harness::ClaudeCode);
+    checkout.start_subagent(FOLDER);
+    checkout.write("a.rs", "one\ntwo\n").await;
+    checkout.run_subagent_command(Harness::ClaudeCode, "ls");
+    let first = ("a.rs", Some("one\n"), "one\ntwo\n");
+    checkout.assert_changes(id, &[first]);
+
+    // Shows only if the checkout is compared once more.
+    checkout.write("b.rs", "one\ntwo\n").await;
+    checkout.agent().update(
+        "child",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "Reading."}}),
+    );
+    checkout.assert_changes(id, &[first]);
+}
+
+#[gpui::test]
+async fn a_subagent_folder_that_links_to_the_session_folder_lists_a_file_once(
+    cx: &mut TestAppContext,
+) {
+    let mut checkout = Checkout::new(&[("a.rs", "one\n")], cx).await;
+    let fs: &dyn fs::Fs = checkout.fs.as_ref();
+    fs.create_symlink(Path::new("/code/link"), FOLDER.into())
+        .await
+        .expect("the link is made");
+    let id = checkout.start(Harness::ClaudeCode);
+    checkout.start_subagent("/code/link");
+    checkout.write("a.rs", "one\ntwo\n").await;
+    checkout.run_subagent_command(Harness::ClaudeCode, "make");
+    checkout.assert_changes(id, &[("a.rs", Some("one\n"), "one\ntwo\n")]);
+}
+
+#[gpui::test]
+async fn a_subagent_in_a_repository_below_a_plain_folder_changes_files(cx: &mut TestAppContext) {
+    let repository = Path::new("/code/worktree");
+    let mut checkout = Checkout::new(&[], cx).await;
+    let fs: &dyn fs::Fs = checkout.fs.as_ref();
+    let recursive = RemoveOptions {
+        recursive: true,
+        ..Default::default()
+    };
+    fs.remove_dir(&Path::new(FOLDER).join(".git"), recursive)
+        .await
+        .expect("the folder is there");
+    checkout
+        .fs
+        .insert_tree(repository, json!({".git": {}, "a.rs": "one\n"}))
+        .await;
+    let committed = [("a.rs", "one\n".to_string())];
+    let dot_git = repository.join(".git");
+    checkout
+        .fs
+        .set_head_and_index_for_repo(&dot_git, &committed);
+    checkout.fs.set_head_for_repo(&dot_git, &committed, "first");
+    let id = checkout.start(Harness::ClaudeCode);
+    checkout.start_subagent("/code/worktree");
+    checkout
+        .fs
+        .insert_file(repository.join("a.rs"), b"one\ntwo\n".to_vec())
+        .await;
+    checkout.run_subagent_command(Harness::ClaudeCode, "make");
+    checkout.assert_changes(id, &[("/code/worktree/a.rs", Some("one\n"), "one\ntwo\n")]);
+}
