@@ -234,7 +234,12 @@ impl AnswerFiles {
             self.fence = ['`', '~']
                 .into_iter()
                 .map(|marker| (marker, fence_length(trimmed, marker)))
-                .find(|(_, length)| *length >= 3)
+                // After backticks no other may follow on the line: ```npm test``` is code in
+                // a sentence.
+                .find(|(marker, length)| {
+                    *length >= 3
+                        && !(*marker == '`' && trimmed.trim_start_matches('`').contains('`'))
+                })
                 .map(|(marker, length)| (marker, length, start));
         }
     }
@@ -658,6 +663,17 @@ pub(super) fn render_file_cards(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backticks_around_words_on_one_line_open_no_block() {
+        let mut answer = AnswerFiles::default();
+        let files = answer.update(
+            "```npm test```\n\nSee ./yes.mp4\n",
+            &[],
+            Path::new("/code/app"),
+        );
+        assert_eq!(files.len(), 1);
+    }
 
     #[test]
     fn a_code_block_ends_with_as_many_marks_as_opened_it() {

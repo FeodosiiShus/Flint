@@ -348,3 +348,44 @@ async fn a_picture_written_again_is_read_again(cx: &mut TestAppContext) {
     draw(cx);
     assert_eq!(width(cx), Some(30));
 }
+
+#[gpui::test]
+async fn a_hidden_window_stops_its_video(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_folder, path) = clip(&app_state).await;
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    send(&launcher, says(link(&path)), cx);
+    click_at(cx, "answer-0-file-0");
+    draw(cx);
+    click_at(cx, "video-play-pause");
+    let is_playing = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, cx| {
+            let inspector = view.inspector.as_ref().expect("the panel is open");
+            inspector.read(cx).is_playing(cx)
+        })
+    };
+    assert!(is_playing(cx));
+
+    cx.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    cx.run_until_parked();
+    assert!(!is_playing(cx));
+}
+
+#[gpui::test]
+async fn a_sent_file_is_hashed_once_however_often_it_is_drawn(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    let before = crate::thread::HASHED_FILES.get();
+    send(
+        &launcher,
+        says(json!({"type": "audio", "data": "AAAA", "mimeType": "audio/wav"})),
+        cx,
+    );
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        draw(cx);
+    }
+    assert_eq!(crate::thread::HASHED_FILES.get() - before, 1);
+}

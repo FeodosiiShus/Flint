@@ -63,6 +63,8 @@ use activity::{
     Generated, Loading, MidTurnMessages, RunningTurn, SentMessage, estimated_argument_tokens,
     estimated_tokens,
 };
+#[cfg(test)]
+pub(crate) use agent_file::HASHED_FILES;
 pub use agent_file::{AgentFile, FileKind, FileSource, files_of_raw};
 pub use agent_image::{AgentImage, decode_picture};
 use child_sessions::ChildSessions;

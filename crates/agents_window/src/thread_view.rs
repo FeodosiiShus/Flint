@@ -338,9 +338,11 @@ impl ThreadView {
                 this.layout.measured_for.set(None);
                 cx.notify();
             }),
-            cx.observe_window_visibility(window, |_, visibility, _, cx| {
+            cx.observe_window_visibility(window, |this, visibility, _, cx| {
                 if visibility.is_visible() {
                     cx.notify();
+                } else {
+                    this.pause_media(cx);
                 }
             }),
         ];

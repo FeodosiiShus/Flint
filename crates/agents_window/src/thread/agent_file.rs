@@ -32,8 +32,15 @@ pub struct FileData {
     hash: u64,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static HASHED_FILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl From<&str> for FileData {
     fn from(text: &str) -> Self {
+        #[cfg(test)]
+        HASHED_FILES.set(HASHED_FILES.get() + 1);
         let mut hasher = DefaultHasher::new();
         text.hash(&mut hasher);
         Self {
