@@ -9,6 +9,8 @@ use git_ui_core::worktree_service::RemoteBranchName;
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
+mod external_git_tests;
+
 struct Fixture {
     _directory: tempfile::TempDir,
     root: PathBuf,
