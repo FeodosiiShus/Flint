@@ -1699,7 +1699,7 @@ impl BranchesDelegate {
         });
         let disabled_reason = action.disabled_reason.filter(|_| !action.enabled);
 
-        base_row(ix, selected)
+        let row = base_row(ix, selected)
             .start_slot(icon_slot(icon))
             .child(
                 highlighted(&action.label, highlight_positions, cx)
@@ -1709,7 +1709,10 @@ impl BranchesDelegate {
             .when_some(shortcut, |item, shortcut| item.end_slot(shortcut))
             .when_some(disabled_reason, |item, reason| {
                 item.tooltip(Tooltip::text(reason))
-            })
+            });
+        div()
+            .debug_selector(move || format!("branches-popup-action-{ix}"))
+            .child(row)
             .into_any_element()
     }
 
