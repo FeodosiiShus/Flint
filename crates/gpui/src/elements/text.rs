@@ -210,22 +210,15 @@ impl Element for Text {
 
     fn prepaint(
         &mut self,
-        id: Option<&GlobalElementId>,
-        inspector_id: Option<&InspectorElementId>,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         request_layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
+        _window: &mut Window,
+        _cx: &mut App,
     ) -> Self::PrepaintState {
-        <SharedString as Element>::prepaint(
-            &mut self.text,
-            id,
-            inspector_id,
-            bounds,
-            request_layout,
-            window,
-            cx,
-        )
+        // With an id it has a node of its own, and without one it is meant to be left out.
+        request_layout.prepaint(bounds, &self.text)
     }
 
     fn paint(
@@ -281,9 +274,10 @@ impl Element for &'static str {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         text_layout: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
+        window.add_accessible_text(self, bounds);
         text_layout.prepaint(bounds, self)
     }
 
@@ -355,9 +349,10 @@ impl Element for SharedString {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         text_layout: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
+        window.add_accessible_text(self, bounds);
         text_layout.prepaint(bounds, self.as_ref())
     }
 
@@ -581,9 +576,10 @@ impl Element for StyledText {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
+        window.add_accessible_text(&self.text, bounds);
         self.layout.prepaint(bounds, &self.text)
     }
 

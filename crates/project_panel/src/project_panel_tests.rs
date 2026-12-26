@@ -4129,6 +4129,61 @@ async fn test_select_first_last(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_screen_readers_can_read_the_rows(cx: &mut gpui::TestAppContext) {
+    init_test_with_editor(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        "/project_root",
+        json!({ "folder": { "inside.rs": "" }, "closed": { "hidden.rs": "" }, "notes.txt": "" }),
+    )
+    .await;
+    let project = Project::test(fs.clone(), ["/project_root".as_ref()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let panel = workspace.update_in(cx, |workspace, window, cx| {
+        let panel = ProjectPanel::new(workspace, window, cx);
+        workspace.add_panel(panel.clone(), window, cx);
+        workspace.open_panel::<ProjectPanel>(window, cx);
+        panel
+    });
+    cx.run_until_parked();
+    toggle_expand_dir(&panel, "project_root/folder", cx);
+    select_path(&panel, "project_root/notes.txt", cx);
+    cx.run_until_parked();
+
+    let rows = cx.update(|window, cx| {
+        window
+            .read_accessibility_tree(cx)
+            .iter()
+            .filter(|node| node.role() == gpui::Role::TreeItem)
+            .map(|node| {
+                (
+                    node.label().unwrap_or_default().to_string(),
+                    node.is_expanded(),
+                    node.is_selected() == Some(true),
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    for row in [
+        ("closed", Some(false), false),
+        ("folder", Some(true), false),
+        ("inside.rs", None, false),
+        ("notes.txt", None, true),
+    ] {
+        let (name, is_expanded, is_selected) = row;
+        assert!(
+            rows.contains(&(name.to_string(), is_expanded, is_selected)),
+            "{row:?} is not in {rows:?}"
+        );
+    }
+}
+
+#[gpui::test]
 async fn test_dir_toggle_collapse(cx: &mut gpui::TestAppContext) {
     init_test_with_editor(cx);
 
