@@ -437,8 +437,8 @@ impl Panel for ChangesPanel {
         DockPosition::Left
     }
 
-    fn position_is_valid(&self, _position: DockPosition) -> bool {
-        true
+    fn position_is_valid(&self, position: DockPosition) -> bool {
+        position == DockPosition::Left
     }
 
     fn set_position(
