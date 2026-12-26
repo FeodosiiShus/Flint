@@ -30,7 +30,7 @@ use git::{
     },
 };
 use gpui::{AsyncApp, BackgroundExecutor, SharedString, Task};
-use ignore::gitignore::GitignoreBuilder;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use parking_lot::Mutex;
 use rope::Rope;
 use std::{
@@ -38,6 +38,34 @@ use std::{
 };
 use text::LineEnding;
 use util::{ResultExt, paths::PathStyle, rel_path::RelPath};
+
+fn gitignores(fs: &FakeFs, workdir_path: &Path) -> Vec<Gitignore> {
+    workdir_path
+        .ancestors()
+        .filter_map(|dir| {
+            let ignore_path = dir.join(".gitignore");
+            let content = fs.read_file_sync(ignore_path).ok()?;
+            let content = String::from_utf8(content).ok()?;
+            let mut builder = GitignoreBuilder::new(dir);
+            for line in content.lines() {
+                builder.add_line(Some(dir.into()), line).ok()?;
+            }
+            builder.build().ok()
+        })
+        .collect()
+}
+
+fn is_ignored(ignores: &[Gitignore], path: &Path) -> bool {
+    let mut is_ignored = false;
+    for ignore in ignores {
+        match ignore.matched_path_or_any_parents(path, false) {
+            ignore::Match::None => {}
+            ignore::Match::Ignore(_) => is_ignored = true,
+            ignore::Match::Whitelist(_) => break,
+        }
+    }
+    is_ignored
+}
 
 #[derive(Clone)]
 pub struct FakeGitRepository {
@@ -2019,20 +2047,7 @@ impl GitRepository for FakeGitRepository {
     fn status(&self, path_prefixes: &[RepoPath]) -> Task<Result<GitStatus>> {
         let workdir_path = self.dot_git_path.parent().unwrap();
 
-        // Load gitignores
-        let ignores = workdir_path
-            .ancestors()
-            .filter_map(|dir| {
-                let ignore_path = dir.join(".gitignore");
-                let content = self.fs.read_file_sync(ignore_path).ok()?;
-                let content = String::from_utf8(content).ok()?;
-                let mut builder = GitignoreBuilder::new(dir);
-                for line in content.lines() {
-                    builder.add_line(Some(dir.into()), line).ok()?;
-                }
-                builder.build().ok()
-            })
-            .collect::<Vec<_>>();
+        let ignores = gitignores(&self.fs, workdir_path);
 
         // Load working copy files.
         let git_files: HashMap<RepoPath, (Vec<u8>, bool)> = self
@@ -2042,14 +2057,7 @@ impl GitRepository for FakeGitRepository {
             .filter_map(|path| {
                 // TODO better simulate git status output in the case of submodules and worktrees
                 let repo_path = path.strip_prefix(workdir_path).ok()?;
-                let mut is_ignored = repo_path.starts_with(".git");
-                for ignore in &ignores {
-                    match ignore.matched_path_or_any_parents(path, false) {
-                        ignore::Match::None => {}
-                        ignore::Match::Ignore(_) => is_ignored = true,
-                        ignore::Match::Whitelist(_) => break,
-                    }
-                }
+                let is_ignored = repo_path.starts_with(".git") || is_ignored(&ignores, path);
                 let content = self.fs.read_file_sync(path).ok()?;
                 let repo_path = RelPath::new(repo_path, PathStyle::local()).ok()?;
                 Some((RepoPath::from_rel_path(&repo_path), (content, is_ignored)))
@@ -4084,6 +4092,8 @@ impl GitRepository for FakeGitRepository {
         let path_prefixes = path_prefixes.to_vec();
 
         let workdir_path = self.dot_git_path.parent().unwrap().to_path_buf();
+        let ignores = gitignores(&self.fs, &workdir_path);
+        let mut ignored_paths = HashSet::default();
         let worktree_files: HashMap<RepoPath, Vec<u8>> = self
             .fs
             .files()
@@ -4095,7 +4105,11 @@ impl GitRepository for FakeGitRepository {
                 }
                 let content = self.fs.read_file_sync(path).ok()?;
                 let repo_path = RelPath::new(repo_path, PathStyle::local()).ok()?;
-                Some((RepoPath::from_rel_path(&repo_path), content))
+                let repo_path = RepoPath::from_rel_path(&repo_path);
+                if is_ignored(&ignores, path) {
+                    ignored_paths.insert(repo_path.clone());
+                }
+                Some((repo_path, content))
             })
             .collect();
 
@@ -4169,6 +4183,25 @@ impl GitRepository for FakeGitRepository {
                         ));
                     }
                     _ => {}
+                }
+            }
+            if !matches!(diff, git::repository::DiffStatType::HeadToIndex) {
+                for (path, content) in &worktree_files {
+                    if state.index_contents.contains_key(path)
+                        || ignored_paths.contains(path)
+                        || !matches_prefixes(path, &path_prefixes)
+                        || git::repository::is_binary_content(content)
+                        || entries.iter().any(|(counted, _)| counted == path)
+                    {
+                        continue;
+                    }
+                    entries.push((
+                        path.clone(),
+                        git::status::DiffStat {
+                            added: count_lines(content),
+                            deleted: 0,
+                        },
+                    ));
                 }
             }
             for (path, stat) in &mut entries {
