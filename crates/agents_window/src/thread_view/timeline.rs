@@ -1578,7 +1578,6 @@ impl Timeline {
                         .color(Color::Placeholder),
                 )
             });
-        let click_key = key.clone();
         let row = h_flex()
             .id(SharedString::from(format!("thread-thought-{index}")))
             .debug_selector(move || format!("thread-thought-{index}"))
@@ -1588,7 +1587,7 @@ impl Timeline {
             .gap_2()
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(key) = click_key.as_ref() {
+                if let Some(key) = key.as_ref() {
                     this.toggle(key, opened, cx);
                 }
             }))
@@ -1772,8 +1771,7 @@ impl Timeline {
                             .w_full()
                             .min_w_0()
                             .child(
-                                StyledText::new(shown.clone())
-                                    .with_highlights(keyword_highlights(letters)),
+                                StyledText::new(shown).with_highlights(keyword_highlights(letters)),
                             )
                             .into_any_element()
                     }
