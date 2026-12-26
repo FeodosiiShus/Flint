@@ -2514,6 +2514,45 @@ async fn a_suggestion_is_taken_with_a_click(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_suggestions_appear_without_motion_while_typing(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(
+        json!([{"name": "compact", "description": "Summarize"}, {"name": "review", "description": "Look"}]),
+        json!([]),
+    );
+    let (_, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.update(|_, cx| {
+        ui::enable_surface_motion(true, cx);
+        // The smooth caret runs on the real clock and draws a trail while it moves.
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .editor
+                    .cursor_animation
+                    .get_or_insert_default()
+                    .enabled = Some(false);
+            });
+        });
+    });
+    cx.simulate_input("/");
+    let glass = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.painted_quads().len()
+        })
+    };
+    let first = glass(cx);
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.run_until_parked();
+    assert_eq!(
+        glass(cx),
+        first,
+        "the whole list is there from its first frame"
+    );
+}
+
+#[gpui::test]
 async fn the_suggestions_stay_where_the_wheel_scrolled_them(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let commands = (0..20)
