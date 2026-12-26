@@ -1,0 +1,18 @@
+name: Delete old Rust caches
+description: >-
+  Delete the Rust caches that this job replaces, after the new one was saved. Until then other
+  jobs find the old one. Must come before the step that saves the cache, because GitHub runs what
+  steps do after a job in the opposite order of the steps.
+
+inputs:
+  cache-key:
+    description: Shared key of the Rust cache.
+    required: true
+  token:
+    description: Token that may delete caches.
+    default: ${{ github.token }}
+
+runs:
+  using: node24
+  main: main.js
+  post: post.js

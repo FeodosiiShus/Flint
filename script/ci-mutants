@@ -9,8 +9,9 @@
   script/ci-mutants run --plan FILE --shard INDEX --output DIRECTORY
       Test the mutants of one shard in this checkout, which has to be disposable.
 
-  script/ci-mutants report --plan FILE --results DIRECTORY --save FILE [--url URL]
-      Print the summary of all shards as Markdown.
+  script/ci-mutants report --plan FILE --results DIRECTORY --save FILE --url URL [--verdict FILE]
+      Print the summary of all shards as Markdown, and write how much was checked to a file. It
+      is empty when there was nothing to check.
 
   script/ci-mutants local CRATE [--base REVISION] [--file GLOB] [--limit COUNT]
       Test mutants of one crate in a copy of this checkout: those of the lines changed since
@@ -25,6 +26,7 @@ import math
 import os
 import re
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -32,6 +34,7 @@ import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from xml.etree import ElementTree
 
 
 def load_ci_plan():
@@ -47,6 +50,9 @@ def load_ci_plan():
 ci_plan = sys.modules.get("ci_plan") or load_ci_plan()
 REPOSITORY_ROOT = ci_plan.REPOSITORY_ROOT
 
+TEST = re.compile(r"#\[\s*(?:\w+::)*test\b")
+IDENTIFIER = re.compile(r"\w+")
+FUNCTION = re.compile(r"\bfn\s+(\w+)")
 CFG = re.compile(r"#(?P<inner>!)?\[\s*cfg\s*\(")
 CFG_TOKEN = re.compile(r'\s*(\w+|"[^"]*"|[(),=])')
 STRING_OR_COMMENT = re.compile(
@@ -71,21 +77,32 @@ MAXIMUM_REBUILT_SECONDS = 50
 MAXIMUM_DEPENDENTS = 2
 MAXIMUM_USERS_OF_A_DISTINCTIVE_NAME = 4
 
-MAXIMUM_SHARDS = 3
+# The tests of a mutant are chosen file by file until there are this many.
+MAXIMUM_RELATED_TESTS = 400
+SECONDS_PER_TEST = 0.1
+
+MAXIMUM_SHARDS = 4
 SHARD_BUDGET_SECONDS = 570
 
 
-def cost_of(compile_seconds: float) -> "Cost":
-    """Fitted to runs of terminal, git, project and agents_window on GitHub's runners: small crates
-    need 7 seconds for a mutant, the largest a minute. A survivor needs all tests, others half."""
-    all_tests = 3 + 0.6 * compile_seconds
-    return Cost(35 + 0.6 * compile_seconds + all_tests, 2 + compile_seconds / 9 + 0.45 * all_tests)
+def cost_of(compile_seconds: float, tests: float) -> "Cost":
+    """Fitted to runs on GitHub's runners. In git_ui the first build took two to three minutes and
+    a mutant 22 seconds, in settings a mutant took 7, because the tests of small crates are quick.
+    A survivor needs all related tests, others about half of them."""
+    test_seconds = 3 + min(SECONDS_PER_TEST * tests, 0.6 * compile_seconds)
+    return Cost(35 + 1.5 * compile_seconds + test_seconds, 2 + compile_seconds / 9 + 0.6 * test_seconds)
 
 
 TESTED = {"CaughtMutant": "caught", "MissedMutant": "missed", "Timeout": "timeout", "Unviable": "unviable"}
 # cargo-mutants reports with these that it did its work: nothing survived, something did, or a
 # mutant ran into the time limit.
 FINISHED_EXIT_CODES = (0, 2, 3)
+
+# How long a test may take with a mutation, compared to without one, and at least in seconds.
+TEST_LIMIT_FACTOR = 3
+MINIMUM_TEST_LIMIT = 60
+# What nextest ends with when its filter leaves no test.
+NO_TESTS_EXIT_CODE = 4
 
 MISSING_CHECK = {
     "FnValue": "no test notices what this function returns or does",
@@ -444,6 +461,179 @@ def noise_reason(mutant: Mutant) -> str | None:
     return None
 
 
+# --- Which tests to run for a mutant ---
+
+# A crate and a module in it, with everything inside: () is the root of the crate alone, and None
+# stands for the programs in its folder for tests.
+Area = tuple[str, tuple[str, ...] | None]
+
+
+@dataclass(frozen=True)
+class RelatedTests:
+    # A filter for nextest; empty for all tests of the tested crates.
+    filter: str
+    count: int
+
+
+def module_of(path: str, directory: str) -> tuple[str, ...] | None:
+    """The module of a source file, () for the root of a crate and None for a program of its own."""
+    parts = Path(path).relative_to(directory).with_suffix("").parts
+    if parts[0] != "src":
+        return None
+    if len(parts) == 2 and parts[1] in ("main", "lib", Path(directory).name):
+        return ()
+    return parts[1:]
+
+
+def count_tests(sources: dict[str, bytes]) -> dict[str, int]:
+    return {
+        path: len(TEST.findall(without_strings_and_comments(content.decode(errors="replace"))))
+        for path, content in sources.items()
+    }
+
+
+def names_of(function: str) -> tuple[str, str]:
+    """The function itself and the type it belongs to, or empty strings when a trait chose the
+    name or there is no type."""
+    implementation = re.match(r"<impl (?:.* for )?&?(?:\w+::)*(\w+).*>::", function)
+    if implementation:
+        return ("" if " for " in function else function.rsplit("::", 1)[-1]), implementation[1]
+    parts = [re.sub(r"<.*", "", part) for part in re.split(r"::(?![^<]*>)", function)]
+    owner = next((part for part in parts if part[:1].isupper()), "")
+    return parts[-1] if parts[-1] != owner else "", owner
+
+
+def related_tests(
+    sources: dict[str, bytes],
+    directories: dict[str, str],
+    functions: dict[str, set[str]],
+    package: str,
+    maximum: int = MAXIMUM_RELATED_TESTS,
+) -> dict[str, RelatedTests]:
+    """For each file of `package` the tests that are likely to notice a change of its functions:
+    those of the same module, then those of modules that name a function or its type. Running all
+    tests of a large crate takes minutes for every mutant."""
+    counts = count_tests(sources)
+    modules = {
+        path: (name, module_of(path, directory))
+        for name, directory in directories.items()
+        for path in sources
+        if path.startswith(f"{directory}/")
+    }
+    identifiers = {
+        path: set(IDENTIFIER.findall(content.decode(errors="replace")))
+        for path, content in sources.items()
+    }
+
+    def inside(area: Area) -> set[str]:
+        name, module = area
+        return {
+            path
+            for path, (other_name, other) in modules.items()
+            if other_name == name
+            and (other == module if not module else other and other[: len(module)] == module)
+        }
+
+    def total(areas: set[Area]) -> int:
+        return sum(counts[path] for path in set().union(*map(inside, areas)))
+
+    def area_of(path: str) -> Area:
+        """The module, or the one around it when it has none inside."""
+        name, module = modules[path]
+        if module and len(module) > 1 and len(inside((name, module))) == 1:
+            return name, module[:-1]
+        return name, module
+
+    by_area: defaultdict[Area, set[str]] = defaultdict(set)
+    for path in functions:
+        by_area[area_of(path)].add(path)
+
+    related = {}
+    for area, paths in by_area.items():
+        chosen = {area} if total({area}) else set()
+        if total(chosen) > maximum:
+            chosen = {modules[path] for path in paths if total({modules[path]})}
+        single: dict[str, list[str]] = {}
+        named = [names_of(function) for path in paths for function in functions[path]]
+        methods, owners = ({name[index] for name in named} - {""} for index in (0, 1))
+        for names, limit in (
+            (methods, MAXIMUM_USERS_OF_A_DISTINCTIVE_NAME),
+            (owners, MAXIMUM_USERS_OF_A_DISTINCTIVE_NAME),
+            # Better the tests that say little than all of them.
+            (methods, math.inf),
+            (owners, math.inf),
+        ):
+            if limit == math.inf and (chosen or single):
+                break
+            mentions: set[Area] = set()
+            for name in names:
+                users = {
+                    modules[path]
+                    for path, words in identifiers.items()
+                    if name in words and total({modules[path]}) and path not in inside(area)
+                }
+                if len(users) <= limit:
+                    mentions |= users
+            for mention in sorted(mentions, key=lambda mention: (total({mention}), str(mention))):
+                if total(chosen | {mention}) <= maximum:
+                    chosen.add(mention)
+                    continue
+                # Of a module that is too large, only the tests that name a function themselves.
+                for path in sorted(inside(mention) - set().union(*map(inside, chosen))):
+                    room = maximum - total(chosen) - sum(map(len, single.values()))
+                    found = tests_naming(sources[path].decode(errors="replace"), names)[:room]
+                    if found and path not in single:
+                        single[path] = found
+        single = {
+            modules[path]: found
+            for path, found in single.items()
+            if path not in set().union(*map(inside, chosen))
+        }
+        count = total(chosen) + sum(map(len, single.values()))
+        tests = RelatedTests(filter_of(chosen, single, package), count or sum(counts.values()))
+        related |= dict.fromkeys(paths, tests)
+    return related
+
+
+def tests_naming(text: str, names: set[str]) -> list[str]:
+    code = without_strings_and_comments(text)
+    found = []
+    for attribute in TEST.finditer(code):
+        function = FUNCTION.search(code, attribute.end())
+        if function is None:
+            continue
+        body = code[function.end() : end_of_item(code, function.end())]
+        if names & set(IDENTIFIER.findall(body)):
+            found.append(function[1])
+    return found
+
+
+def filter_of(areas: set[Area], single: dict[Area, list[str]], package: str) -> str:
+    filters = []
+    names = {name for name, _ in [*areas, *single]}
+    for name in sorted(names, key=lambda name: (name != package, name)):
+        own = {module for other, module in areas if other == name}
+        prefixes = sorted(f"{'::'.join(module)}::" for module in own if module)
+        if () in own:
+            prefixes += ["tests::", "[^:]+$"]
+        if prefixes:
+            filters.append(f"(package(={name}) & test(/^({'|'.join(prefixes)})/))")
+        if None in own:
+            filters.append(f"(package(={name}) & kind(test))")
+        for (other, module), tests in sorted(single.items(), key=str):
+            if other == name:
+                prefix = "".join(f"{part}::" for part in module or ())
+                filters.append(f"(package(={name}) & test(/^{prefix}(.*::)?({'|'.join(tests)})$/))")
+    return " | ".join(filters)
+
+
+def by_filter(names: list[str], related: dict[str, dict]) -> dict[str, list[str]]:
+    groups: dict[str, list[str]] = {}
+    for name in names:
+        groups.setdefault(related[name.split(":", 1)[0]]["filter"], []).append(name)
+    return groups
+
+
 # --- Running a shard ---
 
 
@@ -451,10 +641,60 @@ def nextest_arguments(tested_packages: list[str]) -> list[str]:
     """Incremental builds and no debug info for the crates that are built again for every mutant.
     Only those, because everything else comes from the cache of the ordinary tests."""
     arguments = ["--locked", "--tests"]
+    if os.environ.get("CARGO_INCREMENTAL") == "0":
+        # `run_until` removes the variable, because it would win over the profiles below. For all
+        # other crates this keeps the setting that the cache was built with.
+        arguments.append("--config=profile.dev.incremental=false")
     for package in tested_packages:
         profile = f"profile.dev.package.{package}"
         arguments += [f"--config={profile}.incremental=true", f"--config={profile}.debug=false"]
     return arguments
+
+
+def unmutated_profile(report: Path) -> str:
+    """Tests have as long as in checks.yml, and their durations end up in the report."""
+    return f"""
+[profile.unmutated]
+inherits = "ci"
+junit = {{ path = {json.dumps(str(report))} }}
+"""
+
+
+def test_durations(report: Path) -> dict[tuple[str, str], float]:
+    """Seconds by test binary and name."""
+    return {
+        (case.get("classname"), case.get("name")): float(case.get("time"))
+        for case in ElementTree.parse(report).iter("testcase")
+    }
+
+
+def mutants_profile(durations: dict[tuple[str, str], float]) -> str:
+    """A mutant that hangs must not use up the time of the others, but a test that is slow without
+    any mutation needs longer than the usual limit."""
+    limits = [
+        (f"binary_id(={binary}) & test(={name})", math.ceil(TEST_LIMIT_FACTOR * seconds))
+        for (binary, name), seconds in sorted(durations.items())
+        if TEST_LIMIT_FACTOR * seconds > MINIMUM_TEST_LIMIT
+    ]
+    # The first override that matches wins, also over those of the profiles it inherits from.
+    limits.append(("all()", MINIMUM_TEST_LIMIT))
+    return '\n[profile.mutants]\ninherits = "ci"\n' + "".join(
+        f"""
+[[profile.mutants.overrides]]
+filter = {json.dumps(test_filter)}
+slow-timeout = {{ period = "{seconds}s", terminate-after = 1 }}
+"""
+        for test_filter, seconds in limits
+    )
+
+
+def nextest_profile(checkout: Path, name: str, profile: str, output: Path) -> list[str]:
+    """Arguments for a profile that is added to the configuration of the repository."""
+    output.mkdir(parents=True, exist_ok=True)
+    configuration = output / f"nextest-{name}.toml"
+    existing = (checkout / ".config/nextest.toml").read_text(encoding="utf-8")
+    configuration.write_text(existing + profile, encoding="utf-8")
+    return [f"--config-file={configuration.resolve()}", f"--profile={name}"]
 
 
 def diff_of_lines(sources: dict[str, str], lines_by_file: dict[str, set[int]]) -> str:
@@ -494,28 +734,75 @@ def selection_arguments(checkout: Path, names: list[str], output: Path) -> list[
 
 
 def run_package(
-    checkout: Path, tested_packages: list[str], names: list[str], output: Path, seconds: float | None
-) -> tuple[dict[str, str], str | None]:
-    """The outcomes of the mutants that were tested, and what went wrong with the tool."""
+    checkout: Path,
+    tested_packages: list[str],
+    names: list[str],
+    related: dict[str, dict],
+    output: Path,
+    seconds: float | None,
+) -> tuple[dict[str, str], list[str], str | None]:
+    """The outcomes of the mutants that were tested, the ones that survived every test of the
+    crates and not only the related ones, and what went wrong with the tool."""
     deadline = None if seconds is None else time.monotonic() + seconds
     output.mkdir(parents=True, exist_ok=True)
     cargo_arguments = nextest_arguments(tested_packages)
     features = ci_plan.test_support_features(tested_packages)
-    baseline = ["cargo", "nextest", "run", *cargo_arguments]
-    baseline += [f"--package={package}" for package in tested_packages]
+    nextest = ["cargo", "nextest", "run", *cargo_arguments]
+    nextest += [f"--package={package}" for package in tested_packages]
     if features:
-        baseline.append(f"--features={features}")
-    # cargo-mutants would only try the tests of the mutated crate, and a test that fails without
-    # any mutation would make every mutant look caught.
-    for step in (["--no-run"], []):
-        started = time.monotonic()
-        exit_code = run_until(baseline + step, checkout, deadline)
-        if exit_code is None:
-            return {}, None
-        if exit_code != 0:
-            return {}, f"tests of {', '.join(tested_packages)} fail without any mutation"
-    test_seconds = time.monotonic() - started
+        nextest.append(f"--features={features}")
+    failure = f"tests of {', '.join(tested_packages)} fail without any mutation"
+    exit_code = run_until([*nextest, "--no-run"], checkout, deadline)
+    if exit_code != 0:
+        return {}, [], None if exit_code is None else failure
 
+    outcomes: dict[str, str] = {}
+    confirmed: list[str] = []
+    groups = list(by_filter(names, related).items())
+    for number, (test_filter, group) in enumerate(groups):
+        # A test that fails without any mutation would make every mutant look caught.
+        selection = [f"--filterset={test_filter}"] if test_filter else []
+        directory = output / str(number)
+        report = directory.resolve() / "junit.xml"
+        unmutated = nextest_profile(checkout, "unmutated", unmutated_profile(report), directory)
+        started = time.monotonic()
+        exit_code = run_until([*nextest, *unmutated, *selection], checkout, deadline)
+        if exit_code == NO_TESTS_EXIT_CODE and test_filter:
+            # Without tests nothing can notice a mutant, and nextest's error would look as if.
+            groups.append(("", group))
+            continue
+        if exit_code != 0:
+            return outcomes, confirmed, None if exit_code is None else failure
+        limits = mutants_profile(test_durations(report))
+        mutated = nextest_profile(checkout, "mutants", limits, directory)
+        tested, problem = run_mutants(
+            checkout,
+            tested_packages,
+            group,
+            [*(f"--cargo-arg={argument}" for argument in cargo_arguments)]
+            + [f"--cargo-test-arg={argument}" for argument in [*mutated, *selection]]
+            + ([f"--features={features}"] if features else [])
+            + [f"--timeout={max(30, math.ceil(3 * (time.monotonic() - started)))}"],
+            directory,
+            deadline,
+        )
+        outcomes |= tested
+        if problem:
+            return outcomes, confirmed, problem
+        if not test_filter:
+            confirmed += [name for name in group if tested.get(name) == "missed"]
+    return outcomes, confirmed, None
+
+
+def run_mutants(
+    checkout: Path,
+    tested_packages: list[str],
+    names: list[str],
+    arguments: list[str],
+    output: Path,
+    deadline: float | None,
+) -> tuple[dict[str, str], str | None]:
+    output.mkdir(parents=True, exist_ok=True)
     command = [
         "cargo",
         "mutants",
@@ -526,14 +813,11 @@ def run_package(
         f"--test-package={','.join(tested_packages)}",
         "--test-tool=nextest",
         "--baseline=skip",
-        f"--timeout={max(30, math.ceil(3 * test_seconds))}",
         "--annotations=none",
         "--colors=never",
         "--cargo-test-arg=--max-fail=1:immediate",
-        *(f"--cargo-arg={argument}" for argument in cargo_arguments),
+        *arguments,
     ]
-    if features:
-        command.append(f"--features={features}")
     exit_code = run_until(command, checkout, deadline)
     outcomes = read_outcomes(output / "mutants.out" / "outcomes.json", names)
     if exit_code is None or exit_code in FINISHED_EXIT_CODES:
@@ -543,7 +827,8 @@ def run_package(
 
 def run_until(command: list[str], directory: Path, deadline: float | None) -> int | None:
     """The exit code, or None when the time ran out."""
-    process = subprocess.Popen(command, cwd=directory, start_new_session=True)
+    environment = {name: value for name, value in os.environ.items() if name != "CARGO_INCREMENTAL"}
+    process = subprocess.Popen(command, cwd=directory, env=environment, start_new_session=True)
     try:
         return process.wait(None if deadline is None else max(0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
@@ -579,6 +864,9 @@ class Plan:
     known: dict[str, str]
     left_out: dict[str, int]
     noise: dict[str, int]
+    # The fields of `RelatedTests` for every file with mutants, and all tests of each package.
+    related: dict[str, dict]
+    test_counts: dict[str, int]
 
     def write(self, path: Path) -> None:
         content = {
@@ -612,7 +900,20 @@ def known_outcomes(
     return known
 
 
-def summary(plan: Plan, outcomes: dict[str, str], problems: list[str], url: str) -> str:
+def verdict(plan: Plan, outcomes: dict[str, str]) -> str | None:
+    """What to show next to the name of the check; None when there was nothing to check."""
+    if not plan.mutants:
+        return None
+    counts = Counter(outcomes.values())
+    tested = counts["caught"] + counts["missed"] + counts["timeout"]
+    if not tested:
+        return "not checked"
+    return f"{tested} of {len(plan.mutants)} checked, {counts['missed']} survived"
+
+
+def summary(
+    plan: Plan, outcomes: dict[str, str], confirmed: set[str], problems: list[str], url: str
+) -> str:
     counts = Counter(outcomes.values())
     missed = [plan.mutants[name] for name, outcome in outcomes.items() if outcome == "missed"]
     tested = counts["caught"] + counts["missed"] + counts["timeout"]
@@ -623,19 +924,28 @@ def summary(plan: Plan, outcomes: dict[str, str], problems: list[str], url: str)
         lines += [f"> [!CAUTION]\n> Not everything was tested: {problem}.", ""]
     if not plan.mutants:
         lines.append("The changed lines have nothing to mutate.")
+    elif not tested:
+        lines.append(
+            "**Not checked.** No mutant was tested, so this says nothing about the tests of the "
+            f"{len(plan.mutants)} possible changes."
+        )
     else:
         lines.append(
-            f"The changed lines were broken in {tested} small ways, one at a time. "
-            f"The tests noticed {tested - counts['missed']} and missed **{counts['missed']}**."
+            f"**{tested} of {len(plan.mutants)}** possible small changes to the changed lines were "
+            "tried, one at a time. "
+            f"The tests close to them noticed {tested - counts['missed']}, and "
+            f"**{counts['missed']}** survived."
         )
     lines.append("")
     if missed:
         lines += [
-            "Each row is a change to the code that no test which ran for its crate notices. "
-            "Add the missing check, or ignore the row if the change makes no real difference.",
+            "Each row is a change to the code that none of the tests which ran notices. "
+            "Add the missing check, or ignore the row if the change makes no real difference. "
+            "Tests of the same module, and those that name the function or its type, run first. "
+            "All others only run if there is time left.",
             "",
-            "| Place | Change that survived | What is missing |",
-            "| --- | --- | --- |",
+            "| Place | Change that survived | Result | What is missing |",
+            "| --- | --- | --- | --- |",
         ]
         for mutant in sorted(missed, key=lambda mutant: (mutant.file, mutant.line, mutant.name)):
             place = f"[{mutant.file}:{mutant.line}]({url}/{mutant.file}#L{mutant.line})"
@@ -644,7 +954,10 @@ def summary(plan: Plan, outcomes: dict[str, str], problems: list[str], url: str)
             if mutant.untested_users:
                 users = ", ".join(mutant.untested_users)
                 missing += f"; also used in {users}, whose tests did not run"
-            lines.append(f"| {place} | `{change}` | {missing} |")
+            ran = f"not noticed by the closest tests of {mutant.package}"
+            if mutant.name in confirmed or not plan.related[mutant.file]["filter"]:
+                ran = f"missed by every test of {mutant.package}"
+            lines.append(f"| {place} | `{change}` | {ran} | {missing} |")
         lines.append("")
     skipped = []
     if left_out:
@@ -670,8 +983,8 @@ def summary(plan: Plan, outcomes: dict[str, str], problems: list[str], url: str)
 def with_users(
     snapshot, package: str, mutants: list[Mutant], compile_seconds: dict[str, float]
 ) -> tuple[list[Mutant], list[str]]:
-    """The mutants, each with the crates that use its function but aren't tested with it, and the
-    crates whose tests run for them."""
+    """The mutants, each with the crates that use its function, and the crates whose tests are
+    cheap enough to run for them."""
     users = users_by_function(snapshot, package, {mutant.function for mutant in mutants})
     dependents = {name for names in users.values() for name in names}
     costs = {
@@ -680,10 +993,53 @@ def with_users(
     tested = dependents_to_test(users, costs)
 
     marked = [
-        replace(mutant, untested_users=tuple(sorted(users[mutant.function] - set(tested))))
-        for mutant in mutants
+        replace(mutant, untested_users=tuple(sorted(users[mutant.function]))) for mutant in mutants
     ]
     return marked, [package, *tested]
+
+
+def related_by_file(
+    snapshot, mutants: list[Mutant], tested_packages: dict[str, list[str]]
+) -> tuple[dict[str, dict], dict[str, int]]:
+    related = {}
+    test_counts = {}
+    for package, names in tested_packages.items():
+        directories = {name: snapshot.packages[name].directory for name in names}
+        sources = rust_sources(REPOSITORY_ROOT, list(directories.values()))
+        test_counts[package] = sum(count_tests(sources).values())
+        functions: defaultdict[str, set[str]] = defaultdict(set)
+        for mutant in mutants:
+            if mutant.package == package:
+                functions[mutant.file].add(mutant.function)
+        for file, tests in related_tests(sources, directories, functions, package).items():
+            related[file] = dict(tests.__dict__)
+    return related, test_counts
+
+
+def without_unused_packages(
+    mutants: list[Mutant], tested_packages: dict[str, list[str]], related: dict[str, dict]
+) -> tuple[list[Mutant], dict[str, list[str]]]:
+    """Drops the crates that no chosen test is in, because linking their tests takes time for
+    every mutant."""
+    filters: defaultdict[str, list[str]] = defaultdict(list)
+    for mutant in mutants:
+        filters[mutant.package].append(related[mutant.file]["filter"])
+    used = {
+        package: [
+            name
+            for name in names
+            if name == package
+            or any(not chosen or f"package(={name})" in chosen for chosen in filters[package])
+        ]
+        for package, names in tested_packages.items()
+    }
+    marked = [
+        replace(
+            mutant, untested_users=tuple(sorted(set(mutant.untested_users) - set(used[mutant.package])))
+        )
+        for mutant in mutants
+    ]
+    return marked, used
 
 
 def estimated_compile_seconds(snapshot) -> dict[str, float]:
@@ -712,7 +1068,8 @@ def plan(base: str, previous: Path | None, maximum_shards: int, output: Path) ->
         own = [mutant for mutant in mutants if mutant.package == package]
         own, tested_packages[package] = with_users(snapshot, package, own, compile_seconds)
         prepared += own
-    mutants = prepared
+    related, test_counts = related_by_file(snapshot, prepared, tested_packages)
+    mutants, tested_packages = without_unused_packages(prepared, tested_packages, related)
     keys = {
         package: ci_plan.digest([snapshot.test_key(name) for name in names])
         for package, names in tested_packages.items()
@@ -720,7 +1077,13 @@ def plan(base: str, previous: Path | None, maximum_shards: int, output: Path) ->
     known = known_outcomes(mutants, keys, load_results(previous))
     pending = [mutant for mutant in mutants if mutant.name not in known]
     costs = {
-        package: cost_of(sum(compile_seconds[name] for name in names))
+        package: cost_of(
+            sum(compile_seconds[name] for name in names),
+            statistics.fmean(
+                [related[mutant.file]["count"] for mutant in mutants if mutant.package == package]
+                or [0]
+            ),
+        )
         for package, names in tested_packages.items()
     }
     shards, left_out = fill_shards(pending, costs, maximum_shards)
@@ -742,6 +1105,8 @@ def plan(base: str, previous: Path | None, maximum_shards: int, output: Path) ->
         known=known,
         left_out=dict(Counter(mutant.package for mutant in left_out)),
         noise=dict(noise),
+        related=related,
+        test_counts=test_counts,
     ).write(output / "plan.json")
     matrix = [
         {"index": index, "name": shard_name(shard.packages)} for index, shard in enumerate(shards)
@@ -756,29 +1121,49 @@ def shard_name(packages: dict[str, list[str]]) -> str:
 
 def run(plan_path: Path, shard: int, output: Path, seconds: float) -> None:
     planned = Plan.read(plan_path)
-    packages = planned.shards[shard]
     deadline = time.monotonic() + seconds
     outcomes: dict[str, str] = {}
+    confirmed: list[str] = []
     problems = []
-    for package, names in packages.items():
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        tested, problem = run_package(
-            REPOSITORY_ROOT, planned.tested_packages[package], names, output / package, remaining
+    everything = {file: {"filter": ""} for file in planned.related}
+
+    def test(package: str, names: list[str], related: dict[str, dict], folder: str) -> None:
+        tested, survivors, problem = run_package(
+            REPOSITORY_ROOT,
+            planned.tested_packages[package],
+            names,
+            related,
+            output / folder,
+            deadline - time.monotonic(),
         )
-        outcomes |= tested
+        outcomes.update(tested)
+        confirmed.extend(survivors)
         if problem:
             problems.append(problem)
-    result = {"outcomes": outcomes, "problems": problems}
+
+    packages = planned.shards[shard]
+    for package, names in packages.items():
+        if time.monotonic() < deadline:
+            test(package, names, planned.related, package)
+    # What the related tests missed may be noticed by a test further away.
+    for package, names in packages.items():
+        doubtful = [name for name in names if outcomes.get(name) == "missed" and name not in confirmed]
+        # Once without a mutation and once with one.
+        needed = 30 + 2 * SECONDS_PER_TEST * planned.test_counts[package]
+        if doubtful and not problems and deadline - time.monotonic() > needed:
+            test(package, doubtful, everything, f"{package}-all-tests")
+    result = {"outcomes": outcomes, "confirmed": confirmed, "problems": problems}
     (output / f"result-{shard}.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     if problems:
         sys.exit("error: " + "; ".join(problems))
 
 
-def write_report(plan_path: Path, results: Path, save: Path, url: str) -> None:
+def write_report(
+    plan_path: Path, results: Path, save: Path, url: str, verdict_path: Path | None = None
+) -> None:
     planned = Plan.read(plan_path)
     outcomes = dict(planned.known)
+    confirmed: set[str] = set()
     problems = []
     for index in range(len(planned.shards)):
         # The action that downloads the results only makes a folder for each if there are several.
@@ -788,12 +1173,15 @@ def write_report(plan_path: Path, results: Path, save: Path, url: str) -> None:
             continue
         result = json.loads(path.read_text(encoding="utf-8"))
         outcomes |= result["outcomes"]
+        confirmed |= set(result.get("confirmed", ()))
         problems += result["problems"]
     saved = load_results(save)
     for name, outcome in outcomes.items():
         saved.setdefault(planned.keys[planned.mutants[name].package], {})[name] = outcome
     save.write_text(json.dumps(saved), encoding="utf-8")
-    print(summary(planned, outcomes, problems, url))
+    print(summary(planned, outcomes, confirmed, problems, url))
+    if verdict_path is not None:
+        verdict_path.write_text(verdict(planned, outcomes) or "", encoding="utf-8")
 
 
 def local(package: str, base: str, file: str | None, limit: int) -> None:
@@ -824,6 +1212,9 @@ def local(package: str, base: str, file: str | None, limit: int) -> None:
     mutants, tested_packages = with_users(
         snapshot, package, mutants, estimated_compile_seconds(snapshot)
     )
+    related, test_counts = related_by_file(snapshot, mutants, {package: tested_packages})
+    mutants, used = without_unused_packages(mutants, {package: tested_packages}, related)
+    tested_packages = used[package]
     chosen = in_order_of_interest(mutants)[:limit]
     if not chosen:
         print("There is nothing to mutate.")
@@ -832,8 +1223,8 @@ def local(package: str, base: str, file: str | None, limit: int) -> None:
     # A disposable checkout with the uncommitted changes to tracked files.
     commit = ci_plan.command_output("git", "stash", "create").decode().strip() or "HEAD"
     with ci_plan.checked_out(commit) as checkout:
-        outcomes, problem = run_package(
-            checkout, tested_packages, [mutant.name for mutant in chosen], output, None
+        outcomes, confirmed, problem = run_package(
+            checkout, tested_packages, [mutant.name for mutant in chosen], related, output, None
         )
     result = Plan(
         commit="",
@@ -844,8 +1235,14 @@ def local(package: str, base: str, file: str | None, limit: int) -> None:
         known={},
         left_out={package: len(mutants) - len(chosen)} if len(chosen) < len(mutants) else {},
         noise=dict(noise),
+        related=related,
+        test_counts=test_counts,
     )
-    print(summary(result, outcomes, [problem] if problem else [], str(REPOSITORY_ROOT)))
+    print(
+        summary(
+            result, outcomes, set(confirmed), [problem] if problem else [], str(REPOSITORY_ROOT)
+        )
+    )
     if problem:
         sys.exit(1)
 
@@ -872,6 +1269,7 @@ def parse_arguments() -> argparse.Namespace:
     report_parser.add_argument("--results", type=Path, required=True)
     report_parser.add_argument("--save", type=Path, required=True)
     report_parser.add_argument("--url", required=True)
+    report_parser.add_argument("--verdict", type=Path)
     local_parser = commands.add_parser("local")
     local_parser.add_argument("crate")
     local_parser.add_argument("--base", default="origin/main")
@@ -887,7 +1285,9 @@ def main() -> None:
     elif arguments.command == "run":
         run(arguments.plan, arguments.shard, arguments.output, arguments.seconds)
     elif arguments.command == "report":
-        write_report(arguments.plan, arguments.results, arguments.save, arguments.url)
+        write_report(
+            arguments.plan, arguments.results, arguments.save, arguments.url, arguments.verdict
+        )
     else:
         local(arguments.crate, arguments.base, arguments.file, arguments.limit)
 
