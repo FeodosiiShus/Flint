@@ -250,3 +250,91 @@ async fn a_cards_menu_copies_its_path(cx: &mut TestAppContext) {
     click_at(cx, "MENU_ITEM-Copy Path");
     assert_eq!(copied(cx).as_deref(), Some("/code/app/build.zip"));
 }
+
+/// An agent whose turn never ends on its own.
+fn working_agent() -> Arc<FakeLauncher> {
+    Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {
+                    "promptCapabilities": {"embeddedContext": true}}}),
+            ),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            _ => {}
+        }
+    }))
+}
+
+fn copy_files(paths: &[&str], cx: &mut VisualTestContext) {
+    cx.write_to_clipboard(ClipboardItem {
+        entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+            paths.iter().map(PathBuf::from).collect(),
+        ))],
+    });
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+    draw(cx);
+}
+
+#[gpui::test]
+async fn attached_files_show_above_the_field_and_above_the_sent_message(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    write(&app_state, Path::new("/code/app/docs/report.pdf"), &[0x25, 0xff]).await;
+    write(&app_state, Path::new("/outside/build.zip"), b"PK").await;
+    write(&app_state, Path::new("/code/app/Makefile"), b"all:").await;
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    copy_files(
+        &["/code/app/docs/report.pdf", "/outside/build.zip", "/code/app/Makefile"],
+        cx,
+    );
+
+    assert_bounds(cx, "attached-file-1");
+    assert_bounds(cx, "attached-file-2");
+    assert_bounds(cx, "attached-file-3");
+    click_at(cx, "remove-attached-file-2");
+    draw(cx);
+    assert!(!has_bounds(cx, "attached-file-3"));
+    assert_eq!(composer_text(&view, cx), "@docs/report.pdf @./Makefile ");
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(!has_bounds(cx, "attached-file-1"));
+    assert_bounds(cx, "sent-file-0-file-0");
+    assert_bounds(cx, "sent-file-0-file-1");
+    assert!(!has_bounds(cx, "sent-file-0-file-2"));
+}
+
+#[gpui::test]
+async fn names_that_are_no_files_get_no_card(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("ask @alice about @types/node ");
+    draw(cx);
+    assert!(!has_bounds(cx, "attached-file-1"));
+}
+
+#[gpui::test]
+async fn a_waiting_message_keeps_its_files_in_sight_while_edited(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    write(&app_state, Path::new("/code/app/build.zip"), b"PK").await;
+    let launcher = working_agent();
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_input("/compact ");
+    copy_files(&["/code/app/build.zip"], cx);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+
+    assert_bounds(cx, "thread-queue-files-0");
+    click_at(cx, "thread-queue-change-0");
+    draw(cx);
+    assert_bounds(cx, "attached-file-1");
+}
