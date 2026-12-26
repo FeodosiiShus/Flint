@@ -88,7 +88,9 @@ impl A11y {
         if !self.nodes.push(id, node) {
             return false;
         }
-        self.nodes.journal.push(JournalEntry::Open { id, role, bounds });
+        self.nodes
+            .journal
+            .push(JournalEntry::Open { id, role, bounds });
         true
     }
 }
@@ -203,16 +205,12 @@ impl Window {
         children: impl FnOnce(&mut Self),
     ) {
         // An element around this one may be the text field already.
-        let is_part_of_text_field = self
-            .a11y
-            .nodes
-            .current_node_mut()
-            .is_some_and(|parent| {
-                matches!(
-                    parent.role(),
-                    Role::TextInput | Role::MultilineTextInput | Role::SearchInput
-                )
-            });
+        let is_part_of_text_field = self.a11y.nodes.current_node_mut().is_some_and(|parent| {
+            matches!(
+                parent.role(),
+                Role::TextInput | Role::MultilineTextInput | Role::SearchInput
+            )
+        });
         if !self.a11y.is_active() || is_part_of_text_field {
             return;
         }
@@ -261,11 +259,8 @@ mod tests {
     use std::sync::{Arc, atomic::AtomicBool};
 
     fn add_text(a11y: &mut A11y, id: u64, text: &str) {
-        a11y.nodes.push_text(
-            NodeId(id),
-            SharedString::from(text.to_string()),
-            Rect::ZERO,
-        );
+        a11y.nodes
+            .push_text(NodeId(id), SharedString::from(text.to_string()), Rect::ZERO);
     }
 
     fn node(update: &TreeUpdate, id: u64) -> Option<&Node> {
@@ -294,7 +289,11 @@ mod tests {
         assert_eq!(text.value(), Some("Two files changed"));
         let button = node(update, 3).expect("the button is in the tree");
         assert_eq!(button.label(), Some("Commit 2"), "its text is its name");
-        assert_eq!(update.nodes.len(), 4, "the name's text has no node of its own");
+        assert_eq!(
+            update.nodes.len(),
+            4,
+            "the name's text has no node of its own"
+        );
     }
 
     fn new_a11y() -> A11y {
@@ -338,12 +337,18 @@ mod tests {
         a11y.open_node(NodeId(3), described, Bounds::default());
         a11y.nodes.pop();
         let update = a11y.end_frame(Default::default());
-        assert_eq!(node(&update, 1).and_then(Node::label), Some("Commit and push"));
+        assert_eq!(
+            node(&update, 1).and_then(Node::label),
+            Some("Commit and push")
+        );
         assert_eq!(
             node(&update, 3).and_then(Node::label),
             Some("Collapse All"),
             "an icon button is named by its tooltip"
         );
-        assert!(matches!(a11y.nodes.journal.first(), Some(JournalEntry::Open { .. })));
+        assert!(matches!(
+            a11y.nodes.journal.first(),
+            Some(JournalEntry::Open { .. })
+        ));
     }
 }
