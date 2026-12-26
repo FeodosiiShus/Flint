@@ -14,16 +14,16 @@ use theme::ActiveTheme as _;
 use ui::{ContextMenu, GLASS_RADIUS_SMALL, Tooltip, prelude::*, right_click_menu};
 
 use super::{
-    TIMELINE_WIDTH,
-    format::{format_duration, subagent_model_line, subagent_stats},
+    format::{format_duration, subagent_model_line, subagent_stats, thought_preview},
     named,
     timeline::{
-        CardPart, EntryKey, TIMELINE_OVERDRAW, Timeline, TimelineEvent, activity_line, tool_detail,
+        CardPart, EntryKey, TIMELINE_OVERDRAW, Timeline, TimelineEvent, activity_line, on_rail,
+        tool_detail,
     },
     tool_body::{ToolLook, render_sections},
 };
 use crate::{
-    StopTurn,
+    StopTurn, design,
     thread::{
         AgentThread, Subagent, SubagentStatus, ThreadEntry, ToolEntry,
         child_sessions::{ChildEntry, ChildSession, ChildState},
@@ -346,7 +346,11 @@ impl<'a> Subject<'a> {
                 let index = subagents.iter().position(|found| found.id == *subagent)?;
                 Some(Self::Task { subagents, index })
             }
-            EntryKey::Tool(_) | EntryKey::Thought { .. } | EntryKey::User { .. } => None,
+            EntryKey::Tool(_)
+            | EntryKey::Thought { .. }
+            | EntryKey::User { .. }
+            | EntryKey::Notice { .. }
+            | EntryKey::Steps(_) => None,
         }
     }
 
@@ -477,7 +481,6 @@ impl Timeline {
             .debug_selector(move || selector)
             .w_full()
             .min_w_0()
-            .py_1()
             .gap_2()
             .rounded(GLASS_RADIUS_SMALL)
             .cursor_pointer()
@@ -550,7 +553,9 @@ impl Timeline {
                 EntryKey::ChildSession(_)
                 | EntryKey::Tool(_)
                 | EntryKey::Thought { .. }
-                | EntryKey::User { .. } => None,
+                | EntryKey::User { .. }
+                | EntryKey::Notice { .. }
+                | EntryKey::Steps(_) => None,
             };
             (subject.state(thread).is_running(), file)
         };
@@ -845,67 +850,79 @@ impl Timeline {
                 .on_click(cx.listener(|this, _, _, cx| this.close_subagent(cx))),
         );
         Some(
-            v_flex()
+            div()
                 .flex_none()
-                .mx_auto()
                 .w_full()
                 .min_w_0()
-                .max_w(px(TIMELINE_WIDTH))
-                .px_4()
-                .py_2()
-                .gap_1()
-                .border_b_1()
-                .border_color(cx.theme().colors().border_variant)
-                .debug_selector(|| "subagent-header".into())
+                .px(design::COLUMN_MARGIN)
                 .child(
-                    h_flex()
+                    v_flex()
+                        .mx_auto()
                         .w_full()
                         .min_w_0()
-                        .flex_wrap()
-                        .gap_2()
-                        .items_center()
-                        .child(back)
-                        .child(self.state_icon(state, cx))
+                        .max_w(design::COLUMN_WIDTH)
+                        .px(design::COLUMN_INSET)
+                        .py_2()
+                        .gap_1()
+                        .border_b_1()
+                        .border_color(cx.theme().colors().border_variant)
+                        .debug_selector(|| "subagent-header".into())
                         .child(
-                            div()
+                            h_flex()
+                                .w_full()
                                 .min_w_0()
-                                .debug_selector(|| "subagent-name".into())
+                                .flex_wrap()
+                                .gap_2()
+                                .items_center()
+                                .child(back)
+                                .child(self.state_icon(state, cx))
                                 .child(
-                                    Label::new(name)
-                                        .size(LabelSize::Default)
-                                        .weight(FontWeight::SEMIBOLD)
-                                        .truncate(),
-                                ),
+                                    div()
+                                        .min_w_0()
+                                        .debug_selector(|| "subagent-name".into())
+                                        .child(
+                                            Label::new(name)
+                                                .size(LabelSize::Default)
+                                                .weight(FontWeight::SEMIBOLD)
+                                                .truncate(),
+                                        ),
+                                )
+                                .children(
+                                    role.map(|role| part("subagent-role", role, Color::Accent)),
+                                )
+                                .children(model.map(|model| {
+                                    part(
+                                        "subagent-model",
+                                        model,
+                                        if is_fallback {
+                                            Color::Warning
+                                        } else {
+                                            Color::Accent
+                                        },
+                                    )
+                                }))
+                                .child(div().flex_1())
+                                .when(!numbers.is_empty(), |this| {
+                                    this.child(part(
+                                        "subagent-stats",
+                                        numbers.into(),
+                                        Color::Placeholder,
+                                    ))
+                                })
+                                .children(stop),
                         )
-                        .children(role.map(|role| part("subagent-role", role, Color::Accent)))
-                        .children(model.map(|model| {
+                        .children(model_line.map(|line| {
                             part(
-                                "subagent-model",
-                                model,
+                                "subagent-model-line",
+                                line.into(),
                                 if is_fallback {
                                     Color::Warning
                                 } else {
-                                    Color::Accent
+                                    Color::Placeholder
                                 },
                             )
-                        }))
-                        .child(div().flex_1())
-                        .when(!numbers.is_empty(), |this| {
-                            this.child(part("subagent-stats", numbers.into(), Color::Placeholder))
-                        })
-                        .children(stop),
+                        })),
                 )
-                .children(model_line.map(|line| {
-                    part(
-                        "subagent-model-line",
-                        line.into(),
-                        if is_fallback {
-                            Color::Warning
-                        } else {
-                            Color::Placeholder
-                        },
-                    )
-                }))
                 .into_any_element(),
         )
     }
@@ -938,18 +955,20 @@ impl Timeline {
                 .update(cx, |markdown, cx| markdown.parse_before_first_draw(cx));
         }
         let content = self.render_subagent_content(opened, row, window, cx);
-        let content = v_flex()
-            .mx_auto()
-            .w_full()
-            .min_w_0()
-            .max_w(px(TIMELINE_WIDTH))
-            .px_4()
+        let content = design::column()
+            .px(design::COLUMN_INSET)
+            .pt(if row == 0 {
+                design::FIRST_BLOCK_GAP
+            } else {
+                design::BLOCK_GAP
+            })
             .children(content);
         let timeline = cx.weak_entity();
         div()
             .w_full()
             .min_w_0()
             .overflow_hidden()
+            .px(design::COLUMN_MARGIN)
             .child(
                 right_click_menu(("subagent-row-menu", row))
                     .trigger(move |_, _, _| content)
@@ -984,9 +1003,11 @@ impl Timeline {
                     ToolLook::Plain | ToolLook::Omp => ToolLook::Plain,
                 },
                 EntryKey::Subagent { .. } => ToolLook::Omp,
-                EntryKey::Tool(_) | EntryKey::Thought { .. } | EntryKey::User { .. } => {
-                    ToolLook::Plain
-                }
+                EntryKey::Tool(_)
+                | EntryKey::Thought { .. }
+                | EntryKey::User { .. }
+                | EntryKey::Notice { .. }
+                | EntryKey::Steps(_) => ToolLook::Plain,
             };
             let mut copy_label = "Copy Message";
             let mut text = None;
@@ -1107,7 +1128,11 @@ impl Timeline {
                 SharedString::from(format!("{tool}/{subagent}")),
                 ToolLook::Omp,
             ),
-            EntryKey::Tool(_) | EntryKey::Thought { .. } | EntryKey::User { .. } => return None,
+            EntryKey::Tool(_)
+            | EntryKey::Thought { .. }
+            | EntryKey::User { .. }
+            | EntryKey::Notice { .. }
+            | EntryKey::Steps(_) => return None,
         };
         let entries = subject.entries(&opened.transcript);
         let text_of = |part: CardPart, copy_id: Option<String>| {
@@ -1121,7 +1146,6 @@ impl Timeline {
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .py_1()
                     .gap_0p5()
                     .debug_selector(move || selector)
                     .child(
@@ -1156,14 +1180,49 @@ impl Timeline {
                         .debug_selector(move || selector)
                         .w_full()
                         .min_w_0()
-                        .py_1()
                         .child(text)
                         .into_any_element()
                 })
             };
             return match entry {
                 ChildEntry::Message(_) => said(CardPart::Message(place)),
-                ChildEntry::Thought(_) => said(CardPart::Thought(place)),
+                ChildEntry::Thought(thought) => {
+                    let selector = format!("thread-child-said-{id}-Thought({place})");
+                    text_of(CardPart::Thought(place), None).map(|text| {
+                        let preview = thought_preview(thought).unwrap_or_else(|| "Thought".into());
+                        let row = h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .min_h(px(28.))
+                            .gap_2()
+                            .child(
+                                Icon::new(IconName::ToolThink)
+                                    .size(IconSize::Medium)
+                                    .color(Color::Muted),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Label::new(preview)
+                                        .size(LabelSize::Default)
+                                        .color(Color::Muted)
+                                        .truncate(),
+                                ),
+                            );
+                        v_flex()
+                            .debug_selector(move || selector)
+                            .w_full()
+                            .min_w_0()
+                            .child(on_rail(
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .child(row)
+                                    .child(div().w_full().min_w_0().pb_2().child(text)),
+                                cx.theme().colors().border_variant,
+                            ))
+                            .into_any_element()
+                    })
+                }
                 ChildEntry::Received(text) => {
                     let selector = format!("thread-child-received-{id}-{place}");
                     Some(
@@ -1171,7 +1230,6 @@ impl Timeline {
                             .debug_selector(move || selector)
                             .w_full()
                             .min_w_0()
-                            .py_1()
                             .gap_2()
                             .items_start()
                             .child(
@@ -1211,12 +1269,14 @@ impl Timeline {
                         activity_line(
                             SharedString::from(format!("subagent-{id}-{place}")),
                             Icon::new(IconName::UserGroup)
-                                .size(IconSize::Small)
+                                .size(IconSize::Medium)
                                 .color(Color::Muted)
                                 .into_any_element(),
                             label.into(),
                             None,
                             None,
+                            false,
+                            cx,
                             |_, _, _| {},
                         )
                         .into_any_element(),
@@ -1253,7 +1313,6 @@ impl Timeline {
                         .debug_selector(move || selector)
                         .w_full()
                         .min_w_0()
-                        .py_1()
                         .child(
                             Label::new(error)
                                 .size(LabelSize::Default)
@@ -1276,12 +1335,15 @@ impl Timeline {
         cx: &Context<Self>,
     ) -> AnyElement {
         let prepared = self.tools.prepare(Some(cache_key), look, tool, true);
+        let command = prepared.summary.command;
         let line = activity_line(
             SharedString::from(format!("subagent-tool-{cache_key}-{}", tool.id)),
             self.tool_status_icon(tool, cx),
             prepared.summary.label.clone(),
             prepared.summary.detail.clone().map(tool_detail),
             None,
+            command,
+            cx,
             |_, _, _| {},
         );
         let details = prepared
@@ -1292,12 +1354,14 @@ impl Timeline {
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .pl(px(24.))
+                    .pt_1()
+                    .pb_2()
                     .gap_2()
                     .children(render_sections(
                         &format!("child-{cache_key}-{}", tool.id),
                         sections,
                         &self.thread.read(cx).directory,
+                        Some(&prepared.summary.label),
                         window,
                         cx,
                     ))
@@ -1307,8 +1371,10 @@ impl Timeline {
             .w_full()
             .min_w_0()
             .debug_selector(move || row_selector)
-            .child(line)
-            .children(details)
+            .child(on_rail(
+                v_flex().w_full().min_w_0().child(line).children(details),
+                cx.theme().colors().border_variant,
+            ))
             .into_any_element()
     }
 }
@@ -1358,7 +1424,6 @@ fn render_progress(id: &SharedString, subagent: &Subagent) -> Option<AnyElement>
             .debug_selector(move || selector)
             .w_full()
             .min_w_0()
-            .py_1()
             .gap_0p5()
             .children(activity.map(|activity| {
                 let selector = format!("subagent-progress-activity-{id}");

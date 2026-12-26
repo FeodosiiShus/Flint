@@ -35,6 +35,7 @@ The rest of this page lists what comes from [JetBrains/intellij-community](https
 | Show Usages popup: `crates/show_usages`                                                   | Rust port of `ShowUsagesAction`, `ShowUsagesTable`, `ShowUsagesTableCellRenderer` and `ShowUsagesHeader` in `platform/lang-impl/src/com/intellij/find/actions`                                                            | `7abdf9b3f062d0b4fe954587e124d6d587241621` |
 | Code author hint                                                                          | Port of `getCodeAuthorInfo` and the author texts in `platform/vcs-impl/src/com/intellij/codeInsight/hints/VcsCodeVisionProvider.kt`, and of the `label.new.code` and `label.*.author.*` strings in `VcsBundle.properties` | `idea/243.22562.145`                       |
 | Default colors in `theme_overrides."Eva Dark"`                                            | `platform/platform-resources/src/themes/islands/ManyIslandsDark.theme.json`                                                                                                                                               | `0ad391f70a62eabbec6db656f473e1284e1110a9` |
+| Agent notifications: `crates/agents_window/src/notifications.rs` | When to notify and withdraw, as in `apps/web/src/components/ThreadNotificationCoordinator.tsx` of [T3 Code](https://github.com/pingdotgg/t3code) and `src/main/notifications/notification-delivery-service.ts` of [Orca](https://github.com/stablyai/orca) | `376f978`, `91d8940` |
 
 ## Icons
 

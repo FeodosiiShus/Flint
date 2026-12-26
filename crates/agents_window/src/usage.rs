@@ -1530,28 +1530,41 @@ fn hour_span(hours: i64) -> String {
     }
 }
 
-/// One window as omp's status line shows it: `5h 9% (2h 47m)`, `7d 14% (5d 6h)`.
-pub fn quota_text(window: &UsageWindow, now: DateTime<Utc>) -> String {
-    let label = match window.label.as_ref() {
-        "Weekly" => "7d",
-        "Monthly" => "mo",
-        label => label,
-    };
+pub fn quota_label(window: &UsageWindow) -> String {
+    match window.label.as_ref() {
+        "Weekly" => "7d".to_string(),
+        "Monthly" => "mo".to_string(),
+        label => label.to_string(),
+    }
+}
+
+pub fn quota_percent(window: &UsageWindow) -> String {
+    let label = quota_label(window);
     let percent = if label == "mo" {
         window.used_percent.floor()
     } else {
         window.used_percent.round()
     };
-    let mut text = format!("{label} {percent:.0}%");
-    if let Some(resets_at) = window.resets_at {
-        let milliseconds = (resets_at - now).num_milliseconds().max(0) as f64;
-        // Some windows are named, as in `codex_other 5h`.
-        let span = label.rsplit(' ').next().unwrap_or(label);
-        let reset = if matches!(span, "5h" | "1d") {
-            minute_span((milliseconds / 60_000.).round() as i64)
-        } else {
-            hour_span((milliseconds / 3_600_000.).round() as i64)
-        };
+    format!("{percent:.0}%")
+}
+
+pub fn quota_reset(window: &UsageWindow, now: DateTime<Utc>) -> Option<String> {
+    let resets_at = window.resets_at?;
+    let label = quota_label(window);
+    let milliseconds = (resets_at - now).num_milliseconds().max(0) as f64;
+    let span = label.rsplit(' ').next().unwrap_or(&label);
+    Some(if matches!(span, "5h" | "1d") {
+        minute_span((milliseconds / 60_000.).round() as i64)
+    } else {
+        hour_span((milliseconds / 3_600_000.).round() as i64)
+    })
+}
+
+/// One window as omp's status line shows it: `5h 9% (2h 47m)`, `7d 14% (5d 6h)`.
+#[cfg(test)]
+pub fn quota_text(window: &UsageWindow, now: DateTime<Utc>) -> String {
+    let mut text = format!("{} {}", quota_label(window), quota_percent(window));
+    if let Some(reset) = quota_reset(window, now) {
         text.push_str(&format!(" ({reset})"));
     }
     text

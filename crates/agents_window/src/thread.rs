@@ -71,8 +71,7 @@ use streaming_text::StreamingText;
 use text_search::{
     as_claude_shows, common_end, common_start, finder_of, only_place, only_place_of, shared_lines,
 };
-pub use transcript::MessageSpeed;
-use transcript::{MIN_ESTIMATED_TOKENS, MIN_GENERATING, MeasuredMessage, Transcript};
+use transcript::{MIN_ESTIMATED_TOKENS, MIN_GENERATING, Transcript};
 use transcript_tail::TranscriptTail;
 
 /// A request that sets an option, answered with the agent's options after it.
@@ -90,6 +89,14 @@ pub enum ThreadStatus {
     NeedsApproval,
     Failed(SharedString),
     Closed(SharedString),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TitleSource {
+    FirstMessage,
+    Agent,
+    Generated,
+    User,
 }
 
 impl ThreadStatus {
@@ -1553,7 +1560,6 @@ pub(in crate::thread) struct TranscriptState {
     user_images: HashMap<usize, Vec<Arc<Image>>>,
     user_image_numbers: HashMap<usize, Vec<usize>>,
     answer_images: HashMap<usize, Vec<AgentImage>>,
-    message_speeds: HashMap<usize, MeasuredMessage>,
     plan: Vec<PlanItem>,
     permissions: Vec<PendingPermission>,
     elicitations: Vec<elicitation::Elicitation>,
@@ -1786,6 +1792,7 @@ pub struct AgentThread {
     pub cost: Option<SessionCost>,
     pub last_turn: Option<TurnStats>,
     last_turn_failed: bool,
+    last_turn_stopped: bool,
     /// omp's subscription reports for every account it can use; the footer
     /// picks the ones of the model's provider.
     pub quota_reports: Option<Value>,
@@ -1799,7 +1806,9 @@ pub struct AgentThread {
     pub agent_quota_time: Option<chrono::DateTime<chrono::Utc>>,
     /// The plan of the account, as the agent reports it.
     pub agent_plan: Option<SharedString>,
-    has_agent_title: bool,
+    title_source: TitleSource,
+    title_asked: bool,
+    _title: Task<()>,
     /// Whether Flint allows every tool call the agent asks about.
     approves_all_tools: bool,
     quota_unsupported: bool,
@@ -2045,7 +2054,11 @@ impl AgentThread {
         let restored_title = restored_session
             .as_ref()
             .and_then(|session| session.title.clone());
-        let has_agent_title = restored_title.is_some();
+        let title_source = if restored_title.is_some() {
+            TitleSource::Agent
+        } else {
+            TitleSource::FirstMessage
+        };
         let has_restored_session = restored_session.is_some();
         let title = restored_title.unwrap_or_else(|| {
             crate::harness::session_title(prompt.as_ref().map(|prompt| prompt.text.as_ref()))
@@ -2063,7 +2076,8 @@ impl AgentThread {
             agent_quota_told_at: None,
             agent_quota_time: None,
             agent_plan: None,
-            has_agent_title,
+            title_source,
+            title_asked: false,
             quota_unsupported: false,
             turn: None,
             loading: Some(if has_restored_session {
@@ -2089,6 +2103,7 @@ impl AgentThread {
             context_percent: None,
             credits: None,
             last_turn_failed: false,
+            last_turn_stopped: false,
             turn_credits: None,
             permissions: Vec::new(),
             elicitations: Vec::new(),
@@ -2166,6 +2181,7 @@ impl AgentThread {
             language_registry,
             fs: workspace::AppState::try_global(cx).map(|app_state| app_state.fs.clone()),
             _events: Task::ready(()),
+            _title: Task::ready(()),
             _turn: Task::ready(()),
             _quota_fetch: Task::ready(()),
             _quota_timer: Task::ready(()),
@@ -2513,6 +2529,25 @@ impl AgentThread {
         self.last_turn_failed
     }
 
+    /// Whether the user stopped the last turn that ended.
+    pub fn last_turn_stopped(&self) -> bool {
+        self.last_turn_stopped
+    }
+
+    /// Whether the first message of this run still has to be answered.
+    pub fn awaits_first_answer(&self) -> bool {
+        self.opening_prompt.is_some()
+    }
+
+    /// What the agent asks the user first.
+    pub fn open_question(&self) -> Option<SharedString> {
+        let permission = self
+            .permissions
+            .first()
+            .map(|request| request.title.clone());
+        permission.or_else(|| Some(self.elicitations.first()?.question()))
+    }
+
     /// Shows a message and starts a turn with it.
     fn start_turn(&mut self, message: UserMessage, cx: &mut Context<Self>) {
         self.show_user_message(&message, cx);
@@ -2711,7 +2746,7 @@ impl AgentThread {
         turn.generation.begin(cx.background_executor().now());
         match self.turn.take() {
             Some(previous) => {
-                previous.generation.finish(None, &mut self.entries);
+                previous.generation.finish();
             }
             None => self.assistant_message_id = None,
         }
@@ -2766,13 +2801,6 @@ impl AgentThread {
         }
     }
 
-    pub(crate) fn message_speed(&self, index: usize) -> Option<MessageSpeed> {
-        if self.stored_tail.is_some() {
-            return None;
-        }
-        self.entries.message_speed(index)
-    }
-
     /// The pictures that follow the text of an answer.
     pub(crate) fn answer_images(&self, index: usize) -> &[AgentImage] {
         if self.stored_tail.is_some() {
@@ -2818,6 +2846,7 @@ impl AgentThread {
             &response,
             Ok(response) if response.stop_reason == schema::StopReason::Cancelled
         );
+        self.last_turn_stopped = was_cancelled || turn.is_stopping();
         let ended_early = match &response {
             Ok(response) => response.stop_reason != schema::StopReason::EndTurn,
             Err(_) => true,
@@ -2858,15 +2887,7 @@ impl AgentThread {
         // Taken whatever the outcome, so that it cannot silence a later turn's error.
         let kiro_error_shown = self.take_kiro_turn_error();
         let kiro_usage = self.take_kiro_turn_usage();
-        let exact_output_tokens = response
-            .as_ref()
-            .ok()
-            .and_then(|response| response.usage.as_ref())
-            .or(kiro_usage.as_ref())
-            .map(|usage| usage.output_tokens)
-            .filter(|tokens| *tokens > 0);
-        let generated =
-            std::mem::take(&mut turn.generation).finish(exact_output_tokens, &mut self.entries);
+        let generated = std::mem::take(&mut turn.generation).finish();
         let merge_outcome = match &response {
             Ok(response) if response.stop_reason == schema::StopReason::Cancelled => {
                 kiro::commands::TurnOutcome::Cancelled
@@ -3999,8 +4020,8 @@ impl AgentThread {
                         });
                         self.thoughts_may_be_open = true;
                     }
-                    self.measure_generation(cx, |generation, now, transcript| {
-                        generation.add_thought(tokens, now, transcript);
+                    self.measure_generation(cx, |generation, now| {
+                        generation.add_thought(tokens, now);
                     });
                 }
             }
@@ -4036,15 +4057,8 @@ impl AgentThread {
                     self.followed_changes.fall_behind();
                 }
                 if let Some((id, status, input_tokens, is_new_call)) = measured {
-                    self.measure_generation(cx, |generation, now, transcript| {
-                        generation.note_tool(
-                            &id.0,
-                            input_tokens,
-                            Some(status),
-                            is_new_call,
-                            now,
-                            transcript,
-                        );
+                    self.measure_generation(cx, |generation, now| {
+                        generation.note_tool(&id.0, input_tokens, Some(status), is_new_call, now);
                     });
                 }
             }
@@ -4168,10 +4182,16 @@ impl AgentThread {
                 if let agent_client_protocol_schema::MaybeUndefined::Value(title) = update.title
                     && !title.trim().is_empty()
                 {
-                    self.title = title.into();
-                    self.has_agent_title = true;
-                    cx.emit(ThreadEvent::TitleChanged);
-                    cx.notify();
+                    let keeps_title = matches!(
+                        self.title_source,
+                        TitleSource::Generated | TitleSource::User
+                    ) && !self.last_user_message_is_rename();
+                    if !keeps_title {
+                        self.title = title.into();
+                        self.title_source = TitleSource::Agent;
+                        cx.emit(ThreadEvent::TitleChanged);
+                        cx.notify();
+                    }
                 }
             }
             SessionUpdate::UsageUpdate(update) => {

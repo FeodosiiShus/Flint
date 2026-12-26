@@ -8837,6 +8837,10 @@ async fn stopping_omp_background_work_sends_jobs_kill_all(cx: &mut TestAppContex
     thread.read_with(cx, |thread, _| {
         assert_eq!(thread.status, ThreadStatus::Idle);
         assert!(!thread.has_background_work());
+        assert!(
+            thread.last_turn_stopped(),
+            "no notification says it finished"
+        );
         let tool = thread.tool("toolu_A").expect("the command");
         assert_eq!(tool.status, ToolCallStatus::Failed);
         assert_eq!(tool.failure, Some(ToolFailure::Cancelled));

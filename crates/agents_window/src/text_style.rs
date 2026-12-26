@@ -12,14 +12,14 @@ use theme::ActiveTheme as _;
 use theme_settings::ThemeSettings;
 use ui::{GLASS_RADIUS_MEDIUM, TextSize};
 
-/// The line height of running text: messages, answers, thoughts and what is typed.
+const MESSAGE_LINE_HEIGHT: f32 = 1.53;
 const BODY_LINE_HEIGHT: f32 = 1.5;
 /// The line height of short notes and single-line fields.
 const NOTE_LINE_HEIGHT: f32 = 1.4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AgentText {
-    /// Everything people read and write; the size of `LabelSize::Default`, as in the rest of Flint.
+    Message,
     Body,
     /// Notes beside other text; the size of `LabelSize::Small`.
     Caption,
@@ -31,6 +31,7 @@ impl AgentText {
     pub(crate) fn size(self, cx: &App) -> Pixels {
         let settings = ThemeSettings::get_global(cx);
         match self {
+            Self::Message => TextSize::Ui.pixels(cx),
             Self::Body => TextSize::Default.pixels(cx),
             Self::Caption => TextSize::Small.pixels(cx),
             Self::Code => settings.buffer_font_size(cx),
@@ -48,6 +49,7 @@ impl AgentText {
 
     fn line_height_ratio(self, cx: &App) -> f32 {
         match self {
+            Self::Message => MESSAGE_LINE_HEIGHT,
             Self::Body => BODY_LINE_HEIGHT,
             Self::Caption => NOTE_LINE_HEIGHT,
             Self::Code => ThemeSettings::get_global(cx).buffer_line_height.value(),
@@ -57,7 +59,7 @@ impl AgentText {
     pub(crate) fn font(self, cx: &App) -> Font {
         let settings = ThemeSettings::get_global(cx);
         match self {
-            Self::Body | Self::Caption => settings.ui_font.clone(),
+            Self::Message | Self::Body | Self::Caption => settings.ui_font.clone(),
             Self::Code => settings.buffer_font.clone(),
         }
     }
@@ -130,6 +132,7 @@ pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> Mark
     let mut style = MarkdownStyle::themed(MarkdownFont::Preview, window, cx);
     let body_size = body.size(cx);
     style.soft_break_as_hard_break = true;
+    style.link.color = Some(crate::design::link_color(cx));
     style.base_text_style = body.text_style(cx.theme().colors().text, cx);
     style.container_style.text.font_size = Some(body_size.into());
     style.paragraph_line_height = body.line_height(cx);

@@ -1,6 +1,6 @@
 # Rust code
 
-The traps that break the app or hide errors are in the root `AGENTS.md`.
+The traps that break the app or hide errors are in the root `AGENTS.md`. Before you change anything the user sees in the Agents window, read `crates/agents_window/AGENTS.md`: its design was approved by the user.
 
 - Comment only to explain a non-obvious "why". No comments that summarize or organize the code.
 - Add to existing files unless you are writing a new logical component. Avoid many small files.

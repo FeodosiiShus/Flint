@@ -2097,6 +2097,8 @@ impl MarkdownElement {
                             let source_index = match position_result {
                                 Ok(ix) | Err(ix) => ix,
                             };
+                            let caret_index =
+                                rendered_text.source_boundary_for_position(event.position);
                             if let Some(handler) = on_source_click.as_ref() {
                                 let blocked = handler(source_index, event.click_count, window, cx);
                                 if blocked {
@@ -2110,16 +2112,16 @@ impl MarkdownElement {
                             let (range, mode, reversed) = match event.click_count {
                                 1 if event.modifiers.shift => {
                                     let tail = markdown.selection.tail();
-                                    let reversed = source_index < tail;
+                                    let reversed = caret_index < tail;
                                     let range = if reversed {
-                                        source_index..tail
+                                        caret_index..tail
                                     } else {
-                                        tail..source_index
+                                        tail..caret_index
                                     };
                                     (range, SelectMode::Character, reversed)
                                 }
                                 1 => {
-                                    let range = source_index..source_index;
+                                    let range = caret_index..caret_index;
                                     (range, SelectMode::Character, false)
                                 }
                                 2 => {
@@ -2169,9 +2171,12 @@ impl MarkdownElement {
                 }
 
                 if markdown.selection.pending {
-                    let source_index = match rendered_text.source_index_for_position(event.position)
-                    {
-                        Ok(ix) | Err(ix) => ix,
+                    let source_index = if matches!(markdown.selection.mode, SelectMode::Character) {
+                        rendered_text.source_boundary_for_position(event.position)
+                    } else {
+                        match rendered_text.source_index_for_position(event.position) {
+                            Ok(ix) | Err(ix) => ix,
+                        }
                     };
                     markdown.selection.set_head(source_index, &rendered_text);
                     markdown.autoscroll_code_block(source_index, event.position);
@@ -4309,6 +4314,38 @@ impl RenderedLine {
     }
 
     fn source_index_for_position(&self, position: Point<Pixels>) -> Result<usize, usize> {
+        self.find_source_index(position, false)
+    }
+
+    /// The end of the character at `rendered_index` when `position` is in its right half.
+    fn closer_boundary(&self, rendered_index: usize, position: Point<Pixels>) -> usize {
+        let Some(character) = self
+            .layout
+            .text()
+            .get(rendered_index..)
+            .and_then(|rest| rest.chars().next())
+        else {
+            return rendered_index;
+        };
+        let next_index = rendered_index + character.len_utf8();
+        match (
+            self.layout.position_for_index(rendered_index),
+            self.layout.position_for_index(next_index),
+        ) {
+            (Some(start), Some(end))
+                if start.y == end.y && position.x - start.x > end.x - position.x =>
+            {
+                next_index
+            }
+            _ => rendered_index,
+        }
+    }
+
+    fn find_source_index(
+        &self,
+        position: Point<Pixels>,
+        to_boundary: bool,
+    ) -> Result<usize, usize> {
         let adjusted_position = maybe!({
             if self.text_align == TextAlign::Left {
                 return None;
@@ -4358,7 +4395,11 @@ impl RenderedLine {
         let out_of_bounds;
         match self.layout.index_for_position(adjusted_position) {
             Ok(ix) => {
-                line_rendered_index = ix;
+                line_rendered_index = if to_boundary {
+                    self.closer_boundary(ix, adjusted_position)
+                } else {
+                    ix
+                };
                 out_of_bounds = false;
             }
             Err(ix) => {
@@ -4540,6 +4581,22 @@ impl RenderedText {
     }
 
     fn source_index_for_position(&self, position: Point<Pixels>) -> Result<usize, usize> {
+        self.find_source_index(position, false)
+    }
+
+    /// Where a selection ends that reaches to `position`: the closest boundary between characters,
+    /// not the character under the pointer.
+    fn source_boundary_for_position(&self, position: Point<Pixels>) -> usize {
+        match self.find_source_index(position, true) {
+            Ok(index) | Err(index) => index,
+        }
+    }
+
+    fn find_source_index(
+        &self,
+        position: Point<Pixels>,
+        to_boundary: bool,
+    ) -> Result<usize, usize> {
         let mut lines = self.lines.iter().peekable();
         let mut fallback_line: Option<&Rc<RenderedLine>> = None;
 
@@ -4548,7 +4605,7 @@ impl RenderedText {
 
             // Exact match: position is within bounds (handles overlapping bounds like table columns)
             if line_bounds.contains(&position) {
-                return line.source_index_for_position(position);
+                return line.find_source_index(position, to_boundary);
             }
 
             // Track fallback for Y-coordinate based matching
@@ -4568,7 +4625,7 @@ impl RenderedText {
 
         // Fall back to Y-coordinate matched line
         if let Some(line) = fallback_line {
-            return line.source_index_for_position(position);
+            return line.find_source_index(position, to_boundary);
         }
 
         Err(self.lines.last().map_or(0, |line| line.source_end))

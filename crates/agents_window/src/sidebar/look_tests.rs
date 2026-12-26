@@ -1,0 +1,158 @@
+use std::time::Duration;
+
+use gpui::{TestAppContext, px};
+use serde_json::json;
+
+use super::tests::TestWindow;
+
+#[gpui::test]
+async fn session_rows_are_one_line_with_state_time_and_action_at_the_right(
+    cx: &mut TestAppContext,
+) {
+    let mut window = TestWindow::new(cx);
+    window.cx.update(|_, cx| cx.set_reduce_motion(true));
+    window.cx.update(|window, _| window.activate_window());
+    window.draw();
+    let first = window.add("/code/app", "first");
+    let second = window.add("/code/app", "second");
+    window.draw();
+
+    let first_row = window.expect_bounds(&format!("agent-session-row-{first}"));
+    let second_row = window.expect_bounds(&format!("agent-session-row-{second}"));
+    assert_eq!(first_row.size.height, px(32.));
+    assert_eq!(second_row.size.height, px(32.));
+    assert_eq!((first_row.top() - second_row.top()).abs(), px(34.));
+
+    let state = window.expect_bounds(&format!("agent-session-snake-{first}"));
+    assert!(
+        first_row.contains(&state.center()) && state.center().x > first_row.center().x,
+        "the state sits at the right of the row: {state:?} in {first_row:?}"
+    );
+
+    window.hover(&format!("agent-session-row-{first}"));
+    let stop = window.expect_bounds(&format!("agent-session-stop-{first}"));
+    assert!(
+        first_row.contains(&stop.center()) && stop.center().x > first_row.center().x,
+        "the action takes the state's place on the right: {stop:?} in {first_row:?}"
+    );
+    assert!(
+        window
+            .bounds(&format!("agent-session-snake-{first}"))
+            .is_none(),
+        "the state gives way to the action"
+    );
+
+    window.finish_turn(1);
+    window.draw();
+    let second_row = window.expect_bounds(&format!("agent-session-row-{second}"));
+    let time = window.expect_bounds("thread-item-time");
+    assert!(
+        second_row.contains(&time.center()) && time.center().x > second_row.center().x,
+        "the time sits at the right when the row has no state: {time:?} in {second_row:?}"
+    );
+}
+
+#[gpui::test]
+async fn changes_and_worktree_are_in_the_tooltip_and_not_in_the_row(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    window.cx.update(|_, cx| cx.set_reduce_motion(true));
+    let id = window.add_in(
+        "/code/app",
+        "/trees/quiet-otter",
+        Some("agent/login"),
+        "Review repo updates",
+    );
+    let agent = window
+        .launcher
+        .agents
+        .lock()
+        .first()
+        .cloned()
+        .expect("the agent launched");
+    agent.update(
+        "s",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "edit", "title": "Edit",
+            "kind": "edit", "status": "completed",
+            "content": [{"type": "diff", "path": "/code/app/a.rs",
+                "oldText": "a\n", "newText": "b\nc\n"}]}),
+    );
+    window.cx.run_until_parked();
+    window.draw();
+
+    let row = window.expect_bounds(&format!("agent-session-row-{id}"));
+    assert_eq!(row.size.height, px(32.));
+    assert_eq!(window.bounds("thread-item-tooltip-diff"), None);
+
+    window.hover(&format!("agent-session-row-{id}"));
+    window.cx.executor().advance_clock(Duration::from_secs(2));
+    window.cx.run_until_parked();
+    window.draw();
+
+    let tooltip = window.expect_bounds("thread-item-tooltip");
+    let meta = window.expect_bounds("thread-item-tooltip-meta");
+    let worktree = window.expect_bounds("thread-item-tooltip-detail-0");
+    let diff = window.expect_bounds("thread-item-tooltip-diff");
+    assert!(tooltip.contains(&meta.center()));
+    assert!(meta.contains(&worktree.center()));
+    assert!(meta.contains(&diff.center()));
+    assert!(
+        !row.contains(&diff.center()),
+        "the changed lines are not painted in the row: {diff:?} in {row:?}"
+    );
+}
+
+#[gpui::test]
+async fn the_title_stands_at_the_left_of_the_conversation_without_location(
+    cx: &mut TestAppContext,
+) {
+    let mut window = TestWindow::new(cx);
+    window.cx.update(|_, cx| cx.set_reduce_motion(true));
+    window.add_in(
+        "/code/app",
+        "/trees/quiet-otter",
+        Some("agent/login"),
+        "Review repo updates",
+    );
+    window.draw();
+
+    let title_row = window.expect_bounds("agents-title-row");
+    let title = window.expect_bounds("agents-session-header");
+    let conversation = window.expect_bounds("thread-island");
+    assert_eq!(window.bounds("agents-session-folder"), None);
+    assert_eq!(window.bounds("agents-session-branch"), None);
+    assert_eq!(window.bounds("agents-session-subtitle"), None);
+    assert!(
+        title.left() >= conversation.left() - px(1.)
+            && title.left() <= conversation.left() + px(12.),
+        "the title starts at the conversation's left edge: {title:?} vs {conversation:?}"
+    );
+    assert!(
+        title.left() < title_row.center().x,
+        "the title stands at the left, not in the middle"
+    );
+}
+
+#[gpui::test]
+async fn the_start_page_column_is_the_card_width_with_the_pills_above_it(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    window.draw();
+
+    let card = window.expect_bounds("start-session-card");
+    assert_eq!(card.size.width, px(768.));
+    let mut left = px(0.);
+    for selector in [
+        "harness-pill-kiro-cli",
+        "harness-pill-omp",
+        "harness-pill-claude",
+        "harness-pill-codex",
+    ] {
+        let pill = window.expect_bounds(selector);
+        assert_eq!(pill.size.height, px(30.));
+        assert!(
+            pill.bottom() <= card.top(),
+            "{selector} stands above the card: {pill:?} vs {card:?}"
+        );
+        assert!(pill.left() > left, "{selector} follows the pill before it");
+        left = pill.left();
+    }
+}
