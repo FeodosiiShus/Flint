@@ -321,7 +321,7 @@ async fn a_picture_written_again_is_read_again(cx: &mut TestAppContext) {
     std::fs::write(&path, png()).expect("the picture is written");
     write(&app_state, &path, &png()).await;
     let launcher = agent(json!([]), json!([]));
-    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    let (_view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
     send(&launcher, says(link(&path)), cx);
     click_at(cx, "answer-0-file-0");
     draw(cx);
