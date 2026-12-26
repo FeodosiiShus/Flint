@@ -656,6 +656,16 @@ fn draws_the_windows_of_the_design_pictures() {
             13,
         )
         .await;
+        // The design shows the project's two errors on `Tool windows`, and the key in the field.
+        report_problems(&mut project);
+        project.cx.update(|_, cx| {
+            cx.bind_keys([gpui::KeyBinding::new(
+                "shift shift",
+                zed_actions::search_everywhere::Toggle { tab: None },
+                None,
+            )]);
+            cx.refresh_windows();
+        });
         leave(&mut project);
         settle(&mut project);
         let editor = save(&mut project.cx, "editor");
