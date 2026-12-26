@@ -15278,6 +15278,15 @@ exit 2
         use std::os::unix::fs::PermissionsExt as _;
 
         const FAKE_GIT_PUSH: &str = r#"#!/bin/sh
+is_push=0
+for argument in "$@"; do
+    if [ "$argument" = "push" ]; then
+        is_push=1
+    fi
+done
+if [ "$is_push" -ne 1 ]; then
+    exit 1
+fi
 printf 'Writing objects:  50%% (1/2)\r' >&2
 attempts=0
 while [ ! -e "$RELEASE_FILE" ]; do

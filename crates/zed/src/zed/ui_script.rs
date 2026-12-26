@@ -480,7 +480,7 @@ async fn capture_windows(name: &str, frames: u32, output: &Path, cx: &mut AsyncA
 }
 
 /// A channel difference below this is the glass's own noise and does not count as a change.
-const FILM_CHANGE_THRESHOLD: u8 = 6;
+pub(super) const FILM_CHANGE_THRESHOLD: u8 = 6;
 /// A frame that changes this much of the window, in percent, is where a surface appears.
 const FILM_APPEARANCE_PERCENT: f64 = 0.5;
 /// A frame after the surface appeared that changes this much, in percent, is a flicker: the
@@ -630,30 +630,55 @@ pub(super) fn color_distance(image: &image::RgbaImage, other: &image::RgbaImage)
     if image.dimensions() != other.dimensions() {
         return 100.;
     }
-    let difference = image
-        .as_raw()
-        .iter()
-        .zip(other.as_raw())
-        .map(|(first, second)| u64::from(first.abs_diff(*second)))
-        .sum::<u64>();
-    difference as f64 * 100. / (image.as_raw().len().max(1) as f64 * f64::from(u8::MAX))
+    let raw = image.as_raw();
+    let other_raw = other.as_raw();
+    let row_bytes = image.width() as usize * 4;
+    if row_bytes == 0 {
+        return 0.;
+    }
+    let mut difference = 0u64;
+    for (row, other_row) in raw
+        .chunks_exact(row_bytes)
+        .zip(other_raw.chunks_exact(row_bytes))
+    {
+        if row == other_row {
+            continue;
+        }
+        for (first, second) in row.iter().zip(other_row) {
+            difference += u64::from(first.abs_diff(*second));
+        }
+    }
+    difference as f64 * 100. / (raw.len().max(1) as f64 * f64::from(u8::MAX))
 }
 
 pub(super) fn changed_pixels(previous: &image::RgbaImage, image: &image::RgbaImage) -> usize {
     if previous.dimensions() != image.dimensions() {
         return image.width() as usize * image.height() as usize;
     }
-    previous
-        .pixels()
-        .zip(image.pixels())
-        .filter(|(before, after)| {
-            before
-                .0
-                .iter()
-                .zip(after.0)
-                .any(|(before, after)| before.abs_diff(after) > FILM_CHANGE_THRESHOLD)
-        })
-        .count()
+    let row_bytes = image.width() as usize * 4;
+    if row_bytes == 0 {
+        return 0;
+    }
+    let mut changed = 0;
+    for (row, other_row) in previous
+        .as_raw()
+        .chunks_exact(row_bytes)
+        .zip(image.as_raw().chunks_exact(row_bytes))
+    {
+        if row == other_row {
+            continue;
+        }
+        for (before, after) in row.chunks_exact(4).zip(other_row.chunks_exact(4)) {
+            if before[0].abs_diff(after[0]) > FILM_CHANGE_THRESHOLD
+                || before[1].abs_diff(after[1]) > FILM_CHANGE_THRESHOLD
+                || before[2].abs_diff(after[2]) > FILM_CHANGE_THRESHOLD
+                || before[3].abs_diff(after[3]) > FILM_CHANGE_THRESHOLD
+            {
+                changed += 1;
+            }
+        }
+    }
+    changed
 }
 
 #[cfg(target_os = "macos")]

@@ -1153,31 +1153,30 @@ mod tests {
         tab_snapshot.max_expansion_column = rng.random_range(0..323);
         tab_snapshot.tab_size = tab_size;
 
+        let end = tab_snapshot.max_point();
+        assert_eq!(
+            tab_snapshot.expected_to_fold_point(end, Bias::Left),
+            tab_snapshot.tab_point_to_fold_point(end, Bias::Left),
+            "Failed with input: {}",
+            input
+        );
+        assert_eq!(
+            tab_snapshot.expected_to_fold_point(end, Bias::Right),
+            tab_snapshot.tab_point_to_fold_point(end, Bias::Right),
+            "Failed with input: {}",
+            input
+        );
         for (ix, _) in input.char_indices() {
-            let range = TabPoint::new(0, ix as u32)..tab_snapshot.max_point();
-
+            let start = TabPoint::new(0, ix as u32);
             assert_eq!(
-                tab_snapshot.expected_to_fold_point(range.start, Bias::Left),
-                tab_snapshot.tab_point_to_fold_point(range.start, Bias::Left),
+                tab_snapshot.expected_to_fold_point(start, Bias::Left),
+                tab_snapshot.tab_point_to_fold_point(start, Bias::Left),
                 "Failed with input: {}, with idx: {ix}",
                 input
             );
             assert_eq!(
-                tab_snapshot.expected_to_fold_point(range.start, Bias::Right),
-                tab_snapshot.tab_point_to_fold_point(range.start, Bias::Right),
-                "Failed with input: {}, with idx: {ix}",
-                input
-            );
-
-            assert_eq!(
-                tab_snapshot.expected_to_fold_point(range.end, Bias::Left),
-                tab_snapshot.tab_point_to_fold_point(range.end, Bias::Left),
-                "Failed with input: {}, with idx: {ix}",
-                input
-            );
-            assert_eq!(
-                tab_snapshot.expected_to_fold_point(range.end, Bias::Right),
-                tab_snapshot.tab_point_to_fold_point(range.end, Bias::Right),
+                tab_snapshot.expected_to_fold_point(start, Bias::Right),
+                tab_snapshot.tab_point_to_fold_point(start, Bias::Right),
                 "Failed with input: {}, with idx: {ix}",
                 input
             );

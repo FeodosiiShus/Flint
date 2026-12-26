@@ -2537,6 +2537,8 @@ mod tests {
                 .join("\n")
         );
         let mut query = ColumnarSelectionRows::new(snapshot);
+        let mut ranges = Vec::new();
+        let mut expected_columns = Vec::new();
         for (row, expected) in expected.iter().enumerate() {
             let row = row as u32;
             assert_eq!(
@@ -2544,21 +2546,34 @@ mod tests {
                 expected.len
             );
             for &(byte, column) in &expected.columns {
-                assert_eq!(
-                    query.columns_for_range(Point::new(row, byte)..Point::new(row, byte)),
-                    column..column
-                );
+                ranges.push(Point::new(row, byte)..Point::new(row, byte));
+                expected_columns.push(column..column);
             }
+        }
+        for (actual, expected) in query
+            .columns_for_ranges(&ranges)
+            .into_iter()
+            .zip(expected_columns)
+        {
+            assert_eq!(actual, expected);
+        }
+        let mut queries = Vec::new();
+        for (row, expected) in expected.iter().enumerate() {
+            let row = row as u32;
             for column in 0..=expected.len + 1 {
                 for columns in [column..column, column..column + 1, column..u32::MAX] {
-                    assert_eq!(
-                        query.points_for_row(row, &columns),
-                        expected_points(row, &columns, expected),
-                        "row {row}, columns {columns:?}, text {:?}",
-                        expected.text
-                    );
+                    queries.push((row, columns));
                 }
             }
+        }
+        let answers = query.points_for_rows(&queries);
+        for ((row, columns), answer) in queries.into_iter().zip(answers) {
+            assert_eq!(
+                answer,
+                expected_points(row, &columns, &expected[row as usize]),
+                "row {row}, columns {columns:?}, text {:?}",
+                expected[row as usize].text
+            );
         }
     }
 
