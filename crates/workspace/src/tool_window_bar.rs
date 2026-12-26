@@ -318,7 +318,7 @@ pub(crate) fn sidebar_search_field(cx: &App) -> AnyElement {
     let shortcut = KeyBinding::for_action(action.as_ref(), cx)
         .platform_style(PlatformStyle::Mac)
         // The two Shift of Double Shift read as one key.
-        .keystroke_gap(Pixels::ZERO);
+        .join_repeated_keys();
     let tooltip = Tooltip::for_action_title(SEARCH_FIELD_PLACEHOLDER, action.as_ref());
     let focus_color = cx.theme().colors().border_focused;
     div()

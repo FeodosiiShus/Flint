@@ -279,6 +279,23 @@ async fn the_key_of_the_search_field_stands_together(cx: &mut TestAppContext) {
         "no room between the two keys: {:?} for glyphs of {glyph:?}",
         binding.size.width
     );
+
+    cx.update(|_, cx| {
+        cx.clear_key_bindings();
+        cx.bind_keys([gpui::KeyBinding::new(
+            "cmd-k cmd-p",
+            zed_actions::search_everywhere::Toggle { tab: None },
+            None,
+        )]);
+        cx.refresh_windows();
+    });
+    cx.run_until_parked();
+    let binding = bounds(cx, "KEY_BINDING-k p");
+    assert!(
+        binding.size.width > glyph * 4. + px(2.),
+        "different keystrokes stay apart: {:?}",
+        binding.size.width
+    );
 }
 
 #[gpui::test]

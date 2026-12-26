@@ -54,7 +54,7 @@ pub struct KeyBinding {
     vim_mode: bool,
     /// Indicates whether the keybinding is currently disabled.
     disabled: bool,
-    keystroke_gap: Option<Pixels>,
+    joins_repeated_keys: bool,
 }
 
 /// Controls how a [`KeyBinding`] is presented.
@@ -135,7 +135,7 @@ impl KeyBinding {
             vim_mode: KeyBinding::is_vim_mode(cx),
             platform_style: PlatformStyle::platform(),
             disabled: false,
-            keystroke_gap: None,
+            joins_repeated_keys: false,
         }
     }
 
@@ -148,7 +148,7 @@ impl KeyBinding {
             vim_mode,
             platform_style: PlatformStyle::platform(),
             disabled: false,
-            keystroke_gap: None,
+            joins_repeated_keys: false,
         }
     }
 
@@ -158,9 +158,10 @@ impl KeyBinding {
         self
     }
 
-    /// Sets the room between the keystrokes of a binding that has more than one.
-    pub fn keystroke_gap(mut self, gap: Pixels) -> Self {
-        self.keystroke_gap = Some(gap);
+    /// Leaves no room between the keystrokes of a binding that repeats one key, such as Double
+    /// Shift. Different keystrokes stay apart.
+    pub fn join_repeated_keys(mut self) -> Self {
+        self.joins_repeated_keys = true;
         self
     }
 
@@ -286,10 +287,11 @@ impl RenderOnce for KeyBinding {
                             .join(" ")
                     )
                 })
-                .map(|this| match self.keystroke_gap {
-                    Some(gap) => this.gap(gap),
-                    None => this.gap(DynamicSpacing::Base04.rems(cx)),
-                })
+                .when(
+                    !(self.joins_repeated_keys
+                        && keystrokes.windows(2).all(|pair| pair[0] == pair[1])),
+                    |this| this.gap(DynamicSpacing::Base04.rems(cx)),
+                )
                 .flex_none()
                 .children(keystrokes.iter().map(|keystroke| {
                     h_flex()
