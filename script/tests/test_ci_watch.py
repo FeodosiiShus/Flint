@@ -275,6 +275,9 @@ class MergeTest(unittest.TestCase):
             if path.endswith(f"/git/commits/{MERGE}"):
                 parents = [{"sha": tested}, {"sha": main.get("head", NEW)}]
                 return json.dumps({"parents": parents})
+            if path.endswith(f"/git/commits/{'c' * 40}"):
+                parents = [{"sha": main.get("onto", current[0])}, {"sha": NEW}]
+                return json.dumps({"parents": parents})
             if "matching-refs" in path:
                 commit = current.pop(0) if len(current) > 1 else current[0]
                 return json.dumps([{"ref": "refs/heads/main", "object": {"sha": commit}}])
@@ -298,6 +301,7 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(len(merges), 1)
         self.assertIn(f"sha={NEW}", merges[0])
         self.assertIn("merged #5", output)
+        self.assertNotIn("WARNING", output)
 
     def test_never_merges_without_green_checks_of_the_latest_commit(self):
         for run_ in (
@@ -373,6 +377,13 @@ class MergeTest(unittest.TestCase):
         self.assertFalse(merged)
         self.assertEqual(merges, [])
         self.assertIn("main keeps moving", output)
+
+    def test_warns_when_the_merge_went_into_another_main(self):
+        green = run("completed", "success", commit=NEW)
+        merged, _, output = self.merge(green, onto=OLD)
+        self.assertTrue(merged)
+        self.assertIn(f"WARNING: this was merged into main at {OLD}", output)
+        self.assertIn("stop merging", output)
 
     def test_never_merges_when_the_run_does_not_say_what_it_tested(self):
         green = run("completed", "success", commit=NEW)
