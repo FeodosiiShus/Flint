@@ -1,0 +1,126 @@
+diff --git a/crates/agents_window/src/test_support.rs b/crates/agents_window/src/test_support.rs
+index bfc501f..f063c49 100644
+--- a/crates/agents_window/src/test_support.rs
++++ b/crates/agents_window/src/test_support.rs
+@@ -243,6 +243,7 @@ fn runs(id: &str, title: &str, kind: &str, status: &str) -> Value {
+ 
+ fn design_conversation() -> Vec<Value> {
+     vec![
++        json!({"sessionUpdate": "usage_update", "used": 76000, "size": 200000}),
+         runs("1", "git status", "execute", "completed"),
+         runs("2", "gh pr view 40", "execute", "completed"),
+         says(
+@@ -356,3 +357,64 @@ pub fn open_design_conversation(
+     })?;
+     Ok(agents_window.into())
+ }
++
++/// Every agent counts as installed and omp is chosen, as on the start page of the design picture,
++/// and omp has told the limits of the pictures.
++pub fn pretend_as_in_the_pictures(cx: &mut App) -> anyhow::Result<()> {
++    let agents_window = agents_window_handle(cx).context("the agents window did not open")?;
++    agents_window.update(cx, |this, _, cx| {
++        this.installed = Harness::ALL
++            .iter()
++            .map(|harness| {
++                let command = AgentCommand {
++                    program: PathBuf::from(harness.program()),
++                    arguments: Vec::new(),
++                    environment: Vec::new(),
++                };
++                (*harness, Some(command))
++            })
++            .collect();
++        this.harnesses_detected = true;
++        this.selected_harness = Harness::Omp;
++        let now = chrono::Utc::now();
++        let window = |label: &'static str, used_percent, minutes| usage::UsageWindow {
++            label: label.into(),
++            used_percent,
++            resets_at: Some(now + chrono::Duration::minutes(minutes)),
++        };
++        this.usage.update(cx, |usage, cx| {
++            usage.take_answer(
++                Harness::ClaudeCode,
++                u64::MAX,
++                Ok(usage::UsageReport {
++                    plan: Some("Claude Max 5x".into()),
++                    windows: vec![window("5h", 3., 166), window("7d", 33., 3000)],
++                    credits: None,
++                }),
++            );
++            cx.notify();
++        });
++        cx.notify();
++    })?;
++    Ok(())
++}
++
++/// Shows the open conversation as one of Claude Code, whose limits need no model route, or as one
++/// of omp again.
++pub fn take_limits_from_claude_code(on: bool, cx: &mut App) -> anyhow::Result<()> {
++    let agents_window = agents_window_handle(cx).context("the agents window did not open")?;
++    agents_window.update(cx, |this, _, cx| {
++        let thread = this.active_session().map(|session| session.thread.clone());
++        if let Some(thread) = thread {
++            thread.update(cx, |thread, cx| {
++                thread.harness = if on {
++                    Harness::ClaudeCode
++                } else {
++                    Harness::Omp
++                };
++                cx.notify();
++            });
++        }
++    })?;
++    Ok(())
++}
+diff --git a/crates/agents_window/src/usage.rs b/crates/agents_window/src/usage.rs
+index 2f41ca0..f4ca1d9 100644
+--- a/crates/agents_window/src/usage.rs
++++ b/crates/agents_window/src/usage.rs
+@@ -302,7 +302,7 @@ impl UsageMonitor {
+         })
+     }
+ 
+-    fn take_answer(
++    pub(crate) fn take_answer(
+         &mut self,
+         harness: Harness,
+         fetch: u64,
+diff --git a/crates/zed/src/zed/design_tests/design_picture.rs b/crates/zed/src/zed/design_tests/design_picture.rs
+index ce91358..01ec01a 100644
+--- a/crates/zed/src/zed/design_tests/design_picture.rs
++++ b/crates/zed/src/zed/design_tests/design_picture.rs
+@@ -725,6 +725,31 @@ fn draws_the_windows_of_the_design_pictures() {
+             &[((450, 160, 700, 40), &conversation, (765, 235))],
+         );
+ 
++        TestAppContext::update(&mut project.cx, |cx| {
++            agents_window::test_support::pretend_as_in_the_pictures(cx)?;
++            agents_window::test_support::take_limits_from_claude_code(true, cx)
++        })
++        .expect("the agents window is open");
++        settle_agents(&mut agents);
++        agents.simulate_mouse_move(point(px(1200.), px(917.)), None, Modifiers::none());
++        settle_agents(&mut agents);
++        std::thread::sleep(std::time::Duration::from_secs(1));
++        settle_agents(&mut agents);
++        let usage = save(&mut agents, "agents-usage");
++        compare_parts(
++            "agents_window",
++            "message-field",
++            &[((438, 1719, 495, 219), &usage, (1301, 1210))],
++        );
++        std::fs::rename(
++            output_directory().join("compare-message-field.png"),
++            output_directory().join("compare-usage.png"),
++        )
++        .expect("the comparison is kept apart");
++        TestAppContext::update(&mut project.cx, |cx| {
++            agents_window::test_support::take_limits_from_claude_code(false, cx)
++        })
++        .expect("the agents window is open");
+         agents.dispatch_action(agents_window::NewSession);
+         settle_agents(&mut agents);
+         let start_page = save(&mut agents, "agents-start-page");
