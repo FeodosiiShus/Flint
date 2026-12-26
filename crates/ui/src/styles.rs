@@ -19,10 +19,11 @@ mod units;
 mod window_shell;
 
 pub use animation::{
-    PanelEdge, SurfaceMotion, SurfacePresence, enable_surface_motion, surfaces_move,
+    CONTROL_TRANSITION, PanelEdge, SurfaceMotion, SurfacePresence, enable_surface_motion,
+    field_focus_ring, surfaces_move, toggle_motion, transition_control,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use animation::{assert_fades_in, assert_stands_still};
+pub use animation::{assert_fades_in, assert_outline_fades_in, assert_stands_still};
 pub use appearance::*;
 pub use background_image::*;
 pub use balloon_metrics::*;
