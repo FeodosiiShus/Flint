@@ -6,10 +6,8 @@ use gpui::{
 use image::RgbaImage;
 use settings::SettingsStore;
 use std::sync::Arc;
-use theme::{LoadThemes, UiDensity};
-use ui::{
-    ActiveTheme, IslandTabMetrics, Tab, TabBar, TabPosition, Toggleable, ToolbarWidgetColors,
-};
+use theme::LoadThemes;
+use ui::{ActiveTheme, PillTab, TabBar, Toggleable};
 
 const TAB_STRIP_WIDTH: f32 = 200.;
 const TAB_LABEL_WIDTH: f32 = 48.;
@@ -18,19 +16,14 @@ const FADE_END_TOLERANCE: u8 = 12;
 const SCROLLED_TAB_STRIP_HEIGHT: f32 = 42.;
 const CLEAR_CHANNELS: [f32; 3] = [0.; 3];
 
-struct IslandTabStrip {
-    pane_focused: bool,
-}
+struct FileTabStrip;
 
-impl Render for IslandTabStrip {
+impl Render for FileTabStrip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full().child(
             TabBar::new("tab_bar").islands(true).child(
-                Tab::new("selected_tab")
-                    .position(TabPosition::First)
+                PillTab::new("selected_tab")
                     .toggle_state(true)
-                    .focused(self.pane_focused)
-                    .islands(true)
                     .child(div().w(px(TAB_LABEL_WIDTH))),
             ),
         )
@@ -118,21 +111,6 @@ fn render_view<V: Render>(
         .expect("headless renderer should capture the window")
 }
 
-fn render_island_tab_strip(cx: &mut HeadlessAppContext, pane_focused: bool) -> RgbaImage {
-    let bar_height = cx.update(|cx| TabBar::strip_height(true, cx));
-    render_view(
-        cx,
-        size(px(TAB_STRIP_WIDTH), bar_height),
-        IslandTabStrip { pane_focused },
-    )
-}
-
-fn border_rows(image: &RgbaImage, strip_height: Pixels) -> u32 {
-    let scale = image.height() as f32 / f32::from(strip_height);
-    let metrics = IslandTabMetrics::for_density(UiDensity::Default);
-    (f32::from(metrics.bottom_border_width) * scale).round() as u32
-}
-
 fn rgb_channels(color: Hsla) -> [f32; 3] {
     let rgba = Rgba::from(color);
     [rgba.r, rgba.g, rgba.b]
@@ -167,11 +145,10 @@ fn assert_pixel_near(actual: [u8; 3], expected: [u8; 3], tolerance: u8, descript
     );
 }
 
-fn find_pill(image: &RgbaImage, bar: [u8; 3], border_rows: u32) -> PillBounds {
+fn find_pill(image: &RgbaImage, bar: [u8; 3]) -> PillBounds {
     let differs_from_bar =
         |column: u32, row: u32| !pixels_near(pixel_at(image, column, row), bar, CHANNEL_TOLERANCE);
-    let content_rows = image.height() - border_rows;
-    let middle_row = content_rows / 2;
+    let middle_row = image.height() / 2;
     let left = (0..image.width())
         .find(|&column| differs_from_bar(column, middle_row))
         .expect("the pill should cross the middle row of the tab bar");
@@ -180,10 +157,10 @@ fn find_pill(image: &RgbaImage, bar: [u8; 3], border_rows: u32) -> PillBounds {
         .find(|&column| differs_from_bar(column, middle_row))
         .expect("the pill should have a right edge");
     let center_column = (left + right) / 2;
-    let top = (0..content_rows)
+    let top = (0..image.height())
         .find(|&row| differs_from_bar(center_column, row))
         .expect("the pill should have a top edge");
-    let bottom = (0..content_rows)
+    let bottom = (0..image.height())
         .rev()
         .find(|&row| differs_from_bar(center_column, row))
         .expect("the pill should have a bottom edge");
@@ -195,124 +172,46 @@ fn find_pill(image: &RgbaImage, bar: [u8; 3], border_rows: u32) -> PillBounds {
     }
 }
 
-#[track_caller]
-fn assert_pill_geometry(image: &RgbaImage, pill: &PillBounds, strip_height: Pixels) {
-    let scale = image.height() as f32 / f32::from(strip_height);
-    let metrics = IslandTabMetrics::for_density(UiDensity::Default);
-    let physical = |logical: Pixels| f32::from(logical) * scale;
-    let expected_height = physical(metrics.pill_height);
-    let expected_width =
-        physical(metrics.content_start_padding + px(TAB_LABEL_WIDTH) + metrics.content_end_padding);
-    let expected_left = physical(metrics.first_pill_offset());
-    let measured_height = (pill.bottom - pill.top + 1) as f32;
-    let measured_width = (pill.right - pill.left + 1) as f32;
-    assert!(
-        (measured_height - expected_height).abs() <= 1.,
-        "the pill is {measured_height}px tall, expected {expected_height}px"
-    );
-    assert!(
-        (measured_width - expected_width).abs() <= 1.,
-        "the pill is {measured_width}px wide, expected {expected_width}px"
-    );
-    assert!(
-        (pill.left as f32 - expected_left).abs() <= 1.,
-        "the pill starts {}px from the strip edge, expected {expected_left}px",
-        pill.left
-    );
-    let space_above = pill.top as f32;
-    let space_below = (image.height() - 1 - pill.bottom) as f32;
-    assert!(
-        (space_above - space_below).abs() <= 1.,
-        "the pill is centered vertically: {space_above}px above, {space_below}px below"
-    );
-}
-
 #[test]
-fn pixels_selected_island_tab_in_a_focused_pane_is_a_filled_pill_with_the_selected_border() {
+fn pixels_the_open_file_tab_is_a_filled_pill_without_an_outline_or_a_line_below() {
     let mut cx = headless_app();
-    let image = render_island_tab_strip(&mut cx, true);
-    let (bar_background, tab_active_background, border_selected, strip_height) = cx.update(|cx| {
-        let colors = cx.theme().colors();
-        (
-            colors.editor_background,
-            colors.tab_active_background,
-            colors.border_selected,
-            TabBar::strip_height(true, cx),
-        )
-    });
-    let bar = composite_over(bar_background, CLEAR_CHANNELS);
-    let fill = composite_over(tab_active_background, bar);
-    let expected_border = to_pixel(composite_over(border_selected, fill));
-    let expected_fill = to_pixel(fill);
-    let expected_bar = to_pixel(bar);
-    assert!(
-        !pixels_near(expected_border, expected_fill, CHANNEL_TOLERANCE),
-        "the selected border {expected_border:?} should stand out from the fill {expected_fill:?}"
+    let strip_height = cx.update(|cx| TabBar::strip_height(true, cx));
+    let image = render_view(
+        &mut cx,
+        size(px(TAB_STRIP_WIDTH), strip_height),
+        FileTabStrip,
     );
-
-    let pill = find_pill(&image, expected_bar, border_rows(&image, strip_height));
-    assert_pill_geometry(&image, &pill, strip_height);
-    assert_pixel_near(
-        pixel_at(&image, pill.center_column(), pill.top),
-        expected_border,
-        CHANNEL_TOLERANCE,
-        "the pill border is the selected border color",
-    );
-    assert_pixel_near(
-        pixel_at(&image, pill.center_column(), pill.center_row()),
-        expected_fill,
-        CHANNEL_TOLERANCE,
-        "the pill center is the active tab fill",
-    );
-    assert_pixel_near(
-        pixel_at(&image, pill.left, pill.top),
-        expected_bar,
-        CHANNEL_TOLERANCE,
-        "the corner of the pill's bounding box lies outside its rounded radius",
-    );
-}
-
-#[test]
-fn pixels_selected_island_tab_in_an_unfocused_pane_is_a_glass_control_with_a_hairline() {
-    let mut cx = headless_app();
-    let image = render_island_tab_strip(&mut cx, false);
-    let (bar_background, on_frame, strip_height) = cx.update(|cx| {
+    let (bar_background, open_fill) = cx.update(|cx| {
         (
             cx.theme().colors().editor_background,
-            ToolbarWidgetColors::on_frame(cx),
-            TabBar::strip_height(true, cx),
+            ui::window_fills(cx).open,
         )
     });
     let bar = composite_over(bar_background, CLEAR_CHANNELS);
-    let fill = composite_over(on_frame.hover, bar);
-    let expected_border = to_pixel(composite_over(on_frame.hairline, fill));
-    let expected_fill = to_pixel(fill);
     let expected_bar = to_pixel(bar);
-    assert!(
-        !pixels_near(expected_fill, expected_bar, CHANNEL_TOLERANCE),
-        "the fill {expected_fill:?} should stand out from the bar {expected_bar:?}"
-    );
+    let expected_fill = to_pixel(composite_over(open_fill, bar));
+    let scale = image.height() as f32 / f32::from(strip_height);
 
-    let pill = find_pill(&image, expected_bar, border_rows(&image, strip_height));
-    assert_pill_geometry(&image, &pill, strip_height);
-    assert_pixel_near(
-        pixel_at(&image, pill.center_column(), pill.top),
-        expected_border,
-        CHANNEL_TOLERANCE,
-        "the unfocused pill is edged with the hairline of controls on glass",
-    );
-    assert_pixel_near(
-        pixel_at(&image, pill.center_column(), pill.center_row()),
-        expected_fill,
-        CHANNEL_TOLERANCE,
-        "the unfocused pill is filled like a hovered control on glass",
-    );
-    assert_pixel_near(
-        pixel_at(&image, pill.left, pill.top),
-        expected_bar,
-        CHANNEL_TOLERANCE,
-        "the corner of the unfocused pill's bounding box lies outside its rounded radius",
-    );
+    let pill = find_pill(&image, expected_bar);
+    let height = (pill.bottom - pill.top + 1) as f32;
+    assert!((height - f32::from(ui::PILL_TAB_HEIGHT) * scale).abs() <= 1.);
+    assert!((pill.left as f32 - f32::from(ui::SIDEBAR_INSET) * scale).abs() <= 1.);
+    for row in [pill.top, pill.center_row(), pill.bottom] {
+        assert_pixel_near(
+            pixel_at(&image, pill.center_column(), row),
+            expected_fill,
+            CHANNEL_TOLERANCE,
+            "the pill has one fill from edge to edge",
+        );
+    }
+    for row in [0, image.height() - 1] {
+        assert_pixel_near(
+            pixel_at(&image, image.width() / 2, row),
+            expected_bar,
+            CHANNEL_TOLERANCE,
+            "the strip has no line",
+        );
+    }
 }
 
 #[test]
@@ -320,8 +219,9 @@ fn pixels_tabs_cut_by_the_strip_edges_fade_into_the_strip() {
     for (scroll_offset, cut_at_start, cut_at_end) in [
         (0., false, true),
         (-50., true, true),
-        (-100., true, false),
-        (-250., true, false),
+        // The row is 16 px narrower than the bar, so its end is this far.
+        (-116., true, false),
+        (-266., true, false),
     ] {
         let mut cx = headless_app();
         let scroll_handle = ScrollHandle::new();
@@ -341,7 +241,12 @@ fn pixels_tabs_cut_by_the_strip_edges_fade_into_the_strip() {
         let row = image.height() / 2;
         let scale = image.width() as f32 / TAB_STRIP_WIDTH;
         let column_at = |position: f32| (position * scale) as u32;
-        for (column, cut) in [(0, cut_at_start), (image.width() - 1, cut_at_end)] {
+        // The tabs end 8 px before the edges of the row.
+        let inset = column_at(f32::from(ui::SIDEBAR_INSET));
+        for (column, cut) in [
+            (inset, cut_at_start),
+            (image.width() - 1 - inset, cut_at_end),
+        ] {
             assert_pixel_near(
                 pixel_at(&image, column, row),
                 if cut { strip } else { tab },
@@ -349,7 +254,7 @@ fn pixels_tabs_cut_by_the_strip_edges_fade_into_the_strip() {
                 &format!("the edge at column {column} with the strip scrolled by {scroll_offset}"),
             );
         }
-        for position in [30., TAB_STRIP_WIDTH / 2., TAB_STRIP_WIDTH - 30.] {
+        for position in [40., TAB_STRIP_WIDTH / 2., TAB_STRIP_WIDTH - 40.] {
             assert_pixel_near(
                 pixel_at(&image, column_at(position), row),
                 tab,
@@ -360,7 +265,8 @@ fn pixels_tabs_cut_by_the_strip_edges_fade_into_the_strip() {
         if cut_at_end {
             let reds = (0..24)
                 .map(|step| {
-                    pixel_at(&image, column_at(TAB_STRIP_WIDTH - 24. + step as f32), row)[0]
+                    let end = TAB_STRIP_WIDTH - f32::from(ui::SIDEBAR_INSET);
+                    pixel_at(&image, column_at(end - 24. + step as f32), row)[0]
                 })
                 .collect::<Vec<_>>();
             assert!(
@@ -369,42 +275,4 @@ fn pixels_tabs_cut_by_the_strip_edges_fade_into_the_strip() {
             );
         }
     }
-}
-
-#[test]
-fn pixels_island_tab_strip_ends_with_a_frame_colored_line_below_the_pills() {
-    let mut cx = headless_app();
-    let image = render_island_tab_strip(&mut cx, true);
-    let (bar_background, frame_background, strip_height) = cx.update(|cx| {
-        let colors = cx.theme().colors();
-        (
-            colors.editor_background,
-            colors.background,
-            TabBar::strip_height(true, cx),
-        )
-    });
-    let bar = composite_over(bar_background, CLEAR_CHANNELS);
-    let expected_bar = to_pixel(bar);
-    let expected_line = to_pixel(composite_over(frame_background, bar));
-    assert!(
-        !pixels_near(expected_line, expected_bar, CHANNEL_TOLERANCE),
-        "the line {expected_line:?} should stand out from the bar {expected_bar:?}"
-    );
-    let rows = border_rows(&image, strip_height);
-    assert!(rows >= 1, "the line is at least one physical pixel thick");
-    let column = image.width() / 2;
-    for offset in 0..rows {
-        assert_pixel_near(
-            pixel_at(&image, column, image.height() - 1 - offset),
-            expected_line,
-            CHANNEL_TOLERANCE,
-            "the last rows of the strip are the frame-colored line",
-        );
-    }
-    assert_pixel_near(
-        pixel_at(&image, column, image.height() - 1 - rows),
-        expected_bar,
-        CHANNEL_TOLERANCE,
-        "the row above the line is the strip background",
-    );
 }

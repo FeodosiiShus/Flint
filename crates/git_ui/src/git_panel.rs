@@ -2867,7 +2867,14 @@ impl Panel for GitPanel {
     }
 
     fn header_content(&self, _window: &Window, cx: &App) -> Option<AnyView> {
-        Some(self.tool_window.read(cx).header_tabs())
+        let tool_window = self.tool_window.read(cx);
+        tool_window
+            .has_several_tabs()
+            .then(|| tool_window.header_tabs())
+    }
+
+    fn extend_row_menu(&self, menu: ContextMenu, _: &Window, cx: &App) -> ContextMenu {
+        crate::git_tool_window::add_row_menu_entries(menu, &self.tool_window, cx)
     }
 }
 
@@ -5240,7 +5247,7 @@ mod tests {
         let panel = workspace.update_in(cx, GitPanel::new);
 
         for (position, expected_size) in [
-            (DockPosition::Bottom, px(320.)),
+            (DockPosition::Bottom, px(304.)),
             (DockPosition::Left, px(360.)),
             (DockPosition::Right, px(360.)),
         ] {

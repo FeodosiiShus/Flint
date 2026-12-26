@@ -235,69 +235,6 @@ hidden_case!(hidden_zero_width_viewport, 100., 0., 0., [100.], &[0]);
 hidden_case!(hidden_zero_width_viewport_left, 100., 0., 0., [99.], &[0]);
 hidden_case!(hidden_zero_width_viewport_right, 100., 0., 0., [101.], &[0]);
 
-macro_rules! separators_case {
-    ($name:ident, $hidden:expr, $actions:expr, $entry:expr, $expected:expr) => {
-        #[test]
-        fn $name() {
-            assert_eq!(tab_actions_separators($hidden, $actions, $entry), $expected);
-        }
-    };
-}
-
-separators_case!(separators_all_false, false, false, false, (false, false));
-separators_case!(
-    separators_only_hidden_tabs,
-    true,
-    false,
-    false,
-    (false, false)
-);
-separators_case!(separators_only_actions, false, true, false, (false, false));
-separators_case!(
-    separators_only_entry_point,
-    false,
-    false,
-    true,
-    (false, false)
-);
-separators_case!(
-    separators_hidden_and_actions,
-    true,
-    true,
-    false,
-    (false, false)
-);
-separators_case!(
-    separators_hidden_and_entry_point,
-    true,
-    false,
-    true,
-    (false, false)
-);
-separators_case!(
-    separators_actions_and_entry_point,
-    false,
-    true,
-    true,
-    (false, true)
-);
-separators_case!(separators_all_three, true, true, true, (true, true));
-
-#[test]
-fn separators_require_both_actions_and_entry_point() {
-    for hidden in [false, true] {
-        for actions in [false, true] {
-            for entry_point in [false, true] {
-                let (leading, trailing) = tab_actions_separators(hidden, actions, entry_point);
-                let separated = actions && entry_point;
-                assert_eq!(leading, separated && hidden);
-                assert_eq!(trailing, separated);
-                assert!(leading <= trailing);
-            }
-        }
-    }
-}
-
 macro_rules! test_file_case {
     ($name:ident, $path:expr, $expected:expr) => {
         #[test]

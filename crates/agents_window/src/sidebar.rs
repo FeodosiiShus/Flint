@@ -9,9 +9,10 @@ use std::{
 use chrono::{DateTime, Utc};
 use editor::{Editor, EditorEvent};
 use gpui::{
-    App, AppContext as _, ClickEvent, ClipboardItem, Context, Empty, Entity, EventEmitter,
-    FocusHandle, Focusable, KeyContext, ListAlignment, ListOffset, ListState, MouseButton,
-    MouseDownEvent, Render, SharedString, Subscription, Task, Window, list,
+    App, AppContext as _, BorderStyle, Bounds, ClickEvent, ClipboardItem, Context, Empty, Entity,
+    EventEmitter, FocusHandle, Focusable, KeyContext, ListAlignment, ListOffset, ListState,
+    MouseButton, MouseDownEvent, Orbit, Render, SharedString, Subscription, Task, Window, canvas,
+    fill, list, point, quad, size,
 };
 use menu::{
     Cancel, Confirm, SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious,
@@ -37,6 +38,11 @@ use crate::{
 /// How long a row that joined the list may still fade in when it is drawn.
 const JOINED_ROW_LIFETIME: Duration = Duration::from_millis(300);
 const LIST_OVERDRAW: Pixels = px(400.);
+/// What the rows keep free at each side, beside the gap of the window's frame.
+const SIDE_INSET: Pixels = px(4.);
+const RING_PERIOD: Duration = Duration::from_millis(900);
+const RING_ARC_DOTS: usize = 10;
+const RING_ARC_STEP: f32 = 0.18;
 const PROJECT_HEADER_HEIGHT: Pixels = px(38.);
 
 /// The checkout of a session that works in a linked worktree.
@@ -1155,7 +1161,7 @@ impl AgentsSidebar {
             .flex_none()
             .w_full()
             .h(PROJECT_HEADER_HEIGHT)
-            .px(px(8.))
+            .px(SIDE_INSET)
             .pt(px(16.))
             .pb(px(6.))
             .line_height(px(16.))
@@ -1268,7 +1274,7 @@ impl AgentsSidebar {
         }));
 
         let sidebar = cx.weak_entity();
-        let row = div().px(px(8.)).pb(px(2.)).child(
+        let row = div().px(SIDE_INSET).pb(px(2.)).child(
             right_click_menu(SharedString::from(format!("agent-session-row-menu-{id}")))
                 .trigger(move |_, _, _| {
                     div()
@@ -1358,12 +1364,13 @@ impl AgentsSidebar {
                 this.focus_filter(window, cx);
             }));
         search_field(&self.filter_editor, Some(clear), window, cx)
+            .mx(SIDE_INSET)
             .debug_selector(|| "agents-sidebar-filter".into())
     }
 
     fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let shows_history = self.history.is_some();
-        h_flex().flex_none().pl(px(5.)).pr_2().pb_2().pt_1().child(
+        h_flex().flex_none().pl(px(1.)).pr_2().pb_2().pt_1().child(
             div()
                 .debug_selector(|| "toggle-agents-history".into())
                 .child(
@@ -1656,8 +1663,8 @@ pub(crate) fn search_field(
     cx: &App,
 ) -> Div {
     let is_focused = editor.focus_handle(cx).is_focused(window);
-    crate::field(cx)
-        .h(px(30.))
+    ui::field(cx)
+        .h(ui::SEARCH_FIELD_HEIGHT)
         .mx_2()
         .mb_1()
         .when(is_focused, |this| {
@@ -1682,24 +1689,12 @@ pub(crate) fn search_field(
 /// The fills of the sidebar's rows. The active session is marked in the colour of a control in
 /// use rather than of a selection, since the keyboard is in the session and not in the list.
 pub(crate) fn row_fills(cx: &App) -> ToolbarWidgetColors {
-    let on_frame = ToolbarWidgetColors::on_frame(cx);
-    if !ui::bar_is_glass(cx) {
-        return ToolbarWidgetColors::current(cx);
-    }
-    let is_light = cx.theme().appearance().is_light();
-    let fill = |opacity: f32| {
-        if is_light {
-            gpui::black().opacity(opacity)
-        } else {
-            gpui::white().opacity(opacity)
-        }
+    let (hover, open) = if cx.theme().appearance().is_light() {
+        (0.04, 0.08)
+    } else {
+        (0.05, 0.09)
     };
-    let (hover, open) = if is_light { (0.04, 0.08) } else { (0.05, 0.09) };
-    ToolbarWidgetColors {
-        hover: fill(hover),
-        open: fill(open),
-        ..on_frame
-    }
+    ui::light_fills(hover, open, cx)
 }
 
 /// What every list of sessions shows about one of them.
@@ -1747,7 +1742,62 @@ fn render_activity(id: ThreadId, activity: ActivityIndicatorKind) -> impl IntoEl
     };
     div()
         .debug_selector(move || format!("agent-session-{label}-{id}"))
-        .child(ActivityIndicator::new(activity).size(IconSize::XSmall))
+        .map(|this| match activity {
+            ActivityIndicatorKind::Running => this.child(turning_ring()),
+            ActivityIndicatorKind::Completed
+            | ActivityIndicatorKind::NeedsAttention
+            | ActivityIndicatorKind::Failed
+            | ActivityIndicatorKind::Closed => {
+                this.child(ActivityIndicator::new(activity).size(IconSize::XSmall))
+            }
+        })
+}
+
+/// A ring with a bright arc going round it. The arc is dots the renderer moves on their orbit,
+/// so that a working session asks for no frames of its own.
+fn turning_ring() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        |bounds, _, window, cx| {
+            let side = bounds.size.width;
+            let stroke = px(1.5);
+            let color = Color::Muted.color(cx);
+            window.paint_quad(quad(
+                bounds,
+                side / 2.,
+                gpui::transparent_black(),
+                stroke,
+                color.opacity(0.25),
+                BorderStyle::Solid,
+            ));
+            let radius = (side - stroke) / 2.;
+            let dot = Bounds::new(
+                bounds.center() - point(stroke / 2., stroke / 2.),
+                size(stroke, stroke),
+            );
+            for index in 0..RING_ARC_DOTS {
+                let phase = index as f32 * RING_ARC_STEP;
+                if cx.reduce_motion() {
+                    let offset = point(radius * phase.cos(), radius * phase.sin());
+                    window.paint_quad(
+                        fill(Bounds::new(dot.origin + offset, dot.size), color)
+                            .corner_radii(stroke / 2.),
+                    );
+                } else {
+                    window.paint_orbiting_quad(
+                        fill(dot, color).corner_radii(stroke / 2.),
+                        Orbit {
+                            radius: point(radius, radius),
+                            period: RING_PERIOD,
+                            phase,
+                        },
+                    );
+                }
+            }
+        },
+    )
+    .flex_none()
+    .size(IconSize::XSmall.rems())
 }
 
 /// The byte offsets in `candidate` of the first case-insensitive occurrence of `query`.

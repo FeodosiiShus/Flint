@@ -4,7 +4,7 @@
 //! the same connection, and a missing login is `authenticate`.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -50,6 +50,7 @@ const INVALID_PARAMS: i64 = -32602;
 const KIRO_RENAME_METHOD: &str = "_kiro/session/rename";
 /// How long setting a session's options may hold up its first prompt.
 const SET_UP_TIME: Duration = Duration::from_secs(20);
+const MODE_NOT_SET: &str = "The access mode could not be set, so the message was not sent.";
 
 /// A session the agent opened, with the options it runs.
 pub(super) struct OpenedSession {
@@ -937,13 +938,23 @@ impl AgentThread {
         let sets_approval = !is_restored && !keeps_approval && (is_first || !kept.is_empty());
         let startup_model = self.startup_model.clone().filter(|_| is_first);
         let startup_effort = self.startup_effort.clone().filter(|_| is_first);
+        let startup_mode = self.startup_mode.clone().filter(|_| is_first);
+        // The first message must not reach an agent that is not in the mode picked for it. omp
+        // was started in the asking one.
+        let holds_for_mode = sets_approval
+            && startup_mode.as_ref().is_some_and(|mode| {
+                self.harness != Harness::Omp || Some(mode.as_ref()) != asking_value(self.harness)
+            });
         let session_id = self.session_id.clone();
         let offers = |option_id: &str| self.options.iter().any(|option| option.id == option_id);
         let options_to_come = self.options_are_to_come();
         let lacks_kept = options_to_come && kept.iter().any(|choice| !offers(&choice.option_id));
         let lacks_approval =
             options_to_come && sets_approval && !offers(super::kiro::AUTOPILOT_OPTION);
-        let holds_for_options = is_first && options_to_come && lacks_kept;
+        let holds_for_options =
+            is_first && options_to_come && (lacks_kept || lacks_approval && holds_for_mode);
+        let holds_for_mode = Rc::new(Cell::new(holds_for_mode));
+        let mode_is_missing = holds_for_mode.clone();
         // Kiro takes a model before it has loaded the list, and says nothing
         // when it turns out not to have it.
         let (early_model, startup_model) = if options_to_come {
@@ -1059,11 +1070,26 @@ impl AgentThread {
                             if !may_choose(this, approval_option.as_ref()) {
                                 return None;
                             }
-                            this.auto_approval_request(cx)
+                            Some(this.startup_mode_request(startup_mode, cx))
                         })?;
+                        // `None`: the user has chosen something else in the meantime.
                         if let Some(change) = change {
-                            change.await;
+                            let is_set = match change {
+                                Some(change) => change.await,
+                                None => true,
+                            };
+                            set_up_this.update(cx, |this, cx| {
+                                if this.session_id != session_id {
+                                    return;
+                                }
+                                if is_set && !this.is_agent_gone() {
+                                    this.startup_mode = None;
+                                } else if mode_is_missing.get() {
+                                    this.fail(MODE_NOT_SET.into(), cx);
+                                }
+                            })?;
                         }
+                        mode_is_missing.set(false);
                     }
                     anyhow::Ok(())
                 }
@@ -1091,7 +1117,11 @@ impl AgentThread {
             let timer = cx.background_executor().timer(SET_UP_TIME);
             let ended = futures::future::select(finished, timer).await;
             if matches!(ended, Either::Right(_)) {
-                this.update(cx, |this, _| {
+                this.update(cx, |this, cx| {
+                    if holds_for_mode.get() {
+                        this.fail(MODE_NOT_SET.into(), cx);
+                        return;
+                    }
                     options_when_released
                         .borrow_mut()
                         .get_or_insert_with(|| this.options.clone());

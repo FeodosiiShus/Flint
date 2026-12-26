@@ -1997,6 +1997,25 @@ impl GitRepository for FakeGitRepository {
         async move { merge_message.await.ok().flatten() }.boxed()
     }
 
+    fn untracked_repositories(&self, path_prefixes: &[RepoPath]) -> Task<Result<Vec<RepoPath>>> {
+        let Some(workdir_path) = self.dot_git_path.parent() else {
+            return Task::ready(Ok(Vec::new()));
+        };
+        let repositories = self
+            .fs
+            .directories(true)
+            .iter()
+            .filter(|path| path.file_name() == Some(std::ffi::OsStr::new(".git")))
+            .filter_map(|path| path.parent()?.strip_prefix(workdir_path).ok())
+            .filter_map(|path| RelPath::new(path, PathStyle::local()).ok())
+            .map(|path| RepoPath::from_rel_path(&path))
+            .filter(|path| {
+                !path.is_empty() && path_prefixes.iter().any(|prefix| path.starts_with(prefix))
+            })
+            .collect();
+        Task::ready(Ok(repositories))
+    }
+
     fn status(&self, path_prefixes: &[RepoPath]) -> Task<Result<GitStatus>> {
         let workdir_path = self.dot_git_path.parent().unwrap();
 

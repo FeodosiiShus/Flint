@@ -2,10 +2,11 @@
 //! generator, `mv` or `rm`. Agents don't tell about these, so what Git reports at the start of a
 //! turn is compared with the disk after a command and at the end of the turn: the files that Git
 //! reports then, and those it reported at the start, which a command may have taken back. What
-//! the user changes in the meantime can't be told apart, so it counts too.
+//! the user changes in the meantime can't be told apart, so it counts too. Submodules and
+//! repositories inside a checkout are checkouts of their own.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
@@ -26,6 +27,7 @@ use crate::{harness::Harness, worktree};
 /// More files than this are not work to look through, but a folder that Git should ignore.
 const MAX_FILES: usize = 1000;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_CHECKOUTS: usize = 64;
 
 #[derive(Default)]
 pub(super) struct CommandChanges {
@@ -128,15 +130,15 @@ impl NewTurn {
             earlier_edits: self.earlier_edits,
             checkouts: Vec::new(),
         };
-        if let Some(checkout) = Checkout::read(fs, folder, git_binary).await? {
+        for checkout in Checkout::read_all(fs, folder, git_binary).await? {
             start.add(Arc::new(checkout));
         }
         for folder in &self.subagent_folders {
-            if let Some(checkout) = Checkout::read(fs, folder, git_binary)
+            let checkouts = Checkout::read_all(fs, folder, git_binary)
                 .await
                 .log_err()
-                .flatten()
-            {
+                .unwrap_or_default();
+            for checkout in checkouts {
                 start.add(Arc::new(checkout));
             }
         }
@@ -159,18 +161,47 @@ impl TurnStart {
 }
 
 impl Checkout {
-    pub(crate) async fn read(
+    /// The folder's checkout and, after it, those of the repositories inside it.
+    pub(crate) async fn read_all(
         fs: &dyn Fs,
         folder: &Path,
         git_binary: Option<&Path>,
-    ) -> Result<Option<Self>> {
+    ) -> Result<Vec<Self>> {
+        let Some((checkout, nested)) = Self::read(fs, folder, git_binary).await? else {
+            return Ok(Vec::new());
+        };
+        let mut checkouts = vec![checkout];
+        let mut folders = VecDeque::from(nested);
+        while checkouts.len() < MAX_CHECKOUTS
+            && let Some(folder) = folders.pop_front()
+        {
+            // A broken repository inside must not keep the changes of the others.
+            if let Some((checkout, nested)) = Self::read(fs, &folder, git_binary)
+                .await
+                .log_err()
+                .flatten()
+            {
+                checkouts.push(checkout);
+                folders.extend(nested);
+            }
+        }
+        Ok(checkouts)
+    }
+
+    /// The checkout and the folders of the repositories directly inside it.
+    async fn read(
+        fs: &dyn Fs,
+        folder: &Path,
+        git_binary: Option<&Path>,
+    ) -> Result<Option<(Self, Vec<PathBuf>)>> {
         let Some(found) = worktree::repository_for_folder(fs, folder, git_binary).await? else {
             return Ok(None);
         };
         let head = found.repository.head_sha().await;
         let mut bytes_left = MAX_BYTES;
         let mut files = HashMap::new();
-        for path in worktree::changed_paths(&found).await? {
+        let changed = worktree::changed_paths(fs, &found).await?;
+        for path in changed.files {
             let state = if files.len() < MAX_FILES {
                 let path = found.work_directory.join(path.as_std_path());
                 FileState::read(fs, &path, &mut bytes_left).await
@@ -184,11 +215,26 @@ impl Checkout {
         }
         // A folder reached through a link is the same checkout.
         let work_directory = fs.canonicalize(&found.work_directory).await?;
-        Ok(Some(Self {
+        let checkout = Self {
             folder: folder.to_path_buf(),
             work_directory,
             head,
             files,
+        };
+        Ok(Some((checkout, changed.repositories)))
+    }
+
+    /// A repository that was not read when the turn started, such as a submodule that had no
+    /// changes then: it is compared with its commit.
+    async fn unread(fs: &dyn Fs, folder: &Path, git_binary: Option<&Path>) -> Result<Option<Self>> {
+        let Some(found) = worktree::repository_for_folder(fs, folder, git_binary).await? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            folder: folder.to_path_buf(),
+            work_directory: fs.canonicalize(&found.work_directory).await?,
+            head: found.repository.head_sha().await,
+            files: HashMap::new(),
         }))
     }
 }
@@ -245,13 +291,42 @@ impl CommandCheck {
             is_last: self.is_last,
             files: Vec::new(),
         };
-        for checkout in &self.start.checkouts {
-            let found = self.run_in(checkout, fs, git_binary).await;
-            if checkout.folder == folder {
-                changes.files.extend(found?);
+        let mut checkouts = VecDeque::from(self.start.checkouts.clone());
+        let mut compared = self
+            .start
+            .checkouts
+            .iter()
+            .map(|checkout| checkout.work_directory.clone())
+            .collect::<HashSet<_>>();
+        while let Some(checkout) = checkouts.pop_front() {
+            let found = self.run_in(&checkout, fs, git_binary).await;
+            let (files, nested) = if checkout.folder == folder {
+                found?
             } else {
                 // A broken or removed worktree must not keep the changes of the session's folder.
-                changes.files.extend(found.log_err().unwrap_or_default());
+                found.log_err().unwrap_or_default()
+            };
+            changes.files.extend(files);
+            for folder in nested {
+                if compared.len() >= MAX_CHECKOUTS {
+                    break;
+                }
+                // Opening a repository that was read already would cost a Git process each time.
+                if fs
+                    .canonicalize(&folder)
+                    .await
+                    .is_ok_and(|folder| compared.contains(&folder))
+                {
+                    continue;
+                }
+                if let Some(checkout) = Checkout::unread(fs, &folder, git_binary)
+                    .await
+                    .log_err()
+                    .flatten()
+                    && compared.insert(checkout.work_directory.clone())
+                {
+                    checkouts.push_back(Arc::new(checkout));
+                }
             }
         }
         Ok(changes)
@@ -262,18 +337,21 @@ impl CommandCheck {
         start: &Checkout,
         fs: &dyn Fs,
         git_binary: Option<&Path>,
-    ) -> Result<Vec<CommandChange>> {
+    ) -> Result<(Vec<CommandChange>, Vec<PathBuf>)> {
         let mut changes = Vec::new();
         let Some(found) = worktree::repository_for_folder(fs, &start.folder, git_binary).await?
         else {
-            return Ok(changes);
+            return Ok((changes, Vec::new()));
         };
+        // A repository that is gone leaves the one around it in its place.
+        if fs.canonicalize(&found.work_directory).await? != start.work_directory {
+            return Ok((changes, Vec::new()));
+        }
         let mut bytes_left = MAX_BYTES;
         let mut written = Vec::new();
-        let reported = worktree::changed_paths(&found)
-            .await?
-            .into_iter()
-            .collect::<HashSet<_>>();
+        let changed = worktree::changed_paths(fs, &found).await?;
+        let nested = changed.repositories;
+        let reported = changed.files.into_iter().collect::<HashSet<_>>();
         let mut paths = reported.iter().cloned().collect::<Vec<_>>();
         paths.extend(
             start
@@ -304,7 +382,7 @@ impl CommandCheck {
             written.push((path, absolute, text));
         }
         if written.is_empty() {
-            return Ok(changes);
+            return Ok((changes, nested));
         }
         let revisions = |revision: &str| {
             written
@@ -378,7 +456,7 @@ impl CommandCheck {
                 );
             }
         }
-        Ok(changes)
+        Ok((changes, nested))
     }
 
     /// What became of a file in this turn, unless it is what the tools say.
@@ -539,10 +617,13 @@ impl AgentThread {
             .collect()
     }
 
-    pub(crate) fn remember_subagent_checkout(&mut self, checkout: Checkout) {
+    pub(crate) fn remember_subagent_checkouts(&mut self, checkouts: Vec<Checkout>) {
         // Reading and comparing take turns, so no comparison of the old start is under way.
         if let Some(start) = &mut self.command_changes.start {
-            Arc::make_mut(start).add(Arc::new(checkout));
+            let start = Arc::make_mut(start);
+            for checkout in checkouts {
+                start.add(Arc::new(checkout));
+            }
         }
     }
 
@@ -577,8 +658,8 @@ impl AgentThread {
         let start = self.command_changes.start.clone()?;
         let committed = self.committed_edit_pointers();
         Some(CommandCheck {
-            // Subagents in the background go on changing files without the turn.
-            is_last: self.turn_started() != Some(start.started) && !self.children.any_running(),
+            // Commands and subagents in the background go on changing files without the turn.
+            is_last: self.turn_started() != Some(start.started) && !self.has_background_work(),
             start,
             files: self.uncommitted_files(),
             known: self
@@ -762,5 +843,113 @@ mod tests {
         let changes = changes_of(&folder, command, cx).await;
 
         assert_eq!(changes, []);
+    }
+
+    #[gpui::test]
+    async fn a_linked_worktree_inside_the_repository_is_not_part_of_it(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_directory, folder) = repository(&[("a.txt", "one\r\n")]);
+        git(&folder, &["worktree", "add", "trees/other", "-b", "other"]);
+
+        let command = || write(&folder, "trees/other/a.txt", "two\r\n");
+        let changes = changes_of(&folder, command, cx).await;
+
+        assert_eq!(changes, []);
+    }
+
+    /// A repository with a submodule in `libs/s` and a repository of its own in `nested`.
+    fn repository_of_repositories() -> (tempfile::TempDir, tempfile::TempDir, PathBuf) {
+        let (library, library_folder) = repository(&[("f", "one\n")]);
+        let (directory, folder) = repository(&[("a.txt", "one\r\n")]);
+        let source = library_folder.to_str().expect("the path is text");
+        git(
+            &folder,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                source,
+                "libs/s",
+            ],
+        );
+        git(&folder, &["commit", "-m", "submodule"]);
+        let nested = folder.join("nested");
+        std::fs::create_dir(&nested).expect("the folder is made");
+        write(&nested, "g", "one\n");
+        git(&nested, &["init", "-b", "main"]);
+        git(&nested, &["add", "-A"]);
+        git(&nested, &["commit", "-m", "first"]);
+        (library, directory, folder)
+    }
+
+    #[gpui::test]
+    async fn files_in_a_submodule_of_a_linked_worktree_are_changes(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_library, _directory, folder) = repository_of_repositories();
+        let worktrees = tempfile::tempdir().expect("a temporary directory");
+        let worktree = worktrees
+            .path()
+            .canonicalize()
+            .expect("the directory exists")
+            .join("other");
+        let path = worktree.to_str().expect("the path is text");
+        git(&folder, &["worktree", "add", path, "-b", "other"]);
+        git(
+            &worktree,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "update",
+                "--init",
+            ],
+        );
+
+        let command = || write(&worktree, "libs/s/f", "one\ntwo\n");
+        let changes = changes_of(&worktree, command, cx).await;
+
+        assert_eq!(changes, [(Some("one\n".to_string()), 1, 0)]);
+    }
+
+    #[gpui::test]
+    async fn files_in_submodules_and_nested_repositories_are_changes(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_library, _directory, folder) = repository_of_repositories();
+
+        let command = || {
+            write(&folder, "libs/s/f", "one\ntwo\n");
+            write(&folder, "nested/g", "one\ntwo\nthree\n");
+        };
+        let mut changes = changes_of(&folder, command, cx).await;
+        // A submodule that was clean at the start is compared after the other checkouts.
+        changes.sort_by_key(|(_, added, _)| *added);
+
+        let before = Some("one\n".to_string());
+        assert_eq!(changes, [(before.clone(), 1, 0), (before, 2, 0)]);
+    }
+
+    #[gpui::test]
+    async fn work_taken_back_in_a_submodule_and_a_nested_repository_is_a_change(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (_library, _directory, folder) = repository_of_repositories();
+        write(&folder, "libs/s/f", "mine\n");
+        write(&folder, "nested/notes", "note\n");
+
+        let command = || {
+            git(&folder.join("libs/s"), &["checkout", "--", "."]);
+            std::fs::remove_file(folder.join("nested/notes")).expect("the file is there");
+        };
+        let changes = changes_of(&folder, command, cx).await;
+
+        assert_eq!(
+            changes,
+            [
+                (Some("mine\n".to_string()), 1, 1),
+                (Some("note\n".to_string()), 0, 1)
+            ]
+        );
     }
 }

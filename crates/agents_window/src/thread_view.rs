@@ -44,6 +44,9 @@ mod row_menu;
 mod session_controls;
 mod steps;
 mod suggestions;
+pub(crate) use suggestions::{Completes, Completion, EarlyKey};
+#[cfg(test)]
+pub(crate) use suggestions::{MENTION_SEARCH_DELAY, Suggestion};
 mod timeline;
 mod tool_body;
 mod tool_card;

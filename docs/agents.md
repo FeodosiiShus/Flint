@@ -78,7 +78,13 @@ A new session starts in the mode in which the agent does everything without aski
 | omp         | YOLO: every tool runs without a question                 |                                    |
 
 > [!WARNING]
-> In these modes nothing stops a command that deletes or publishes something. To be asked, choose another mode in the drop-down under the message field: Manual or Auto in Claude Code, Auto review or Read-only in Codex, Ask before commands in Kiro CLI and omp. That counts for this session only.
+> In these modes nothing stops a command that deletes or publishes something. To be asked, choose another mode: Manual or Auto in Claude Code, Auto review or Read-only in Codex, Ask before commands in Kiro CLI and omp.
+
+The page that starts a session has the same drop-down under its message field. The session starts in the mode you choose there, and your first message waits until the agent is in it. If the agent refuses the mode, the message is not sent. Flint remembers the choice for each agent. A mode that the agent doesn't offer any more gives way to the one in the table.
+
+The page shows the modes the agent offered last. For an agent that hasn't run yet, it has only the mode in the table.
+
+A mode you change in the drop-down under a conversation counts for that session only.
 
 Claude Code and Codex leave out the modes that your administrator doesn't allow. Claude Code still asks before a few commands in Bypass permissions, such as one that deletes your home folder, and the deny rules in its settings go on to apply.
 
@@ -108,7 +114,7 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 
 ## Write messages
 
-- `/` lists the agent's commands and `@` adds a file. Codex also has `$` for skills, omp has `^` for models. `/` also works in front of text you have already typed.
+- `/` lists the agent's commands and `@` adds a file or a folder. The agent gets a folder as a link, not its contents. Codex also has `$` for skills, omp has `^` for models. `/` also works in front of text you have already typed.
 - `↑` in the first line of the message field brings back your earlier prompts, without their pictures. `↓` in the last line goes the other way, and ends at the text you haven't sent. You can change a prompt you brought back: `↓` still returns to that text. When you send the prompt, the text comes back to the message field.
 - The send button says Queue only when the message waits for the turn to end; commands Flint runs itself go out at once. A chosen `/` command replaces the whole first word.
 - The plus button has a menu to attach files of any kind and to go on with a past conversation. For omp it also opens Models, Task agents and Session tree. The rest of omp's commands are under More omp commands, and Kiro's, such as its context, under More Kiro commands. You can also paste files, copied in Finder, or drop them on the message field. PNG, JPEG, GIF and WebP pictures go along as images and show above the text, where you can remove them. Any other file is mentioned with its path, and the agent reads it from there.
@@ -119,7 +125,7 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 - A command that a panel puts in the message field puts your draft back when you send it or clear the field.
 - A page request shows its address, opens only web pages, and leaves the address in the conversation to open it again.
 
-The files and pictures also work on the page where you start a session. The lists behind `/`, `@`, `$` and `^` need a running agent.
+The files and pictures also work on the page where you start a session. `@` works there too, and `/` (and `$` for Codex) lists the commands that agent last reported for the chosen folder. Until a session of it has run in that folder since you started Flint, there is no list. `^` needs a running agent.
 
 ## Choose a model with `/model`
 
@@ -153,7 +159,7 @@ Above the message field you see what the session is busy with: how long the agen
 - **Subagents**: the agents that the agent started, what each one does now and how long it has worked. Click one to read its whole conversation in the place of the main one, and Back or `Esc` to return. It stays there until your next message. There you also see the model and effort it runs with, where the agent reports them. Stopping the agent leaves Claude Code's subagents in the background running, and each has its own Stop button there. If omp keeps its sessions in a folder of your own, you see only the last tools and the result.
 - **Files**: those that were changed, by the agent or by one of its subagents. A file leaves this list, and the Changes tab, when it is committed. If the agent changes it again, you see only what is new since the commit. A file that is back to what it was leaves too. A file comes back when the agent's change is uncommitted again, for example after `git stash pop` or `git reset --soft HEAD~1`. This also holds for files in another worktree or repository. The files of a removed worktree leave as well, as does any file outside both a repository and the session's folder whose own folder was deleted. In a session whose folder is in no repository, the files of a worktree that was removed from inside that folder stay if Flint did not see them while the worktree was there, for example after a restart.
 
-In a Git repository, the changed files include those that commands change, such as a formatter, a code generator, `mv` or `rm`. Empty files that a command deletes or creates count as changes too. What a command takes back stays listed too, such as a new file that it deletes or edits that it discards before you committed them. It leaves the list with the next commit, or when the file has its earlier text again. For Claude Code, Codex and Kiro CLI, Flint compares the folder of the session, and the folder of a subagent that works in one of its own, such as a worktree, before and after each turn, and as long as a subagent works in the background. So everything that changes there while the agent works is listed, also what you or another session change. Ignored files, files that aren't text and files over 2 MB are left out, and so is everything after the first 1,000 files. When you open the conversation again later, you see only what the agent changed with its edit tools.
+In a Git repository, the changed files include those that commands change, such as a formatter, a code generator, `mv` or `rm`. Empty files that a command deletes or creates count as changes too. What a command takes back stays listed too, such as a new file that it deletes or edits that it discards before you committed them. It leaves the list with the next commit, or when the file has its earlier text again. For Claude Code, Codex and Kiro CLI, Flint compares the folder of the session, and the folder of a subagent that works in one of its own, such as a worktree, before and after each turn, and as long as a command or a subagent works in the background. Submodules and repositories inside these folders are compared too; a session whose folder is in no repository shows no changes of commands. So everything that changes there while the agent works is listed, also what you or another session change. Ignored files, files that aren't text and files over 2 MB are left out, and so is everything after the first 1,000 files of each repository. A linked worktree inside the folder counts only if a subagent works in it. When you open the conversation again later, you see only what the agent changed with its edit tools.
 
 In the conversation, the commands, reads, searches and thoughts between two answers are one line, such as "Read 1 file, ran 2 commands". Click it to see each step, and a step to see the whole command and its output. While the agent works, the line names the step that runs now. Changed files have a line of their own, a step that failed is counted in red, and a question is always in sight. A command that Flint can't put into words is shown as it is. A step that you stopped or didn't allow says Stopped or Denied. Pictures that a step returned, such as screenshots, are there too. A click on the name of the file opens it at the line that the agent worked on. The line under the message field names the folder and the branch that is checked out there now.
 

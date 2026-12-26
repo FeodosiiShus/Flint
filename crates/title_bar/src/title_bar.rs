@@ -34,46 +34,44 @@ use std::collections::HashMap;
 
 use std::path::Path;
 use title_bar_settings::TitleBarSettings;
-pub use toolbar_widgets::SEARCH_FIELD_DEBUG_SELECTOR;
-use toolbar_widgets::{
-    TOOLBAR_CONTROL_GROUP, ToolbarSearchField, ToolbarWidget, toolbar_widget_icon_color,
-    upstream_tracking,
-};
+use toolbar_widgets::{ToolbarWidget, toolbar_widget_icon_color, upstream_tracking};
 use ui::{
     ActivityIndicator, ActivityIndicatorKind, ChromeRegion, CloseButton, CloseButtonSize,
-    ContextMenu, ContextMenuEntry, IslandMetrics, LoadingGate, PopoverMenu, StyledSurface as _,
-    TintColor, ToolbarWidgetColors, Tooltip, prelude::*, utils::platform_title_bar_height,
+    ContextMenu, ContextMenuEntry, LoadingGate, PILL_TAB_GAP, PILL_TAB_HEIGHT, PILL_TAB_PADDING,
+    PillTab, PopoverMenu, StyledSurface as _, TintColor, Tooltip, prelude::*,
+    utils::platform_title_bar_height,
 };
 use util::{ResultExt, paths::PathExt as _};
 use workspace::{
-    AccessibleMode, AgentActivity, MultiWorkspace, MultiWorkspaceEvent, ProjectTab,
-    ToggleWorktreeSecurity, Workspace,
+    AccessibleMode, AgentActivity, MultiWorkspace, MultiWorkspaceEvent, SidebarSide,
+    ToggleBottomDock, ToggleLeftDock, ToggleWorktreeSecurity, Workspace,
 };
 
 // `GitBranchPresentation.DEFAULT_MAX_BRANCH_NAME_LENGTH`.
 const MAX_BRANCH_NAME_LENGTH: usize = 80;
 const MAX_SHORT_SHA_LENGTH: usize = 8;
 const PROJECT_TABS_DEBUG_SELECTOR: &str = "title_bar_project_tabs";
-// Like IntelliJ's `WindowTabsComponent`, the tabs share the free width equally, but here only
-// the row after Search Everywhere, so a tab is never wider than a comfortable title. The close
-// button sits on the left in its own slot, mirrored on the right so the title stays centered
-// and never touches it.
-const PROJECT_TABS_GAP: Pixels = px(10.);
-const VERSION_CONTROL_WIDGET_GAP: Pixels = px(8.);
-const VERSION_CONTROL_SLOT_WIDTH: Pixels = px(240.);
-const VERSION_CONTROL_SLOT_MIN_WIDTH: Pixels = px(120.);
-const VERSION_CONTROL_SLOT_SHRINK: f32 = 1000.;
-const PROJECT_TABS_GROW: f32 = 1000.;
-const RESERVED_PROJECT_TABS: usize = 3;
-const PROJECT_TAB_MIN_WIDTH: Pixels = px(72.);
+/// A project name up to this long is never cut: its tab keeps the size of the design. A longer
+/// one gives way down to [`PROJECT_TAB_MIN_WIDTH`] while there are many tabs.
+const PROJECT_TAB_UNCUT_CHARACTERS: usize = 12;
+const PROJECT_TAB_MIN_WIDTH: Pixels = px(96.);
 const PROJECT_TAB_MAX_WIDTH: Pixels = px(220.);
-const PROJECT_TAB_PADDING_X: Pixels = px(6.);
-const PROJECT_TAB_CLOSE_SLOT: Pixels = px(20.);
-const PROJECT_TAB_CLOSE_GAP: Pixels = px(6.);
-// `IslandsUICustomization.paintProjectTab`: the fill is inset 1 px from the tab's sides, and
-// the separator between two plain tabs is inset 5 px from the top and bottom.
-const PROJECT_TAB_FILL_INSET: Pixels = px(1.);
-const PROJECT_TAB_SEPARATOR_INSET: Pixels = px(5.);
+const PROJECT_TAB_CLOSE_INSET: Pixels = px(2.);
+const PROJECT_TAB_GROUP: &str = "title_bar_project_tab";
+const VERSION_CONTROL_SLOT_MIN_WIDTH: Pixels = px(180.);
+const VERSION_CONTROL_SLOT_SHRINK: f32 = 1000.;
+/// Puts the last glyph of the branch widget where the design has it.
+const TITLE_ROW_END_PADDING: Pixels = px(12.);
+/// From the window's edge to the sidebar button, when the window has no buttons there.
+const TITLE_ROW_START: Pixels = px(12.);
+const TITLE_ROW_BUTTON_SIDE: Pixels = px(28.);
+const TITLE_ROW_BUTTON_GAP: Pixels = px(4.);
+/// Between the last button and the project tabs; with the sidebar shown, the tabs start this far
+/// right of its edge, which is where the editor begins.
+const PROJECT_TABS_START_GAP: Pixels = px(8.);
+pub const SIDEBAR_BUTTON_DEBUG_SELECTOR: &str = "title_bar_sidebar_button";
+pub const SEARCH_BUTTON_DEBUG_SELECTOR: &str = "title_bar_search_button";
+pub const TOOL_WINDOWS_BUTTON_DEBUG_SELECTOR: &str = "title_bar_tool_windows_button";
 // `mac.window.tabs.close.title`
 const PROJECT_TAB_CLOSE_TOOLTIP: &str =
     "Click to close this tab. Option-click to close all tabs except this one";
@@ -81,31 +79,6 @@ const WORKTREE_AND_BRANCH_DEBUG_SELECTOR: &str = "title_bar_worktree_and_branch"
 const VERSION_CONTROL_SETUP_DEBUG_SELECTOR: &str = "title_bar_version_control_setup";
 const DETACHED_HEAD_TOOLTIP: &str = "Git: Detached HEAD doesn't point to any branch";
 const REBASE_IN_PROGRESS_TOOLTIP: &str = "Git: Rebase in progress";
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct ProjectTabMetrics {
-    close_slot: Pixels,
-    tab_padding_x: Pixels,
-    tab_close_gap: Pixels,
-    tab_min_width: Pixels,
-    tab_max_width: Pixels,
-    tab_fill_inset: Pixels,
-    tabs_gap: Pixels,
-}
-
-impl ProjectTabMetrics {
-    fn scaled(icon_scale: f32) -> Self {
-        Self {
-            close_slot: PROJECT_TAB_CLOSE_SLOT * icon_scale,
-            tab_padding_x: PROJECT_TAB_PADDING_X * icon_scale,
-            tab_close_gap: PROJECT_TAB_CLOSE_GAP * icon_scale,
-            tab_min_width: PROJECT_TAB_MIN_WIDTH * icon_scale,
-            tab_max_width: PROJECT_TAB_MAX_WIDTH * icon_scale,
-            tab_fill_inset: PROJECT_TAB_FILL_INSET * icon_scale,
-            tabs_gap: PROJECT_TABS_GAP * icon_scale,
-        }
-    }
-}
 
 fn linked_worktree_name_anchor<'a>(
     main_worktree_path: Option<&'a Path>,
@@ -332,9 +305,8 @@ struct DraggedProjectTab {
 impl Render for DraggedProjectTab {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
-            .h(ui::utils::title_bar_widget_height(cx))
-            .min_w(PROJECT_TAB_MIN_WIDTH)
-            .px(PROJECT_TAB_PADDING_X + PROJECT_TAB_CLOSE_SLOT + PROJECT_TAB_CLOSE_GAP)
+            .h(PILL_TAB_HEIGHT)
+            .px(PILL_TAB_PADDING)
             .justify_center()
             .popup_surface(cx)
             .font_ui(cx)
@@ -404,61 +376,97 @@ impl Render for TitleBar {
             && is_git_enabled
             && title_bar_settings.show_branch_name;
 
-        let end_inset = IslandMetrics::current(cx).column_gap;
+        let (sidebar_width, bottom_side_open) = self
+            .workspace
+            .upgrade()
+            .map(|workspace| {
+                let workspace = workspace.read(cx);
+                (
+                    workspace
+                        .left_dock()
+                        .read(cx)
+                        .stored_active_panel_size(window, cx),
+                    workspace.bottom_dock().read(cx).is_open(),
+                )
+            })
+            .unwrap_or((None, false));
+        let multi_workspace_sidebar = self
+            .multi_workspace
+            .as_ref()
+            .and_then(|multi_workspace| multi_workspace.upgrade())
+            .map(|multi_workspace| multi_workspace.read(cx).sidebar_render_state(cx))
+            .unwrap_or_default();
+        let start_padding = platform_title_bar::title_bar_start_padding(
+            window,
+            multi_workspace_sidebar.open && multi_workspace_sidebar.side == SidebarSide::Left,
+        );
+        // Over the sidebar the tabs keep clear of it, so that they start where the editor does.
+        let start_group_width = sidebar_width.map(|width| {
+            (width + PROJECT_TABS_START_GAP - start_padding)
+                .min(window.viewport_size().width / 2.)
+                .max(Pixels::ZERO)
+        });
         let icon_scale = ui::chrome_icon_scale(ChromeRegion::TitleBar, cx).unwrap_or(1.);
+        let show_search = title_bar_settings.show_search_button;
         let project_tabs = self.render_project_tabs(cx);
+        let mut render_project_items = true;
+        let application_menu = self
+            .application_menu
+            .clone()
+            .filter(|_| !show_menus)
+            .inspect(|menu| {
+                // Hide the project/branch items to make room when the menu bar is expanded --
+                // except in accessible mode, where the menu bar is always expanded but those
+                // controls must still remain reachable.
+                render_project_items =
+                    !menu.update(cx, |menu, cx| menu.all_menus_shown(cx)) || cx.accessible_mode();
+            });
+        let start_group = h_flex()
+            .flex_none()
+            .h_full()
+            .gap(TITLE_ROW_BUTTON_GAP)
+            .pl((TITLE_ROW_START - start_padding).max(Pixels::ZERO))
+            .pr(PROJECT_TABS_START_GAP)
+            .when_some(start_group_width, |group, width| group.min_w(width))
+            .children(application_menu)
+            .when(render_project_items, |group| {
+                group
+                    .child(Self::render_sidebar_button(sidebar_width.is_some()))
+                    .when(sidebar_width.is_none(), |group| {
+                        group
+                            .when(show_search, |group| {
+                                group.child(Self::render_search_everywhere_button())
+                            })
+                            .child(Self::render_tool_windows_button(bottom_side_open))
+                    })
+            });
         let project_items = h_flex()
             .h_full()
             .flex_1()
             .min_w_0()
-            .gap_0p5()
-            .map(|title_bar| {
-                let mut render_project_items = true;
-                title_bar
-                    .when_some(
-                        self.application_menu.clone().filter(|_| !show_menus),
-                        |title_bar, menu| {
-                            // Hide the project/branch items to make room when the
-                            // menu bar is expanded -- except in accessible mode,
-                            // where the menu bar is always expanded but those
-                            // controls must still remain reachable.
-                            render_project_items &= !menu
-                                .update(cx, |menu, cx| menu.all_menus_shown(cx))
-                                || cx.accessible_mode();
-                            title_bar.child(menu)
-                        },
-                    )
-                    .children(self.render_restricted_mode(cx))
-                    .when(render_project_items, |title_bar| {
-                        title_bar
-                            .when(title_bar_settings.show_search_button, |title_bar| {
-                                title_bar.child(Self::render_search_everywhere_field())
-                            })
-                            .children(project_tabs)
-                            .child(
-                                h_flex()
-                                    .flex_basis(VERSION_CONTROL_SLOT_WIDTH * icon_scale)
-                                    .flex_grow_1()
-                                    .flex_shrink(VERSION_CONTROL_SLOT_SHRINK)
-                                    .min_w(VERSION_CONTROL_SLOT_MIN_WIDTH * icon_scale)
-                                    .justify_end()
-                                    .pl(VERSION_CONTROL_WIDGET_GAP)
-                                    .pr(end_inset)
-                                    .when_some(
-                                        repository.filter(|_| is_git_enabled),
-                                        |end, repository| {
-                                            end.children(self.render_worktree_and_branch(
-                                                repository,
-                                                linked_worktree_name,
-                                                cx,
-                                            ))
-                                        },
-                                    )
-                                    .when(show_version_control_setup, |end| {
-                                        end.child(Self::render_version_control_setup())
-                                    }),
-                            )
-                    })
+            .child(start_group)
+            .when(render_project_items, |title_bar| {
+                title_bar.children(project_tabs).child(
+                    h_flex()
+                        .flex_1()
+                        .flex_shrink(VERSION_CONTROL_SLOT_SHRINK)
+                        .min_w(VERSION_CONTROL_SLOT_MIN_WIDTH * icon_scale)
+                        .justify_end()
+                        .gap_1()
+                        .pl(PROJECT_TABS_START_GAP)
+                        .pr(TITLE_ROW_END_PADDING)
+                        .children(self.render_restricted_mode(cx))
+                        .when_some(repository.filter(|_| is_git_enabled), |end, repository| {
+                            end.children(self.render_worktree_and_branch(
+                                repository,
+                                linked_worktree_name,
+                                cx,
+                            ))
+                        })
+                        .when(show_version_control_setup, |end| {
+                            end.child(Self::render_version_control_setup())
+                        }),
+                )
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .into_any_element();
@@ -576,6 +584,9 @@ impl TitleBar {
                 },
             ));
         }
+        // The sidebar's width places the tabs, and its button shows whether it is open.
+        subscriptions.push(cx.observe(workspace.left_dock(), |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe(workspace.bottom_dock(), |_, _, cx| cx.notify()));
         subscriptions.push(cx.observe_global::<AgentActivity>(|_, cx| cx.notify()));
         subscriptions.push(cx.observe_button_layout_changed(window, |_, _, cx| cx.notify()));
         if let Some(trusted_worktrees) = TrustedWorktrees::try_get_global(cx) {
@@ -820,8 +831,7 @@ impl TitleBar {
         }
     }
 
-    /// IntelliJ's Islands window tabs, one per project of the window, in the main toolbar row
-    /// left of the VCS widget (`WindowTabsComponent`, `IslandsUICustomization.paintProjectTab`).
+    /// One tab per project of the window. A project is a folder or a worktree, not an agent session.
     fn render_project_tabs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let multi_workspace = self.multi_workspace.as_ref()?.upgrade()?;
         let (tabs, active_workspace) = {
@@ -835,275 +845,207 @@ impl TitleBar {
             return None;
         }
 
-        let hover_background = ToolbarWidgetColors::on_frame(cx).hover;
-        let separator_color = workspace::stripe_separator_color(cx.theme().appearance().is_light());
-        let height = ui::utils::title_bar_widget_height(cx);
         let icon_scale = ui::chrome_icon_scale(ChromeRegion::TitleBar, cx).unwrap_or(1.);
-        let metrics = ProjectTabMetrics::scaled(icon_scale);
-        let close_slot = metrics.close_slot;
-        let tab_padding_x = metrics.tab_padding_x;
-        let tab_close_gap = metrics.tab_close_gap;
-        let tab_min_width = metrics.tab_min_width;
-        let tab_max_width = metrics.tab_max_width;
-        let tab_fill_inset = metrics.tab_fill_inset;
-        let tabs_gap = metrics.tabs_gap;
-        let reserved_width = tab_min_width * tabs.len().min(RESERVED_PROJECT_TABS) as f32;
-        let tabs_max_width = tab_max_width * tabs.len() as f32;
+        let close_background = cx.theme().colors().elevated_surface_background;
         let menu_workspace_id = self.project_tab_menu.as_ref().map(|menu| menu.workspace_id);
-        let highlighted = |tab: &ProjectTab| {
-            let id = tab.workspace.entity_id();
-            tab.workspace == active_workspace
-                || Some(id) == self.hovered_project_tab
-                || Some(id) == menu_workspace_id
-        };
-        let separator_after =
-            project_tab_separators(&tabs.iter().map(highlighted).collect::<Vec<_>>());
-        let shows_close_button: Vec<bool> = tabs
-            .iter()
-            .map(|tab| {
-                let id = Some(tab.workspace.entity_id());
-                id == self.hovered_project_tab || id == menu_workspace_id
-            })
-            .collect();
-
         let weak_multi_workspace = multi_workspace.downgrade();
-        let tab_elements = tabs
-            .into_iter()
-            .zip(separator_after)
-            .zip(shows_close_button)
-            .map(|((tab, separator_after), shows_close_button)| {
-                let workspace_id = tab.workspace.entity_id();
-                let is_active = tab.workspace == active_workspace;
-                let is_hovered = Some(workspace_id) == self.hovered_project_tab
-                    || Some(workspace_id) == menu_workspace_id;
-                let tooltip = project_widget_tooltip(&tab.title, Some(tab.path.as_ref()));
-                let debug_title = tab.title.clone();
-                let close_debug_title = tab.title.clone();
-                let label_debug_title = tab.title.clone();
-                let activity_debug_title = tab.title.clone();
-                let agent_activity = cx
-                    .try_global::<AgentActivity>()
-                    .and_then(|activity| activity.workspace_activity(tab.workspace.read(cx), cx));
-                let dragged = DraggedProjectTab {
-                    workspace: tab.workspace.clone(),
-                    title: tab.title.clone(),
-                };
+        let tab_elements = tabs.into_iter().map(|tab| {
+            let workspace_id = tab.workspace.entity_id();
+            let is_active = tab.workspace == active_workspace;
+            let shows_close_button = Some(workspace_id) == self.hovered_project_tab
+                || Some(workspace_id) == menu_workspace_id;
+            let tooltip = project_widget_tooltip(&tab.title, Some(tab.path.as_ref()));
+            let debug_title = tab.title.clone();
+            let close_debug_title = tab.title.clone();
+            let label_debug_title = tab.title.clone();
+            let activity_debug_title = tab.title.clone();
+            let agent_activity = cx
+                .try_global::<AgentActivity>()
+                .and_then(|activity| activity.workspace_activity(tab.workspace.read(cx), cx));
+            let shrinks = tab.title.chars().count() > PROJECT_TAB_UNCUT_CHARACTERS;
+            let dragged = DraggedProjectTab {
+                workspace: tab.workspace.clone(),
+                title: tab.title.clone(),
+            };
 
-                let close_button = shows_close_button.then(|| {
-                    let multi_workspace = weak_multi_workspace.clone();
-                    let workspace = tab.workspace.clone();
-                    div()
-                        .debug_selector(move || format!("PROJECT_TAB_CLOSE-{close_debug_title}"))
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            CloseButton::new(
-                                ("project_tab_close", workspace_id.as_u64()),
-                                CloseButtonSize::Inline,
-                            )
-                            .scale(icon_scale)
-                            .tooltip(Tooltip::text(PROJECT_TAB_CLOSE_TOOLTIP))
-                            .on_click(
-                                move |event: &ClickEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    let workspace = workspace.clone();
-                                    if event.modifiers().alt {
-                                        update_multi_workspace_later(
-                                            multi_workspace.clone(),
-                                            window,
-                                            cx,
-                                            move |multi_workspace, window, cx| {
-                                                multi_workspace
-                                                    .close_other_workspaces(&workspace, window, cx)
-                                                    .detach_and_log_err(cx);
-                                            },
-                                        );
-                                    } else {
-                                        close_project_tab(
-                                            multi_workspace.clone(),
-                                            workspace,
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                },
-                            ),
-                        )
-                });
-
-                let pill = h_flex()
-                    .id(("project_tab", workspace_id.as_u64()))
-                    .debug_selector(move || format!("PROJECT_TAB-{debug_title}"))
-                    .size_full()
-                    .relative()
-                    .group(TOOLBAR_CONTROL_GROUP)
-                    .min_w_0()
-                    .px(tab_padding_x)
-                    .gap(tab_close_gap)
-                    .rounded(ui::GLASS_RADIUS_MEDIUM)
-                    .when(is_active, |pill| {
-                        pill.child(ui::frame_control_layer(
-                            SharedString::new_static(TOOLBAR_CONTROL_GROUP),
-                            false,
-                            cx,
-                        ))
-                        .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .rounded(ui::GLASS_RADIUS_MEDIUM)
-                                .group_drag_over::<DraggedProjectTab>(
-                                    TOOLBAR_CONTROL_GROUP,
-                                    |style| style.bg(cx.theme().colors().drop_target_background),
-                                ),
-                        )
-                    })
-                    .when(!is_active && is_hovered, |pill| pill.bg(hover_background))
-                    .cursor_pointer()
-                    .tooltip(Tooltip::text(tooltip))
-                    .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
-                        if *hovered {
-                            this.hovered_project_tab = Some(workspace_id);
-                        } else if this.hovered_project_tab == Some(workspace_id) {
-                            this.hovered_project_tab = None;
-                        }
-                        cx.notify();
-                    }))
-                    .on_click({
-                        let multi_workspace = weak_multi_workspace.clone();
-                        let workspace = tab.workspace.clone();
-                        move |_, window, cx| {
-                            let workspace = workspace.clone();
-                            // The click arrives in the title bar of the workspace being left,
-                            // so the switch waits until this event is done with it.
-                            update_multi_workspace_later(
-                                multi_workspace.clone(),
-                                window,
-                                cx,
-                                move |multi_workspace, window, cx| {
-                                    multi_workspace.activate(workspace, None, window, cx);
-                                },
-                            );
-                        }
-                    })
-                    .on_mouse_up(MouseButton::Middle, {
-                        let multi_workspace = weak_multi_workspace.clone();
-                        let workspace = tab.workspace.clone();
-                        move |_, window, cx| {
-                            cx.stop_propagation();
-                            close_project_tab(
-                                multi_workspace.clone(),
-                                workspace.clone(),
-                                window,
-                                cx,
-                            );
-                        }
-                    })
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener({
-                            let workspace = tab.workspace.clone();
-                            move |this, event: &MouseDownEvent, window, cx| {
-                                cx.stop_propagation();
-                                this.deploy_project_tab_menu(
-                                    workspace.clone(),
-                                    event.position,
-                                    window,
-                                    cx,
-                                );
-                            }
-                        }),
-                    )
-                    .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-                    .drag_over::<DraggedProjectTab>(move |style, _, _, cx| {
-                        style.bg(cx.theme().colors().drop_target_background)
-                    })
-                    .on_drop({
-                        let multi_workspace = weak_multi_workspace.clone();
-                        let target = tab.workspace.clone();
-                        move |dragged: &DraggedProjectTab, _window, cx| {
-                            multi_workspace
-                                .update(cx, |multi_workspace, cx| {
-                                    multi_workspace.move_workspace_to_tab_of(
-                                        &dragged.workspace,
-                                        &target,
-                                        cx,
-                                    );
-                                })
-                                .log_err();
-                        }
-                    })
-                    .child(div().flex_none().size(close_slot).children(close_button))
-                    .child(
-                        h_flex()
-                            .debug_selector(move || {
-                                format!("PROJECT_TAB_LABEL-{label_debug_title}")
-                            })
-                            .flex_1()
-                            .min_w_0()
-                            .justify_center()
-                            .overflow_hidden()
-                            .child(
-                                Label::new(tab.title)
-                                    .color(if is_active {
-                                        Color::Default
-                                    } else {
-                                        Color::Muted
-                                    })
-                                    .truncate(),
-                            ),
-                    )
-                    // Mirrors the close slot, so the title is centered in the tab.
+            // Lies over the end of the tab, so that showing it moves nothing.
+            let close_button = shows_close_button.then(|| {
+                let multi_workspace = weak_multi_workspace.clone();
+                let workspace = tab.workspace.clone();
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(PROJECT_TAB_CLOSE_INSET)
+                    .flex()
+                    .items_center()
                     .child(
                         div()
-                            .flex_none()
-                            .size(close_slot)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when_some(agent_activity, |slot, kind| {
-                                let label = match kind {
-                                    ActivityIndicatorKind::Running => "SNAKE",
-                                    ActivityIndicatorKind::Completed => "COMPLETED",
-                                    ActivityIndicatorKind::NeedsAttention => "ATTENTION",
-                                    ActivityIndicatorKind::Failed => "FAILED",
-                                    ActivityIndicatorKind::Closed => "CLOSED",
-                                };
-                                slot.child(
-                                    div()
-                                        .debug_selector(move || {
-                                            format!("PROJECT_TAB_{label}-{activity_debug_title}")
-                                        })
-                                        .child(ActivityIndicator::new(kind).size(IconSize::Small)),
+                            .debug_selector(move || {
+                                format!("PROJECT_TAB_CLOSE-{close_debug_title}")
+                            })
+                            .rounded(ui::GLASS_RADIUS_XSMALL)
+                            .bg(close_background)
+                            .child(
+                                CloseButton::new(
+                                    ("project_tab_close", workspace_id.as_u64()),
+                                    CloseButtonSize::Inline,
                                 )
-                            }),
-                    );
-
-                div()
-                    .relative()
-                    .flex()
-                    .flex_1()
-                    .min_w(tab_min_width)
-                    .max_w(tab_max_width)
-                    .h(height)
-                    .px(tab_fill_inset)
-                    .child(pill)
-                    .when(separator_after, |slot| {
-                        slot.child(
-                            div()
-                                .absolute()
-                                .right_0()
-                                .top(PROJECT_TAB_SEPARATOR_INSET)
-                                .bottom(PROJECT_TAB_SEPARATOR_INSET)
-                                .w(px(1.))
-                                .bg(separator_color),
-                        )
-                    })
+                                .scale(icon_scale)
+                                .tooltip(Tooltip::text(PROJECT_TAB_CLOSE_TOOLTIP))
+                                .on_click(
+                                    move |event: &ClickEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        let workspace = workspace.clone();
+                                        if event.modifiers().alt {
+                                            update_multi_workspace_later(
+                                                multi_workspace.clone(),
+                                                window,
+                                                cx,
+                                                move |multi_workspace, window, cx| {
+                                                    multi_workspace
+                                                        .close_other_workspaces(
+                                                            &workspace, window, cx,
+                                                        )
+                                                        .detach_and_log_err(cx);
+                                                },
+                                            );
+                                        } else {
+                                            close_project_tab(
+                                                multi_workspace.clone(),
+                                                workspace,
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    },
+                                ),
+                            ),
+                    )
             });
+
+            let pill = PillTab::new(("project_tab", workspace_id.as_u64()))
+                .shrinkable()
+                .toggle_state(is_active)
+                .debug_selector(move || format!("PROJECT_TAB-{debug_title}"))
+                .tooltip(Tooltip::text(tooltip))
+                .on_click({
+                    let multi_workspace = weak_multi_workspace.clone();
+                    let workspace = tab.workspace.clone();
+                    move |_, window, cx| {
+                        let workspace = workspace.clone();
+                        // The click arrives in the title bar of the workspace being left, so the
+                        // switch waits until this event is done with it.
+                        update_multi_workspace_later(
+                            multi_workspace.clone(),
+                            window,
+                            cx,
+                            move |multi_workspace, window, cx| {
+                                multi_workspace.activate(workspace, None, window, cx);
+                            },
+                        );
+                    }
+                })
+                .on_mouse_up(MouseButton::Middle, {
+                    let multi_workspace = weak_multi_workspace.clone();
+                    let workspace = tab.workspace.clone();
+                    move |_, window, cx| {
+                        cx.stop_propagation();
+                        close_project_tab(multi_workspace.clone(), workspace.clone(), window, cx);
+                    }
+                })
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener({
+                        let workspace = tab.workspace.clone();
+                        move |this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.deploy_project_tab_menu(
+                                workspace.clone(),
+                                event.position,
+                                window,
+                                cx,
+                            );
+                        }
+                    }),
+                )
+                .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                .drag_over::<DraggedProjectTab>(move |style, _, _, cx| {
+                    style.bg(cx.theme().colors().drop_target_background)
+                })
+                .on_drop({
+                    let multi_workspace = weak_multi_workspace.clone();
+                    let target = tab.workspace.clone();
+                    move |dragged: &DraggedProjectTab, _window, cx| {
+                        multi_workspace
+                            .update(cx, |multi_workspace, cx| {
+                                multi_workspace.move_workspace_to_tab_of(
+                                    &dragged.workspace,
+                                    &target,
+                                    cx,
+                                );
+                            })
+                            .log_err();
+                    }
+                })
+                .child(
+                    div()
+                        .debug_selector(move || format!("PROJECT_TAB_LABEL-{label_debug_title}"))
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(
+                            Label::new(tab.title)
+                                .color(if is_active {
+                                    Color::Default
+                                } else {
+                                    Color::Muted
+                                })
+                                .truncate(),
+                        ),
+                )
+                .map(|pill| match agent_activity {
+                    Some(kind) => {
+                        let label = match kind {
+                            ActivityIndicatorKind::Running => "SNAKE",
+                            ActivityIndicatorKind::Completed => "COMPLETED",
+                            ActivityIndicatorKind::NeedsAttention => "ATTENTION",
+                            ActivityIndicatorKind::Failed => "FAILED",
+                            ActivityIndicatorKind::Closed => "CLOSED",
+                        };
+                        pill.end_slot(
+                            div()
+                                .debug_selector(move || {
+                                    format!("PROJECT_TAB_{label}-{activity_debug_title}")
+                                })
+                                .flex_none()
+                                .child(ActivityIndicator::new(kind).size(IconSize::Small)),
+                        )
+                    }
+                    None => pill,
+                });
+
+            div()
+                .id(("project_tab_slot", workspace_id.as_u64()))
+                .group(PROJECT_TAB_GROUP)
+                .relative()
+                .flex()
+                .map(|slot| match shrinks {
+                    true => slot.flex_shrink_1().min_w(PROJECT_TAB_MIN_WIDTH),
+                    false => slot.flex_none(),
+                })
+                .max_w(PROJECT_TAB_MAX_WIDTH * icon_scale)
+                .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                    if *hovered {
+                        this.hovered_project_tab = Some(workspace_id);
+                    } else if this.hovered_project_tab == Some(workspace_id) {
+                        this.hovered_project_tab = None;
+                    }
+                    cx.notify();
+                }))
+                .child(pill)
+                .children(close_button)
+        });
+        let tab_elements = tab_elements.collect::<Vec<_>>();
 
         let menu = self.project_tab_menu.as_ref().map(|menu| {
             deferred(
@@ -1117,19 +1059,83 @@ impl TitleBar {
 
         Some(
             h_flex()
+                // With many projects the last tabs are reached by scrolling.
+                .id("project-tabs")
                 .debug_selector(|| PROJECT_TABS_DEBUG_SELECTOR.into())
-                .h(height)
-                .flex_basis(reserved_width)
-                .flex_grow(PROJECT_TABS_GROW)
+                .h_full()
                 .flex_shrink_1()
                 .min_w_0()
-                .max_w(tabs_max_width)
-                .ml(tabs_gap)
-                .overflow_x_hidden()
+                .gap(PILL_TAB_GAP)
+                .overflow_x_scroll()
                 .children(tab_elements)
                 .children(menu)
                 .into_any_element(),
         )
+    }
+
+    fn render_sidebar_button(open: bool) -> impl IntoElement {
+        let (icon, tooltip) = if open {
+            (IconName::ThreadsSidebarLeftOpen, "Hide Sidebar")
+        } else {
+            (IconName::ThreadsSidebarLeftClosed, "Show Sidebar")
+        };
+        Self::render_title_row_button(
+            SIDEBAR_BUTTON_DEBUG_SELECTOR,
+            icon,
+            tooltip,
+            false,
+            Box::new(ToggleLeftDock),
+        )
+    }
+
+    fn render_search_everywhere_button() -> impl IntoElement {
+        Self::render_title_row_button(
+            SEARCH_BUTTON_DEBUG_SELECTOR,
+            IconName::MagnifyingGlass,
+            "Search everywhere",
+            false,
+            Box::new(zed_actions::search_everywhere::Toggle { tab: None }),
+        )
+    }
+
+    fn render_tool_windows_button(open: bool) -> impl IntoElement {
+        Self::render_title_row_button(
+            TOOL_WINDOWS_BUTTON_DEBUG_SELECTOR,
+            IconName::ToolWindows,
+            "Tool windows",
+            open,
+            Box::new(ToggleBottomDock),
+        )
+    }
+
+    fn render_title_row_button(
+        selector: &'static str,
+        icon: IconName,
+        tooltip: &'static str,
+        toggled: bool,
+        action: Box<dyn gpui::Action>,
+    ) -> impl IntoElement {
+        let tooltip_action = action.boxed_clone();
+        div()
+            .debug_selector(move || selector.into())
+            .flex_none()
+            .child(
+                IconButton::new(selector, icon)
+                    .icon_size(IconSize::Medium)
+                    .icon_color(Color::Muted)
+                    .size(ButtonSize::Medium)
+                    .width(TITLE_ROW_BUTTON_SIDE)
+                    .corner_radius(ui::GLASS_RADIUS_MEDIUM)
+                    .chrome_region(ChromeRegion::TitleBar)
+                    .toggle_state(toggled)
+                    .tab_index(0_isize)
+                    .aria_label(tooltip)
+                    .tooltip(Tooltip::for_action_title(tooltip, tooltip_action.as_ref()))
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        window.dispatch_action(action.boxed_clone(), cx)
+                    }),
+            )
     }
 
     fn deploy_project_tab_menu(
@@ -1240,15 +1246,6 @@ impl TitleBar {
             )
     }
 
-    fn render_search_everywhere_field() -> impl IntoElement {
-        ToolbarSearchField::new(
-            "title_bar_search_field",
-            // `action.SearchEverywhereToolbar.text`
-            "Search everywhere",
-            Box::new(zed_actions::search_everywhere::Toggle { tab: None }),
-        )
-    }
-
     fn render_worktree_and_branch(
         &self,
         repository: Entity<project::git_store::Repository>,
@@ -1256,7 +1253,7 @@ impl TitleBar {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let workspace = self.workspace.upgrade()?;
-        let icon_color = toolbar_widget_icon_color(cx);
+        let icon_color = toolbar_widget_icon_color();
 
         let (presentation, branch_tooltip_name, root_name, upstream, incoming_outgoing, icon_info) = {
             let repo = repository.read(cx);
@@ -1485,17 +1482,6 @@ fn close_project_tab(
     );
 }
 
-/// Whether a separator follows each project tab: only between two tabs that are neither
-/// active, hovered nor showing their menu, and never after the last one.
-fn project_tab_separators(highlighted: &[bool]) -> Vec<bool> {
-    highlighted
-        .iter()
-        .zip(highlighted.iter().skip(1))
-        .map(|(tab, next_tab)| !tab && !next_tab)
-        .chain((!highlighted.is_empty()).then_some(false))
-        .collect()
-}
-
 fn short_sha(sha: &str) -> String {
     sha.chars().take(MAX_SHORT_SHA_LENGTH).collect()
 }
@@ -1595,7 +1581,6 @@ mod tests {
     };
     use settings::{SettingsContent, SettingsStore};
     use std::{cell::RefCell, path::PathBuf, rc::Rc};
-    use ui::ToolbarWidgetColors;
     use util::paths::PathStyle;
     use workspace::{AgentActivity, AppState};
 
@@ -1687,6 +1672,7 @@ mod tests {
             workspace.set_titlebar_item(title_bar.clone().into(), window, cx);
             title_bar
         });
+        open_sidebar(&workspace, cx);
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         (workspace, title_bar, cx)
@@ -1796,6 +1782,17 @@ mod tests {
         });
     }
 
+    /// A project opens with its sidebar shown.
+    fn open_sidebar(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| {
+                workspace::dock::test::TestPanel::new(workspace::dock::DockPosition::Left, 0, cx)
+            });
+            workspace.add_panel(panel, window, cx);
+            workspace.toggle_dock(workspace::dock::DockPosition::Left, window, cx);
+        });
+    }
+
     fn multi_workspace_of(
         workspace: &Entity<Workspace>,
         cx: &mut VisualTestContext,
@@ -1828,6 +1825,7 @@ mod tests {
             let title_bar = cx.new(|cx| TitleBar::new("title-bar", workspace, None, window, cx));
             workspace.set_titlebar_item(title_bar.into(), window, cx);
         });
+        open_sidebar(&new_workspace, cx);
         cx.run_until_parked();
         new_workspace
     }
@@ -1883,21 +1881,11 @@ mod tests {
             "one tab per project, in the order the projects joined the window: {flint_tab:?}, {zed_tab:?}, {notes_tab:?}"
         );
 
-        let (selected_fill, hover_fill, widget_height) = cx.update(|_, cx| {
-            (
-                Background::from(
-                    cx.theme()
-                        .colors()
-                        .elevated_surface_background
-                        .opacity(ui::GLASS_TINT),
-                ),
-                Background::from(ToolbarWidgetColors::on_frame(cx).hover),
-                ui::utils::title_bar_widget_height(cx),
-            )
-        });
-        assert!(
-            fills_inside(cx, notes_tab).contains(&selected_fill),
-            "the active project's tab sits on a glass control"
+        let fills = cx.update(|_, cx| ui::window_fills(cx));
+        assert_eq!(
+            fills_inside(cx, notes_tab),
+            vec![Background::from(fills.open)],
+            "only the active project's tab has a light fill"
         );
         for tab in [flint_tab, zed_tab] {
             assert_eq!(
@@ -1905,21 +1893,14 @@ mod tests {
                 Vec::new(),
                 "the other tabs paint no fill at rest: {tab:?}"
             );
+            assert_eq!(tab.size.height, PILL_TAB_HEIGHT);
         }
+        assert_eq!(zed_tab.left() - flint_tab.right(), PILL_TAB_GAP);
         cx.simulate_mouse_move(zed_tab.center(), None, Modifiers::none());
         cx.run_until_parked();
         assert!(
-            fills_inside(cx, zed_tab).contains(&hover_fill),
-            "a hovered unselected tab takes the hover fill of controls on the frame"
-        );
-        cx.simulate_mouse_move(point(px(1.), px(300.)), None, Modifiers::none());
-        cx.run_until_parked();
-        assert_eq!(
-            project_tab_bounds(cx, PROJECT_TABS_DEBUG_SELECTOR)
-                .size
-                .height,
-            widget_height,
-            "the tabs are as tall as the main toolbar widgets, like IntelliJ's 30 px window tabs"
+            fills_inside(cx, zed_tab).contains(&Background::from(fills.hover)),
+            "a hovered unselected tab takes the hover fill"
         );
     }
 
@@ -1928,11 +1909,8 @@ mod tests {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
 
         let flint_tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
-        let search_field = project_tab_bounds(cx, SEARCH_FIELD_DEBUG_SELECTOR);
-        assert!(
-            search_field.right() <= flint_tab.left(),
-            "the project tab follows Search Everywhere: {search_field:?}, {flint_tab:?}"
-        );
+        let sidebar_button = project_tab_bounds(cx, SIDEBAR_BUTTON_DEBUG_SELECTOR);
+        assert!(sidebar_button.right() <= flint_tab.left());
     }
 
     #[gpui::test]
@@ -2139,7 +2117,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn project_tabs_follow_the_search_field_and_share_the_free_width(
+    async fn project_tabs_keep_their_own_width_and_shrink_when_there_are_many(
         cx: &mut TestAppContext,
     ) {
         let (workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
@@ -2150,25 +2128,10 @@ mod tests {
         });
         cx.run_until_parked();
 
-        let search_field = project_tab_bounds(cx, SEARCH_FIELD_DEBUG_SELECTOR);
         let flint_tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
-        let zed_tab = project_tab_bounds(cx, "PROJECT_TAB-zed");
-        assert!(
-            search_field.right() + PROJECT_TABS_GAP <= flint_tab.left()
-                && flint_tab.right() <= zed_tab.left(),
-            "the tabs come right after Search Everywhere: {search_field:?}, {flint_tab:?}, {zed_tab:?}"
-        );
-        for tab in [flint_tab, zed_tab] {
-            assert_eq!(
-                tab.size.width,
-                PROJECT_TAB_MAX_WIDTH - PROJECT_TAB_FILL_INSET * 2.,
-                "with room to spare every tab gets its full width, not just its title: {tab:?}"
-            );
-            assert_eq!(
-                tab.size.height,
-                cx.update(|_, cx| ui::utils::title_bar_widget_height(cx))
-            );
-        }
+        let flint_label = project_tab_bounds(cx, "PROJECT_TAB_LABEL-flint");
+        assert_eq!(flint_label.left() - flint_tab.left(), PILL_TAB_PADDING);
+        assert_eq!(flint_tab.right() - flint_label.right(), PILL_TAB_PADDING);
 
         for root in [
             "/a-project-with-a-really-long-folder-name-number-one",
@@ -2190,25 +2153,96 @@ mod tests {
         let title_bar_height = cx.update(|window, cx| platform_title_bar_height(window, cx));
         let viewport_width = cx.update(|window, _| window.viewport_size().width);
         let branch_widget = project_tab_bounds(cx, WORKTREE_AND_BRANCH_DEBUG_SELECTOR);
-        let search_field = project_tab_bounds(cx, SEARCH_FIELD_DEBUG_SELECTOR);
+        let sidebar_button = project_tab_bounds(cx, SIDEBAR_BUTTON_DEBUG_SELECTOR);
         let flint_tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
-        assert!(
-            search_field.right() <= flint_tab.left() && flint_tab.right() <= branch_widget.left(),
-            "many projects keep the order: {search_field:?}, {flint_tab:?}, {branch_widget:?}"
-        );
-        assert_visible_inside_title_bar(search_field, title_bar_height, "Search Everywhere field");
-        assert!(
-            search_field.right() <= viewport_width,
-            "many projects never push the search field out of the window: {search_field:?}"
+        let long_tab = project_tab_bounds(
+            cx,
+            "PROJECT_TAB-a-project-with-a-really-long-folder-name-number-one",
         );
         assert!(
-            search_field.size.width >= px(200.),
-            "the search field keeps its width while the tabs shrink: {search_field:?}"
+            sidebar_button.right() <= flint_tab.left() && flint_tab.right() <= branch_widget.left(),
+            "many projects keep the order: {sidebar_button:?}, {flint_tab:?}, {branch_widget:?}"
         );
+        assert_visible_inside_title_bar(sidebar_button, title_bar_height, "sidebar button");
+        assert!(branch_widget.right() <= viewport_width);
         assert!(
-            flint_tab.size.width < PROJECT_TAB_MAX_WIDTH - PROJECT_TAB_FILL_INSET * 2.
-                && flint_tab.size.width >= PROJECT_TAB_MIN_WIDTH - PROJECT_TAB_FILL_INSET * 2.,
-            "many tabs share the row equally down to a readable width: {flint_tab:?}"
+            long_tab.size.width < PROJECT_TAB_MAX_WIDTH
+                && long_tab.size.width >= PROJECT_TAB_MIN_WIDTH - px(1.),
+            "many tabs shrink down to a readable width: {long_tab:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_title_row_is_40_px_and_paints_no_outline(cx: &mut TestAppContext) {
+        let (_workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
+
+        let row = project_tab_bounds(cx, platform_title_bar::PLATFORM_TITLE_BAR_DEBUG_SELECTOR);
+        assert_eq!(row.size.height, px(40.));
+        assert_eq!(
+            cx.update(|window, cx| platform_title_bar::title_bar_extent(window, cx)),
+            px(40.)
+        );
+        let tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
+        assert_eq!(tab.center().y, row.center().y);
+        let outlines = quads_inside(cx, row)
+            .into_iter()
+            .filter(|quad| {
+                quad.border_widths != Default::default() && !quad.border_color.is_transparent()
+            })
+            .filter(|quad| quad.bounds.size.height > ScaledPixels::from(1.))
+            .collect::<Vec<_>>();
+        assert!(
+            outlines.is_empty(),
+            "the title row draws no outlines or separators: {outlines:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_hidden_sidebar_puts_search_and_tool_windows_in_the_title_row_in_one_frame(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
+        draw_title_bar(cx);
+
+        let width = workspace.update_in(cx, |workspace, window, cx| {
+            workspace
+                .left_dock()
+                .read(cx)
+                .stored_active_panel_size(window, cx)
+                .expect("the sidebar is open")
+        });
+        let tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
+        assert_eq!(
+            tab.left(),
+            width + PROJECT_TABS_START_GAP,
+            "the tabs start at the left edge of the editor"
+        );
+        assert!(cx.debug_bounds(SEARCH_BUTTON_DEBUG_SELECTOR).is_none());
+        assert!(
+            cx.debug_bounds(TOOL_WINDOWS_BUTTON_DEBUG_SELECTOR)
+                .is_none()
+        );
+
+        let button = project_tab_bounds(cx, SIDEBAR_BUTTON_DEBUG_SELECTOR);
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(!workspace.read_with(cx, |workspace, cx| workspace.left_dock().read(cx).is_open()));
+        let button = project_tab_bounds(cx, SIDEBAR_BUTTON_DEBUG_SELECTOR);
+        let search = project_tab_bounds(cx, SEARCH_BUTTON_DEBUG_SELECTOR);
+        let tool_windows = project_tab_bounds(cx, TOOL_WINDOWS_BUTTON_DEBUG_SELECTOR);
+        let tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
+        assert_eq!(button.size.width, TITLE_ROW_BUTTON_SIDE);
+        assert_eq!(search.left() - button.right(), TITLE_ROW_BUTTON_GAP);
+        assert_eq!(tool_windows.left() - search.right(), TITLE_ROW_BUTTON_GAP);
+        assert_eq!(tab.left() - tool_windows.right(), PROJECT_TABS_START_GAP);
+
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds(SEARCH_BUTTON_DEBUG_SELECTOR).is_none());
+        assert_eq!(
+            project_tab_bounds(cx, "PROJECT_TAB-flint").left(),
+            width + PROJECT_TABS_START_GAP
         );
     }
 
@@ -2227,24 +2261,14 @@ mod tests {
         cx.simulate_mouse_move(zed_tab.center(), None, Modifiers::none());
         cx.run_until_parked();
         let close_button = project_tab_bounds(cx, "PROJECT_TAB_CLOSE-zed");
-        let zed_tab = project_tab_bounds(cx, "PROJECT_TAB-zed");
-        let zed_label = project_tab_bounds(cx, "PROJECT_TAB_LABEL-zed");
-        assert!(
-            close_button.right() <= zed_tab.center().x,
-            "the close button sits on the left of the tab, like IntelliJ's window tabs"
+        assert_eq!(
+            project_tab_bounds(cx, "PROJECT_TAB-zed"),
+            zed_tab,
+            "showing the close button moves and resizes nothing"
         );
         assert!(
-            zed_label.left() - close_button.right() >= PROJECT_TAB_CLOSE_GAP,
-            "the title keeps clear of the close button: {close_button:?}, {zed_label:?}"
-        );
-        assert!(
-            close_button.size.width >= PROJECT_TAB_CLOSE_SLOT
-                && close_button.size.height >= PROJECT_TAB_CLOSE_SLOT,
-            "the close button is an easy target: {close_button:?}"
-        );
-        assert!(
-            (zed_label.center().x - zed_tab.center().x).abs() <= px(1.),
-            "the title is centered in the tab: {zed_tab:?}, {zed_label:?}"
+            close_button.right() <= zed_tab.right() && close_button.left() >= zed_tab.center().x,
+            "the close button lies over the end of its tab: {close_button:?}, {zed_tab:?}"
         );
 
         cx.simulate_click(close_button.center(), Modifiers::none());
@@ -2453,14 +2477,7 @@ mod tests {
     #[gpui::test]
     async fn inactive_window_dims_title_bar_controls(cx: &mut TestAppContext) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
-        let selected_fill = cx.update(|_, cx| {
-            Background::from(
-                cx.theme()
-                    .colors()
-                    .elevated_surface_background
-                    .opacity(ui::GLASS_TINT),
-            )
-        });
+        let selected_fill = cx.update(|_, cx| Background::from(ui::window_fills(cx).open));
         let inactive_opacity = ui::frame_content_opacity(false);
         let project_tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
 
@@ -2486,7 +2503,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn the_branch_widget_ends_the_title_bar_after_the_search_field_and_tabs(
+    async fn the_branch_widget_ends_the_title_bar_after_the_sidebar_button_and_tabs(
         cx: &mut TestAppContext,
     ) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
@@ -2498,34 +2515,17 @@ mod tests {
         let branch_widget = cx
             .debug_bounds(WORKTREE_AND_BRANCH_DEBUG_SELECTOR)
             .expect("a checked-out branch should show the branch picker");
-        let search_field = cx
-            .debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR)
-            .expect("the Search Everywhere field is rendered in the title bar");
-        let editor_island = cx
-            .debug_bounds("center_island")
-            .expect("the editor island is rendered");
+        let sidebar_button = project_tab_bounds(cx, SIDEBAR_BUTTON_DEBUG_SELECTOR);
 
-        assert_visible_inside_title_bar(search_field, title_bar_height, "Search Everywhere field");
+        assert_visible_inside_title_bar(sidebar_button, title_bar_height, "sidebar button");
         assert!(
-            search_field.right() <= project_tabs.left()
+            sidebar_button.right() <= project_tabs.left()
                 && project_tabs.right() <= branch_widget.left(),
-            "the title bar reads the search field, the project tabs, then the branch: {search_field:?}, {project_tabs:?}, {branch_widget:?}"
+            "the title bar reads the sidebar button, the project tabs, then the branch: {sidebar_button:?}, {project_tabs:?}, {branch_widget:?}"
         );
         assert!(
-            search_field.size.width >= px(200.),
-            "the search field is a wide field, not an icon button: {search_field:?}"
-        );
-        assert!(
-            search_field.right() < viewport_width / 2.,
-            "the search field stays on the left: {search_field:?}"
-        );
-        assert!(
-            (branch_widget.right() - editor_island.right()).abs() <= px(0.5),
-            "the branch widget is level with the editor island: {branch_widget:?}, {editor_island:?}"
-        );
-        assert_eq!(
-            search_field.size.height, project_tabs.size.height,
-            "the search field is as tall as the project tabs and the branch widget"
+            (viewport_width - TITLE_ROW_END_PADDING - branch_widget.right()).abs() <= px(0.5),
+            "the branch widget ends the title row: {branch_widget:?}"
         );
     }
 
@@ -2536,13 +2536,14 @@ mod tests {
         let (workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
         let zed = add_repository_to_window(&workspace, "/zed", LONG_BRANCH, cx).await;
         let fixed_widgets = [
-            SEARCH_FIELD_DEBUG_SELECTOR,
+            SIDEBAR_BUTTON_DEBUG_SELECTOR,
             "PROJECT_TAB-flint",
             "PROJECT_TAB-zed",
         ];
         let mut long_branch_widths = Vec::new();
+        let mut short_tab_widths = Vec::new();
 
-        for window_width in [700., 1100., 2200.] {
+        for window_width in [700., 850., 2200.] {
             cx.simulate_resize(size(px(window_width), px(800.)));
             activate_project(&workspace, cx);
             let with_short_branch = fixed_widgets.map(|selector| project_tab_bounds(cx, selector));
@@ -2554,25 +2555,23 @@ mod tests {
             );
 
             let branch_widget = project_tab_bounds(cx, LONG_BRANCH_WIDGET);
-            let editor_island = project_tab_bounds(cx, "center_island");
             let [_, flint_tab, zed_tab] = with_long_branch;
             assert!(
-                (branch_widget.right() - editor_island.right()).abs() <= px(0.5),
-                "the long branch is level with the editor island at {window_width} px: {branch_widget:?}, {editor_island:?}"
+                (px(window_width) - TITLE_ROW_END_PADDING - branch_widget.right()).abs() <= px(0.5),
+                "the long branch ends the title row at {window_width} px: {branch_widget:?}"
             );
             assert!(
                 zed_tab.right() <= branch_widget.left(),
                 "the long branch does not cover the tabs at {window_width} px: {zed_tab:?}, {branch_widget:?}"
             );
-            for tab in [flint_tab, zed_tab] {
-                assert!(
-                    tab.size.width >= PROJECT_TAB_MIN_WIDTH - PROJECT_TAB_FILL_INSET * 2. - px(1.),
-                    "the branch shrinks before the tabs do at {window_width} px: {tab:?}"
-                );
-            }
+            short_tab_widths.push([flint_tab.size.width, zed_tab.size.width]);
             long_branch_widths.push(branch_widget.size.width);
         }
 
+        assert!(
+            short_tab_widths.windows(2).all(|pair| pair[0] == pair[1]),
+            "the branch gives way before a short project name is cut: {short_tab_widths:?}"
+        );
         assert!(
             long_branch_widths[0] < long_branch_widths[1]
                 && long_branch_widths[1] < long_branch_widths[2],
@@ -2618,13 +2617,18 @@ mod tests {
                     cx.run_until_parked();
 
                     let requests_before = *search_requests.borrow();
-                    let search_field = project_tab_bounds(cx, SEARCH_FIELD_DEBUG_SELECTOR);
-                    cx.simulate_click(search_field.center(), Modifiers::none());
+                    let sidebar_button = project_tab_bounds(cx, SIDEBAR_BUTTON_DEBUG_SELECTOR);
+                    cx.simulate_click(sidebar_button.center(), Modifiers::none());
+                    cx.run_until_parked();
+                    let search_button = project_tab_bounds(cx, SEARCH_BUTTON_DEBUG_SELECTOR);
+                    cx.simulate_click(search_button.center(), Modifiers::none());
+                    cx.run_until_parked();
+                    cx.simulate_click(sidebar_button.center(), Modifiers::none());
                     cx.run_until_parked();
                     assert_eq!(
                         *search_requests.borrow(),
                         requests_before + 1,
-                        "the search field takes a click at {description}"
+                        "the search button takes a click at {description}"
                     );
 
                     let branch_widget = project_tab_bounds(cx, "TOOLBAR_WIDGET-main");
@@ -2722,7 +2726,7 @@ mod tests {
         let widgets = |cx: &mut VisualTestContext, phase: &str| {
             [
                 WORKTREE_AND_BRANCH_DEBUG_SELECTOR,
-                SEARCH_FIELD_DEBUG_SELECTOR,
+                SIDEBAR_BUTTON_DEBUG_SELECTOR,
                 PROJECT_TABS_DEBUG_SELECTOR,
             ]
             .map(|selector| {
@@ -2742,12 +2746,12 @@ mod tests {
             !cx.update(|window, _| window.is_fullscreen()),
             "a new project window opens outside full screen"
         );
-        let [_, search_field, _] = widgets(cx, "outside full screen");
+        let [_, sidebar_button, _] = widgets(cx, "outside full screen");
         assert!(
-            search_field.left() >= traffic_light_padding,
-            "outside full screen the search field starts after the macOS window buttons, got {search_field:?}"
+            sidebar_button.left() >= traffic_light_padding,
+            "outside full screen the sidebar button starts after the macOS window buttons, got {sidebar_button:?}"
         );
-        let windowed_search_field_left = search_field.left();
+        let windowed_sidebar_button_left = sidebar_button.left();
 
         cx.update(|window, _| {
             window.toggle_fullscreen();
@@ -2759,19 +2763,19 @@ mod tests {
             cx.update(|window, _| window.is_fullscreen()),
             "toggling full screen puts the window in full screen"
         );
-        let [branch_widget, search_field, project_tabs] = widgets(cx, "in full screen");
+        let [branch_widget, sidebar_button, project_tabs] = widgets(cx, "in full screen");
         assert!(
-            search_field.left() < traffic_light_padding,
-            "in full screen the search field moves into the space of the hidden macOS window buttons, got {search_field:?}"
+            sidebar_button.left() < traffic_light_padding,
+            "in full screen the sidebar button moves into the space of the hidden macOS window buttons, got {sidebar_button:?}"
         );
         assert!(
-            search_field.left() < windowed_search_field_left,
-            "in full screen the search field shifts left compared to windowed mode, got {search_field:?} (windowed {windowed_search_field_left:?})"
+            sidebar_button.left() < windowed_sidebar_button_left,
+            "in full screen the sidebar button shifts left compared to windowed mode, got {sidebar_button:?} (windowed {windowed_sidebar_button_left:?})"
         );
         assert!(
-            search_field.right() <= project_tabs.left()
+            sidebar_button.right() <= project_tabs.left()
                 && project_tabs.right() <= branch_widget.left(),
-            "in full screen the widgets keep their order: {search_field:?}, {project_tabs:?}, {branch_widget:?}"
+            "in full screen the widgets keep their order: {sidebar_button:?}, {project_tabs:?}, {branch_widget:?}"
         );
 
         cx.update(|window, _| {
@@ -2784,34 +2788,33 @@ mod tests {
             !cx.update(|window, _| window.is_fullscreen()),
             "toggling full screen again returns the window to windowed mode"
         );
-        let [_, search_field, _] = widgets(cx, "after leaving full screen");
+        let [_, sidebar_button, _] = widgets(cx, "after leaving full screen");
         assert!(
-            search_field.left() >= traffic_light_padding,
-            "after leaving full screen the search field starts after the macOS window buttons again, got {search_field:?}"
+            sidebar_button.left() >= traffic_light_padding,
+            "after leaving full screen the sidebar button starts after the macOS window buttons again, got {sidebar_button:?}"
         );
     }
 
     #[gpui::test]
-    async fn clicking_the_search_field_opens_search_everywhere_on_its_default_tab(
+    async fn clicking_the_search_button_opens_search_everywhere_on_its_default_tab(
         cx: &mut TestAppContext,
     ) {
         let (workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
         let requested_tabs = Rc::new(RefCell::new(Vec::new()));
-        workspace.update_in(cx, |workspace, _, cx| {
+        workspace.update_in(cx, |workspace, window, cx| {
             let requested_tabs = requested_tabs.clone();
             workspace.register_action(
                 move |_, action: &zed_actions::search_everywhere::Toggle, _, _| {
                     requested_tabs.borrow_mut().push(action.tab);
                 },
             );
+            workspace.toggle_dock(workspace::dock::DockPosition::Left, window, cx);
             cx.notify();
         });
         cx.run_until_parked();
 
-        let search_field = cx
-            .debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR)
-            .expect("the Search Everywhere field should be rendered in the title bar");
-        cx.simulate_click(search_field.center(), Modifiers::none());
+        let search_button = project_tab_bounds(cx, SEARCH_BUTTON_DEBUG_SELECTOR);
+        cx.simulate_click(search_button.center(), Modifiers::none());
         cx.run_until_parked();
 
         assert_eq!(
@@ -2822,11 +2825,15 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn show_search_button_false_removes_the_search_field(cx: &mut TestAppContext) {
-        let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
+    async fn show_search_button_false_removes_the_search_button(cx: &mut TestAppContext) {
+        let (workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_dock(workspace::dock::DockPosition::Left, window, cx);
+        });
+        cx.run_until_parked();
         assert!(
-            cx.debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR).is_some(),
-            "the Search Everywhere field is shown by default"
+            cx.debug_bounds(SEARCH_BUTTON_DEBUG_SELECTOR).is_some(),
+            "a hidden sidebar leaves the search button in the title row"
         );
 
         update_user_settings(cx, |settings| {
@@ -2836,15 +2843,8 @@ mod tests {
                 .show_search_button = Some(false);
         });
 
-        assert_eq!(
-            cx.debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR),
-            None,
-            "turning off show_search_button removes the Search Everywhere field"
-        );
-        assert!(
-            cx.debug_bounds(PROJECT_TABS_DEBUG_SELECTOR).is_some(),
-            "the project tabs stay when the search field is hidden"
-        );
+        assert_eq!(cx.debug_bounds(SEARCH_BUTTON_DEBUG_SELECTOR), None);
+        assert!(cx.debug_bounds(PROJECT_TABS_DEBUG_SELECTOR).is_some());
     }
 
     #[gpui::test]
@@ -2904,38 +2904,6 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn title_bar_icon_size_grows_the_search_field_with_the_other_widgets(
-        cx: &mut TestAppContext,
-    ) {
-        let (_workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
-        let default_field = cx
-            .debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR)
-            .expect("the Search Everywhere field is rendered in the title bar");
-
-        update_user_settings(cx, |settings| {
-            settings.title_bar.get_or_insert_default().icon_size = Some(21);
-        });
-
-        let title_bar_height = cx.update(|window, cx| platform_title_bar_height(window, cx));
-        let branch_widget = cx
-            .debug_bounds(WORKTREE_AND_BRANCH_DEBUG_SELECTOR)
-            .expect("the branch widget is rendered in the title bar");
-        let scaled_field = cx
-            .debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR)
-            .expect("the Search Everywhere field is rendered in the title bar");
-        assert_visible_inside_title_bar(scaled_field, title_bar_height, "scaled search field");
-        assert_eq!(
-            scaled_field.size.height, branch_widget.size.height,
-            "the scaled search field stays as tall as the scaled widgets"
-        );
-        assert!(
-            scaled_field.size.height > default_field.size.height
-                && scaled_field.size.width > default_field.size.width,
-            "a larger title_bar.icon_size grows the search field: {default_field:?} -> {scaled_field:?}"
-        );
-    }
-
-    #[gpui::test]
     async fn title_bar_controls_fit_at_every_mac_scale_and_font_size(cx: &mut TestAppContext) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
         let configurations = [
@@ -2958,7 +2926,7 @@ mod tests {
             let description = format!("{ui_font_size} px, {scale_factor}x, {density:?}");
             for selector in [
                 WORKTREE_AND_BRANCH_DEBUG_SELECTOR,
-                SEARCH_FIELD_DEBUG_SELECTOR,
+                SIDEBAR_BUTTON_DEBUG_SELECTOR,
                 PROJECT_TABS_DEBUG_SELECTOR,
             ] {
                 let bounds = cx
@@ -3033,10 +3001,6 @@ mod tests {
                 "close button stays inside the tab at {description}: tab={tab:?}, close={close_button:?}"
             );
             assert!(
-                close_button.right() <= label.left(),
-                "project tab label does not overlap the close button at {description}: close={close_button:?}, label={label:?}"
-            );
-            assert!(
                 (label.center().x - tab.center().x).abs() <= px(2.),
                 "project tab label stays centered at {description}: tab={tab:?}, label={label:?}"
             );
@@ -3062,11 +3026,8 @@ mod tests {
                     px(configured_height as f32).max(widget_height),
                     "a title_bar.height below the controls is raised to them"
                 );
-                for selector in [
-                    SEARCH_FIELD_DEBUG_SELECTOR,
-                    PROJECT_TABS_DEBUG_SELECTOR,
-                    WORKTREE_AND_BRANCH_DEBUG_SELECTOR,
-                ] {
+                {
+                    let selector = WORKTREE_AND_BRANCH_DEBUG_SELECTOR;
                     let widget = cx
                         .debug_bounds(selector)
                         .unwrap_or_else(|| panic!("{selector} is rendered in the title bar"));
@@ -3082,7 +3043,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn toolbar_widgets_are_combo_controls_on_glass_in_every_density(cx: &mut TestAppContext) {
+    async fn toolbar_widgets_are_flat_combo_controls_in_every_density(cx: &mut TestAppContext) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
 
         for (density, expected_height) in [
@@ -3092,10 +3053,12 @@ mod tests {
             update_user_settings(cx, |settings| {
                 settings.theme.ui_density = Some(density);
             });
-            for selector in [
-                PROJECT_TABS_DEBUG_SELECTOR,
-                WORKTREE_AND_BRANCH_DEBUG_SELECTOR,
-            ] {
+            assert_eq!(
+                project_tab_bounds(cx, "PROJECT_TAB-flint").size.height,
+                PILL_TAB_HEIGHT
+            );
+            {
+                let selector = WORKTREE_AND_BRANCH_DEBUG_SELECTOR;
                 let widget = cx
                     .debug_bounds(selector)
                     .unwrap_or_else(|| panic!("{selector} is rendered in the title bar"));
@@ -3111,12 +3074,8 @@ mod tests {
                 .expect("the worktree and branch widgets are rendered in the title bar");
             cx.simulate_mouse_move(branch_widgets.center(), None, Modifiers::none());
             cx.run_until_parked();
-            let (hover, scale_factor) = cx.update(|window, cx| {
-                (
-                    ToolbarWidgetColors::on_frame(cx).hover,
-                    window.scale_factor(),
-                )
-            });
+            let (hover, scale_factor) =
+                cx.update(|window, cx| (ui::window_fills(cx).hover, window.scale_factor()));
             let hovered_control = quads_inside(cx, branch_widgets)
                 .into_iter()
                 .find(|quad| quad.background == Background::from(hover))
@@ -3124,7 +3083,7 @@ mod tests {
             assert_eq!(
                 hovered_control.corner_radii.top_left,
                 ScaledPixels(f32::from(ui::GLASS_RADIUS_MEDIUM) * scale_factor),
-                "the widget uses the glass control radius in {density:?} density"
+                "the widget uses the control radius in {density:?} density"
             );
             assert_covers(hovered_control.bounds, branch_widgets.scale(scale_factor));
             cx.simulate_mouse_move(point(px(1.), px(300.)), None, Modifiers::none());
@@ -3151,7 +3110,7 @@ mod tests {
         cx.simulate_mouse_move(point(px(1.), px(300.)), None, Modifiers::none());
         cx.run_until_parked();
 
-        let colors = cx.update(|_, cx| ToolbarWidgetColors::on_frame(cx));
+        let colors = cx.update(|_, cx| ui::window_fills(cx));
         let fills = fills_inside(cx, widget);
         assert!(
             fills.contains(&Background::from(colors.hover)),
@@ -3164,133 +3123,14 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn search_field_is_glass_and_brightens_on_hover_and_press(cx: &mut TestAppContext) {
+    async fn the_version_control_widget_has_no_surface_at_rest(cx: &mut TestAppContext) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
-        let (glass_fill, colors) = cx.update(|_, cx| {
-            (
-                Background::from(
-                    cx.theme()
-                        .colors()
-                        .elevated_surface_background
-                        .opacity(ui::GLASS_TINT),
-                ),
-                ToolbarWidgetColors::on_frame(cx),
-            )
-        });
-        let search_field = cx
-            .debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR)
-            .expect("the Search Everywhere field is rendered in the title bar");
-
-        assert!(
-            fills_inside(cx, search_field).contains(&glass_fill),
-            "at rest the search field sits on a glass control"
-        );
-
-        cx.simulate_mouse_move(search_field.center(), None, Modifiers::none());
-        cx.run_until_parked();
-        assert!(
-            fills_inside(cx, search_field).contains(&Background::from(colors.hover)),
-            "hovering the search field brightens it"
-        );
-
-        cx.simulate_mouse_down(search_field.center(), MouseButton::Left, Modifiers::none());
-        cx.run_until_parked();
-        assert!(
-            fills_inside(cx, search_field).contains(&Background::from(colors.open)),
-            "pressing the search field paints the pressed fill"
-        );
-        cx.simulate_mouse_up(
-            point(px(1.), px(300.)),
-            MouseButton::Left,
-            Modifiers::none(),
-        );
-        cx.simulate_mouse_move(point(px(1.), px(300.)), None, Modifiers::none());
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    async fn version_control_and_search_field_are_glass_controls_without_live_blur(
-        cx: &mut TestAppContext,
-    ) {
-        let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
-        let controls = [
-            "TOOLBAR_WIDGET-Version Control",
-            SEARCH_FIELD_DEBUG_SELECTOR,
-        ];
-        let (glass_fill, hairline, scale_factor) = cx.update(|window, cx| {
-            (
-                Background::from(
-                    cx.theme()
-                        .colors()
-                        .elevated_surface_background
-                        .opacity(ui::GLASS_TINT),
-                ),
-                ToolbarWidgetColors::on_frame(cx).hairline,
-                window.scale_factor(),
-            )
-        });
-        for selector in controls {
-            let bounds = cx
-                .debug_bounds(selector)
-                .unwrap_or_else(|| panic!("{selector} is rendered in the title bar"));
-            let quads = quads_inside(cx, bounds);
-            let fill_quad = quads
-                .iter()
-                .find(|quad| quad.background == glass_fill)
-                .unwrap_or_else(|| panic!("{selector} paints its glass fill"));
-            assert_eq!(
-                fill_quad.corner_radii.top_left,
-                ScaledPixels(f32::from(ui::GLASS_RADIUS_MEDIUM) * scale_factor),
-                "{selector} is a rounded rectangle, not a capsule"
-            );
-            assert_covers(fill_quad.bounds, bounds.scale(scale_factor));
-            assert!(
-                quads.iter().any(|quad| quad.border_color == hairline
-                    && quad.border_widths.any(|width| *width > ScaledPixels(0.))),
-                "{selector} draws its hairline edge"
-            );
-            let backdrops = cx.update(|window, _| window.painted_backdrops());
-            assert!(
-                !backdrops.iter().any(|backdrop| backdrop
-                    .bounds
-                    .contains(&bounds.scale(scale_factor).center())),
-                "{selector} uses no live blur"
-            );
-        }
-    }
-
-    #[gpui::test]
-    async fn with_reduce_transparency_the_controls_take_opaque_theme_colours(
-        cx: &mut TestAppContext,
-    ) {
-        let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
-        cx.set_reduce_transparency(true);
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-        let (colors, scale_factor) =
-            cx.update(|window, cx| (ToolbarWidgetColors::current(cx), window.scale_factor()));
-
-        for selector in [
-            "TOOLBAR_WIDGET-Version Control",
-            SEARCH_FIELD_DEBUG_SELECTOR,
-        ] {
-            let bounds = cx
-                .debug_bounds(selector)
-                .unwrap_or_else(|| panic!("{selector} is rendered in the title bar"));
-            let quads = quads_inside(cx, bounds);
-            let fill_quad = quads
-                .iter()
-                .find(|quad| quad.background == Background::from(colors.rest))
-                .unwrap_or_else(|| panic!("{selector} paints an opaque fill"));
-            assert!(
-                quads.iter().any(|quad| quad.border_color == colors.border
-                    && quad.border_widths.any(|width| *width > ScaledPixels(0.))),
-                "{selector} draws its theme border"
-            );
-            assert_eq!(
-                fill_quad.corner_radii.top_left,
-                ScaledPixels(f32::from(ui::COMPONENT_CORNER_RADII.toolbar_widget) * scale_factor)
-            );
+        for reduce_transparency in [false, true] {
+            cx.set_reduce_transparency(reduce_transparency);
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            let widget = project_tab_bounds(cx, "TOOLBAR_WIDGET-Version Control");
+            assert_eq!(fills_inside(cx, widget), Vec::new());
         }
     }
 
@@ -3317,16 +3157,14 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn clicking_the_search_field_does_not_arm_the_window_drag(cx: &mut TestAppContext) {
+    async fn clicking_a_title_row_button_does_not_arm_the_window_drag(cx: &mut TestAppContext) {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, None).await;
-        let search_field = cx
-            .debug_bounds(SEARCH_FIELD_DEBUG_SELECTOR)
-            .expect("the Search Everywhere field is rendered in the title bar");
-        let empty_title_bar = point(search_field.right() + px(40.), search_field.center().y);
+        let button = project_tab_bounds(cx, SIDEBAR_BUTTON_DEBUG_SELECTOR);
+        let empty_title_bar = point(button.right() + px(600.), button.center().y);
 
-        cx.simulate_mouse_move(search_field.center(), None, Modifiers::none());
-        cx.simulate_mouse_down(search_field.center(), MouseButton::Left, Modifiers::none());
-        cx.simulate_mouse_up(search_field.center(), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(button.center(), None, Modifiers::none());
+        cx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::none());
         // The test window's `start_window_move` is unimplemented, so a drag left armed by the
         // press would panic on this move across the title bar.
         cx.simulate_mouse_move(empty_title_bar, None, Modifiers::none());
@@ -3427,9 +3265,9 @@ mod tests {
             });
             for (selector, side) in [
                 (toolbar_widgets::TOOLBAR_WIDGET_ICON_DEBUG_SELECTOR, 16.),
-                (toolbar_widgets::TOOLBAR_WIDGET_CHEVRON_DEBUG_SELECTOR, 16.),
-                ("title_bar_incoming_commits", 12.),
-                ("title_bar_outgoing_commits", 12.),
+                (toolbar_widgets::TOOLBAR_WIDGET_CHEVRON_DEBUG_SELECTOR, 14.),
+                ("title_bar_incoming_arrow", 14.),
+                ("title_bar_outgoing_arrow", 14.),
             ] {
                 let bounds = cx
                     .debug_bounds(selector)
@@ -3786,48 +3624,12 @@ mod tests {
             }
         }
 
-        #[test]
-        fn separators_sit_only_between_two_plain_tabs() {
-            for (highlighted, expected) in [
-                (vec![], vec![]),
-                (vec![false], vec![false]),
-                (vec![true], vec![false]),
-                (vec![false, false], vec![true, false]),
-                (vec![true, false], vec![false, false]),
-                (vec![false, true], vec![false, false]),
-                (vec![false, false, false], vec![true, true, false]),
-                (vec![false, true, false], vec![false, false, false]),
-                (vec![true, false, false], vec![false, true, false]),
-                (vec![false, false, true], vec![true, false, false]),
-                (vec![true, true, true], vec![false, false, false]),
-            ] {
-                assert_eq!(
-                    project_tab_separators(&highlighted),
-                    expected,
-                    "{highlighted:?}"
-                );
-            }
-        }
-
         proptest! {
             #![proptest_config(ProptestConfig {
                 cases: 256,
                 failure_persistence: None,
                 ..ProptestConfig::default()
             })]
-
-            #[test]
-            fn a_separator_follows_a_tab_exactly_when_it_and_the_next_are_plain(
-                highlighted in prop::collection::vec(any::<bool>(), 0..20),
-            ) {
-                let separators = project_tab_separators(&highlighted);
-                prop_assert_eq!(separators.len(), highlighted.len());
-                prop_assert_eq!(separators.last().copied().unwrap_or(false), false);
-                for (index, separator) in separators.iter().enumerate() {
-                    let next_plain = highlighted.get(index + 1).is_some_and(|next| !next);
-                    prop_assert_eq!(*separator, !highlighted[index] && next_plain);
-                }
-            }
 
             #[test]
             fn incoming_and_outgoing_counts_read_back_from_the_tooltip(
@@ -4184,223 +3986,6 @@ mod tests {
                 .map(|presentation| presentation.text),
                 Some(long_name.clone()),
                 "a hash is never cut"
-            );
-        }
-    }
-
-    #[test]
-    fn project_tab_metrics_default_scale_matches_base_constants() {
-        let metrics = ProjectTabMetrics::scaled(1.0);
-        assert_eq!(metrics.close_slot, PROJECT_TAB_CLOSE_SLOT);
-        assert_eq!(metrics.tab_padding_x, PROJECT_TAB_PADDING_X);
-        assert_eq!(metrics.tab_close_gap, PROJECT_TAB_CLOSE_GAP);
-        assert_eq!(metrics.tab_min_width, PROJECT_TAB_MIN_WIDTH);
-        assert_eq!(metrics.tab_max_width, PROJECT_TAB_MAX_WIDTH);
-        assert_eq!(metrics.tab_fill_inset, PROJECT_TAB_FILL_INSET);
-        assert_eq!(metrics.tabs_gap, PROJECT_TABS_GAP);
-    }
-
-    #[test]
-    fn project_tab_metrics_scale_to_concrete_values_for_common_icon_sizes() {
-        let one_and_a_half = ProjectTabMetrics::scaled(1.5);
-        assert_eq!(one_and_a_half.close_slot, px(30.));
-        assert_eq!(one_and_a_half.tab_padding_x, px(9.));
-        assert_eq!(one_and_a_half.tab_close_gap, px(9.));
-        assert_eq!(one_and_a_half.tab_min_width, px(108.));
-        assert_eq!(one_and_a_half.tab_max_width, px(330.));
-        assert_eq!(one_and_a_half.tab_fill_inset, px(1.5));
-        assert_eq!(one_and_a_half.tabs_gap, px(15.));
-
-        let double = ProjectTabMetrics::scaled(2.0);
-        assert_eq!(double.close_slot, px(40.));
-        assert_eq!(double.tab_padding_x, px(12.));
-        assert_eq!(double.tab_close_gap, px(12.));
-        assert_eq!(double.tab_min_width, px(144.));
-        assert_eq!(double.tab_max_width, px(440.));
-        assert_eq!(double.tab_fill_inset, px(2.));
-        assert_eq!(double.tabs_gap, px(20.));
-    }
-
-    #[test]
-    fn project_tab_metrics_small_scale_stays_positive_and_ordered() {
-        let small = ProjectTabMetrics::scaled(10.0 / 14.0);
-        let baseline = ProjectTabMetrics::scaled(1.0);
-
-        assert!(small.close_slot > px(0.));
-        assert!(small.tab_padding_x > px(0.));
-        assert!(small.tab_close_gap > px(0.));
-        assert!(small.tab_min_width > px(0.));
-        assert!(small.tab_max_width > px(0.));
-        assert!(small.tab_fill_inset > px(0.));
-        assert!(small.tabs_gap > px(0.));
-
-        assert!(small.close_slot < baseline.close_slot);
-        assert!(small.tab_padding_x < baseline.tab_padding_x);
-        assert!(small.tab_close_gap < baseline.tab_close_gap);
-        assert!(small.tab_min_width < baseline.tab_min_width);
-        assert!(small.tab_max_width < baseline.tab_max_width);
-        assert!(small.tab_fill_inset < baseline.tab_fill_inset);
-        assert!(small.tabs_gap < baseline.tabs_gap);
-
-        assert!(small.tab_min_width < small.tab_max_width);
-        let horizontal_chrome =
-            small.tab_padding_x * 2. + small.close_slot * 2. + small.tab_close_gap * 2.;
-        assert!(
-            small.tab_min_width > horizontal_chrome,
-            "even a small scale must leave room for the label: min_width={:?} chrome={:?}",
-            small.tab_min_width,
-            horizontal_chrome
-        );
-    }
-
-    #[test]
-    fn project_tab_metrics_scale_all_dimensions_linearly() {
-        for scale in [
-            0.001_f32,
-            0.5,
-            10.0 / 14.0,
-            1.0,
-            21.0 / 14.0,
-            2.0,
-            32.0 / 14.0,
-            50.0 / 14.0,
-        ] {
-            let metrics = ProjectTabMetrics::scaled(scale);
-            assert_eq!(metrics.close_slot, PROJECT_TAB_CLOSE_SLOT * scale);
-            assert_eq!(metrics.tab_padding_x, PROJECT_TAB_PADDING_X * scale);
-            assert_eq!(metrics.tab_close_gap, PROJECT_TAB_CLOSE_GAP * scale);
-            assert_eq!(metrics.tab_min_width, PROJECT_TAB_MIN_WIDTH * scale);
-            assert_eq!(metrics.tab_max_width, PROJECT_TAB_MAX_WIDTH * scale);
-            assert_eq!(metrics.tab_fill_inset, PROJECT_TAB_FILL_INSET * scale);
-            assert_eq!(metrics.tabs_gap, PROJECT_TABS_GAP * scale);
-        }
-    }
-
-    #[test]
-    fn project_tab_metrics_horizontal_chrome_grows_with_scale_and_preserves_label_room() {
-        let baseline = ProjectTabMetrics::scaled(1.0);
-        let baseline_chrome =
-            baseline.tab_padding_x * 2. + baseline.close_slot * 2. + baseline.tab_close_gap * 2.;
-        let baseline_label_room = baseline.tab_min_width - baseline_chrome;
-        assert_eq!(baseline_chrome, px(64.));
-        assert_eq!(baseline_label_room, px(8.));
-
-        for scale in [10.0 / 14.0, 1.0, 1.5, 2.0] {
-            let metrics = ProjectTabMetrics::scaled(scale);
-            let chrome =
-                metrics.tab_padding_x * 2. + metrics.close_slot * 2. + metrics.tab_close_gap * 2.;
-            let label_room = metrics.tab_min_width - chrome;
-            let chrome_delta = (f32::from(chrome) - f32::from(baseline_chrome * scale)).abs();
-            let label_room_delta =
-                (f32::from(label_room) - f32::from(baseline_label_room * scale)).abs();
-            assert!(
-                chrome_delta < 0.01,
-                "chrome scales linearly at {scale}: {chrome:?} vs {:?}",
-                baseline_chrome * scale
-            );
-            assert!(
-                label_room_delta < 0.01,
-                "label room scales linearly at {scale}: {label_room:?} vs {:?}",
-                baseline_label_room * scale
-            );
-            assert!(label_room > px(0.));
-            assert!(metrics.tab_max_width - chrome > label_room);
-        }
-    }
-
-    #[gpui::test]
-    async fn project_tab_metrics_match_rendered_tab_bounds_across_icon_scales_and_font_sizes(
-        cx: &mut TestAppContext,
-    ) {
-        let (_workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
-
-        let configurations = [
-            (Some(10), 14., 1.),
-            (None, 16., 1.),
-            (Some(21), 16., 1.),
-            (Some(28), 16., 1.),
-            (Some(21), 20., 1.),
-            (Some(28), 20., 2.),
-        ];
-        for (icon_size, ui_font_size, scale_factor) in configurations {
-            update_user_settings(cx, |settings| {
-                settings.title_bar.get_or_insert_default().icon_size = icon_size;
-                settings.theme.ui_font_size = Some(ui_font_size.into());
-            });
-            cx.update(|window, cx| {
-                theme_settings::setup_ui_font(window, cx);
-            });
-            cx.simulate_scale_factor_change(scale_factor);
-            cx.run_until_parked();
-
-            let icon_scale =
-                cx.update(|_, cx| ui::chrome_icon_scale(ChromeRegion::TitleBar, cx).unwrap_or(1.));
-            let metrics = ProjectTabMetrics::scaled(icon_scale);
-            let description = format!(
-                "icon_size={icon_size:?}, ui_font_size={ui_font_size}, scale_factor={scale_factor}, icon_scale={icon_scale}"
-            );
-
-            let tab = cx
-                .debug_bounds("PROJECT_TAB-flint")
-                .unwrap_or_else(|| panic!("project tab is rendered at {description}"));
-            cx.simulate_mouse_move(tab.center(), None, Modifiers::none());
-            cx.run_until_parked();
-
-            let tab = cx
-                .debug_bounds("PROJECT_TAB-flint")
-                .unwrap_or_else(|| panic!("project tab is rendered at {description}"));
-            let label = cx
-                .debug_bounds("PROJECT_TAB_LABEL-flint")
-                .unwrap_or_else(|| panic!("project tab label is rendered at {description}"));
-            let close_button = cx
-                .debug_bounds("PROJECT_TAB_CLOSE-flint")
-                .unwrap_or_else(|| panic!("project tab close button is rendered at {description}"));
-
-            let close_width_delta =
-                (f32::from(close_button.size.width) - f32::from(metrics.close_slot)).abs();
-            let close_height_delta =
-                (f32::from(close_button.size.height) - f32::from(metrics.close_slot)).abs();
-            assert!(
-                close_width_delta <= 1.0,
-                "close slot width at {description}: actual={:?} expected={:?}",
-                close_button.size.width,
-                metrics.close_slot
-            );
-            assert!(
-                close_height_delta <= 1.0,
-                "close slot height at {description}: actual={:?} expected={:?}",
-                close_button.size.height,
-                metrics.close_slot
-            );
-
-            let left_chrome = label.left() - tab.left();
-            let right_chrome = tab.right() - label.right();
-            let expected_chrome =
-                metrics.tab_padding_x + metrics.close_slot + metrics.tab_close_gap;
-            let left_chrome_delta = (f32::from(left_chrome) - f32::from(expected_chrome)).abs();
-            let right_chrome_delta = (f32::from(right_chrome) - f32::from(expected_chrome)).abs();
-            assert!(
-                left_chrome_delta <= 2.0,
-                "left padding/gap/close-slot at {description}: actual={left_chrome:?} expected={expected_chrome:?}"
-            );
-            assert!(
-                right_chrome_delta <= 2.0,
-                "right padding/gap/close-slot at {description}: actual={right_chrome:?} expected={expected_chrome:?}"
-            );
-
-            let min_width = metrics.tab_min_width - metrics.tab_fill_inset * 2.;
-            let max_width = metrics.tab_max_width - metrics.tab_fill_inset * 2.;
-            assert!(
-                tab.size.width + px(1.) >= min_width,
-                "tab respects scaled min width at {description}: tab={tab:?} min={min_width:?}"
-            );
-            assert!(
-                tab.size.width <= max_width + px(1.),
-                "tab respects scaled max width at {description}: tab={tab:?} max={max_width:?}"
-            );
-            assert!(
-                label.size.width > px(0.),
-                "label has room at {description}: {label:?}"
             );
         }
     }
