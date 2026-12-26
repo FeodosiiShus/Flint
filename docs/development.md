@@ -91,7 +91,7 @@ exec bash script/check-static
 
 Code that is older than these rules has an `#[expect]` for what it breaks. The linter doesn't see new cases of the same rule in the code that the attribute covers. The linter reports the attribute once it isn't needed any more; then remove it.
 
-A file that was longer before the limit has a rule of its own in [`loq.toml`](../loq.toml) with the most lines it may have. Never add such a rule or raise a number; a reviewer looks for that. After a file got shorter, `pipx run loq==0.2.0 tighten` lowers the number. `pipx run loq==0.2.0 check` checks every Rust file without compiling anything, also the code for macOS. Remove an `expect(file_too_long)` that you come across; nothing reads it.
+A file that was longer before the limit has a rule of its own in [`loq.toml`](../loq.toml) with the most lines it may have. Never add such a rule or raise a number; a reviewer looks for that. After a file got shorter, `pipx run loq==0.2.0 tighten` lowers the number. `pipx run loq==0.2.0 check` checks every Rust file without compiling anything, also the code for macOS. Remove an `expect(file_too_long)` that you come across: nothing reads it, and Dylint warns that it is unfulfilled.
 
 Crates that keep a rule everywhere forbid breaking it at the top of their main file, so no attribute can switch it off there. In the other crates a new `#[expect]` still works. It isn't allowed, and a reviewer has to look for it.
 

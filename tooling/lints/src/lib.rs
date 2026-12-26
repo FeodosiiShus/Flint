@@ -51,8 +51,8 @@ dylint_linting::dylint_library!();
 #[unsafe(no_mangle)]
 pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint::LintStore) {
     dylint_linting::init_config(sess);
-    // The length of files is checked by loq now (loq.toml). Older files still name these lints in
-    // an `expect`, which is silently accepted until it is removed.
+    // The length of files is checked by loq now (loq.toml). Older files still name these lints. The
+    // names stay known, so a `forbid` is accepted, and an `expect` only warns that it is unfulfilled.
     lint_store.register_ignored("file_too_long");
     lint_store.register_ignored("file_longer_than_expected");
     lint_store.register_lints(&[
