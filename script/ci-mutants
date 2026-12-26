@@ -12,6 +12,10 @@
   script/ci-mutants report --plan FILE --results DIRECTORY --save FILE [--url URL]
       Print the summary of all shards as Markdown.
 
+  script/ci-mutants gate --event FILE
+      Start the workflow on the branch of a pull request whose checks just passed. FILE is the
+      "workflow_run" event of GitHub Actions. Needs `gh` and a checkout of the default branch.
+
   script/ci-mutants local CRATE [--base REVISION] [--file GLOB] [--limit COUNT]
       Test mutants of one crate in a copy of this checkout: those of the lines changed since
       REVISION (origin/main by default), or with --file those of whole files.
@@ -82,10 +86,23 @@ def cost_of(compile_seconds: float) -> "Cost":
     return Cost(35 + 0.6 * compile_seconds + all_tests, 2 + compile_seconds / 9 + 0.45 * all_tests)
 
 
+# Files without Rust code whose change starts mutation testing.
+TRIGGERING_FILES = ("script/ci-mutants", ".github/workflows/mutants.yml")
+# The job of checks.yml that only a full run has.
+FULL_RESULT_JOB = "Checks result"
 TESTED = {"CaughtMutant": "caught", "MissedMutant": "missed", "Timeout": "timeout", "Unviable": "unviable"}
 # cargo-mutants reports with these that it did its work: nothing survived, something did, or a
 # mutant ran into the time limit.
 FINISHED_EXIT_CODES = (0, 2, 3)
+
+# nextest ends with these when a test or the build fails.
+FAILED_TESTS_OR_BUILD = (100, 101)
+# The time limits of `profile.ci` in .config/nextest.toml, which the checks use as well.
+NEXTEST_PROFILE = "ci"
+PROBLEM_HEADINGS = {
+    "baseline": "The tests fail without any mutation, so some crates were not tested",
+    "tool": "The mutation tool failed, so not everything was tested",
+}
 
 MISSING_CHECK = {
     "FnValue": "no test notices what this function returns or does",
@@ -493,10 +510,23 @@ def selection_arguments(checkout: Path, names: list[str], output: Path) -> list[
     return [f"--config={configuration}", f"--in-diff={diff}"]
 
 
+@dataclass(frozen=True)
+class Problem:
+    kind: str
+    message: str
+
+
+def baseline_problem(tested_packages: list[str], exit_code: int) -> Problem:
+    tests = f"tests of {', '.join(tested_packages)}"
+    if exit_code in FAILED_TESTS_OR_BUILD:
+        return Problem("baseline", f"{tests} (exit code {exit_code})")
+    return Problem("tool", f"running the {tests} ended with exit code {exit_code}")
+
+
 def run_package(
     checkout: Path, tested_packages: list[str], names: list[str], output: Path, seconds: float | None
-) -> tuple[dict[str, str], str | None]:
-    """The outcomes of the mutants that were tested, and what went wrong with the tool."""
+) -> tuple[dict[str, str], Problem | None]:
+    """The outcomes of the mutants that were tested, and what went wrong."""
     deadline = None if seconds is None else time.monotonic() + seconds
     output.mkdir(parents=True, exist_ok=True)
     cargo_arguments = nextest_arguments(tested_packages)
@@ -513,7 +543,7 @@ def run_package(
         if exit_code is None:
             return {}, None
         if exit_code != 0:
-            return {}, f"tests of {', '.join(tested_packages)} fail without any mutation"
+            return {}, baseline_problem(tested_packages, exit_code)
     test_seconds = time.monotonic() - started
 
     command = [
@@ -538,12 +568,13 @@ def run_package(
     outcomes = read_outcomes(output / "mutants.out" / "outcomes.json", names)
     if exit_code is None or exit_code in FINISHED_EXIT_CODES:
         return outcomes, None
-    return outcomes, f"cargo-mutants ended with exit code {exit_code} in {tested_packages[0]}"
+    return outcomes, Problem("tool", f"cargo-mutants ended with exit code {exit_code} in {tested_packages[0]}")
 
 
 def run_until(command: list[str], directory: Path, deadline: float | None) -> int | None:
     """The exit code, or None when the time ran out."""
-    process = subprocess.Popen(command, cwd=directory, start_new_session=True)
+    environment = {**os.environ, "NEXTEST_PROFILE": NEXTEST_PROFILE}
+    process = subprocess.Popen(command, cwd=directory, env=environment, start_new_session=True)
     try:
         return process.wait(None if deadline is None else max(0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
@@ -612,7 +643,7 @@ def known_outcomes(
     return known
 
 
-def summary(plan: Plan, outcomes: dict[str, str], problems: list[str], url: str) -> str:
+def summary(plan: Plan, outcomes: dict[str, str], problems: list[Problem], url: str) -> str:
     counts = Counter(outcomes.values())
     missed = [plan.mutants[name] for name, outcome in outcomes.items() if outcome == "missed"]
     tested = counts["caught"] + counts["missed"] + counts["timeout"]
@@ -620,7 +651,7 @@ def summary(plan: Plan, outcomes: dict[str, str], problems: list[str], url: str)
     unfinished = len(plan.mutants) - len(outcomes) - left_out
     lines = ["## Mutation testing", ""]
     for problem in problems:
-        lines += [f"> [!CAUTION]\n> Not everything was tested: {problem}.", ""]
+        lines += [f"> [!CAUTION]\n> {PROBLEM_HEADINGS[problem.kind]}: {problem.message}.", ""]
     if not plan.mutants:
         lines.append("The changed lines have nothing to mutate.")
     else:
@@ -770,10 +801,13 @@ def run(plan_path: Path, shard: int, output: Path, seconds: float) -> None:
         outcomes |= tested
         if problem:
             problems.append(problem)
-    result = {"outcomes": outcomes, "problems": problems}
+    result = {"outcomes": outcomes, "problems": [problem.__dict__ for problem in problems]}
     (output / f"result-{shard}.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
     if problems:
-        sys.exit("error: " + "; ".join(problems))
+        for problem in problems:
+            # An annotation of the job, which says without reading the log what kind of failure it is.
+            print(f"::error title={PROBLEM_HEADINGS[problem.kind]}::{problem.message}")
+        sys.exit(1)
 
 
 def write_report(plan_path: Path, results: Path, save: Path, url: str) -> None:
@@ -784,16 +818,92 @@ def write_report(plan_path: Path, results: Path, save: Path, url: str) -> None:
         # The action that downloads the results only makes a folder for each if there are several.
         path = next(results.rglob(f"result-{index}.json"), None)
         if path is None:
-            problems.append(f"shard {index + 1} ended without a result")
+            problems.append(Problem("tool", f"shard {index + 1} ended without a result"))
             continue
         result = json.loads(path.read_text(encoding="utf-8"))
         outcomes |= result["outcomes"]
-        problems += result["problems"]
+        problems += [Problem(**problem) for problem in result["problems"]]
     saved = load_results(save)
     for name, outcome in outcomes.items():
         saved.setdefault(planned.keys[planned.mutants[name].package], {})[name] = outcome
     save.write_text(json.dumps(saved), encoding="utf-8")
     print(summary(planned, outcomes, problems, url))
+
+
+def skip_reason(
+    run: dict,
+    branch_head: str | None,
+    files: list[str],
+    jobs: list[dict],
+    newest: dict | None,
+    pull: dict | None,
+) -> str | None:
+    """Why this run of the checks starts no mutation testing; None when it does. `run` is the
+    "workflow_run" object of the event, `jobs` are those of its attempt, `newest` is the newest
+    run of the checks for the same commit, `files` are those that the pull request changes."""
+    repository = run["repository"]
+    if run["conclusion"] != "success":
+        return f"the checks ended with {run['conclusion']}"
+    if run["event"] != "pull_request":
+        return "the checks did not run for a pull request"
+    if (run["head_repository"] or {}).get("full_name") != repository["full_name"]:
+        return "the branch is in a fork, whose code is not run with the rights of this repository"
+    if run["head_branch"] == repository["default_branch"]:
+        return "the branch is the default branch"
+    if branch_head != run["head_sha"]:
+        return "the branch has a newer commit or is gone"
+    # A run for a draft ends with "Draft checks result" and checks only a part.
+    if not any(job["name"] == FULL_RESULT_JOB and job["conclusion"] == "success" for job in jobs):
+        return "the checks did not run in full"
+    if not newest or (newest["id"], newest["run_attempt"]) != (run["id"], run["run_attempt"]):
+        return "there is a newer run or attempt of the checks"
+    if not pull or pull["draft"] or (pull["state"] != "open" and not pull["merged_at"]):
+        return "there is no pull request for it that is ready for review or merged"
+    if not any(file.endswith(".rs") or file in TRIGGERING_FILES for file in files):
+        return "no Rust code changed"
+    return None
+
+
+def github(path: str):
+    return json.loads(ci_plan.command_output("gh", "api", path))
+
+
+def gate(event: Path) -> None:
+    run = json.loads(event.read_text(encoding="utf-8"))["workflow_run"]
+    repository = run["repository"]["full_name"]
+    branch, commit = run["head_branch"], run["head_sha"]
+    # Unlike "git/ref", this answers with an empty list when the branch is gone.
+    references = github(f"repos/{repository}/git/matching-refs/heads/{branch}")
+    head = next(
+        (ref["object"]["sha"] for ref in references if ref["ref"] == f"refs/heads/{branch}"), None
+    )
+    # A merged pull request still knows the commit of the base branch that it was compared with.
+    pulls = github(f"repos/{repository}/commits/{commit}/pulls")
+    default = run["repository"]["default_branch"]
+    pull = next(
+        (p for p in pulls if p["head"]["sha"] == commit and p["base"]["ref"] == default), None
+    )
+    comparison = github(f"repos/{repository}/compare/{pull['base']['sha']}...{commit}") if pull else None
+    files = [file["filename"] for file in comparison["files"]] if comparison else []
+    attempt = f"runs/{run['id']}/attempts/{run['run_attempt']}"
+    jobs = github(f"repos/{repository}/actions/{attempt}/jobs?per_page=100")["jobs"]
+    # Read last, as close as possible to the start.
+    newest = github(
+        f"repos/{repository}/actions/workflows/checks.yml/runs"
+        f"?head_sha={commit}&event=pull_request&per_page=1"
+    )["workflow_runs"]
+    reason = skip_reason(run, head, files, jobs, newest[0] if newest else None, pull)
+    if reason:
+        report(f"No mutation testing for {commit}: {reason}.")
+        return
+    ci_plan.command_output(
+        "gh", "api", "--method", "POST",
+        f"repos/{repository}/actions/workflows/mutants.yml/dispatches",
+        "--raw-field", f"ref={branch}",
+        "--raw-field", f"inputs[commit]={commit}",
+        "--raw-field", f"inputs[base]={comparison['merge_base_commit']['sha']}",
+    )  # fmt: skip
+    report(f"Started mutation testing for {commit}.")
 
 
 def local(package: str, base: str, file: str | None, limit: int) -> None:
@@ -872,6 +982,8 @@ def parse_arguments() -> argparse.Namespace:
     report_parser.add_argument("--results", type=Path, required=True)
     report_parser.add_argument("--save", type=Path, required=True)
     report_parser.add_argument("--url", required=True)
+    gate_parser = commands.add_parser("gate")
+    gate_parser.add_argument("--event", type=Path, required=True)
     local_parser = commands.add_parser("local")
     local_parser.add_argument("crate")
     local_parser.add_argument("--base", default="origin/main")
@@ -888,6 +1000,8 @@ def main() -> None:
         run(arguments.plan, arguments.shard, arguments.output, arguments.seconds)
     elif arguments.command == "report":
         write_report(arguments.plan, arguments.results, arguments.save, arguments.url)
+    elif arguments.command == "gate":
+        gate(arguments.event)
     else:
         local(arguments.crate, arguments.base, arguments.file, arguments.limit)
 
