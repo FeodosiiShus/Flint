@@ -88,6 +88,8 @@ def cost_of(compile_seconds: float) -> "Cost":
 
 # Files without Rust code whose change starts mutation testing.
 TRIGGERING_FILES = ("script/ci-mutants", ".github/workflows/mutants.yml")
+# The job of checks.yml that only a full run has.
+FULL_RESULT_JOB = "Checks result"
 TESTED = {"CaughtMutant": "caught", "MissedMutant": "missed", "Timeout": "timeout", "Unviable": "unviable"}
 # cargo-mutants reports with these that it did its work: nothing survived, something did, or a
 # mutant ran into the time limit.
@@ -828,9 +830,17 @@ def write_report(plan_path: Path, results: Path, save: Path, url: str) -> None:
     print(summary(planned, outcomes, problems, url))
 
 
-def skip_reason(run: dict, branch_head: str | None, files: list[str]) -> str | None:
+def skip_reason(
+    run: dict,
+    branch_head: str | None,
+    files: list[str],
+    jobs: list[dict],
+    newest: dict | None,
+    pull: dict | None,
+) -> str | None:
     """Why this run of the checks starts no mutation testing; None when it does. `run` is the
-    "workflow_run" object of the event, `files` are those that the branch changes."""
+    "workflow_run" object of the event, `jobs` are those of its attempt, `newest` is the newest
+    run of the checks for the same commit, `files` are those that the pull request changes."""
     repository = run["repository"]
     if run["conclusion"] != "success":
         return f"the checks ended with {run['conclusion']}"
@@ -842,13 +852,20 @@ def skip_reason(run: dict, branch_head: str | None, files: list[str]) -> str | N
         return "the branch is the default branch"
     if branch_head != run["head_sha"]:
         return "the branch has a newer commit or is gone"
+    # A run for a draft ends with "Draft checks result" and checks only a part.
+    if not any(job["name"] == FULL_RESULT_JOB and job["conclusion"] == "success" for job in jobs):
+        return "the checks did not run in full"
+    if not newest or (newest["id"], newest["run_attempt"]) != (run["id"], run["run_attempt"]):
+        return "there is a newer run or attempt of the checks"
+    if not pull or pull["draft"] or (pull["state"] != "open" and not pull["merged_at"]):
+        return "there is no pull request for it that is ready for review or merged"
     if not any(file.endswith(".rs") or file in TRIGGERING_FILES for file in files):
         return "no Rust code changed"
     return None
 
 
-def github(*arguments: str):
-    return json.loads(ci_plan.command_output("gh", "api", *arguments))
+def github(path: str):
+    return json.loads(ci_plan.command_output("gh", "api", path))
 
 
 def gate(event: Path) -> None:
@@ -862,10 +879,20 @@ def gate(event: Path) -> None:
     )
     # A merged pull request still knows the commit of the base branch that it was compared with.
     pulls = github(f"repos/{repository}/commits/{commit}/pulls")
-    base = next((pull["base"]["sha"] for pull in pulls if pull["head"]["sha"] == commit), None)
-    comparison = github(f"repos/{repository}/compare/{base}...{commit}") if base else None
+    default = run["repository"]["default_branch"]
+    pull = next(
+        (p for p in pulls if p["head"]["sha"] == commit and p["base"]["ref"] == default), None
+    )
+    comparison = github(f"repos/{repository}/compare/{pull['base']['sha']}...{commit}") if pull else None
     files = [file["filename"] for file in comparison["files"]] if comparison else []
-    reason = skip_reason(run, head, files)
+    attempt = f"runs/{run['id']}/attempts/{run['run_attempt']}"
+    jobs = github(f"repos/{repository}/actions/{attempt}/jobs?per_page=100")["jobs"]
+    # Read last, as close as possible to the start.
+    newest = github(
+        f"repos/{repository}/actions/workflows/checks.yml/runs"
+        f"?head_sha={commit}&event=pull_request&per_page=1"
+    )["workflow_runs"]
+    reason = skip_reason(run, head, files, jobs, newest[0] if newest else None, pull)
     if reason:
         report(f"No mutation testing for {commit}: {reason}.")
         return
