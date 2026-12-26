@@ -4,6 +4,8 @@ use git::status::{GitSummary, TrackedSummary};
 use gpui::SharedString;
 use std::path::Path;
 
+mod external_git_tests;
+
 fn shared(text: &str) -> SharedString {
     SharedString::from(text.to_string())
 }
