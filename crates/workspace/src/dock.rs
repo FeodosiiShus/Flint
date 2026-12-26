@@ -9,11 +9,10 @@ use client::proto;
 use db::kvp::KeyValueStore;
 
 use gpui::{
-    ReadGlobal as _,
     Action, AnyElement, AnyView, App, Axis, Context, Entity, EntityId, EventEmitter, FocusHandle,
     Focusable, IntoElement, KeyContext, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,
-    Render, ScrollHandle, StyleRefinement, Styled, Subscription, WeakEntity, Window, deferred, div,
-    px,
+    ReadGlobal as _, Render, ScrollHandle, StyleRefinement, Styled, Subscription, WeakEntity,
+    Window, deferred, div, px,
 };
 use serde::{Deserialize, Serialize};
 use settings::{
@@ -1502,11 +1501,10 @@ impl Render for Dock {
             let position = self.position;
             let pane = entry.panel.pane(cx);
             let header_content = match pane.as_ref() {
-                Some(pane) if pane.read(cx).shows_tab_bar_in_tool_window_header() => {
-                    pane.update(cx, |pane, cx| {
+                Some(pane) if pane.read(cx).shows_tab_bar_in_tool_window_header() => pane
+                    .update(cx, |pane, cx| {
                         pane.render_tool_window_header_tab_bar(window, cx)
-                    })
-                }
+                    }),
                 _ => entry
                     .panel
                     .header_content(window, cx)

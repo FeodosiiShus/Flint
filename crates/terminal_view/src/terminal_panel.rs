@@ -1585,10 +1585,7 @@ impl Panel for TerminalPanel {
                 "New Terminal",
                 workspace::NewTerminal::default().boxed_clone(),
             )
-            .action(
-                "Open External Terminal",
-                OpenExternalTerminal.boxed_clone(),
-            )
+            .action("Open External Terminal", OpenExternalTerminal.boxed_clone())
             .separator()
             .action("Split Right", SplitRight::default().boxed_clone())
             .action("Split Left", SplitLeft::default().boxed_clone())

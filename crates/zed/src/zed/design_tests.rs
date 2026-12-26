@@ -295,9 +295,7 @@ fn tool_window_tabs(project: &mut Project) -> Vec<(String, DockPosition, usize)>
         .debug_bounds_with_prefix("tool_window_tab_")
         .into_iter()
         .filter_map(|(selector, _)| {
-            let (position, index) = selector
-                .strip_prefix("tool_window_tab_")?
-                .split_once('_')?;
+            let (position, index) = selector.strip_prefix("tool_window_tab_")?.split_once('_')?;
             let position = [
                 DockPosition::Left,
                 DockPosition::Bottom,
@@ -1082,9 +1080,7 @@ fn assert_island_layout(project: &mut Project, expected: &[&str], configuration:
             .unwrap_or(viewport.width);
         let is_sidebar = SIDEBARS.contains(&name);
         let right_neighbour_is_sidebar = islands.iter().any(|(other_name, other)| {
-            SIDEBARS.contains(other_name)
-                && shares_rows(other)
-                && near(other.left(), next_right)
+            SIDEBARS.contains(other_name) && shares_rows(other) && near(other.left(), next_right)
         });
         let right_gap = if right_neighbour_is_sidebar || (is_sidebar && next_right < viewport.width)
         {
@@ -1246,11 +1242,7 @@ fn islands_never_overlap_leave_the_window_or_lose_their_gaps() {
             settle(&mut project);
             assert_island_layout(
                 &mut project,
-                &[
-                    "tool_window_left",
-                    "center_island",
-                    "tool_window_bottom",
-                ],
+                &["tool_window_left", "center_island", "tool_window_bottom"],
                 configuration,
             );
         }

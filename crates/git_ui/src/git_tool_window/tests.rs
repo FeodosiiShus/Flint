@@ -576,7 +576,7 @@ async fn header_tab_titles_follow_log_tab_titles(cx: &mut TestAppContext) {
     let (log_title, header_title) = tool_window.update_in(&mut cx, |tool_window, window, cx| {
         let log_title = main_tab.read(cx).title();
         let header_title = tool_window
-            .header_snapshot(window, cx)
+            .header_snapshot(cx)
             .tabs
             .first()
             .map(|tab| tab.title.clone());

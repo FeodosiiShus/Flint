@@ -5,9 +5,9 @@
 use crate::dock::{Dock, PanelHandle};
 use crate::tool_window_header::tool_window_title;
 use gpui::{
-    Action, AnyElement, App, Bounds, Element, ElementId, Entity, GlobalElementId, Hsla, InspectorElementId,
-    IntoElement, LayoutId, MouseButton, ParentElement, Role, ScrollHandle, SharedString, Styled,
-    Window, div, hsla,
+    Action, AnyElement, App, Bounds, Element, ElementId, Entity, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, LayoutId, MouseButton, ParentElement, Role, ScrollHandle,
+    SharedString, Styled, Window, div, hsla,
 };
 use ui::{ContextMenu, KeyBinding, PopoverMenu, SideTab, Tooltip, prelude::*, window_fills};
 
@@ -324,9 +324,7 @@ pub(crate) fn sidebar_search_field(cx: &App) -> AnyElement {
                 // The keyboard stays where it is, so Search Everywhere opens for the focused
                 // editor just like Double Shift does.
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(move |_, window, cx| {
-                    window.dispatch_action(action.boxed_clone(), cx)
-                })
+                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
                 .tooltip(tooltip)
                 .child(
                     Icon::new(IconName::MagnifyingGlass)
@@ -394,11 +392,13 @@ pub(crate) fn bottom_side_button(open: bool, errors: usize, cx: &App) -> AnyElem
                 )
                 .when(errors > 0, |this| {
                     this.child(
-                        div().debug_selector(|| "tool_windows_button_errors".into()).child(
-                            Label::new(errors.to_string())
-                                .size(LabelSize::Small)
-                                .color(Color::Error),
-                        ),
+                        div()
+                            .debug_selector(|| "tool_windows_button_errors".into())
+                            .child(
+                                Label::new(errors.to_string())
+                                    .size(LabelSize::Small)
+                                    .color(Color::Error),
+                            ),
                     )
                 }),
         )

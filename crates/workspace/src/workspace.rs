@@ -14929,8 +14929,16 @@ mod tests {
                         left_dock.bottom() - bottom_dock.bottom(),
                         0.,
                     ),
-                    ("center to right side", right_dock.left() - center.right(), 0.),
-                    ("right side to window", viewport.width - right_dock.right(), 4.),
+                    (
+                        "center to right side",
+                        right_dock.left() - center.right(),
+                        0.,
+                    ),
+                    (
+                        "right side to window",
+                        viewport.width - right_dock.right(),
+                        4.,
+                    ),
                     ("center to bottom", bottom_dock.top() - center.bottom(), 4.),
                     ("bottom left", bottom_dock.left() - center.left(), 0.),
                     ("bottom right", bottom_dock.right() - center.right(), 0.),
@@ -15657,7 +15665,10 @@ mod tests {
             None,
             gpui::Modifiers::none(),
         );
-        assert!(shown(cx), "they show while the mouse is anywhere over the sidebar");
+        assert!(
+            shown(cx),
+            "they show while the mouse is anywhere over the sidebar"
+        );
 
         let header = painted_bounds("tool_window_header_left", cx);
         cx.simulate_click(header.center(), gpui::Modifiers::none());
@@ -15761,9 +15772,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn a_panel_hosting_its_own_pane_still_has_the_tabs_of_its_side(
-        cx: &mut TestAppContext,
-    ) {
+    async fn a_panel_hosting_its_own_pane_still_has_the_tabs_of_its_side(cx: &mut TestAppContext) {
         let (workspace, [_left_panel, bottom_panel, _right_panel], cx) =
             tool_window_bar_test_workspace(cx).await;
         let pane = workspace.update_in(cx, |workspace, window, cx| {
@@ -20245,7 +20254,10 @@ mod tests {
         });
         workspace.read_with(cx, |workspace, cx| {
             let dock = workspace.bottom_dock().read(cx);
-            assert!(!dock.is_open(), "a project opens with its bottom side closed");
+            assert!(
+                !dock.is_open(),
+                "a project opens with its bottom side closed"
+            );
             assert_eq!(
                 dock.active_panel().map(|panel| panel.panel_id()),
                 Some(second_panel.entity_id()),
@@ -20307,12 +20319,10 @@ mod tests {
         });
 
         workspace.update_in(cx, |workspace, window, cx| {
-            workspace
-                .bottom_dock()
-                .update(cx, |dock, cx| {
-                    dock.set_open(true, window, cx);
-                    dock.set_open(false, window, cx);
-                });
+            workspace.bottom_dock().update(cx, |dock, cx| {
+                dock.set_open(true, window, cx);
+                dock.set_open(false, window, cx);
+            });
         });
 
         workspace.update_in(cx, |workspace, window, cx| {
@@ -20473,7 +20483,10 @@ mod tests {
         });
         workspace.read_with(cx, |workspace, cx| {
             let dock = workspace.bottom_dock().read(cx);
-            assert!(!dock.is_open(), "a project opens with its bottom side closed");
+            assert!(
+                !dock.is_open(),
+                "a project opens with its bottom side closed"
+            );
             assert_eq!(
                 dock.active_panel().map(|panel| panel.panel_id()),
                 Some(second_panel.entity_id()),
