@@ -5,8 +5,8 @@ use std::{borrow::Cow, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ClipboardItem, Element, ElementId, GlobalElementId,
-    Hsla, InspectorElementId, IntoElement, LayoutId, Length, Pixels, RenderOnce, ScrollHandle,
-    SharedString, Style, Window, relative, size,
+    HighlightStyle, Hsla, InspectorElementId, IntoElement, LayoutId, Length, Pixels, RenderOnce,
+    ScrollHandle, SharedString, Style, StyledText, Window, relative, size,
 };
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use theme::ActiveTheme as _;
@@ -406,7 +406,19 @@ impl DiffRows {
                 colors.text,
             ),
         };
+        let sign_color = match self.diff.lines.get(line)? {
+            DiffLine::Added(_) => status.created,
+            DiffLine::Removed(_) => status.deleted,
+            DiffLine::Hunk(_) | DiffLine::Context(_) => color,
+        };
         let text = expand_tabs(text);
+        let signed = StyledText::new(format!("{prefix} {text}")).with_highlights([(
+            0..prefix.len(),
+            HighlightStyle {
+                color: Some(sign_color),
+                ..HighlightStyle::default()
+            },
+        )]);
         Some(
             h_flex()
                 .debug_selector(move || format!("diff-row-{index}"))
@@ -424,13 +436,7 @@ impl DiffRows {
                         .text_color(colors.editor_line_number)
                         .children(number.map(|number| number.to_string())),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .pl_1()
-                        .pr_2()
-                        .child(format!("{prefix} {text}")),
-                )
+                .child(div().flex_none().pl_1().pr_2().child(signed))
                 .into_any_element(),
         )
     }
