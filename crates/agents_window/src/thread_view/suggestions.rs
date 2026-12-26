@@ -2,6 +2,7 @@
 
 use std::{
     ops::Range,
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -9,12 +10,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use editor::MultiBufferOffset;
+use editor::{Editor, MultiBufferOffset};
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Context, Focusable as _, FontWeight, HighlightStyle, Pixels,
-    ScrollStrategy, SharedString, Task, Window, px, uniform_list,
+    AnyElement, AnyWindowHandle, App, Context, Entity, Focusable as _, FontWeight, HighlightStyle,
+    Pixels, ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window, px, uniform_list,
 };
-use ui::{HighlightedLabel, ListItem, ListItemSpacing, PopupRowMetrics, PopupRowStyle, prelude::*};
+use ui::{
+    HighlightedLabel, ListItem, ListItemSpacing, LoadingGate, PopupRowMetrics, PopupRowStyle,
+    prelude::*,
+};
 use workspace::AppState;
 
 use super::composer::ComposerArea;
@@ -63,7 +67,7 @@ pub(crate) enum Suggestion {
 
 /// A key that takes a suggestion, pressed while the files are still searched for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum EarlyKey {
+pub(crate) enum EarlyKey {
     Enter,
     Tab,
 }
@@ -84,6 +88,84 @@ pub(crate) struct Suggestions {
     early_key: Option<(EarlyKey, AnyWindowHandle)>,
 }
 
+/// The state of the list, for every field that completes.
+pub(crate) struct Completion {
+    pub(crate) suggestions: Option<Suggestions>,
+    suggestion_scroll: UniformListScrollHandle,
+    pub(crate) suggestions_loading: LoadingGate,
+    /// The folder's files for `@`, built when first needed.
+    pub(crate) mention_index: Option<Arc<FileIndex>>,
+    mention_index_built: Option<Instant>,
+    mention_index_building: bool,
+    mention_cancel: Arc<AtomicBool>,
+    _mention_index_task: Task<()>,
+    _mention_search: Task<()>,
+}
+
+impl Completion {
+    pub(crate) fn new() -> Self {
+        Self {
+            suggestions: None,
+            suggestion_scroll: UniformListScrollHandle::new(),
+            suggestions_loading: LoadingGate::new(),
+            mention_index: None,
+            mention_index_built: None,
+            mention_index_building: false,
+            mention_cancel: Arc::new(AtomicBool::new(false)),
+            _mention_index_task: Task::ready(()),
+            _mention_search: Task::ready(()),
+        }
+    }
+}
+
+impl Completes for ComposerArea {
+    fn completion(&self) -> &Completion {
+        &self.completion
+    }
+
+    fn completion_mut(&mut self) -> &mut Completion {
+        &mut self.completion
+    }
+
+    fn completion_editor(&self) -> &Entity<Editor> {
+        &self.composer
+    }
+
+    fn completion_harness(&self, cx: &App) -> Harness {
+        self.thread.read(cx).harness
+    }
+
+    fn completion_commands<'a>(&'a self, cx: &'a App) -> &'a [SlashCommand] {
+        &self.thread.read(cx).commands
+    }
+
+    fn completion_root(&self, cx: &App) -> Option<PathBuf> {
+        Some(self.thread.read(cx).directory.clone())
+    }
+
+    fn completion_models<'a>(&'a self, cx: &'a App) -> Option<&'a ThreadOption> {
+        self.thread.read(cx).option(OptionCategory::Model)
+    }
+
+    fn shows_recalled_text(&self, cx: &App) -> bool {
+        self.shows_recalled_prompt(cx)
+    }
+
+    fn take_early_key(&mut self, key: EarlyKey, window: &mut Window, cx: &mut Context<Self>) {
+        match key {
+            EarlyKey::Enter => self.send_or_accept_suggestion(window, cx),
+            EarlyKey::Tab => self.accept_open_suggestion(window, cx),
+        }
+    }
+
+    fn after_choosing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).text(cx);
+        if self.can_send(cx) && self.run_chooser_command(&text, window, cx) {
+            self.clear_composer(window, cx);
+        }
+    }
+}
+
 impl ComposerArea {
     /// The commands matching what is typed, while the composer holds only a
     /// command name.
@@ -94,9 +176,31 @@ impl ComposerArea {
             &self.thread.read(cx).commands,
         )
     }
+}
+
+/// What a text field completes at its cursor, the same way for the composer of a session and the
+/// start page.
+pub(crate) trait Completes: Sized + 'static {
+    fn completion(&self) -> &Completion;
+    fn completion_mut(&mut self) -> &mut Completion;
+    fn completion_editor(&self) -> &Entity<Editor>;
+    fn completion_harness(&self, cx: &App) -> Harness;
+    fn completion_commands<'a>(&'a self, cx: &'a App) -> &'a [SlashCommand];
+    /// The folder whose files `@` lists.
+    fn completion_root(&self, cx: &App) -> Option<PathBuf>;
+    /// The models omp's `^` lists.
+    fn completion_models<'a>(&'a self, _: &'a App) -> Option<&'a ThreadOption> {
+        None
+    }
+    fn shows_recalled_text(&self, _: &App) -> bool {
+        false
+    }
+    /// A key pressed while the files were searched for, now that they are there.
+    fn take_early_key(&mut self, key: EarlyKey, window: &mut Window, cx: &mut Context<Self>);
+    fn after_choosing(&mut self, _: &mut Window, _: &mut Context<Self>) {}
 
     fn composer_text_and_cursor(&self, cx: &mut App) -> (String, usize) {
-        self.composer.update(cx, |editor, cx| {
+        self.completion_editor().update(cx, |editor, cx| {
             let snapshot = editor.display_snapshot(cx);
             let cursor = editor
                 .selections
@@ -110,10 +214,11 @@ impl ComposerArea {
     /// Finds what the composer can complete at the cursor: commands while it
     /// holds only a command name, files after `@`, Codex's skills after `$`,
     /// and for omp models after `^`.
-    pub(crate) fn update_suggestions(&mut self, cx: &mut Context<Self>) {
+    fn update_suggestions(&mut self, cx: &mut Context<Self>) {
         let (text, cursor) = self.composer_text_and_cursor(cx);
-        let previous = self.suggestions.take();
-        let thread = self.thread.read(cx);
+        let previous = self.completion_mut().suggestions.take();
+        let harness = self.completion_harness(cx);
+        let commands = self.completion_commands(cx).to_vec();
         let found = |kind, range: Range<usize>, query: String, items: Vec<Suggestion>| {
             let (selected, moved) = previous
                 .as_ref()
@@ -137,10 +242,10 @@ impl ComposerArea {
         };
         // `None` stops a running search, as nothing to search is typed.
         let mut file_search: Option<Option<String>> = None;
-        self.suggestions = if self.shows_recalled_prompt(cx) {
+        self.completion_mut().suggestions = if self.shows_recalled_text(cx) {
             None
         } else if text.starts_with(['/', '$']) && !text.contains(char::is_whitespace) {
-            let commands = commands_matching(&text, &thread.commands);
+            let commands = commands_matching(&text, &commands);
             (!commands.is_empty()).then(|| {
                 found(
                     SuggestionKind::Commands,
@@ -149,8 +254,8 @@ impl ComposerArea {
                     commands.into_iter().map(Suggestion::Command).collect(),
                 )
             })
-        } else if let Some((range, typed)) = command_before_text(&text, cursor, &thread.commands) {
-            let commands = commands_matching(typed, &thread.commands);
+        } else if let Some((range, typed)) = command_before_text(&text, cursor, &commands) {
+            let commands = commands_matching(typed, &commands);
             (!commands.is_empty()).then(|| {
                 found(
                     SuggestionKind::Commands,
@@ -192,11 +297,11 @@ impl ComposerArea {
                     Some(suggestions)
                 }
             }
-        } else if thread.harness == Harness::Codex
+        } else if harness == Harness::Codex
             && let Some((range, query)) = mentions::query_at(&text, cursor, '$')
         {
             let token = format!("${query}");
-            let skills = commands_matching(&token, &thread.commands);
+            let skills = commands_matching(&token, &commands);
             (!skills.is_empty()).then(|| {
                 found(
                     SuggestionKind::Commands,
@@ -205,10 +310,10 @@ impl ComposerArea {
                     skills.into_iter().map(Suggestion::Command).collect(),
                 )
             })
-        } else if thread.harness == Harness::Omp
+        } else if harness == Harness::Omp
             && let Some((range, query)) = mentions::query_at(&text, cursor, '^')
         {
-            let models = model_tags(thread.option(OptionCategory::Model), &query);
+            let models = model_tags(self.completion_models(cx), &query);
             (!models.is_empty()).then(|| found(SuggestionKind::Models, range, query, models))
         } else {
             None
@@ -217,12 +322,15 @@ impl ComposerArea {
             Some(Some(query)) => self.search_files(query, cx),
             Some(None) => {}
             None => {
-                self.mention_cancel.store(true, Ordering::Relaxed);
-                self._mention_search = Task::ready(());
+                self.completion_mut()
+                    .mention_cancel
+                    .store(true, Ordering::Relaxed);
+                self.completion_mut()._mention_search = Task::ready(());
             }
         }
-        if let Some(suggestions) = &self.suggestions {
-            self.suggestion_scroll
+        if let Some(suggestions) = &self.completion_mut().suggestions {
+            self.completion_mut()
+                .suggestion_scroll
                 .scroll_to_item(suggestions.selected, ScrollStrategy::Nearest);
         }
         cx.notify();
@@ -232,19 +340,21 @@ impl ComposerArea {
     /// cancels the one still running, and the search waits a moment so fast
     /// typing searches once.
     fn search_files(&mut self, query: String, cx: &mut Context<Self>) {
-        self.mention_cancel.store(true, Ordering::Relaxed);
+        self.completion_mut()
+            .mention_cancel
+            .store(true, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
-        self.mention_cancel = cancel.clone();
+        self.completion_mut().mention_cancel = cancel.clone();
         self.ensure_mention_index(cx);
-        let Some(index) = self.mention_index.clone() else {
+        let Some(index) = self.completion_mut().mention_index.clone() else {
             // The search runs once the index is built.
-            self._mention_search = Task::ready(());
-            if let Some(suggestions) = &mut self.suggestions {
-                suggestions.searching = self.mention_index_building;
+            self.completion_mut()._mention_search = Task::ready(());
+            if let Some(suggestions) = &mut self.completion_mut().suggestions {
+                suggestions.searching = self.completion_mut().mention_index_building;
             }
             return;
         };
-        self._mention_search = cx.spawn(async move |this, cx| {
+        self.completion_mut()._mention_search = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(MENTION_SEARCH_DELAY).await;
             let executor = cx.background_executor().clone();
             let matches = cx
@@ -258,9 +368,13 @@ impl ComposerArea {
                 })
                 .await;
             let early_key = this.update(cx, |this, cx| {
-                let suggestions = this.suggestions.as_mut().filter(|suggestions| {
-                    suggestions.kind == SuggestionKind::Files && suggestions.query == query
-                })?;
+                let suggestions =
+                    this.completion_mut()
+                        .suggestions
+                        .as_mut()
+                        .filter(|suggestions| {
+                            suggestions.kind == SuggestionKind::Files && suggestions.query == query
+                        })?;
                 suggestions.items = matches
                     .into_iter()
                     .map(|found| Suggestion::File {
@@ -272,7 +386,8 @@ impl ComposerArea {
                 suggestions.moved = false;
                 suggestions.searching = false;
                 let early_key = suggestions.early_key.take();
-                this.suggestion_scroll
+                this.completion_mut()
+                    .suggestion_scroll
                     .scroll_to_item(0, ScrollStrategy::Top);
                 cx.notify();
                 early_key
@@ -281,10 +396,7 @@ impl ComposerArea {
             if let Ok(Some((key, window))) = early_key {
                 window
                     .update(cx, |_, window, cx| {
-                        this.update(cx, |this, cx| match key {
-                            EarlyKey::Enter => this.send_or_accept_suggestion(window, cx),
-                            EarlyKey::Tab => this.accept_open_suggestion(window, cx),
-                        })
+                        this.update(cx, |this, cx| this.take_early_key(key, window, cx))
                     })
                     .ok();
             }
@@ -294,24 +406,28 @@ impl ComposerArea {
     /// Lists the session folder's files in the background, again once the
     /// list is old enough to miss files the agent made.
     fn ensure_mention_index(&mut self, cx: &mut Context<Self>) {
-        let fresh =
-            mention_index_is_fresh(self.mention_index_built, cx.background_executor().now());
-        if fresh || self.mention_index_building {
+        let fresh = mention_index_is_fresh(
+            self.completion_mut().mention_index_built,
+            cx.background_executor().now(),
+        );
+        if fresh || self.completion_mut().mention_index_building {
             return;
         }
         let Some(fs) = AppState::try_global(cx).map(|app_state| app_state.fs.clone()) else {
             return;
         };
-        self.mention_index_building = true;
-        let root = self.thread.read(cx).directory.clone();
-        self._mention_index_task = cx.spawn(async move |this, cx| {
+        let Some(root) = self.completion_root(cx) else {
+            return;
+        };
+        self.completion_mut().mention_index_building = true;
+        self.completion_mut()._mention_index_task = cx.spawn(async move |this, cx| {
             let index = cx
                 .background_spawn(FileIndex::build(fs, root, mentions::MAX_INDEXED_FILES))
                 .await;
             this.update(cx, |this, cx| {
-                this.mention_index = Some(Arc::new(index));
-                this.mention_index_built = Some(cx.background_executor().now());
-                this.mention_index_building = false;
+                this.completion_mut().mention_index = Some(Arc::new(index));
+                this.completion_mut().mention_index_built = Some(cx.background_executor().now());
+                this.completion_mut().mention_index_building = false;
                 if let Some(query) = this
                     .suggestions
                     .as_ref()
@@ -325,34 +441,42 @@ impl ComposerArea {
         });
     }
 
-    pub(crate) fn has_open_suggestions(&self, cx: &App) -> bool {
-        self.suggestions.as_ref().is_some_and(|suggestions| {
-            !suggestions.items.is_empty() && suggestions.text == self.composer.read(cx).text(cx)
-        })
+    fn has_open_suggestions(&self, cx: &App) -> bool {
+        self.completion()
+            .suggestions
+            .as_ref()
+            .is_some_and(|suggestions| {
+                !suggestions.items.is_empty()
+                    && suggestions.text == self.completion_editor().read(cx).text(cx)
+            })
     }
 
     /// Whether the files for what is typed now are not found yet.
-    pub(super) fn is_searching_files(&self, cx: &App) -> bool {
-        self.suggestions.as_ref().is_some_and(|suggestions| {
-            suggestions.searching && suggestions.text == self.composer.read(cx).text(cx)
-        })
+    fn is_searching_files(&self, cx: &App) -> bool {
+        self.completion()
+            .suggestions
+            .as_ref()
+            .is_some_and(|suggestions| {
+                suggestions.searching
+                    && suggestions.text == self.completion_editor().read(cx).text(cx)
+            })
     }
 
     /// Has a key wait for the files that are searched for; false when there is no search. Until
     /// then the list holds what was found for an older query, or nothing.
-    pub(super) fn wait_for_files(&mut self, key: EarlyKey, window: &Window, cx: &App) -> bool {
+    fn wait_for_files(&mut self, key: EarlyKey, window: &Window, cx: &App) -> bool {
         if !self.is_searching_files(cx) {
             return false;
         }
-        if let Some(suggestions) = &mut self.suggestions {
+        if let Some(suggestions) = &mut self.completion_mut().suggestions {
             suggestions.early_key = Some((key, window.window_handle()));
         }
         true
     }
 
     /// Takes the suggestions away; false when the user had nothing to close.
-    pub(super) fn close_suggestions(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(suggestions) = self.suggestions.take() else {
+    fn close_suggestions(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(suggestions) = self.completion_mut().suggestions.take() else {
             return false;
         };
         cx.notify();
@@ -361,29 +485,30 @@ impl ComposerArea {
 
     /// Whether `suggestions` are drawn: an `@word` that no file matches has no list.
     fn shows(&self, suggestions: &Suggestions) -> bool {
-        !suggestions.items.is_empty() || self.suggestions_loading.placeholder_visible()
+        !suggestions.items.is_empty() || self.completion().suggestions_loading.placeholder_visible()
     }
 
     /// Moves the highlighted suggestion; false when no list is open, so the
     /// key moves the cursor instead.
-    pub(super) fn move_suggestion(&mut self, step: isize, cx: &mut Context<Self>) -> bool {
+    fn move_suggestion(&mut self, step: isize, cx: &mut Context<Self>) -> bool {
         if !self.has_open_suggestions(cx) {
             return false;
         }
-        let Some(suggestions) = self.suggestions.as_mut() else {
+        let Some(suggestions) = self.completion_mut().suggestions.as_mut() else {
             return false;
         };
         suggestions.selected =
             stepped_selection(suggestions.selected, step, suggestions.items.len());
         suggestions.moved = true;
-        self.suggestion_scroll
+        self.completion_mut()
+            .suggestion_scroll
             .scroll_to_item(suggestions.selected, ScrollStrategy::Nearest);
         cx.notify();
         true
     }
 
-    pub(super) fn enter_takes_suggestion(&self) -> bool {
-        let Some(suggestions) = &self.suggestions else {
+    fn enter_takes_suggestion(&self) -> bool {
+        let Some(suggestions) = &self.completion().suggestions else {
             return false;
         };
         match suggestions.items.get(suggestions.selected) {
@@ -401,7 +526,7 @@ impl ComposerArea {
     }
 
     /// Puts the selected suggestion in the composer if a list is open.
-    pub(super) fn accept_open_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn accept_open_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.has_open_suggestions(cx)
             && let Some(selected) = self
                 .suggestions
@@ -412,11 +537,7 @@ impl ComposerArea {
         }
     }
 
-    pub(super) fn choose_selected_suggestion(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn choose_selected_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(selected) = self
             .suggestions
             .as_ref()
@@ -428,29 +549,21 @@ impl ComposerArea {
 
     fn choose_suggestion(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.accept_suggestion(index, window, cx);
-        let text = self.composer.read(cx).text(cx);
-        if self.can_send(cx) && self.run_chooser_command(&text, window, cx) {
-            self.clear_composer(window, cx);
-        }
+        self.after_choosing(window, cx);
     }
 
-    pub(crate) fn accept_suggestion(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(suggestions) = self.suggestions.take() else {
+    fn accept_suggestion(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(suggestions) = self.completion_mut().suggestions.take() else {
             return;
         };
         let Some(item) = suggestions.items.get(index) else {
-            self.suggestions = Some(suggestions);
+            self.completion_mut().suggestions = Some(suggestions);
             return;
         };
         let replacement = suggestion_text(item);
         let range = suggestions.range;
         let cursor = MultiBufferOffset(range.start + replacement.len());
-        self.composer.update(cx, |editor, cx| {
+        self.completion_editor().update(cx, |editor, cx| {
             editor.transact(window, cx, |editor, window, cx| {
                 editor.edit(
                     [(
@@ -465,14 +578,14 @@ impl ComposerArea {
             });
         });
         // The edit opened no new list, and the one just used stays closed.
-        self.suggestions = None;
-        window.focus(&self.composer.focus_handle(cx), cx);
+        self.completion_mut().suggestions = None;
+        window.focus(&self.completion_editor().focus_handle(cx), cx);
         cx.notify();
     }
 
     /// The list of what the composer can complete, above it: commands with
     /// their arguments, files, or models.
-    pub(super) fn render_suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let suggestions = self
             .suggestions
             .as_ref()
@@ -498,7 +611,7 @@ impl ComposerArea {
         let list = uniform_list(
             "composer-suggestion-list",
             count,
-            cx.processor(move |_, range: Range<usize>, _, cx| {
+            cx.processor(move |_: &mut Self, range: Range<usize>, _, cx| {
                 range
                     .filter_map(|index| {
                         let item = items.get(index)?;
@@ -508,7 +621,7 @@ impl ComposerArea {
             }),
         )
         .debug_selector(|| "composer-suggestion-list".into())
-        .track_scroll(&self.suggestion_scroll)
+        .track_scroll(&self.completion().suggestion_scroll)
         .h(suggestion_height(cx) * count.min(MAX_VISIBLE_SUGGESTIONS) as f32)
         .min_h_0();
         Some(
@@ -618,11 +731,11 @@ fn selected_match_highlight(cx: &App) -> HighlightStyle {
     }
 }
 
-fn render_suggestion(
+fn render_suggestion<T: Completes>(
     index: usize,
     item: &Suggestion,
     selected: bool,
-    cx: &mut Context<ComposerArea>,
+    cx: &mut Context<T>,
 ) -> AnyElement {
     let (icon, label, detail, hint): (
         IconName,
@@ -641,7 +754,12 @@ fn render_suggestion(
             if selected {
                 label = label.highlight_style(selected_match_highlight(cx));
             }
-            (IconName::File, label.into_any_element(), None, None)
+            let icon = if path.ends_with('/') {
+                IconName::Folder
+            } else {
+                IconName::File
+            };
+            (icon, label.into_any_element(), None, None)
         }
         Suggestion::Model { value, name } => (
             IconName::Sparkle,

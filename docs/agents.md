@@ -100,7 +100,7 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 
 ## Write messages
 
-- `/` lists the agent's commands and `@` adds a file. Codex also has `$` for skills, omp has `^` for models. `/` also works in front of text you have already typed.
+- `/` lists the agent's commands and `@` adds a file or a folder. The agent gets a folder as a link, not its contents. Codex also has `$` for skills, omp has `^` for models. `/` also works in front of text you have already typed.
 - `↑` in the first line of the message field brings back your earlier prompts, without their pictures. `↓` in the last line goes the other way, and ends at the text you haven't sent. You can change a prompt you brought back: `↓` still returns to that text. When you send the prompt, the text comes back to the message field.
 - The send button says Queue only when the message waits for the turn to end; commands Flint runs itself go out at once. A chosen `/` command replaces the whole first word.
 - The plus button has a menu to attach files of any kind and to go on with a past conversation. For omp it also opens Models, Task agents and Session tree. The rest of omp's commands are under More omp commands, and Kiro's, such as its context, under More Kiro commands. You can also paste files, copied in Finder, or drop them on the message field. PNG, JPEG, GIF and WebP pictures go along as images and show above the text, where you can remove them. Any other file is mentioned with its path, and the agent reads it from there.
@@ -111,7 +111,7 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 - A command that a panel puts in the message field puts your draft back when you send it or clear the field.
 - A page request shows its address, opens only web pages, and leaves the address in the conversation to open it again.
 
-The files and pictures also work on the page where you start a session. The lists behind `/`, `@`, `$` and `^` need a running agent.
+The files and pictures also work on the page where you start a session. `@` works there too, and `/` (and `$` for Codex) lists the commands that agent last reported for the chosen folder. Until a session of it has run in that folder since you started Flint, there is no list. `^` needs a running agent.
 
 ## Choose a model with `/model`
 

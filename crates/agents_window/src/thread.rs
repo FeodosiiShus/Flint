@@ -4089,6 +4089,13 @@ impl AgentThread {
         }
     }
 
+    /// The commands the agent announced itself.
+    pub fn announced_commands(&self) -> impl Iterator<Item = &SlashCommand> {
+        self.agent_commands
+            .iter()
+            .filter(|command| !command.name.starts_with(omp::extension::COMMAND_PREFIX))
+    }
+
     fn merge_commands(&mut self) {
         let mut commands = self
             .agent_commands
