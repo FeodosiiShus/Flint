@@ -2872,10 +2872,8 @@ impl AgentThread {
             });
         }
         if was_cancelled {
-            let children = self.children.cancel_open_tools();
-            self.note_child_updates(children);
-            let children = self.children.cancel_running(cx.background_executor().now());
-            self.note_child_updates(children);
+            self.cancel_child_tools_of_turn();
+            self.cancel_children_of_turn(cx.background_executor().now());
         }
         // A subagent in the background goes on without the turn, and so does
         // its question.
@@ -4106,6 +4104,7 @@ impl AgentThread {
                 } else {
                     self.note_child_update(&child);
                 }
+                self.close_tools_of_stopped_subagents();
             }
             SessionUpdate::SessionMessage(message) => {
                 let own = self
@@ -4557,8 +4556,12 @@ impl AgentThread {
             _ => {}
         }
         let now = cx.background_executor().now();
+        let is_subagent_update = matches!(update, SessionUpdate::SubagentUpdate(_));
         if self.children.apply(session, update, now) {
             self.note_child_updates(changed);
+            if is_subagent_update {
+                self.close_tools_of_stopped_subagents();
+            }
         }
     }
 

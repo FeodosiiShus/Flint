@@ -812,8 +812,7 @@ impl AgentThread {
         std::mem::take(&mut turn.generation).finish();
         self.last_turn_stopped = turn.is_stopping();
         if turn.is_stopping() {
-            let children = self.children.cancel_running(cx.background_executor().now());
-            self.note_child_updates(children);
+            self.cancel_children_of_turn(cx.background_executor().now());
             self.push_notice(STOPPED_NOTICE, false);
         }
         self.settle_status(cx);
@@ -1204,8 +1203,7 @@ impl AgentThread {
             send_cancel(&connection, session_id);
         }
         self.cancel_open_tools_of_turn();
-        let children = self.children.cancel_open_tools();
-        self.note_child_updates(children);
+        self.cancel_child_tools_of_turn();
         if let Some(turn) = &mut self.turn {
             if let Some(work) = &mut turn.unprompted {
                 work.last_heard = cx.background_executor().now();

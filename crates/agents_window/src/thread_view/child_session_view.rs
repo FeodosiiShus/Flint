@@ -148,6 +148,15 @@ fn child_role(child: &ChildSession) -> Option<SharedString> {
         .filter(|role| Some(role) != child.title.as_ref() && *role != child.label())
 }
 
+/// What omp's line under the header says, as far as the agent tells.
+fn child_model_line(child: &ChildSession) -> Option<String> {
+    let effort = child.effort.as_ref()?;
+    Some(match &child.model {
+        Some(model) => format!("{model} · thinking {effort}"),
+        None => format!("thinking {effort}"),
+    })
+}
+
 fn child_time(child: &ChildSession, now: Instant) -> Option<Duration> {
     child.duration.or_else(|| {
         child
@@ -293,7 +302,7 @@ pub(super) fn listed_subagents(
                         state,
                         name: child.label(),
                         role: child_role(child),
-                        model: None,
+                        model: child.model.clone(),
                         doing: state
                             .is_running()
                             .then(|| {
@@ -808,9 +817,9 @@ impl Timeline {
                 (
                     child.label(),
                     child_role(child),
-                    None,
+                    child.model.clone(),
                     child_summary(child, now.saturating_duration_since(child.started)),
-                    None,
+                    child_model_line(child),
                     false,
                     stop,
                 )
@@ -1483,6 +1492,8 @@ mod tests {
             error: None,
             cwd: None,
             can_cancel: false,
+            model: None,
+            effort: None,
             task: None,
             answer: None,
             entries: (0..tools)
