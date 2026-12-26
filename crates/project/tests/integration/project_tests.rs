@@ -13843,6 +13843,82 @@ async fn test_rename_that_deletes_folders(cx: &mut gpui::TestAppContext) {
     assert!(!fs.is_dir(Path::new(path!("/dir/full"))).await);
 }
 
+#[cfg(unix)]
+#[gpui::test]
+async fn test_rename_that_deletes_a_link_to_a_folder(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+    cx.executor().allow_parking();
+
+    let directory = TempTree::new(json!({
+        "project": { "one.rs": "const ONE: usize = 1;" },
+        "target": { "keep.rs": "" },
+    }));
+    let root = directory.path().canonicalize().unwrap();
+    let link = root.join("project/link");
+    std::os::unix::fs::symlink(root.join("target"), &link).unwrap();
+    // The slash says that this is a folder, and makes the system follow the link.
+    let link_uri: Uri = format!("{}/", Uri::from_file_path(&link).unwrap().as_str())
+        .parse()
+        .unwrap();
+
+    let fs = RealFs::new(None, cx.executor());
+    let project = Project::test(fs, [root.join("project").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    let mut fake_servers = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            capabilities: lsp::ServerCapabilities {
+                rename_provider: Some(lsp::OneOf::Left(true)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let (buffer, _handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(root.join("project/one.rs"), cx)
+        })
+        .await
+        .unwrap();
+    let fake_server = fake_servers.next().await.unwrap();
+    cx.executor().run_until_parked();
+
+    let response = project.update(cx, |project, cx| {
+        project.perform_rename(buffer.clone(), 7, "THREE".to_string(), None, cx)
+    });
+    fake_server
+        .set_request_handler::<lsp::request::Rename, _, _>(move |_params, _| {
+            let uri = link_uri.clone();
+            async move {
+                Ok(Some(lsp::WorkspaceEdit {
+                    changes: None,
+                    document_changes: Some(DocumentChanges::Operations(vec![
+                        lsp::DocumentChangeOperation::Op(lsp::ResourceOp::Delete(
+                            lsp::DeleteFile {
+                                uri,
+                                options: Some(lsp::DeleteFileOptions {
+                                    recursive: Some(true),
+                                    ignore_if_not_exists: None,
+                                    annotation_id: None,
+                                }),
+                            },
+                        )),
+                    ])),
+                    change_annotations: None,
+                }))
+            }
+        })
+        .next()
+        .await
+        .unwrap();
+    let result = response.await;
+
+    assert!(root.join("target/keep.rs").exists(), "{result:?}");
+    result.unwrap();
+    assert!(link.symlink_metadata().is_err());
+}
+
 #[gpui::test]
 async fn test_search(cx: &mut gpui::TestAppContext) {
     init_test(cx);

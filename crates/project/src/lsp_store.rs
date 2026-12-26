@@ -4094,6 +4094,9 @@ impl LocalLspStore {
                         .uri
                         .to_file_path()
                         .map_err(|()| anyhow!("can't convert URI to path"))?;
+                    // With a slash at the end the system follows a link to a folder, and the
+                    // files that it leads to would be deleted instead of the link.
+                    let abs_path = abs_path.components().collect::<PathBuf>();
                     let options = op
                         .options
                         .map(|options| fs::RemoveOptions {
