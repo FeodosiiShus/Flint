@@ -836,6 +836,15 @@ mod tests {
         );
         assert!(is_unfinished(&pending));
         assert_eq!(live_words(&pending).as_deref(), Some("pending"));
+        let command = tool(
+            "$ cargo check",
+            ToolKind::Execute,
+            ToolCallStatus::InProgress,
+            &[],
+            &[],
+            None,
+        );
+        assert_eq!(live_words(&command).as_deref(), Some("Running cargo check"));
         let mut background = pending;
         if let ThreadEntry::Tool(tool) = &mut background {
             tool.background = true;

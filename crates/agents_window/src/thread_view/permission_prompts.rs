@@ -14,7 +14,9 @@ use gpui::{
     ScrollHandle, actions, canvas,
 };
 use theme::ActiveTheme as _;
-use ui::{ButtonCommon as _, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, KeyBinding, Tooltip, prelude::*};
+use ui::{
+    ButtonCommon as _, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, KeyBinding, Tooltip, prelude::*,
+};
 
 use super::named;
 use crate::{
@@ -442,9 +444,11 @@ pub(super) fn answer_button(
         .cursor_pointer()
         .hover(|style| style.opacity(0.9))
         .child(
-            div()
-                .min_w_0()
-                .child(Label::new(name).color(Color::Custom(gpui::white())).truncate()),
+            div().min_w_0().child(
+                Label::new(name)
+                    .color(Color::Custom(gpui::white()))
+                    .truncate(),
+            ),
         )
         .children(action.map(|action| {
             KeyBinding::for_action(action, cx)

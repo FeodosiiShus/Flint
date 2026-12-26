@@ -133,7 +133,10 @@ fn plain_duration(detail: &SharedString) -> SharedString {
         .and_then(|seconds| seconds.parse::<f64>().ok())
         .filter(|seconds| *seconds >= 60.);
     match long {
-        Some(seconds) => format!("{}{more}", format_duration(Duration::from_secs_f64(seconds))),
+        Some(seconds) => format!(
+            "{}{more}",
+            format_duration(Duration::from_secs_f64(seconds))
+        ),
         None => format!("{time}{more}"),
     }
     .into()

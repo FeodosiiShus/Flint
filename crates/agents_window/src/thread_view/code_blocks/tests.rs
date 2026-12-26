@@ -267,6 +267,9 @@ fn a_diff_in_the_conversation_pairs_the_lines_and_has_no_hunk_header() {
             (Some(7), Some(90)),
         ]
     );
-    assert!(diff.text().starts_with("@@ -41,3 +41,3 @@\n"), "copied as it is");
+    assert!(
+        diff.text().starts_with("@@ -41,3 +41,3 @@\n"),
+        "copied as it is"
+    );
     assert_eq!(PreparedDiff::whole(lines.into()).rows.len(), 8);
 }
