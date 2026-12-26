@@ -577,11 +577,8 @@ impl RenderOnce for FileCard {
             .relative()
             .flex_none()
             .h_full()
-            .w(if is_media(kind) {
-                THUMBNAIL_MAX_WIDTH
-            } else {
-                THUMBNAIL_HEIGHT
-            })
+            // One width for every kind, so that the names of stacked cards line up.
+            .w(THUMBNAIL_MAX_WIDTH)
             .flex()
             .items_center()
             .justify_center()

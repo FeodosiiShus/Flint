@@ -10,7 +10,7 @@ Sizes and radii are in `src/design.rs`, what the editor window shares with this 
 
 - One centred column, 768 px wide (`design::column()`), with the text 16 px inside it, so that it lines up with the text in the message field. It never gets wider, also not for tables, code or commands.
 - What people read and write is `AgentText::Message`: 15 px with 23 px lines. Everything beside it is 13 or 12 px. There are no other sizes.
-- Blocks stand 16 px apart. The conversation has no cards. The only surfaces in it are the user's bubble, a question that waits for an answer, and code or output that was opened.
+- Blocks stand 16 px apart. Text and steps have no cards. The only surfaces in the conversation are the user's bubble, a question that waits for an answer, code or output that was opened, and the cards of files the agent hands over.
 - Surfaces the user acts on are raised, that is lighter than what is behind them (`ui::raised_card`). Only code and output are sunken.
 - The background picture stays visible behind the conversation.
 - A file the agent hands over is a raised card below its answer or step (`thread_view/file_cards.rs`), of one height whatever it shows, and never in a fold. A video does not play in the conversation: it would draw all of it again for every frame.
