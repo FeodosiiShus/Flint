@@ -5578,10 +5578,10 @@ fn combine_excerpt(
     let old_text = edit.old_text.as_deref().unwrap_or_default();
     // Made once, as that costs more than a search and a file can have hundreds of edits.
     let finder = finder_of(old_text);
-    let mut holders = excerpts.iter_mut().filter(|earlier| {
+    let mut holders = excerpts.iter_mut().enumerate().filter(|(_, earlier)| {
         !old_text.is_empty() && only_place_of(&finder, &earlier.text(as_shown).new_text).is_some()
     });
-    if let (Some(holder), None) = (holders.next(), holders.next()) {
+    if let (Some((held, holder)), None) = (holders.next(), holders.next()) {
         let earlier = holder.text(as_shown);
         let file = FileDiff {
             path: earlier.path.clone(),
@@ -5589,6 +5589,13 @@ fn combine_excerpt(
             new_text: earlier.new_text.replacen(old_text, &edit.new_text, 1),
         };
         *holder = CombinedExcerpt::new(holder.edit, Arc::new(file), true);
+        for (index, other) in excerpts.iter_mut().enumerate() {
+            if index != held
+                && let Some(file) = without_changed_context(other.text(as_shown), edit)
+            {
+                *other = CombinedExcerpt::new(other.edit, Arc::new(file), true);
+            }
+        }
         return true;
     }
     let mut touched = excerpts
@@ -5612,6 +5619,56 @@ fn combine_excerpt(
     });
     excerpts.push(CombinedExcerpt::new(added.edit, Arc::new(file), true));
     true
+}
+
+/// `earlier` without the context lines that `edit` removed or rewrote. Excerpts that share only
+/// context stay apart, so one of them would go on showing such lines after the other got the edit.
+fn without_changed_context(earlier: &FileDiff, edit: &FileDiff) -> Option<FileDiff> {
+    let edited = edit.old_text.as_deref()?;
+    let place = only_place(edited, &earlier.new_text)?;
+    let before = edited.split('\n').collect::<Vec<_>>();
+    let after = edit.new_text.split('\n').collect::<Vec<_>>();
+    let same = |(one, other): &(&&str, &&str)| one == other;
+    let start = before.iter().zip(&after).take_while(same).count();
+    let kept_at_end = before.iter().rev().zip(after.iter().rev());
+    let kept_at_end = kept_at_end
+        .take_while(same)
+        .count()
+        .min(before.len().min(after.len()) - start);
+    let end = before.len() - kept_at_end;
+
+    let written = earlier.new_text.split('\n').collect::<Vec<_>>();
+    let replaced = earlier.old_text.as_deref()?.split('\n').collect::<Vec<_>>();
+    let first = edited.get(..place)?.matches('\n').count();
+    let past = first + written.len();
+    if start >= end || end <= first || start >= past {
+        return None;
+    }
+    let (written, replaced) = if start <= first {
+        let cut = end - first;
+        let context = written.iter().zip(&replaced).take_while(same).count();
+        if cut > context {
+            return None;
+        }
+        (written.get(cut..)?, replaced.get(cut..)?)
+    } else if end >= past {
+        let cut = past - start;
+        let context = written.iter().rev().zip(replaced.iter().rev());
+        if cut > context.take_while(same).count() {
+            return None;
+        }
+        (
+            written.get(..written.len() - cut)?,
+            replaced.get(..replaced.len().checked_sub(cut)?)?,
+        )
+    } else {
+        return None;
+    };
+    Some(FileDiff {
+        path: earlier.path.clone(),
+        old_text: Some(replaced.join("\n")),
+        new_text: written.join("\n"),
+    })
 }
 
 /// Where the text of `earlier` starts in the old text of `edit`, negative if it starts above that.
