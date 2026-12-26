@@ -1112,6 +1112,34 @@ struct AccentData {
     overrides: Vec<SharedString>,
 }
 
+/// The name of a symbol without what its outline entry adds around it, such as `#` or `fn`.
+fn symbol_name(symbol: &OutlineItem<Anchor>) -> HighlightedText {
+    let start = symbol.name_ranges.iter().map(|range| range.start).min();
+    let end = symbol.name_ranges.iter().map(|range| range.end).max();
+    let name = start
+        .zip(end)
+        .and_then(|(start, end)| Some((start, symbol.text.get(start..end)?)));
+    let Some((start, name)) = name else {
+        return HighlightedText {
+            text: symbol.text.clone(),
+            highlights: symbol.highlight_ranges.clone(),
+        };
+    };
+    let highlights = symbol
+        .highlight_ranges
+        .iter()
+        .filter_map(|(range, style)| {
+            let range =
+                range.start.saturating_sub(start)..range.end.saturating_sub(start).min(name.len());
+            (!range.is_empty()).then_some((range, *style))
+        })
+        .collect();
+    HighlightedText {
+        text: name.to_string().into(),
+        highlights,
+    }
+}
+
 fn debounce_value(debounce_ms: u64) -> Option<Duration> {
     if debounce_ms > 0 {
         Some(Duration::from_millis(debounce_ms))
@@ -11126,9 +11154,17 @@ impl Editor {
         if let Some((buffer_id, symbols)) = self.outline_symbols_at_cursor.as_ref()
             && multi_buffer.buffer(*buffer_id).is_some()
         {
-            breadcrumbs.extend(symbols.iter().map(|symbol| HighlightedText {
-                text: symbol.text.clone(),
-                highlights: symbol.highlight_ranges.clone(),
+            let names_only = EditorSettings::get_global(cx).toolbar.breadcrumbs_placement
+                == settings::BreadcrumbsPlacement::Bottom;
+            breadcrumbs.extend(symbols.iter().map(|symbol| {
+                if names_only {
+                    symbol_name(symbol)
+                } else {
+                    HighlightedText {
+                        text: symbol.text.clone(),
+                        highlights: symbol.highlight_ranges.clone(),
+                    }
+                }
             }));
         }
 
@@ -11923,12 +11959,19 @@ impl EditorSnapshot {
                 && self.mode.is_full()
                 && self.display_snapshot.companion_snapshot().is_none();
 
+            let gaps = GutterGaps::for_density(ThemeSettings::get_global(cx).ui_density);
             let areas = GutterContent {
-                gaps: GutterGaps::for_density(ThemeSettings::get_global(cx).ui_density),
+                gaps,
                 leading_area_width,
                 line_numbers_width,
                 icons,
-                icon_area_width: icon_area_width(!is_singleton || self.has_gutter_icons),
+                // With line numbers the room for icons is there from the start, so that setting
+                // a breakpoint doesn't move the code.
+                icon_area_width: icon_area_width(
+                    !is_singleton
+                        || self.has_gutter_icons
+                        || (show_line_numbers && gaps.icons_before_numbers),
+                ),
                 folds,
                 vcs_markers: show_git_gutter.then_some(gutter_settings.git_gutter_width),
             }

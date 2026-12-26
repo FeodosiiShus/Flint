@@ -1,43 +1,41 @@
 use std::rc::Rc;
 
-use gpui::{Action, AnyView, ClickEvent, CursorStyle, KeyDownEvent, MouseButton, Role, Toggled};
-use ui::{ChromeRegion, CommonAnimationExt, KeyBinding, Tooltip, prelude::*};
+use gpui::{AnyView, ClickEvent, CursorStyle, KeyDownEvent, MouseButton, Role, Toggled};
+use ui::{ChromeRegion, CommonAnimationExt, prelude::*};
 
 pub(crate) const TOOLBAR_WIDGET_ICON_DEBUG_SELECTOR: &str = "title_bar_widget_icon";
 pub(crate) const TOOLBAR_WIDGET_CHEVRON_DEBUG_SELECTOR: &str = "title_bar_widget_chevron";
 pub(crate) const TOOLBAR_WIDGET_ICON_SIDE: Pixels = px(16.);
-const TOOLBAR_WIDGET_ARROW_SIDE: Pixels = px(12.);
+const TOOLBAR_WIDGET_ARROW_SIDE: Pixels = px(14.);
+const TOOLBAR_WIDGET_CHEVRON_SIDE: Pixels = px(14.);
+const TOOLBAR_WIDGET_COUNT_GAP: Pixels = px(2.);
 // The focus ring is a permanent `border_2` that is transparent until focused, so the padding
 // shrinks by its width to keep the 8 px and 6 px insets.
 const TOOLBAR_WIDGET_FOCUS_RING_WIDTH: Pixels = px(2.);
 const TOOLBAR_WIDGET_PADDING_LEFT: Pixels = px(8.);
 const TOOLBAR_WIDGET_PADDING_RIGHT: Pixels = px(6.);
 const TOOLBAR_WIDGET_ICON_TEXT_GAP: Pixels = px(6.);
-const TOOLBAR_WIDGET_CHEVRON_GAP: Pixels = px(2.);
-pub const SEARCH_FIELD_DEBUG_SELECTOR: &str = "title_bar_search_field";
-const TOOLBAR_SEARCH_FIELD_WIDTH: Pixels = px(260.);
-const TOOLBAR_SEARCH_FIELD_PADDING: Pixels = px(8.);
-const TOOLBAR_SEARCH_FIELD_BORDER_WIDTH: Pixels = px(1.);
+const TOOLBAR_WIDGET_CHEVRON_GAP: Pixels = px(6.);
 pub(crate) const TOOLBAR_CONTROL_GROUP: &str = "title_bar_control";
 
-fn toolbar_control_layer(border_width: Pixels, toggled: bool, cx: &App) -> impl IntoElement {
+/// A widget has no surface of its own: only the mouse or its open popup fill it.
+fn flat_control_fill(toggled: bool, cx: &App) -> impl IntoElement {
+    let fills = ui::window_fills(cx);
     div()
+        .id(TOOLBAR_CONTROL_GROUP)
         .absolute()
-        .top(-border_width)
-        .left(-border_width)
-        .right(-border_width)
-        .bottom(-border_width)
-        .child(ui::frame_control_layer(
-            SharedString::new_static(TOOLBAR_CONTROL_GROUP),
-            toggled,
-            cx,
-        ))
+        .top(-TOOLBAR_WIDGET_FOCUS_RING_WIDTH)
+        .left(-TOOLBAR_WIDGET_FOCUS_RING_WIDTH)
+        .right(-TOOLBAR_WIDGET_FOCUS_RING_WIDTH)
+        .bottom(-TOOLBAR_WIDGET_FOCUS_RING_WIDTH)
+        .rounded(ui::GLASS_RADIUS_MEDIUM)
+        .when(toggled, |this| this.bg(fills.hover))
+        .group_hover(TOOLBAR_CONTROL_GROUP, move |style| style.bg(fills.hover))
+        .group_active(TOOLBAR_CONTROL_GROUP, move |style| style.bg(fills.open))
 }
 
-/// The colour of the widget icons and the chevron: IntelliJ recolours the `#CED0D6` stroke of
-/// the expui icons to `icon-default-stroke`, which is the theme's `icon` colour.
-pub(crate) fn toolbar_widget_icon_color(cx: &App) -> Color {
-    Color::Custom(cx.theme().colors().icon)
+pub(crate) fn toolbar_widget_icon_color() -> Color {
+    Color::Muted
 }
 
 #[derive(IntoElement)]
@@ -130,13 +128,13 @@ impl RenderOnce for ToolbarWidget {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let toggled = self.toggled;
         let focus_color = cx.theme().colors().border_focused;
-        let icon_color = toolbar_widget_icon_color(cx);
         let rem_size = window.rem_size();
         // The sizes are logical pixels like IntelliJ's, scaled only by `title_bar.icon_size`,
         // never by `ui_font_size`.
         let icon_scale = ui::chrome_icon_scale(ChromeRegion::TitleBar, cx).unwrap_or(1.);
         let icon_size = ui::exact_icon_size(TOOLBAR_WIDGET_ICON_SIDE * icon_scale, rem_size);
         let arrow_size = ui::exact_icon_size(TOOLBAR_WIDGET_ARROW_SIDE * icon_scale, rem_size);
+        let chevron_size = ui::exact_icon_size(TOOLBAR_WIDGET_CHEVRON_SIDE * icon_scale, rem_size);
         let leading_icon = if self.loading {
             Some(
                 Icon::new(IconName::LoadCircle)
@@ -181,11 +179,7 @@ impl RenderOnce for ToolbarWidget {
             .rounded(ui::GLASS_RADIUS_MEDIUM)
             .cursor(self.cursor_style)
             .focus_visible(move |style| style.border_color(focus_color))
-            .child(toolbar_control_layer(
-                TOOLBAR_WIDGET_FOCUS_RING_WIDTH,
-                toggled,
-                cx,
-            ))
+            .child(flat_control_fill(toggled, cx))
             .when_some(self.on_click, |this, on_click| {
                 let open_on_down_key = on_click.clone();
                 this.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -211,9 +205,9 @@ impl RenderOnce for ToolbarWidget {
                     h_flex()
                         .min_w_0()
                         .gap(TOOLBAR_WIDGET_CHEVRON_GAP)
-                        .child(Label::new(self.label).truncate())
+                        .child(Label::new(self.label).color(Color::Muted).truncate())
                         .when_some(self.upstream, |this, upstream| {
-                            this.child(upstream_tracking_icons(upstream, arrow_size))
+                            this.child(upstream_tracking_counts(upstream, arrow_size))
                         })
                         .child(
                             div()
@@ -221,8 +215,8 @@ impl RenderOnce for ToolbarWidget {
                                 .flex_none()
                                 .child(
                                     Icon::new(IconName::ChevronDown)
-                                        .size(icon_size)
-                                        .color(icon_color),
+                                        .size(chevron_size)
+                                        .color(Color::Placeholder),
                                 ),
                         ),
                 )
@@ -230,135 +224,55 @@ impl RenderOnce for ToolbarWidget {
     }
 }
 
-/// A field-shaped button that opens Search Everywhere, like the main toolbar search field of
-/// `SearchEverywhereRiderMainToolbarAction`: the magnifier, the muted text and the shortcut.
-#[derive(IntoElement)]
-pub(crate) struct ToolbarSearchField {
-    id: ElementId,
-    placeholder: SharedString,
-    action: Box<dyn Action>,
-}
-
-impl ToolbarSearchField {
-    pub(crate) fn new(
-        id: impl Into<ElementId>,
-        placeholder: impl Into<SharedString>,
-        action: Box<dyn Action>,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            placeholder: placeholder.into(),
-            action,
-        }
-    }
-}
-
-impl RenderOnce for ToolbarSearchField {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus_color = cx.theme().colors().border_focused;
-        let icon_scale = ui::chrome_icon_scale(ChromeRegion::TitleBar, cx).unwrap_or(1.);
-        let icon_size =
-            ui::exact_icon_size(TOOLBAR_WIDGET_ICON_SIDE * icon_scale, window.rem_size());
-        let tooltip = Tooltip::for_action_title(self.placeholder.clone(), self.action.as_ref());
-        let shortcut = KeyBinding::for_action(self.action.as_ref(), cx);
-        let action = self.action;
-
-        h_flex()
-            .id(self.id)
-            .debug_selector(|| SEARCH_FIELD_DEBUG_SELECTOR.into())
-            .role(Role::Button)
-            .aria_label(self.placeholder.clone())
-            .tab_index(0)
-            .font_ui(cx)
-            .flex_none()
-            .relative()
-            .group(TOOLBAR_CONTROL_GROUP)
-            .w(TOOLBAR_SEARCH_FIELD_WIDTH * icon_scale)
-            .h(ui::utils::title_bar_widget_height(cx))
-            .px(TOOLBAR_SEARCH_FIELD_PADDING)
-            .gap(TOOLBAR_WIDGET_ICON_TEXT_GAP)
-            .rounded(ui::GLASS_RADIUS_MEDIUM)
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .cursor(CursorStyle::IBeam)
-            .focus_visible(move |style| style.border_color(focus_color))
-            .child(toolbar_control_layer(
-                TOOLBAR_SEARCH_FIELD_BORDER_WIDTH,
-                false,
-                cx,
-            ))
-            // Keep the keyboard focus where it is, so Search Everywhere opens for the focused
-            // editor just like Double Shift does.
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                window.dispatch_action(action.boxed_clone(), cx)
+/// An arrow and a count for every direction that has commits, incoming first.
+fn upstream_tracking_counts(upstream: UpstreamTracking, arrow_size: IconSize) -> impl IntoElement {
+    let direction =
+        |icon: IconName, count: u32, selector: &'static str, arrow_selector: &'static str| {
+            (count > 0).then(|| {
+                h_flex()
+                    .debug_selector(|| selector.into())
+                    .gap(TOOLBAR_WIDGET_COUNT_GAP)
+                    .child(
+                        div()
+                            .debug_selector(|| arrow_selector.into())
+                            .child(Icon::new(icon).size(arrow_size).color(Color::Placeholder)),
+                    )
+                    .child(
+                        Label::new(count.to_string())
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder),
+                    )
             })
-            .tooltip(tooltip)
-            .child(
-                div().flex_none().child(
-                    Icon::new(IconName::MagnifyingGlass)
-                        .size(icon_size)
-                        .color(toolbar_widget_icon_color(cx)),
-                ),
-            )
-            .child(
-                div().flex_1().min_w_0().child(
-                    Label::new(self.placeholder)
-                        .color(Color::Placeholder)
-                        .truncate(),
-                ),
-            )
-            .child(div().flex_none().child(shortcut.color(Color::Placeholder)))
-    }
-}
-
-/// The incoming and outgoing commit arrows of IntelliJ's VCS widget
-/// (`GitToolbarWidgetAction.getInAndOutIcons`): a 12x12 blue incoming arrow and a green
-/// outgoing arrow, drawn edge to edge as one `RowIcon` for every direction that has commits,
-/// incoming first, 6 px after the branch name (`iconTextGap`) and 2 px before the chevron
-/// (`BEFORE_CHEVRON_GAP`).
-fn upstream_tracking_icons(upstream: UpstreamTracking, arrow_size: IconSize) -> impl IntoElement {
+        };
     h_flex()
         .flex_none()
-        .ml(px(4.))
-        .when(upstream.incoming, |this| {
-            this.child(
-                div()
-                    .debug_selector(|| "title_bar_incoming_commits".into())
-                    .child(
-                        Icon::new(IconName::IncomingCommits)
-                            .size(arrow_size)
-                            .color(Color::Info),
-                    ),
-            )
-        })
-        .when(upstream.outgoing, |this| {
-            this.child(
-                div()
-                    .debug_selector(|| "title_bar_outgoing_commits".into())
-                    .child(
-                        Icon::new(IconName::OutgoingCommits)
-                            .size(arrow_size)
-                            .color(Color::Success),
-                    ),
-            )
-        })
+        .gap(TOOLBAR_WIDGET_CHEVRON_GAP)
+        .children(direction(
+            IconName::IncomingCommits,
+            upstream.incoming,
+            "title_bar_incoming_commits",
+            "title_bar_incoming_arrow",
+        ))
+        .children(direction(
+            IconName::OutgoingCommits,
+            upstream.outgoing,
+            "title_bar_outgoing_commits",
+            "title_bar_outgoing_arrow",
+        ))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct UpstreamTracking {
-    pub(crate) incoming: bool,
-    pub(crate) outgoing: bool,
+    pub(crate) incoming: u32,
+    pub(crate) outgoing: u32,
 }
 
-/// The arrows shown for a branch that is behind or ahead of its upstream; only the non-zero
-/// directions are drawn.
+/// The counts shown for a branch that is behind or ahead of its upstream.
 pub(crate) fn upstream_tracking(ahead: u32, behind: u32) -> Option<UpstreamTracking> {
-    match (behind > 0, ahead > 0) {
-        (false, false) => None,
-        (incoming, outgoing) => Some(UpstreamTracking { incoming, outgoing }),
-    }
+    (ahead > 0 || behind > 0).then_some(UpstreamTracking {
+        incoming: behind,
+        outgoing: ahead,
+    })
 }
 
 #[cfg(test)]
@@ -426,39 +340,16 @@ mod tests {
     }
 
     #[test]
-    fn test_upstream_tracking_shows_only_nonzero_directions() {
-        assert_eq!(
-            upstream_tracking(0, 2),
-            Some(UpstreamTracking {
-                incoming: true,
-                outgoing: false
-            })
-        );
-        assert_eq!(
-            upstream_tracking(3, 0),
-            Some(UpstreamTracking {
-                incoming: false,
-                outgoing: true
-            })
-        );
-    }
-
-    #[test]
-    fn test_upstream_tracking_shows_both_directions_together() {
-        assert_eq!(
-            upstream_tracking(3, 2),
-            Some(UpstreamTracking {
-                incoming: true,
-                outgoing: true
-            })
-        );
-        assert_eq!(
-            upstream_tracking(u32::MAX, 1),
-            Some(UpstreamTracking {
-                incoming: true,
-                outgoing: true
-            })
-        );
+    fn test_upstream_tracking_counts_each_direction() {
+        for (ahead, behind) in [(0, 2), (3, 0), (3, 2), (u32::MAX, 1)] {
+            assert_eq!(
+                upstream_tracking(ahead, behind),
+                Some(UpstreamTracking {
+                    incoming: behind,
+                    outgoing: ahead
+                })
+            );
+        }
     }
 
     struct UpstreamWidgetView {
@@ -481,8 +372,8 @@ mod tests {
         init_test(cx);
         let (_view, cx) = cx.add_window_view(|_window, _cx| UpstreamWidgetView {
             upstream: Some(UpstreamTracking {
-                incoming: true,
-                outgoing: true,
+                incoming: 2,
+                outgoing: 1,
             }),
         });
         cx.run_until_parked();
@@ -498,8 +389,8 @@ mod tests {
             "the incoming arrow is drawn first, like the RowIcon of the IntelliJ widget: {incoming:?}, {outgoing:?}"
         );
         assert_eq!(
-            incoming.size, outgoing.size,
-            "both arrows are drawn at the widget icon size"
+            incoming.size.height, outgoing.size.height,
+            "both directions are drawn alike"
         );
     }
 
@@ -508,8 +399,8 @@ mod tests {
         init_test(cx);
         let (_view, cx) = cx.add_window_view(|_window, _cx| UpstreamWidgetView {
             upstream: Some(UpstreamTracking {
-                incoming: false,
-                outgoing: true,
+                incoming: 0,
+                outgoing: 1,
             }),
         });
         cx.run_until_parked();
@@ -576,20 +467,6 @@ mod tests {
             1,
             "a modified Down is left to the key bindings"
         );
-    }
-
-    #[gpui::test]
-    fn test_widget_icons_use_the_theme_icon_colour(cx: &mut TestAppContext) {
-        init_test(cx);
-        cx.update(|cx| {
-            let icon_color = toolbar_widget_icon_color(cx);
-            assert_ne!(
-                icon_color,
-                Color::Muted,
-                "IntelliJ recolours the widget icons to icon-default-stroke, not the muted text colour"
-            );
-            assert_eq!(icon_color.color(cx), cx.theme().colors().icon);
-        });
     }
 
     #[gpui::test]

@@ -1088,7 +1088,7 @@ impl ComposerArea {
             this.close_model_hub(*event, window, cx)
         });
         window.focus(&hub.focus_handle(cx), cx);
-        self.suggestions = None;
+        self.completion.suggestions = None;
         self.model_hub = Some((hub, subscription));
         cx.notify();
     }

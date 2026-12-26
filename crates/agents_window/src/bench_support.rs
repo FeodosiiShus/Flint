@@ -211,6 +211,7 @@ impl AgentsScenario {
                     directory: directory.clone(),
                     model: None,
                     effort: None,
+                    mode: None,
                     client_version: String::new(),
                 },
                 Some("Fix the sum".to_string()),

@@ -8,9 +8,8 @@ use gpui::{
 use smallvec::SmallVec;
 use std::mem;
 use ui::{
-    IslandMetrics,
     prelude::*,
-    utils::{TRAFFIC_LIGHT_PADDING, platform_title_bar_height, title_bar_widget_height},
+    utils::{TRAFFIC_LIGHT_PADDING, platform_title_bar_height},
 };
 use workspace::{MultiWorkspace, SidebarRenderState, SidebarSide};
 
@@ -24,18 +23,22 @@ const DEFAULT_TRAFFIC_LIGHT_POSITION: gpui::Point<Pixels> = gpui::point(px(9.), 
 
 pub const PLATFORM_TITLE_BAR_DEBUG_SELECTOR: &str = "platform_title_bar";
 const DEFAULT_TITLE_BAR_HEIGHT: Pixels = px(34.);
-
-fn title_bar_top_inset(height: Pixels, cx: &App) -> Pixels {
-    IslandMetrics::current(cx)
-        .half_gap()
-        .min(height - title_bar_widget_height(cx))
-        .max(Pixels::ZERO)
-}
+const START_PADDING: Pixels = px(8.);
 
 /// How far a window's title bar reaches from its top edge, down to where its islands begin.
 pub fn title_bar_extent(window: &Window, cx: &App) -> Pixels {
-    let height = platform_title_bar_height(window, cx);
-    height + title_bar_top_inset(height, cx)
+    platform_title_bar_height(window, cx)
+}
+
+/// The free room before the title bar's content: the macOS window buttons, or a plain margin.
+pub fn title_bar_start_padding(window: &Window, sidebar_covers_window_buttons: bool) -> Pixels {
+    if window.is_fullscreen() || window.is_simple_fullscreen() {
+        START_PADDING
+    } else if PlatformStyle::platform() == PlatformStyle::Mac && !sidebar_covers_window_buttons {
+        px(TRAFFIC_LIGHT_PADDING)
+    } else {
+        START_PADDING
+    }
 }
 
 /// Centres the macOS window buttons in a title bar that is `height` tall, unless `placed_y` says
@@ -150,8 +153,7 @@ impl Render for PlatformTitleBar {
         let supported_controls = window.window_controls();
         let decorations = window.window_decorations();
         let height = platform_title_bar_height(window, cx);
-        let top_inset = title_bar_top_inset(height, cx);
-        self.update_traffic_light_position(height + top_inset, window);
+        self.update_traffic_light_position(height, window);
         let close_action = Box::new(workspace::CloseWindow);
         let children = mem::take(&mut self.children);
 
@@ -163,7 +165,6 @@ impl Render for PlatformTitleBar {
             .window_control_area(WindowControlArea::Drag)
             .w_full()
             .h(height)
-            .pt(top_inset)
             .map(|this| {
                 this.on_mouse_down_out(cx.listener(move |this, _ev, _window, _cx| {
                     this.should_move = false;
@@ -213,23 +214,21 @@ impl Render for PlatformTitleBar {
             .map(|this| {
                 let show_left_controls = !(sidebar.open && sidebar.side == SidebarSide::Left);
 
-                if window.is_fullscreen() || window.is_simple_fullscreen() {
-                    this.pl_2()
-                } else if self.platform_style == PlatformStyle::Mac && show_left_controls {
-                    this.pl(px(TRAFFIC_LIGHT_PADDING))
-                } else if let Some(controls) = show_left_controls
-                    .then(|| {
-                        render_left_window_controls(
-                            button_layout,
-                            close_action.as_ref().boxed_clone(),
-                            window,
-                        )
-                    })
-                    .flatten()
-                {
-                    this.child(controls)
-                } else {
-                    this.pl_2()
+                let start_padding = title_bar_start_padding(window, !show_left_controls);
+                let controls = (show_left_controls
+                    && self.platform_style != PlatformStyle::Mac
+                    && !(window.is_fullscreen() || window.is_simple_fullscreen()))
+                .then(|| {
+                    render_left_window_controls(
+                        button_layout,
+                        close_action.as_ref().boxed_clone(),
+                        window,
+                    )
+                })
+                .flatten();
+                match controls {
+                    Some(controls) => this.child(controls),
+                    None => this.pl(start_padding),
                 }
             })
             .debug_selector(|| PLATFORM_TITLE_BAR_DEBUG_SELECTOR.into())

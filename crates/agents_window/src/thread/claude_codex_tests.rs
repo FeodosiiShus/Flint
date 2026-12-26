@@ -181,6 +181,7 @@ fn start(
                 directory: PathBuf::from("/code/app"),
                 model: None,
                 effort: None,
+                mode: None,
                 client_version: "0.0.0".into(),
             },
             prompt.map(ToOwned::to_owned),
@@ -216,6 +217,10 @@ fn requests(launcher: &FakeLauncher, name: &str) -> Vec<Value> {
         .filter(|message| method(message) == Some(name))
         .map(|message| message["params"].clone())
         .collect()
+}
+
+fn retries_asked_for() -> Value {
+    json!({"claudeCode": {"emitRawSDKMessages": [{"type": "system", "subtype": "api_retry"}]}})
 }
 
 fn effort(thread: &AgentThread) -> String {
@@ -567,7 +572,10 @@ async fn past_sessions_are_listed_and_replayed(cx: &mut TestAppContext) {
     });
     assert_eq!(
         requests(&launcher, "session/load"),
-        [json!({"sessionId": "old-1", "cwd": "/code/app", "mcpServers": []})]
+        [
+            json!({"sessionId": "old-1", "cwd": "/code/app", "mcpServers": [],
+            "_meta": retries_asked_for()})
+        ]
     );
     assert_eq!(
         requests(&launcher, "session/close"),
@@ -1127,6 +1135,7 @@ async fn signing_in_applies_startup_model_and_auto_approval_before_prompt(cx: &m
                 directory: PathBuf::from("/code/app"),
                 model: Some("sonnet".into()),
                 effort: None,
+                mode: None,
                 client_version: "0.0.0".into(),
             },
             Some("Hello".to_string()),
@@ -2456,5 +2465,37 @@ async fn clear_keeps_the_approval_mode_and_effort(cx: &mut TestAppContext) {
     thread.read_with(cx, |thread, _| {
         assert_eq!(mode_value(thread).as_deref(), Some("acceptEdits"));
         assert_eq!(effort(thread), "high");
+    });
+}
+
+#[gpui::test]
+async fn only_claude_code_is_asked_for_its_retries(cx: &mut TestAppContext) {
+    for harness in [Harness::ClaudeCode, Harness::Codex] {
+        let launcher = replaying_agent(adapter(CLAUDE_SESSION), turn(""), |_, _| false);
+        let _thread = start(harness, &launcher, None, cx);
+        cx.run_until_parked();
+        let sent = requests(&launcher, "session/new")[0]["_meta"].clone();
+        match harness {
+            Harness::ClaudeCode => assert_eq!(sent, retries_asked_for()),
+            _ => assert_eq!(sent, Value::Null),
+        }
+    }
+}
+
+#[gpui::test]
+async fn a_stopped_turn_no_longer_says_that_it_retries(cx: &mut TestAppContext) {
+    let launcher = replaying_agent(adapter(CODEX_SESSION), Vec::new(), |_, _| false);
+    let thread = start(Harness::Codex, &launcher, Some("Hi"), cx);
+    cx.run_until_parked();
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "session_info_update",
+            "_meta": {"codex": {"error": {"message": "Overloaded", "willRetry": true}}}}),
+    );
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| {
+        assert_eq!(thread.retry_line().as_deref(), Some("Retrying: Overloaded"));
+        thread.stop_turn(cx);
+        assert_eq!(thread.retry_line(), None);
     });
 }

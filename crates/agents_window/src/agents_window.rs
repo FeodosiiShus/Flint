@@ -12,6 +12,8 @@ mod session_switcher;
 mod session_titles;
 mod shell_environment;
 mod sidebar;
+mod start_mode;
+mod start_prompt;
 mod text_style;
 mod thread;
 mod thread_store;
@@ -75,6 +77,7 @@ use sidebar::{
     AgentsSidebar, AgentsSidebarEvent, DraggedAgentsSidebar, SessionSummary, SessionWorktree,
     SidebarSnapshot, row_fills,
 };
+use start_mode::StartModes;
 use text_style::{AgentText, text_field};
 use thread::{
     AgentOffer, AgentThread, OptionCategory, OptionChoice, SessionChange, StartOptions,
@@ -133,7 +136,8 @@ actions!(
     ]
 );
 
-const DEFAULT_SIDEBAR_WIDTH: Pixels = px(260.);
+// With the frame's gaps at both sides the conversation starts at 260 px, as in the design.
+const DEFAULT_SIDEBAR_WIDTH: Pixels = px(252.);
 const MIN_SIDEBAR_WIDTH: Pixels = px(200.);
 const MAX_SIDEBAR_WIDTH: Pixels = px(480.);
 /// What the sidebar leaves for the session beside it.
@@ -749,6 +753,7 @@ struct RememberedChoices {
     models: HashMap<Harness, SharedString>,
     model_labels: HashMap<Harness, SharedString>,
     efforts: HashMap<Harness, SharedString>,
+    modes: StartModes,
 }
 
 fn model_key(harness: Harness) -> String {
@@ -784,6 +789,7 @@ fn load_remembered_choices(cx: &App) -> RememberedChoices {
         models: read_per_harness(model_key),
         model_labels: read_per_harness(model_label_key),
         efforts: read_per_harness(effort_key),
+        modes: StartModes::load(&store),
     }
 }
 
@@ -888,6 +894,7 @@ pub struct AgentsWindow {
     #[cfg(test)]
     model_lists_built: Cell<usize>,
     is_model_menu_refreshing: Rc<Cell<bool>>,
+    start_modes: start_mode::StartModes,
     remembered_efforts: HashMap<Harness, SharedString>,
     effort_menu: PopoverMenuHandle<ContextMenu>,
     is_effort_menu_refreshing: Rc<Cell<bool>>,
@@ -904,6 +911,7 @@ pub struct AgentsWindow {
     checkout_mode: CheckoutMode,
     selected_worktree: Option<PathBuf>,
     prompt_editor: Entity<Editor>,
+    start_prompt: Entity<start_prompt::StartPrompt>,
     prompt_images: Vec<PastedImage>,
     /// Made the first time New worktree is chosen, then kept so its fields survive
     /// switching back and forth.
@@ -1019,6 +1027,9 @@ impl AgentsWindow {
         let agents_window = cx.entity();
         let content = cx.new(|cx| AgentsContent::new(&agents_window, cx));
         let title_row = cx.new(|cx| AgentsTitleRow::new(&agents_window, cx));
+        let start_prompt = cx.new(|cx| {
+            start_prompt::StartPrompt::new(prompt_editor.clone(), &agents_window, window, cx)
+        });
         // A harness installed while the window was open is picked up when the
         // user comes back to it.
         let subscriptions = vec![
@@ -1145,6 +1156,7 @@ impl AgentsWindow {
             model_lists_built: Cell::new(0),
             is_model_menu_refreshing: Rc::default(),
             remembered_efforts: remembered.efforts,
+            start_modes: remembered.modes,
             effort_menu: PopoverMenuHandle::default(),
             is_effort_menu_refreshing: Rc::default(),
             probed_model_harnesses: HashSet::new(),
@@ -1157,6 +1169,7 @@ impl AgentsWindow {
             checkout_mode: CheckoutMode::Local,
             selected_worktree: None,
             prompt_editor,
+            start_prompt,
             prompt_images: Vec::new(),
             worktree_form: None,
             window_handle: window.window_handle(),
@@ -1643,6 +1656,7 @@ impl AgentsWindow {
             self.unanswered_efforts.clear();
         }
         self.selected_folder = Some(folder.clone());
+        cx.notify();
         self.schedule_state_save(cx);
         self.fetch_effort_unasked(cx);
         self.read_checkouts(folder, cx);
@@ -2639,6 +2653,9 @@ impl AgentsWindow {
         match offer {
             Ok(offer) => {
                 self.failed_model_probes.remove(&harness);
+                if let Some(access) = &offer.access {
+                    self.start_modes.learn(harness, access, cx);
+                }
                 if probe.lists_models {
                     self.keep_models(harness, offer.models, directory, cx);
                 }
@@ -2752,6 +2769,9 @@ impl AgentsWindow {
         let is_opened = thread.session_id() == session.opened_session.as_deref();
         let option = thread.option(OptionCategory::Model).cloned();
         let offered_effort = thread.offered_effort();
+        if let Some(access) = thread.access_option() {
+            self.start_modes.learn(harness, access, cx);
+        }
         let model = thread.chosen_model();
         let previous = if model == session.model {
             None
@@ -4302,6 +4322,7 @@ impl AgentsWindow {
                     directory,
                     model: None,
                     effort: None,
+                    mode: None,
                     client_version,
                 };
                 thread::delete_unloaded_session(options, stored.session_id, launcher, &executor)
@@ -4913,6 +4934,7 @@ impl AgentsWindow {
         let model = self.remembered_models.get(&harness).cloned();
         let effort = self.remembered_efforts.get(&harness).cloned();
         let shown_model = self.chosen_model_option(harness);
+        let mode = self.start_modes.chosen(harness);
         let composed = self.prompt_editor.read(cx).text(cx);
         let message = Some(composed.clone())
             .filter(|prompt| !prompt.trim().is_empty())
@@ -4941,6 +4963,7 @@ impl AgentsWindow {
                 command,
                 model,
                 effort,
+                mode,
                 message,
                 shown_model,
                 composed,
@@ -4975,6 +4998,7 @@ impl AgentsWindow {
                         command,
                         model,
                         effort,
+                        mode,
                         message,
                         shown_model,
                         composed,
@@ -5026,6 +5050,7 @@ impl AgentsWindow {
         command: AgentCommand,
         model: Option<SharedString>,
         effort: Option<SharedString>,
+        mode: Option<SharedString>,
         message: Option<UserMessage>,
         shown_model: Option<ThreadOption>,
         composed: String,
@@ -5039,6 +5064,7 @@ impl AgentsWindow {
             directory: checkout.directory.clone(),
             model,
             effort,
+            mode,
             client_version: release_channel::AppVersion::global(cx).to_string(),
         };
         let thread = match message {
@@ -5336,7 +5362,9 @@ impl AgentsWindow {
             cx.observe(&thread, {
                 let mut changed_files = thread.read(cx).changed_file_count();
                 let mut has_loaded_changes = false;
+                let project = new_session.project.clone();
                 move |this, thread, cx| {
+                    start_prompt::remember_commands(&thread, &project, cx);
                     let id = this.session_of(&thread);
                     if let Some(id) = id {
                         this.sync_changed_session(id, cx);
@@ -5814,6 +5842,7 @@ impl AgentsWindow {
                 directory: directory.clone(),
                 model,
                 effort,
+                mode: None,
                 client_version: release_channel::AppVersion::global(cx).to_string(),
             },
             Some(prompt),
@@ -5897,6 +5926,7 @@ impl AgentsWindow {
         let effort = thread.lasting_effort();
         let shown = TranscriptTail::of(thread.shown_entries());
         let approval = thread.chosen_approval();
+        let unapplied_mode = thread.unapplied_mode();
         let choices = match thread.chosen_options() {
             choices if choices.is_empty() => self
                 .store
@@ -5908,10 +5938,15 @@ impl AgentsWindow {
         };
         // A stored conversation is never given up for a new session, even by an agent that does
         // not say that it can load it.
-        let stored = thread.stored_session().or_else(|| {
-            let stored = self.store.read(cx).entry(id)?;
-            Some(PastSession::from(stored))
-        });
+        // Except one the agent was never told of, as it did not get into its mode: going on in
+        // it would leave the mode out.
+        let stored = thread
+            .stored_session()
+            .or_else(|| {
+                let stored = self.store.read(cx).entry(id)?;
+                Some(PastSession::from(stored))
+            })
+            .filter(|_| unapplied_mode.is_none());
         let composer_area = session.view.read(cx).composer_area.clone();
         let draft = composer_area.read(cx).draft(cx);
         composer_area.update(cx, |composer_area, cx| {
@@ -5934,13 +5969,16 @@ impl AgentsWindow {
             directory: directory.clone(),
             model,
             effort,
+            mode: unapplied_mode.clone(),
             client_version: release_channel::AppVersion::global(cx).to_string(),
         };
         let thread = match (message, stored) {
             // A message the agent never answered is sent again, to a new session.
             (Some(message), _) => {
                 let thread = self.start_with_message(options, message, cx);
-                thread.update(cx, |thread, _| thread.restore_options(approval));
+                if unapplied_mode.is_none() {
+                    thread.update(cx, |thread, _| thread.restore_options(approval));
+                }
                 thread
             }
             (None, Some(stored)) => {
@@ -6652,6 +6690,7 @@ impl AgentsWindow {
             && !self.is_installed(self.selected_harness))
         .then(|| missing_harness_message(self.selected_harness));
         let is_repository = self.checkouts.is_repository;
+        let mode_picker = self.render_start_mode_picker(cx).into_any_element();
         let model_picker = self.render_start_model_picker(cx).into_any_element();
         let effort_picker = self.render_start_effort_picker(cx);
         let folder_chip = self.render_folder_chip(cx).into_any_element();
@@ -6716,7 +6755,7 @@ impl AgentsWindow {
                     .map(|strip| strip.px(px(12.)).pt(px(12.))),
             )
             .child(
-                div()
+                start_prompt::capture_keys(&self.start_prompt, div())
                     .key_context("AgentPrompt")
                     .track_focus(&prompt_focus_handle)
                     .px(px(15.))
@@ -6732,11 +6771,18 @@ impl AgentsWindow {
                     .gap(px(2.))
                     .items_center()
                     .justify_between()
-                    .child(attach_button(cx.listener(|_, _, window, cx| {
-                        pick_files(window, cx, |this: &mut Self, paths, window, cx| {
-                            this.attach_to_prompt(Incoming::Files(paths), window, cx)
-                        })
-                    })))
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(2.))
+                            .child(attach_button(cx.listener(|_, _, window, cx| {
+                                pick_files(window, cx, |this: &mut Self, paths, window, cx| {
+                                    this.attach_to_prompt(Incoming::Files(paths), window, cx)
+                                })
+                            })))
+                            .child(mode_picker),
+                    )
                     .child(
                         h_flex()
                             .flex_none()
@@ -6770,6 +6816,8 @@ impl AgentsWindow {
                 this.attach_to_prompt(Incoming::Files(paths.paths().to_vec()), window, cx)
             }),
         );
+
+        let card = start_prompt::with_list(&self.start_prompt, card);
 
         let location = h_flex()
             .w_full()
@@ -7394,28 +7442,18 @@ fn folder_and_branch(project: &Path, branch: Option<&SharedString>) -> String {
     parts.join(" · ")
 }
 
-pub(crate) fn field(cx: &App) -> Div {
-    design::raised_card(GLASS_RADIUS_MEDIUM, cx)
-        .border_color(gpui::transparent_black())
-        .h_flex()
-        .flex_none()
-        .h_7()
-        .px_2()
-        .gap_1p5()
-}
-
 pub(crate) fn floating_card(cx: &App) -> Div {
     let fill = cx
         .theme()
         .colors()
         .editor_background
         .alpha(1.)
-        .blend(design::raised_fill(cx));
+        .blend(ui::raised_fill(cx));
     composer_card(cx).bg(fill)
 }
 
 pub(crate) fn composer_card(cx: &App) -> Div {
-    design::raised_card(design::CARD_RADIUS, cx)
+    ui::raised_card(design::CARD_RADIUS, cx)
         .border_color(design::composer_border(cx))
         .v_flex()
         .w_full()

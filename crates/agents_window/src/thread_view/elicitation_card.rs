@@ -1269,7 +1269,7 @@ impl Focusable for ElicitationCard {
 }
 
 fn text_box(editor: Entity<Editor>, cx: &App) -> impl IntoElement {
-    crate::field(cx)
+    ui::field(cx)
         .w_full()
         .child(
             div()

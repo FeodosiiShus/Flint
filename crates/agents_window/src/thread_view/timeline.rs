@@ -169,8 +169,9 @@ pub(crate) struct Timeline {
     /// The answer that is still being written.
     streamed_answer: Option<Entity<Markdown>>,
     named_files: Entity<NamedFiles>,
-    /// The status the last row shows.
+    /// The status and the retry the last row shows.
     shown_status: ThreadStatus,
+    shown_retry: Option<SharedString>,
     #[cfg(test)]
     pub(crate) renders: usize,
     #[cfg(test)]
@@ -196,11 +197,11 @@ impl Timeline {
             cx.subscribe(&thread, |this, _, event, cx| this.follow_thread(event, cx)),
             cx.observe(&thread, |this, thread, cx| {
                 this.sync_streamed_answer(cx);
-                let (waited, changed, status) = {
+                let (waited, changed, status, retry) = {
                     let thread = thread.read(cx);
                     let waited = waited_tools(thread);
                     let changed = changed_tool_rows(thread, &this.waited_tools, &waited);
-                    (waited, changed, thread.status.clone())
+                    (waited, changed, thread.status.clone(), thread.retry_line())
                 };
                 if waited != this.waited_tools {
                     this.waited_tools = waited;
@@ -212,8 +213,9 @@ impl Timeline {
                     }
                     cx.notify();
                 }
-                if this.shown_status != status {
+                if this.shown_status != status || this.shown_retry != retry {
                     this.shown_status = status;
+                    this.shown_retry = retry;
                     let last_row = this.keys.len();
                     this.list.remeasure_items(last_row..last_row + 1);
                     cx.notify();
@@ -253,6 +255,7 @@ impl Timeline {
             streamed_answer: None,
             named_files,
             shown_status,
+            shown_retry: None,
             #[cfg(test)]
             renders: 0,
             #[cfg(test)]
@@ -1097,6 +1100,7 @@ impl Timeline {
         let thread = self.thread.read(cx);
         let has_clock = thread.children.any_running()
             || thread.has_background_work()
+            || thread.retry_line().is_some()
             || thread
                 .shown_entries()
                 .iter()
@@ -1826,7 +1830,7 @@ impl Timeline {
                         .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
                 });
                 let bubble = has_text.then(|| {
-                    design::raised_card(design::BUBBLE_RADIUS, cx)
+                    ui::raised_card(design::BUBBLE_RADIUS, cx)
                         .border_color(gpui::transparent_black())
                         .debug_selector(move || format!("thread-bubble-{index}"))
                         .min_w_0()

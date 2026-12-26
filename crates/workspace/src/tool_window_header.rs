@@ -1,49 +1,28 @@
-use crate::dock::{Dock, DockPosition, PanelHandle, PanelHeaderAction, panel_context_menu};
-use gpui::{Action, ElementId, Entity, FocusHandle, FontWeight};
+use crate::dock::{Dock, DockPosition, PanelHandle, PanelHeaderAction, add_panel_context_entries};
+use crate::tool_window_bar::{more_tool_windows_button, tool_window_tabs};
+use gpui::{Action as _, ElementId, Entity};
 use std::sync::Arc;
-use theme::UiDensity;
-use ui::{ChromeRegion, IconButtonShape, Tooltip, prelude::*, right_click_menu};
+use ui::{
+    ChromeRegion, ContextMenu, IconButtonShape, PopoverMenu, Tooltip, prelude::*, right_click_menu,
+};
 
 pub(crate) const TOOL_WINDOW_GROUP: &str = "tool-window";
 const PANEL_NAME_SUFFIX: &str = " Panel";
-const HEADER_LABEL_LEFT_INSET: Pixels = px(12.);
-const HEADER_LABEL_RIGHT_INSET: Pixels = px(16.);
-const HEADER_TOOLBAR_LEFT_INSET: Pixels = px(12.);
-const HEADER_TOOLBAR_RIGHT_INSET: Pixels = px(8.);
+const ROW_LEFT_INSET: Pixels = px(16.);
+const ROW_RIGHT_INSET: Pixels = px(8.);
+/// The row of the sidebar's tabs stands between the search field and the tree.
+const SIDEBAR_ROW_HEIGHT: Pixels = px(24.);
+const SIDEBAR_ROW_TOP_PADDING: Pixels = px(12.);
+const SIDEBAR_ROW_BOTTOM_PADDING: Pixels = px(10.);
+/// Room for the focus outline of the first and last tab inside the scrolling row.
+const TAB_OUTLINE_ROOM: Pixels = px(4.);
 const HEADER_ACTION_BUTTON_SIZE: Pixels = px(22.);
 const HEADER_ACTION_ICON_SIZE: Pixels = px(16.);
 const HEADER_ACTION_ICON_MARGIN: Pixels = px(3.);
-const HEADER_LABEL_COMPACT_FONT_SIZE_OFFSET: Pixels = px(-1.);
-const HEADER_BORDER_WIDTH: Pixels = px(1.);
-// The New UI creates the header id label as `BaseLabel(ui, ExperimentalUI.isNewUI())`, which
-// derives `Font.BOLD`.
-const HEADER_TITLE_WEIGHT: FontWeight = FontWeight::BOLD;
+const CONTENT_SEPARATOR_HEIGHT: Pixels = px(16.);
 
 pub(crate) fn tool_window_title(name: &str) -> &str {
     name.strip_suffix(PANEL_NAME_SUFFIX).unwrap_or(name)
-}
-
-// The header's Hide button copies IntelliJ's `HideActiveWindow` (⇧⎋), so its tooltip shows that
-// shortcut rather than the dock toggle's.
-fn header_hide_tooltip_action() -> Box<dyn Action> {
-    crate::CloseActiveDock.boxed_clone()
-}
-
-// The header's bottom line separates header tabs, like the Git tool window's, from their
-// content. IntelliJ also draws it under every bottom-anchored tool window
-// (`ToolWindowHeader.paintComponent`), where it only reads as a stray line above a list.
-fn draws_bottom_line(has_header_content: bool) -> bool {
-    has_header_content
-}
-
-fn header_label_size(window: &Window, cx: &App) -> LabelSize {
-    match theme::theme_settings(cx).ui_density(cx) {
-        UiDensity::Compact => LabelSize::Custom(rems(
-            f32::from(TextSize::Default.pixels(cx)) / f32::from(window.rem_size())
-                + HEADER_LABEL_COMPACT_FONT_SIZE_OFFSET / window.rem_size(),
-        )),
-        UiDensity::Default | UiDensity::Comfortable => LabelSize::Default,
-    }
 }
 
 fn header_action_side(icon_size: IconSize, rem_size: Pixels) -> Pixels {
@@ -61,170 +40,238 @@ fn header_action_metrics(window: &Window, cx: &App) -> (IconSize, Pixels) {
     (icon_size, header_action_side(icon_size, window.rem_size()))
 }
 
-fn header_action_button(
-    id: impl Into<ElementId>,
-    icon: IconName,
-    label: &'static str,
-    icon_size: IconSize,
-    side: Pixels,
-) -> IconButton {
-    IconButton::new(id, icon)
-        .shape(IconButtonShape::Square)
-        .icon_size(icon_size)
-        .box_size(side)
-        .aria_label(label)
-}
-
-pub(crate) fn render_tool_window_header(
-    position: DockPosition,
+/// The menu of the row of tabs: what the buttons of the shown tool window do, hiding the side,
+/// and where the tool window can go.
+fn row_menu(
     panel: Arc<dyn PanelHandle>,
     dock: Entity<Dock>,
-    dock_focus_handle: FocusHandle,
-    hide_action: Box<dyn Action>,
-    show_actions: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ContextMenu> {
+    let actions = panel.header_actions(window, cx);
+    let focus_handle = panel.activation_focus_handle(cx);
+    let dock_focus_handle = dock.read(cx).dock_focus_handle();
+    ContextMenu::build(window, cx, move |mut menu, window, cx| {
+        if !actions.is_empty() {
+            menu = menu.context(focus_handle);
+            for PanelHeaderAction {
+                tooltip, action, ..
+            } in actions
+            {
+                menu = menu.action(tooltip, action);
+            }
+        }
+        menu = panel.extend_row_menu(menu, window, cx);
+        if !menu.is_empty() {
+            menu = menu.separator();
+        }
+        let hide_dock = dock.clone();
+        menu = menu.entry(
+            "Hide",
+            Some(crate::CloseActiveDock.boxed_clone()),
+            move |window, cx| {
+                window.focus(&dock_focus_handle, cx);
+                let action = hide_dock.read(cx).toggle_action();
+                window.dispatch_action(action, cx);
+            },
+        );
+        menu = add_panel_context_entries(menu.separator(), panel, dock.clone(), window, cx);
+        add_closed_right_side_entries(menu, &dock, window, cx)
+    })
+}
+
+/// A closed side at the right has no tabs and no button, so the menu of another side lists its
+/// tool windows.
+fn add_closed_right_side_entries(
+    menu: ContextMenu,
+    dock: &Entity<Dock>,
+    window: &mut Window,
+    cx: &mut App,
+) -> ContextMenu {
+    let Some(workspace) = dock.read(cx).workspace().upgrade() else {
+        return menu;
+    };
+    let right_dock = workspace.read(cx).right_dock().clone();
+    let state = right_dock.read(cx);
+    if right_dock == *dock || state.is_open() || state.panels_len() == 0 {
+        return menu;
+    }
+    crate::tool_window_bar::more_tool_windows_menu(
+        menu.separator().header("Right Side"),
+        &right_dock,
+        window,
+        cx,
+    )
+}
+
+/// The row of a side: its tool windows as tabs, then, after a thin line, the tabs of the shown
+/// window itself. A side at the left or right also shows that window's buttons while the mouse is
+/// over it; the bottom side has them in the row's menu only.
+pub(crate) fn render_tool_window_header(
+    dock: &Dock,
+    panel: Arc<dyn PanelHandle>,
     header_content: Option<AnyElement>,
-    window: &Window,
-    cx: &App,
+    always_show_actions: bool,
+    window: &mut Window,
+    cx: &mut Context<Dock>,
 ) -> AnyElement {
+    let position = dock.position();
     let position_key = position.key();
     let panel_id = panel.panel_id();
-    let title = tool_window_title(
-        panel
-            .icon_tooltip(window, cx)
-            .unwrap_or_else(|| panel.persistent_name()),
-    );
-    let hide_tooltip_action = header_hide_tooltip_action();
-    let label_size = header_label_size(window, cx);
-    let (icon_size, button_side) = header_action_metrics(window, cx);
-    // `ToolWindow.Header.borderColor` resolves to the main window background, gray-30 in Islands
-    // Dark and gray-150 in Islands Light.
-    let bottom_border_color = cx.theme().colors().background;
+    let dock_entity = cx.entity();
+    let dock_focus_handle = dock.dock_focus_handle();
+    let (tabs, has_hidden) = tool_window_tabs(dock, &dock_entity, window, cx);
+    let scroll_handle = dock.tabs_scroll_handle();
+    let beside_the_editor = position != DockPosition::Bottom;
 
-    let header_action_buttons = panel
-        .header_actions(window, cx)
-        .into_iter()
-        .map(|header_action| {
-            let PanelHeaderAction {
-                id,
-                icon,
-                tooltip,
-                action,
-            } = header_action;
-            let tooltip_action = action.boxed_clone();
-            let dock_focus_handle = dock_focus_handle.clone();
-            let button = header_action_button(
-                (ElementId::from(("tool-window-header-action", panel_id)), id),
-                icon,
-                tooltip,
-                icon_size,
-                button_side,
+    let actions = beside_the_editor.then(|| {
+        let (icon_size, button_side) = header_action_metrics(window, cx);
+        let header_actions = panel.header_actions(window, cx);
+        // A window without actions of its own keeps `⋯` in sight, as the only sign of its menu.
+        let on_hover = !always_show_actions && !header_actions.is_empty();
+        let options = PopoverMenu::new(("tool-window-options", panel_id))
+            .menu({
+                let panel = panel.clone();
+                let dock_entity = dock_entity.clone();
+                move |window, cx| Some(row_menu(panel.clone(), dock_entity.clone(), window, cx))
+            })
+            .trigger_with_tooltip(
+                IconButton::new(("tool-window-options-button", panel_id), IconName::Ellipsis)
+                    .shape(IconButtonShape::Square)
+                    .icon_size(icon_size)
+                    .icon_color(Color::Muted)
+                    .box_size(button_side)
+                    .aria_label("Tool Window Options"),
+                Tooltip::text("Options"),
+            );
+        h_flex()
+            .flex_none()
+            .when(on_hover, |this| this.visible_on_hover(TOOL_WINDOW_GROUP))
+            .children(header_actions.into_iter().map(
+                |PanelHeaderAction {
+                     id,
+                     icon,
+                     tooltip,
+                     action,
+                 }| {
+                    let tooltip_action = action.boxed_clone();
+                    let dock_focus_handle = dock_focus_handle.clone();
+                    let button = IconButton::new(
+                        (ElementId::from(("tool-window-header-action", panel_id)), id),
+                        icon,
+                    )
+                    .shape(IconButtonShape::Square)
+                    .icon_size(icon_size)
+                    .icon_color(Color::Muted)
+                    .box_size(button_side)
+                    .aria_label(tooltip)
+                    .tooltip(move |_window, cx| Tooltip::for_action(tooltip, &*tooltip_action, cx))
+                    .on_click(move |_, window, cx| {
+                        window.focus(&dock_focus_handle, cx);
+                        window.dispatch_action(action.boxed_clone(), cx);
+                    });
+                    div()
+                        .debug_selector(move || {
+                            format!("tool_window_header_action_{id}_{position_key}")
+                        })
+                        .child(button)
+                },
+            ))
+            .child(
+                div()
+                    .debug_selector(move || format!("tool_window_options_{position_key}"))
+                    .child(options),
             )
-            .tooltip(move |_window, cx| Tooltip::for_action(tooltip, &*tooltip_action, cx))
-            .on_click(move |_, window, cx| {
-                window.focus(&dock_focus_handle, cx);
-                window.dispatch_action(action.boxed_clone(), cx);
-            });
-            div()
-                .debug_selector(move || format!("tool_window_header_action_{id}_{position_key}"))
-                .child(button)
-        })
-        .collect::<Vec<_>>();
-
-    let hide_button = header_action_button(
-        ("tool-window-header-hide", panel_id),
-        IconName::GeneralHide,
-        "Hide",
-        icon_size,
-        button_side,
-    )
-    .tooltip(move |_window, cx| Tooltip::for_action("Hide", &*hide_tooltip_action, cx))
-    .on_click(move |_, window, cx| {
-        window.focus(&dock_focus_handle, cx);
-        window.dispatch_action(hide_action.boxed_clone(), cx);
     });
 
-    let actions = h_flex()
-        .flex_none()
-        .when(!show_actions, |this| {
-            this.visible_on_hover(TOOL_WINDOW_GROUP)
+    // A height the user set for tool window headers is the height of this row.
+    let configured_height = ui::chrome_height(ChromeRegion::Panel, cx);
+    let row_height = configured_height.unwrap_or(if beside_the_editor {
+        SIDEBAR_ROW_HEIGHT + SIDEBAR_ROW_TOP_PADDING + SIDEBAR_ROW_BOTTOM_PADDING
+    } else {
+        ui::TAB_ROW_HEIGHT
+    });
+    // Behind the tabs, so that a right click on a tab, which has a menu of its own, doesn't
+    // reach it.
+    let menu_area = right_click_menu(("tool-window-header-menu", panel_id))
+        .menu({
+            let panel = panel.clone();
+            let dock_entity = dock_entity.clone();
+            move |window, cx| row_menu(panel.clone(), dock_entity.clone(), window, cx)
         })
-        .children(header_action_buttons)
-        .child(
-            div()
-                .debug_selector(move || format!("tool_window_header_hide_{position_key}"))
-                .child(hide_button),
-        );
+        .trigger(move |_is_menu_open, _window, _cx| div().w_full().h(row_height));
 
-    let has_bottom_line = draws_bottom_line(header_content.is_some());
-    let leading = match header_content {
-        Some(content) => h_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .pl(HEADER_LABEL_LEFT_INSET)
-            .gap(HEADER_LABEL_RIGHT_INSET)
-            .child(
-                div()
-                    .debug_selector(move || format!("tool_window_header_title_{position_key}"))
-                    .flex_none()
-                    .child(
-                        Label::new(title)
-                            .size(label_size)
-                            .weight(HEADER_TITLE_WEIGHT),
-                    ),
-            )
-            .child(
-                div()
-                    .debug_selector(move || format!("tool_window_header_content_{position_key}"))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_hidden()
-                    .child(content),
-            )
-            .into_any_element(),
-        None => div()
-            .flex_1()
-            .min_w_0()
-            .pl(HEADER_LABEL_LEFT_INSET)
-            .child(
-                div()
-                    .debug_selector(move || format!("tool_window_header_title_{position_key}"))
-                    .child(
-                        Label::new(title)
-                            .size(label_size)
-                            .weight(HEADER_TITLE_WEIGHT)
-                            .truncate(),
-                    ),
-            )
-            .into_any_element(),
-    };
-
-    let header = h_flex()
+    h_flex()
         .debug_selector(move || format!("tool_window_header_{position_key}"))
         .relative()
+        // The menu's element has no size of its own, so its place is given to it here.
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .child(menu_area),
+        )
         .flex_none()
         .w_full()
-        .h(ui::panel_header_height(cx))
-        .pr(HEADER_TOOLBAR_RIGHT_INSET)
-        .gap(HEADER_TOOLBAR_LEFT_INSET)
-        .child(leading)
-        .child(actions)
-        .when(has_bottom_line, |this| {
-            this.child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(HEADER_BORDER_WIDTH)
-                    .bg(bottom_border_color),
-            )
-        });
-
-    right_click_menu(("tool-window-header-menu", panel_id))
-        .menu(move |window, cx| panel_context_menu(panel.clone(), dock.clone(), false, window, cx))
-        .trigger(move |_is_menu_open, _window, _cx| header)
+        .pl(ROW_LEFT_INSET - TAB_OUTLINE_ROOM)
+        .pr(ROW_RIGHT_INSET)
+        .h(row_height)
+        .when(beside_the_editor && configured_height.is_none(), |this| {
+            this.pt(SIDEBAR_ROW_TOP_PADDING)
+                .pb(SIDEBAR_ROW_BOTTOM_PADDING)
+        })
+        .child(
+            h_flex()
+                .relative()
+                .flex_initial()
+                .min_w_0()
+                .h_full()
+                .child(
+                    h_flex()
+                        .id(("tool-window-tabs", position as usize))
+                        .flex_initial()
+                        .min_w_0()
+                        .h_full()
+                        .px(TAB_OUTLINE_ROOM)
+                        .gap(ui::SIDE_TAB_GAP)
+                        .overflow_x_scroll()
+                        .track_scroll(&scroll_handle)
+                        .children(tabs),
+                )
+                .child(more_tool_windows_button(
+                    dock_entity.clone(),
+                    position_key,
+                    has_hidden,
+                    scroll_handle,
+                    cx,
+                )),
+        )
+        .map(|this| match header_content {
+            Some(content) => this
+                .child(
+                    div()
+                        .flex_none()
+                        .mx(ui::SIDE_TAB_GAP / 2.)
+                        .w(px(1.))
+                        .h(CONTENT_SEPARATOR_HEIGHT)
+                        .bg(cx.theme().colors().border_variant),
+                )
+                .child(
+                    h_flex()
+                        .debug_selector(move || {
+                            format!("tool_window_header_content_{position_key}")
+                        })
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_hidden()
+                        .child(content),
+                ),
+            None => this.child(div().flex_1()),
+        })
+        .children(actions)
         .into_any_element()
 }
 
@@ -244,41 +291,6 @@ mod tests {
             header_action_side(IconSize::Custom(rems(1.5)), rem_size),
             px(30.),
             "a larger icon keeps 3 px around it"
-        );
-    }
-
-    #[test]
-    fn tool_window_header_title_is_bold_like_the_new_ui_id_label() {
-        assert_eq!(HEADER_TITLE_WEIGHT, FontWeight::BOLD);
-    }
-
-    #[test]
-    fn tool_window_header_hide_tooltip_shows_the_hide_active_window_shortcut() {
-        let action = header_hide_tooltip_action();
-        assert!(
-            action.partial_eq(&crate::CloseActiveDock),
-            "the Hide tooltip shows the binding of IntelliJ's HideActiveWindow, got {}",
-            action.name()
-        );
-        for toggle in [
-            crate::ToggleLeftDock.boxed_clone(),
-            crate::ToggleBottomDock.boxed_clone(),
-            crate::ToggleRightDock.boxed_clone(),
-        ] {
-            assert!(
-                !action.partial_eq(toggle.as_ref()),
-                "the Hide tooltip does not show the {} shortcut",
-                toggle.name()
-            );
-        }
-    }
-
-    #[test]
-    fn tool_window_header_bottom_line_is_drawn_only_under_header_tabs() {
-        assert!(draws_bottom_line(true));
-        assert!(
-            !draws_bottom_line(false),
-            "a tool window without header tabs, docked anywhere, has no line under its header"
         );
     }
 }

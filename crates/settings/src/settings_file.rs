@@ -208,6 +208,15 @@ pub fn test_settings() -> &'static str {
             crate::default_settings().as_ref(),
         )
         .unwrap();
+        // The editor's tests cover indent guides and the scrollbar with markers, which are off
+        // by default.
+        util::merge_non_null_json_value_into(
+            serde_json::json!({
+                "indent_guides": { "enabled": true },
+                "scrollbar": { "show": "auto" },
+            }),
+            &mut value,
+        );
         #[cfg(not(target_os = "windows"))]
         util::merge_non_null_json_value_into(
             serde_json::json!({

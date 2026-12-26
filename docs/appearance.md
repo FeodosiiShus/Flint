@@ -52,7 +52,7 @@ Each bar takes a `height` from 24 to 64 and an `icon_size` from 10 to 32. `null`
 }
 ```
 
-`toolbar` is the row above the editor, and `panel` is the header of a tool window. These keys work only in your own settings, not in a project's.
+`toolbar` is the row above the editor, and `panel` is the row of tool window tabs. These keys work only in your own settings, not in a project's.
 
 For a tighter layout everywhere, use:
 
@@ -96,7 +96,13 @@ Popups, menus and the window's bars are translucent. Popups, tool windows, sideb
 - **Reduce transparency** makes them opaque.
 - **Reduce motion** turns off their animations. `"reduce_motion": "on"` or `"off"` overrides it for Flint.
 
+## Sidebar and tool windows
+
+The window has no icon bars: the tool windows of each side are tabs. The sidebar lies on the frame and is 260 px wide, the bottom side is closed when you open a project. [Tool windows](tool-windows.md#tool-windows) says how to open them, move them and change where the bottom side lies.
+
 ## Title bar
+
+From left to right: the button that shows or hides the sidebar, a tab for each project of the window, and the branch with the numbers of incoming and outgoing commits, or `Version Control` in a folder without Git. While the sidebar is hidden, buttons for Search Everywhere and the tool windows stand beside the first one.
 
 ```json
 {
@@ -108,4 +114,4 @@ Popups, menus and the window's bars are translucent. Popups, tool windows, sideb
 }
 ```
 
-These show the Search Everywhere field, a button for worktrees, and the state of the repository in the branch icon.
+These show Search Everywhere (in the sidebar, or as a button in the title bar while the sidebar is hidden), a button for worktrees, and the state of the repository in the branch icon.

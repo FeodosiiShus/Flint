@@ -1,6 +1,7 @@
 use crate::Workspace;
 use crate::focus_follows_mouse::FocusFollowsMouse as _;
 use crate::persistence::model::DockData;
+use crate::tool_window_bar::{bottom_side_button, error_count, sidebar_search_field, tab_rank};
 use crate::tool_window_header::{TOOL_WINDOW_GROUP, render_tool_window_header};
 use crate::{DraggedDock, Event, FocusFollowsMouse, ModalLayer, Pane, WorkspaceSettings};
 use anyhow::Context as _;
@@ -8,9 +9,10 @@ use client::proto;
 use db::kvp::KeyValueStore;
 
 use gpui::{
-    Action, AnyView, App, Axis, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    IntoElement, KeyContext, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Render,
-    StyleRefinement, Styled, Subscription, WeakEntity, Window, deferred, div, px,
+    Action, AnyElement, AnyView, App, Axis, Context, Entity, EntityId, EventEmitter, FocusHandle,
+    Focusable, IntoElement, KeyContext, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,
+    ReadGlobal as _, Render, ScrollHandle, StyleRefinement, Styled, Subscription, WeakEntity,
+    Window, deferred, div, px,
 };
 use serde::{Deserialize, Serialize};
 use settings::{
@@ -142,6 +144,11 @@ pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
     fn header_content(&self, _window: &Window, _cx: &App) -> Option<AnyView> {
         None
     }
+    /// Adds what the tool window itself offers to the right-click menu of its side's row of
+    /// tabs, after the entries of [`Panel::header_actions`].
+    fn extend_row_menu(&self, menu: ContextMenu, _window: &Window, _cx: &App) -> ContextMenu {
+        menu
+    }
 }
 
 pub trait PanelHandle: Send + Sync {
@@ -176,6 +183,7 @@ pub trait PanelHandle: Send + Sync {
     fn hide_button_setting(&self, cx: &App) -> Option<HideButtonSetting>;
     fn header_actions(&self, window: &Window, cx: &App) -> Vec<PanelHeaderAction>;
     fn header_content(&self, window: &Window, cx: &App) -> Option<AnyView>;
+    fn extend_row_menu(&self, menu: ContextMenu, window: &Window, cx: &App) -> ContextMenu;
     fn move_to_next_position(&self, window: &mut Window, cx: &mut App) {
         let current_position = self.position(window, cx);
         let next_position = [
@@ -316,13 +324,10 @@ where
     fn header_content(&self, window: &Window, cx: &App) -> Option<AnyView> {
         self.read(cx).header_content(window, cx)
     }
-}
 
-/// Whether the focus is in the panel, also when the panel was just opened. `contains_focused` only
-/// knows elements of the last frame, and a new panel would look inactive in its first one.
-pub(crate) fn panel_has_focus(panel: &dyn PanelHandle, window: &Window, cx: &App) -> bool {
-    panel.panel_focus_handle(cx).contains_focused(window, cx)
-        || panel.activation_focus_handle(cx).is_focused(window)
+    fn extend_row_menu(&self, menu: ContextMenu, window: &Window, cx: &App) -> ContextMenu {
+        self.read(cx).extend_row_menu(menu, window, cx)
+    }
 }
 
 impl From<&dyn PanelHandle> for AnyView {
@@ -345,6 +350,7 @@ pub struct Dock {
     zoom_layer_open: bool,
     modal_layer: Entity<ModalLayer>,
     resize_dragged: bool,
+    tabs_scroll_handle: ScrollHandle,
     _subscriptions: [Subscription; 2],
 }
 
@@ -539,6 +545,7 @@ impl Dock {
                 zoom_layer_open: false,
                 modal_layer,
                 resize_dragged: false,
+                tabs_scroll_handle: ScrollHandle::new(),
             }
         });
 
@@ -585,12 +592,24 @@ impl Dock {
         dock
     }
 
+    pub(crate) fn workspace(&self) -> WeakEntity<Workspace> {
+        self.workspace.clone()
+    }
+
     pub fn position(&self) -> DockPosition {
         self.position
     }
 
     pub fn is_open(&self) -> bool {
         self.presence.is_shown()
+    }
+
+    pub(crate) fn dock_focus_handle(&self) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+
+    pub(crate) fn tabs_scroll_handle(&self) -> ScrollHandle {
+        self.tabs_scroll_handle.clone()
     }
 
     fn resizable(&self, cx: &App) -> bool {
@@ -628,10 +647,18 @@ impl Dock {
             .map(|entry| &entry.panel)
     }
 
-    pub fn first_enabled_panel_idx(&mut self, cx: &mut Context<Self>) -> anyhow::Result<usize> {
+    /// The enabled tool window whose tab comes first.
+    pub fn first_enabled_panel_idx(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<usize> {
         self.panel_entries
             .iter()
-            .position(|entry| entry.panel.enabled(cx))
+            .enumerate()
+            .filter(|(_, entry)| entry.panel.enabled(cx))
+            .min_by_key(|(_, entry)| tab_rank(entry.panel.as_ref(), window, cx))
+            .map(|(index, _)| index)
             .with_context(|| {
                 format!(
                     "Couldn't find any enabled panel for the {} dock.",
@@ -966,17 +993,25 @@ impl Dock {
         let Some(serialized) = self.restoration.pending().cloned() else {
             return;
         };
+        // The closed bottom side still has to learn which tool window its button brings back.
         let waiting_for_active_panel = serialized
             .active_panel
             .as_deref()
-            .filter(|_| serialized.visible)
+            .filter(|_| serialized.visible || self.position == DockPosition::Bottom)
             .is_some_and(|name| self.panel_index_for_persistent_name(name, cx).is_none());
         if waiting_for_active_panel {
-            self.restore_open(serialized.visible, window, cx);
+            if self.position != DockPosition::Bottom {
+                self.restore_open(serialized.visible, window, cx);
+            }
         } else {
             self.apply_serialized_state(&serialized, window, cx);
             self.restoration.discard_pending();
         }
+    }
+
+    /// A project opens with its bottom side closed.
+    fn restores_open(&self, serialized: &DockData) -> bool {
+        serialized.visible && self.position != DockPosition::Bottom
     }
 
     fn apply_serialized_state(
@@ -985,20 +1020,30 @@ impl Dock {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(active_panel) = serialized
+        let open = self.restores_open(serialized);
+        let active_panel = serialized
             .active_panel
             .as_deref()
-            .filter(|_| serialized.visible)
-            && let Some(idx) = self.panel_index_for_persistent_name(active_panel, cx)
+            .and_then(|name| self.panel_index_for_persistent_name(name, cx));
+        if open && let Some(index) = active_panel {
+            self.activate_panel_internal(index, window, cx);
+        }
+        // Not activated: a terminal that is told it is shown starts a shell.
+        if self.position == DockPosition::Bottom
+            && !self.is_open()
+            && self.active_panel_index.is_none()
         {
-            self.activate_panel_internal(idx, window, cx);
+            self.active_panel_index = active_panel;
         }
         if serialized.zoom
             && let Some(panel) = self.active_panel()
         {
             panel.set_zoomed(true, window, cx)
         }
-        self.restore_open(serialized.visible, window, cx);
+        // A side that something else opened while the workspace loaded stays open.
+        if self.position != DockPosition::Bottom {
+            self.restore_open(open, window, cx);
+        }
     }
 
     pub(crate) fn finish_restoration(&mut self) {
@@ -1426,6 +1471,26 @@ impl Dock {
     }
 }
 
+impl Dock {
+    /// The foot of the sidebar, unless no tool window is at the bottom.
+    fn render_bottom_side_button(&self, window: &Window, cx: &App) -> Option<AnyElement> {
+        let workspace = self.workspace.upgrade()?;
+        let workspace = workspace.read(cx);
+        let bottom_dock = workspace.bottom_dock.read(cx);
+        if bottom_dock.panels_len() == 0 {
+            return None;
+        }
+        let errors = error_count(
+            self.panel_handles()
+                .chain(bottom_dock.panel_handles())
+                .chain(workspace.right_dock.read(cx).panel_handles()),
+            window,
+            cx,
+        );
+        Some(bottom_side_button(bottom_dock.is_open(), errors, cx))
+    }
+}
+
 impl Render for Dock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dispatch_context = Self::dispatch_context();
@@ -1439,14 +1504,16 @@ impl Render for Dock {
         if let Some(entry) = drawn_entry {
             let position = self.position;
             let pane = entry.panel.pane(cx);
-            let header_tab_bar = pane
-                .as_ref()
-                .filter(|pane| pane.read(cx).shows_tab_bar_in_tool_window_header())
-                .map(|pane| {
-                    pane.update(cx, |pane, cx| {
+            let header_content = match pane.as_ref() {
+                Some(pane) if pane.read(cx).shows_tab_bar_in_tool_window_header() => pane
+                    .update(cx, |pane, cx| {
                         pane.render_tool_window_header_tab_bar(window, cx)
-                    })
-                });
+                    }),
+                _ => entry
+                    .panel
+                    .header_content(window, cx)
+                    .map(|content| content.into_any_element()),
+            };
             let header_settings = WorkspaceSettings::get_global(cx).tool_window_headers;
             let position_key = position.key();
             let resizable = self.is_open() && self.resizable(cx);
@@ -1526,7 +1593,7 @@ impl Render for Dock {
                             .cursor_col_resize(),
                         DockPosition::Bottom => handle
                             .absolute()
-                            .top(-RESIZE_HANDLE_SIZE / 2.)
+                            .top((island_metrics.gap - RESIZE_HANDLE_SIZE) / 2.)
                             .left(px(0.))
                             .w_full()
                             .h(RESIZE_HANDLE_SIZE)
@@ -1534,37 +1601,29 @@ impl Render for Dock {
                         DockPosition::Right => handle
                             .absolute()
                             .top(px(0.))
-                            .left(-RESIZE_HANDLE_SIZE / 2.)
+                            .left((island_metrics.gap - RESIZE_HANDLE_SIZE) / 2.)
                             .h_full()
                             .w(RESIZE_HANDLE_SIZE)
                             .cursor_col_resize(),
                     });
                 deferred(handle)
             };
-            // A pane that keeps its tab bar shows its tabs and their buttons where the header
-            // would be.
-            let header_shown = pane.is_none() || header_tab_bar.is_some();
-            let header = header_shown.then(|| {
-                let header_content = header_tab_bar.or_else(|| {
-                    entry
-                        .panel
-                        .header_content(window, cx)
-                        .map(|content| content.into_any_element())
-                });
-                render_tool_window_header(
-                    position,
-                    entry.panel.clone(),
-                    cx.entity(),
-                    self.focus_handle.clone(),
-                    self.toggle_action(),
-                    header_settings.always_show_actions
-                        || self.focus_handle.contains_focused(window, cx)
-                        || panel_has_focus(entry.panel.as_ref(), window, cx),
-                    header_content,
-                    window,
-                    cx,
-                )
-            });
+            let resize_handle = resizable.then(create_resize_handle);
+            let beside_the_editor = position != DockPosition::Bottom;
+            // Navigation lies on the frame, content in islands.
+            let on_frame = match position {
+                DockPosition::Left => true,
+                DockPosition::Bottom => false,
+                DockPosition::Right => entry.panel.pane(cx).is_none(),
+            };
+            let header = render_tool_window_header(
+                self,
+                entry.panel.clone(),
+                header_content,
+                header_settings.always_show_actions,
+                window,
+                cx,
+            );
             let panel_content = div()
                 .debug_selector(move || format!("tool_window_content_{position_key}"))
                 .flex_1()
@@ -1576,16 +1635,54 @@ impl Render for Dock {
                         .to_any()
                         .cached(StyleRefinement::default().v_flex().size_full()),
                 );
-            let content_inset =
-                (ISLAND_TOOL_WINDOW_INSET - island_metrics.half_gap()).max(Pixels::ZERO);
+            let search_field = (position == DockPosition::Left
+                && SettingsStore::global(cx)
+                    .merged_settings()
+                    .title_bar
+                    .as_ref()
+                    .and_then(|title_bar| title_bar.show_search_button)
+                    .unwrap_or(true))
+            .then(|| sidebar_search_field(cx));
+            let footer = (position == DockPosition::Left)
+                .then(|| self.render_bottom_side_button(window, cx))
+                .flatten();
+            let content_inset = if on_frame || !beside_the_editor {
+                Pixels::ZERO
+            } else {
+                (ISLAND_TOOL_WINDOW_INSET - island_metrics.half_gap()).max(Pixels::ZERO)
+            };
             let content = div()
                 .flex()
                 .flex_col()
                 .size_full()
                 .p(content_inset)
                 .uncovered_surface(cx)
-                .children(header)
-                .child(panel_content);
+                .children(search_field)
+                .child(header)
+                .child(panel_content)
+                .children(footer.map(|footer| div().pt(island_metrics.gap).child(footer)));
+            let surface = if on_frame {
+                div()
+                    .size_full()
+                    .debug_selector(move || format!("tool_window_{position_key}"))
+                    .group(TOOL_WINDOW_GROUP)
+                    .child(content)
+                    .into_any_element()
+            } else {
+                div()
+                    .size_full()
+                    .map(|this| match position {
+                        DockPosition::Bottom => this.pt(island_metrics.gap),
+                        DockPosition::Right => this.pl(island_metrics.gap),
+                        DockPosition::Left => this,
+                    })
+                    .child(
+                        ui::island(content, cx)
+                            .debug_selector(move || format!("tool_window_{position_key}"))
+                            .group(TOOL_WINDOW_GROUP),
+                    )
+                    .into_any_element()
+            };
 
             div()
                 .id("dock-panel")
@@ -1596,23 +1693,13 @@ impl Render for Dock {
                 .flex()
                 .flex_col()
                 .size_full()
-                .child(
-                    self.presence.present_side_panel(
-                        "tool-window",
-                        position.edge(),
-                        div()
-                            .size_full()
-                            .px(island_metrics.half_column_gap())
-                            .py(island_metrics.half_gap())
-                            .child(
-                                ui::island(content, cx)
-                                    .debug_selector(move || format!("tool_window_{position_key}"))
-                                    .group(TOOL_WINDOW_GROUP),
-                            ),
-                        cx,
-                    ),
-                )
-                .when(resizable, |this| this.child(create_resize_handle()))
+                .child(self.presence.present_side_panel(
+                    "tool-window",
+                    position.edge(),
+                    surface,
+                    cx,
+                ))
+                .children(resize_handle)
         } else {
             div()
                 .id("dock-panel")
@@ -1622,15 +1709,25 @@ impl Render for Dock {
     }
 }
 
-/// `show_names_entry` adds IntelliJ's "Show Tool Window Names", which only the stripe button menu
-/// offers, not the tool window header's.
 pub(crate) fn panel_context_menu(
     panel: Arc<dyn PanelHandle>,
     dock: Entity<Dock>,
-    show_names_entry: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ContextMenu> {
+    ContextMenu::build(window, cx, |menu, window, cx| {
+        add_panel_context_entries(menu, panel, dock, window, cx)
+    })
+}
+
+/// Appends where `panel` can be docked, how wide it is and whether its button shows.
+pub(crate) fn add_panel_context_entries(
+    mut menu: ContextMenu,
+    panel: Arc<dyn PanelHandle>,
+    dock: Entity<Dock>,
+    window: &mut Window,
+    cx: &mut App,
+) -> ContextMenu {
     const POSITIONS: [DockPosition; 3] = [
         DockPosition::Left,
         DockPosition::Right,
@@ -1642,108 +1739,80 @@ pub(crate) fn panel_context_menu(
     let supports_flexible = panel.supports_flexible_size(cx);
     let currently_flexible = panel.has_flexible_size(window, cx);
     let panel_hide = panel.hide_button_setting(cx);
-    let show_names = WorkspaceSettings::get_global(cx)
-        .tool_window_bars
-        .show_names;
-    ContextMenu::build(window, cx, |mut menu, _, cx| {
-        let mut has_position_entries = false;
-        for position in POSITIONS {
-            if panel.position_is_valid(position, cx) {
-                let is_current = position == dock_position;
-                let panel = panel.clone();
-                menu = menu.toggleable_entry(
-                    format!("Dock {}", position.label()),
-                    is_current,
-                    IconPosition::Start,
-                    None,
-                    move |window, cx| {
-                        if !is_current {
-                            panel.set_position(position, window, cx);
-                        }
-                    },
-                );
-                has_position_entries = true;
-            }
-        }
-        if supports_flexible {
-            if has_position_entries {
-                menu = menu.separator();
-            }
-            let panel_for_flex = panel.clone();
-            let dock_for_flex = dock.clone();
-            let workspace_for_flex = workspace.clone();
+    let mut has_position_entries = false;
+    for position in POSITIONS {
+        if panel.position_is_valid(position, cx) {
+            let is_current = position == dock_position;
+            let panel = panel.clone();
             menu = menu.toggleable_entry(
-                "Flex Width",
-                currently_flexible,
+                format!("Dock {}", position.label()),
+                is_current,
                 IconPosition::Start,
                 None,
                 move |window, cx| {
-                    if !currently_flexible {
-                        if let Some(workspace_entity) = workspace_for_flex.upgrade() {
-                            workspace_entity.update(cx, |workspace, cx| {
-                                workspace.toggle_dock_panel_flexible_size(
-                                    &dock_for_flex,
-                                    panel_for_flex.as_ref(),
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }
+                    if !is_current {
+                        panel.set_position(position, window, cx);
                     }
                 },
             );
-            let panel_for_fixed = panel.clone();
-            let dock_for_fixed = dock.clone();
-            let workspace_for_fixed = workspace.clone();
-            menu = menu.toggleable_entry(
-                "Fixed Width",
-                !currently_flexible,
-                IconPosition::Start,
-                None,
-                move |window, cx| {
-                    if currently_flexible {
-                        if let Some(workspace_entity) = workspace_for_fixed.upgrade() {
-                            workspace_entity.update(cx, |workspace, cx| {
-                                workspace.toggle_dock_panel_flexible_size(
-                                    &dock_for_fixed,
-                                    panel_for_fixed.as_ref(),
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }
+            has_position_entries = true;
+        }
+    }
+    if supports_flexible {
+        if has_position_entries {
+            menu = menu.separator();
+        }
+        let panel_for_flex = panel.clone();
+        let dock_for_flex = dock.clone();
+        let workspace_for_flex = workspace.clone();
+        menu = menu.toggleable_entry(
+            "Flex Width",
+            currently_flexible,
+            IconPosition::Start,
+            None,
+            move |window, cx| {
+                if !currently_flexible {
+                    if let Some(workspace_entity) = workspace_for_flex.upgrade() {
+                        workspace_entity.update(cx, |workspace, cx| {
+                            workspace.toggle_dock_panel_flexible_size(
+                                &dock_for_flex,
+                                panel_for_flex.as_ref(),
+                                window,
+                                cx,
+                            );
+                        });
                     }
-                },
-            );
-        }
-        if let Some(hide) = panel_hide {
-            menu = add_hide_button_entry(menu.separator(), hide);
-        }
-        if show_names_entry {
-            menu = add_show_tool_window_names_entry(menu.separator(), show_names);
-        }
-        menu
-    })
-}
-
-/// Appends IntelliJ's `ToolWindowShowNamesAction` toggle, which flips `tool_window_bars.show_names`
-/// in the user settings file.
-pub(crate) fn add_show_tool_window_names_entry(menu: ContextMenu, show_names: bool) -> ContextMenu {
-    menu.toggleable_entry(
-        "Show Tool Window Names",
-        show_names,
-        IconPosition::Start,
-        None,
-        move |_window, cx| {
-            update_settings_file(<dyn fs::Fs>::global(cx), cx, move |settings, _cx| {
-                settings
-                    .workspace
-                    .tool_window_bars
-                    .get_or_insert_default()
-                    .show_names = Some(!show_names);
-            });
-        },
-    )
+                }
+            },
+        );
+        let panel_for_fixed = panel.clone();
+        let dock_for_fixed = dock;
+        let workspace_for_fixed = workspace;
+        menu = menu.toggleable_entry(
+            "Fixed Width",
+            !currently_flexible,
+            IconPosition::Start,
+            None,
+            move |window, cx| {
+                if currently_flexible {
+                    if let Some(workspace_entity) = workspace_for_fixed.upgrade() {
+                        workspace_entity.update(cx, |workspace, cx| {
+                            workspace.toggle_dock_panel_flexible_size(
+                                &dock_for_fixed,
+                                panel_for_fixed.as_ref(),
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                }
+            },
+        );
+    }
+    if let Some(hide) = panel_hide {
+        menu = add_hide_button_entry(menu.separator(), hide);
+    }
+    menu
 }
 
 /// Describes how a panel button can be hidden by the user, so that its

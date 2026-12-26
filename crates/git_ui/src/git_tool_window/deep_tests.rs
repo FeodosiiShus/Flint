@@ -829,12 +829,12 @@ fn pill_vertical_geometry_centers_on_tall_tabs() {
 
 #[test]
 fn tab_width_without_close_sums_insets_and_text() {
-    assert_eq!(tab_width(px(10.), false), px(34.));
+    assert_eq!(tab_width(px(10.), false), px(32.));
 }
 
 #[test]
 fn tab_width_with_close_includes_icon_and_gap() {
-    assert_eq!(tab_width(px(10.), true), px(53.));
+    assert_eq!(tab_width(px(10.), true), px(51.));
 }
 
 #[test]
@@ -845,8 +845,8 @@ fn tab_width_caps_at_maximum() {
 
 #[test]
 fn tab_width_boundary_is_exact_before_cap() {
-    assert_eq!(tab_width(px(376.), false), px(400.));
-    assert_eq!(tab_width(px(377.), false), px(400.));
+    assert_eq!(tab_width(px(377.), false), px(399.));
+    assert_eq!(tab_width(px(378.), false), px(400.));
 }
 
 #[test]
