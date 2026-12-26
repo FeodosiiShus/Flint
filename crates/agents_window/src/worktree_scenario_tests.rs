@@ -1977,3 +1977,133 @@ async fn deleting_a_session_outside_git_does_not_offer_a_worktree(cx: &mut TestA
     assert_eq!(test.stored(id), None);
     assert!(notes.exists(), "the folder stays");
 }
+
+impl Fixture {
+    /// Gives the repository a submodule `sub` that ignores `*.local`.
+    fn add_submodule(&self) {
+        let library = self.root.join("library");
+        git(&self.root, &["init", "-b", "main", "library"]);
+        std::fs::write(library.join(".gitignore"), "*.local\n").expect("the file is written");
+        git(&library, &["add", "."]);
+        git(&library, &["commit", "-m", "library"]);
+        git(&self.root, &["clone", "--bare", "library", "library.git"]);
+        git(
+            &self.seed,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                text(&self.root.join("library.git")),
+                "sub",
+            ],
+        );
+        git(&self.seed, &["commit", "-m", "submodule"]);
+        git(&self.seed, &["push", "origin", self.default_branch]);
+        git(&self.app, &["pull", "origin", self.default_branch]);
+    }
+}
+
+fn init_submodules(worktree: &Path) {
+    git(
+        worktree,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+            "--recursive",
+        ],
+    );
+}
+
+fn worktree_with_submodule(fixture: &Fixture) -> PathBuf {
+    fixture.add_submodule();
+    let worktree = fixture.linked_worktree("agent");
+    init_submodules(&worktree);
+    worktree
+}
+
+async fn delete_worktree(worktree: &Path, cx: &mut TestAppContext) -> anyhow::Result<()> {
+    cx.executor().allow_parking();
+    let fs = fs::RealFs::new(None, cx.executor());
+    let git_binary = which::which("git").expect("git is installed");
+    worktree::remove_worktree(fs.as_ref(), worktree, Some(&git_binary)).await
+}
+
+async fn assert_worktree_stays(worktree: &Path, reason: &str, cx: &mut TestAppContext) {
+    let error = delete_worktree(worktree, cx)
+        .await
+        .expect_err("the worktree holds work");
+    assert!(format!("{error:#}").contains(reason), "{error:#}");
+    assert!(worktree.join("README.md").exists() || worktree.join("packages").exists());
+}
+
+#[gpui::test]
+async fn a_clean_worktree_with_a_submodule_is_deleted(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.add_submodule();
+    let (mut test, id, worktree) = start_in_new_worktree(&fixture.app, "fix the build", cx).await;
+    init_submodules(&worktree);
+
+    test.confirm_delete_in_history(id).await;
+    test.wait_for_prompt().await;
+    test.cx.simulate_prompt_answer("Delete Worktree");
+    test.cx.run_until_parked();
+
+    test.wait_until("the worktree is deleted", |_| !worktree.exists())
+        .await;
+    assert!(local_branch_exists(&fixture.app, "agent"));
+}
+
+#[gpui::test]
+async fn a_file_that_was_not_committed_in_a_submodule_keeps_the_worktree(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let worktree = worktree_with_submodule(&fixture);
+    let unfinished = worktree.join("sub/unfinished.txt");
+    std::fs::write(&unfinished, "mine").expect("the file is written");
+
+    assert_worktree_stays(&worktree, "submodule sub", cx).await;
+    assert!(unfinished.exists());
+}
+
+#[gpui::test]
+async fn an_ignored_file_in_a_submodule_keeps_the_worktree(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let worktree = worktree_with_submodule(&fixture);
+    let secrets = worktree.join("sub/secrets.local");
+    std::fs::write(&secrets, "mine").expect("the file is written");
+
+    assert_worktree_stays(&worktree, "submodule sub", cx).await;
+    assert!(secrets.exists());
+}
+
+#[gpui::test]
+async fn a_commit_that_no_remote_has_in_a_submodule_keeps_the_worktree(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let worktree = worktree_with_submodule(&fixture);
+    let submodule = worktree.join("sub");
+    let recorded = rev(&submodule, "HEAD");
+    commit(&submodule, "unpushed");
+    // Only the reflog keeps the commit now, and the superproject is clean.
+    git(&submodule, &["checkout", &recorded]);
+
+    assert_worktree_stays(&worktree, "no remote", cx).await;
+}
+
+#[gpui::test]
+async fn a_deinitialized_submodule_with_unpushed_commits_keeps_the_worktree(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let worktree = worktree_with_submodule(&fixture);
+    let submodule = worktree.join("sub");
+    let recorded = rev(&submodule, "HEAD");
+    git(&submodule, &["checkout", "-b", "topic"]);
+    commit(&submodule, "unpushed");
+    git(&submodule, &["checkout", &recorded]);
+    git(&worktree, &["submodule", "deinit", "--force", "sub"]);
+
+    assert_worktree_stays(&worktree, "no remote", cx).await;
+}
