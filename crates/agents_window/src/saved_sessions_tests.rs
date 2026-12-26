@@ -4679,8 +4679,7 @@ async fn omp_starting_again_for_its_approvals_sends_nothing_that_waits_for_the_u
     assert_eq!(prompted_texts(&launcher), ["fix the build"]);
     assert_eq!(waiting(&window), held, "it still waits for the user");
 
-    right_click(&mut window, "thread-queue-item-0");
-    window.click("MENU_ITEM-Send Now");
+    window.click("thread-queue-send-0");
     assert_eq!(
         prompted_texts(&launcher),
         ["fix the build", "delete the old files"]
@@ -4745,8 +4744,7 @@ async fn a_message_whose_agent_died_waits_for_the_user_after_retry(cx: &mut Test
     );
     assert_eq!(prompts(&launcher), sent, "it is not sent unasked");
 
-    right_click(&mut window, "thread-queue-item-0");
-    window.click("MENU_ITEM-Send Now");
+    window.click("thread-queue-send-0");
     assert_eq!(prompts(&launcher).last(), sent.last());
     assert_eq!(prompts(&launcher).len(), 3);
 }

@@ -33,6 +33,8 @@ use crate::{
 };
 
 /// How high the rows of one part get before they scroll.
+/// What stands before a message that only its Send Now lets go.
+const HELD_LABEL: &str = "Waits for you";
 const MAX_ROWS_HEIGHT: Rems = rems(11.);
 const QUEUED_TEXT_MIN_WIDTH: Rems = rems(5.);
 
@@ -710,7 +712,7 @@ impl ComposerArea {
         let is_paused = queue.is_paused();
         let waiting = queue.iter().enumerate().map(move |(index, queued)| {
             let label = match index {
-                _ if is_paused => "Waits for you",
+                _ if is_paused => HELD_LABEL,
                 0 => "Next",
                 _ => "Then",
             };
@@ -986,6 +988,17 @@ fn render_queued_row(
         h_flex()
             .flex_none()
             .gap(px(18.))
+            .when(row.label == HELD_LABEL, |this| {
+                this.child(named(
+                    format!("thread-queue-send-{index}"),
+                    IconButton::new(("queued-send", index), IconName::Send)
+                        .icon_size(IconSize::Small)
+                        .icon_color(Color::Muted)
+                        .aria_label("Send Now")
+                        .tooltip(Tooltip::text("Send Now"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.send_queued_now(id, cx))),
+                ))
+            })
             .when(has_earlier || has_later, |this| {
                 this.child(move_button(
                     id,
