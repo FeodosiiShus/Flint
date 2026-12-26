@@ -13,7 +13,7 @@ use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, ElementId, Entity, EntityId, EventEmitter,
     FocusHandle, FollowMode, HighlightStyle, Hsla, ListAlignment, ListOffset, ListState, Pixels,
-    Point, SharedString, StyledText, Subscription, Window, list, point, px, relative,
+    Point, SharedString, StyledText, Subscription, WeakEntity, Window, list, point, px, relative,
 };
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use theme::ActiveTheme as _;
@@ -164,6 +164,7 @@ pub(crate) struct Timeline {
     pub(super) pulses: Pulses,
     pub(super) opened: Option<OpenedSubagent>,
     pub(super) link_menu: Option<LinkMenu>,
+    this: WeakEntity<Self>,
     pub(super) subagent_focus: FocusHandle,
     pub(super) clocks: SubagentClocks,
     /// The height at the end of the timeline that other views float over; its last row scrolls
@@ -255,6 +256,7 @@ impl Timeline {
             pulses,
             opened: None,
             link_menu: None,
+            this: cx.weak_entity(),
             subagent_focus: cx.focus_handle(),
             clocks,
             bottom_inset,
@@ -827,9 +829,9 @@ impl Timeline {
         &self,
         markdown: &Entity<Markdown>,
         style: &MarkdownStyle,
-        cx: &Context<Self>,
+        cx: &App,
     ) -> MarkdownElement {
-        let timeline = cx.weak_entity();
+        let timeline = self.this.clone();
         let directory = self.thread.read(cx).directory.clone();
         let named_files = self.named_files.clone();
         let named_from = directory.clone();

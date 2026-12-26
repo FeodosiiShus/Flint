@@ -2,7 +2,7 @@
 
 use gpui::{Modifiers, MouseButton};
 
-use super::{controls_tests::right_click_at, view_tests::opened_editor, *};
+use super::{view_tests::opened_editor, *};
 
 const DOCS: &str = "https://example.com/docs";
 
