@@ -2512,11 +2512,6 @@ mod design_pixels {
         click_if_drawn(&mut agents, "thread-tool-header-10");
         save_both_themes(project, &mut agents, "edit");
         click_if_drawn(&mut agents, "thread-tool-header-10");
-        click_if_drawn(&mut agents, "composer-menu");
-        save_both_themes(project, &mut agents, "plus-menu");
-        agents.simulate_keystrokes("escape");
-        settle_window(&mut agents);
-
         let composer = agents_bounds(&mut agents, "thread-composer-column");
         agents.simulate_click(composer.center(), Modifiers::none());
         settle_window(&mut agents);
@@ -2530,13 +2525,27 @@ mod design_pixels {
         );
         settle_window(&mut agents);
         save_both_themes(project, &mut agents, "composer-pictures");
-        let composer = agents_bounds(&mut agents, "thread-composer-column");
-        agents.simulate_click(
-            point(composer.right() - px(53.), composer.bottom() - px(52.)),
-            Modifiers::none(),
-        );
+        agents.simulate_click(point(px(1219.), px(871.)), Modifiers::none());
         settle_window(&mut agents);
         save_both_themes(project, &mut agents, "queued");
+
+        let mut agents = open_design_conversation(
+            project,
+            "Suggest design improvements for our app, take the Claude and Codex apps as the base",
+            [[70, 100, 160], [120, 80, 140], [60, 130, 115]]
+                .map(design_picture)
+                .to_vec(),
+        );
+        scroll_to_the_top(&mut agents);
+        save_both_themes(project, &mut agents, "sent");
+
+        let mut agents = open_design_conversation(project, "Idle", Vec::new());
+        let plus = agents_bounds(&mut agents, "composer-menu");
+        agents.simulate_click(plus.center(), Modifiers::none());
+        settle_window(&mut agents);
+        save_both_themes(project, &mut agents, "plus-menu");
+        agents.simulate_keystrokes("escape");
+        settle_window(&mut agents);
 
         let mut agents = open_design_conversation(project, "Push the branch", Vec::new());
         save_both_themes(project, &mut agents, "permission");

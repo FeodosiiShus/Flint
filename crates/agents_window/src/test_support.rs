@@ -141,11 +141,13 @@ fn design_replies_to(message: &Value) -> Vec<Value> {
     };
     match message["method"].as_str() {
         Some("initialize") => vec![answer(json!({"protocolVersion": 1,
-            "agentCapabilities": {"promptCapabilities": {"image": true}}}))],
+            "agentCapabilities": {"promptCapabilities": {"image": true},
+                "sessionCapabilities": {"list": {}}}}))],
         Some("session/new") => {
             let option = |id: &str, category: &str, value: &str, name: &str| {
                 json!({"id": id, "name": id, "category": category, "type": "select",
-                    "currentValue": value, "options": [{"value": value, "name": name}]})
+                    "currentValue": value,
+                    "options": [{"value": value, "name": name}, {"value": "other", "name": "Other"}]})
             };
             vec![answer(json!({"sessionId": SESSION_ID, "configOptions": [
                 option("mode", "mode", "yolo", "YOLO"),
@@ -187,6 +189,10 @@ fn design_replies_to(message: &Value) -> Vec<Value> {
                     {"optionId": "always", "name": "Always allow", "kind": "allow_always"},
                     {"optionId": "no", "name": "Deny", "kind": "reject_once"}
                 ]}}),
+        ],
+        Some("session/prompt") if message.to_string().contains("Idle") => vec![
+            text("Nothing runs now."),
+            answer(json!({"stopReason": "end_turn"})),
         ],
         Some("session/prompt") => vec![
             update(json!({"sessionUpdate": "usage_update", "used": 76000, "size": 200000})),
@@ -322,10 +328,15 @@ fn open_with(
                 effort: None,
                 client_version: String::new(),
             },
-            Some(prompt.to_string()),
+            pictures.is_empty().then(|| prompt.to_string()),
             cx,
         );
-        thread.update(cx, |thread, _| thread.attach_images(pictures));
+        if !pictures.is_empty() {
+            thread.update(cx, |thread, cx| {
+                thread.attach_images(pictures);
+                thread.send(prompt.to_string(), cx);
+            });
+        }
         this.add_session(
             NewAgentSession {
                 harness,
