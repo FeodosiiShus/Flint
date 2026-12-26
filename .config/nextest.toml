@@ -71,7 +71,7 @@ package(gpui_apple)
     | test(modifiers_secondary_)
   ))
 | (package(gpui) & (binary(rounded_content_mask) | binary(headless_test_context)))
-| (package(ui) & (binary(glass_pixels) | binary(islands_chrome_pixels) | binary(popup_pixels)))
+| (package(ui) & (binary(glass_pixels) | binary(islands_chrome_pixels) | binary(popup_pixels) | binary(design_pictures)))
 | (package(ui) & kind(lib) & test(platform_style_platform_matches_compile_target))
 | (package(zed) & kind(bin) & binary(flint) & (
     test(design_pixels::)

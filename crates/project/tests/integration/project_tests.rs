@@ -16,11 +16,14 @@ mod lsp_command;
 mod lsp_store;
 mod manifest_tree;
 mod project_search;
+mod remote_reset;
 mod search;
 mod search_history;
 mod signature_help;
 mod trusted_worktrees;
 mod yarn;
+
+use remote_reset::open_real_git_project;
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -24305,22 +24308,6 @@ async fn test_commit_reloads_the_repository_without_waiting_for_file_events(
         assert_eq!(repository.cached_status().count(), 0);
         assert_ne!(repository.head_commit, head_before);
     });
-}
-
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
-async fn open_real_git_project(
-    dir: &Path,
-    cx: &mut gpui::TestAppContext,
-) -> (Entity<Project>, Entity<Worktree>, Entity<Repository>) {
-    let project = Project::test(RealFs::new(None, cx.executor()), [dir], cx).await;
-    let tree = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
-    tree.flush_fs_events(cx).await;
-    project
-        .update(cx, |project, cx| project.git_scans_complete(cx))
-        .await;
-    cx.executor().run_until_parked();
-    let repository = project.read_with(cx, |project, cx| project.active_repository(cx).unwrap());
-    (project, tree, repository)
 }
 
 #[expect(clippy::unwrap_used, reason = "Has to return an error")]
