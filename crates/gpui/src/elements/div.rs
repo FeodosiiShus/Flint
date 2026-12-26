@@ -843,6 +843,17 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    /// Fades the background of this element and of everything painted inside it over `duration`
+    /// as the pointer comes over it. It leaves at once, so moving along rows draws no trail.
+    /// Zero turns the fade off again inside an element that has it.
+    ///
+    /// Every frame of a fade redraws the views around the hovered element, so this is for places
+    /// that are cheap to draw. Only elements with an id fade.
+    fn fade_hover_within(mut self, duration: Duration) -> Self {
+        self.interactivity().hover_fade_within = Some(duration);
+        self
+    }
+
     /// Apply the given style to this element when the mouse hovers over it
     fn hover(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
         debug_assert!(
@@ -2188,6 +2199,7 @@ pub struct Interactivity {
     pub(crate) in_focus_style: Option<Box<StyleRefinement>>,
     pub(crate) focus_visible_style: Option<Box<StyleRefinement>>,
     pub(crate) background_transition: Option<Duration>,
+    pub(crate) hover_fade_within: Option<Duration>,
     pub(crate) hover_style: Option<Box<StyleRefinement>>,
     pub(crate) group_hover_style: Option<GroupStyle>,
     pub(crate) active_style: Option<Box<StyleRefinement>>,
@@ -2549,6 +2561,10 @@ impl Interactivity {
         cx: &mut App,
         f: impl FnOnce(&Style, &mut Window, &mut App),
     ) {
+        let outer_hover_fade = window.hover_fade;
+        if let Some(duration) = self.hover_fade_within {
+            window.hover_fade = (!duration.is_zero()).then_some(duration);
+        }
         self.hovered = hitbox.map(|hitbox| hitbox.is_hovered(window));
         window.with_optional_element_state::<InteractiveElementState, _>(
             global_id,
@@ -2671,6 +2687,7 @@ impl Interactivity {
                 ((), element_state)
             },
         );
+        window.hover_fade = outer_hover_fade;
     }
 
     #[cfg(debug_assertions)]
@@ -3472,9 +3489,7 @@ impl Interactivity {
             }
         }
 
-        let resting_background = self
-            .background_transition
-            .and_then(|_| style.background.clone());
+        let resting_background = style.background.clone();
 
         if !cx.has_active_drag() {
             if let Some(group_hover) = self.group_hover_style.as_ref() {
@@ -3570,16 +3585,26 @@ impl Interactivity {
 
             // Only the passes that have a hitbox know for sure whether the mouse is over the
             // element, so the others would restart the fade.
-            if let Some(duration) = self.background_transition
-                && hitbox.is_some()
+            let hover_fade = self
+                .hover_style
+                .as_ref()
+                .and(window.hover_fade)
+                .filter(|_| self.hover_fade_within != Some(Duration::ZERO));
+            if let Some(hitbox) = hitbox
+                && (self.background_transition.is_some() || hover_fade.is_some())
                 && !cx.reduce_motion()
             {
+                let pointed_at = !window.last_input_was_touch() && hitbox.is_hovered(window);
                 BackgroundTransition::apply(
                     &mut element_state.background_transition,
                     &mut style,
                     resting_background,
-                    duration,
-                    is_pressed,
+                    BackgroundChange {
+                        on_selection: self.background_transition,
+                        on_hover: hover_fade,
+                        pointed_at,
+                        pressed: is_pressed,
+                    },
                     window,
                     cx,
                 );
@@ -3689,12 +3714,21 @@ pub struct InteractiveElementState {
     long_press_tooltip_active: Option<Rc<Cell<bool>>>,
 }
 
+/// Which changes of a background fade, and what the element is doing now.
+struct BackgroundChange {
+    on_selection: Option<Duration>,
+    on_hover: Option<Duration>,
+    pointed_at: bool,
+    pressed: bool,
+}
+
 /// The fade of an element's background from the color it showed to the one it has now.
 struct BackgroundTransition {
-    /// The background before hover and active styles. A change of it starts a fade.
+    /// The background before hover and active styles.
     resting: Option<Hsla>,
     shown: Option<Hsla>,
-    fade: Option<(Option<Hsla>, Instant)>,
+    pointed_at: bool,
+    fade: Option<(Option<Hsla>, Instant, Duration)>,
 }
 
 impl BackgroundTransition {
@@ -3702,8 +3736,7 @@ impl BackgroundTransition {
         state: &mut Option<Self>,
         style: &mut Style,
         resting: Option<Fill>,
-        duration: Duration,
-        at_once: bool,
+        change: BackgroundChange,
         window: &mut Window,
         cx: &App,
     ) {
@@ -3721,17 +3754,33 @@ impl BackgroundTransition {
         let transition = state.get_or_insert_with(|| Self {
             resting,
             shown: target,
+            pointed_at: change.pointed_at,
             fade: None,
         });
         if transition.resting != resting {
             transition.resting = resting;
-            transition.fade = Some((transition.shown, now));
+            transition.fade = change
+                .on_selection
+                .map(|duration| (transition.shown, now, duration));
+        }
+        if transition.pointed_at != change.pointed_at {
+            transition.pointed_at = change.pointed_at;
+            if !change.pointed_at {
+                // Leaving is instant, so that a pointer moving along rows draws no trail.
+                if change.on_hover.is_some() {
+                    transition.fade = None;
+                }
+            } else if let Some(duration) = change.on_hover
+                && window.hover_by_pointer
+            {
+                transition.fade = Some((transition.shown, now, duration));
+            }
         }
         transition.shown = target;
-        let Some((from, started)) = transition.fade else {
+        let Some((from, started, duration)) = transition.fade else {
             return;
         };
-        if at_once || from == target || now.saturating_duration_since(started) >= duration {
+        if change.pressed || from == target || now.saturating_duration_since(started) >= duration {
             transition.fade = None;
             return;
         }
@@ -4732,6 +4781,129 @@ mod tests {
             view.selected = true;
             cx.notify();
         });
+        assert_eq!(button_color(cx).l, 1.);
+        assert_eq!(next_frame(cx), 0);
+    }
+
+    struct HoverFadeRows {
+        scrolled: Pixels,
+        content_draws: Rc<Cell<usize>>,
+        content: crate::Entity<CountedContent>,
+    }
+
+    struct CountedContent(Rc<Cell<usize>>);
+
+    impl Render for CountedContent {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.set(self.0.get() + 1);
+            div().size_full()
+        }
+    }
+
+    impl Render for HoverFadeRows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .flex()
+                        .ml(-self.scrolled)
+                        .fade_hover_within(Duration::from_millis(90))
+                        .children((0..4).map(|index| {
+                            div()
+                                .id(index)
+                                .size(px(20.))
+                                .bg(crate::black())
+                                .hover(|style| style.bg(crate::white()))
+                        })),
+                )
+                .child(
+                    crate::AnyView::from(self.content.clone())
+                        .cached(StyleRefinement::default().w(px(50.)).h(px(50.))),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn test_hover_fades_in_and_leaves_at_once(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let content_draws = Rc::new(Cell::new(0));
+            HoverFadeRows {
+                scrolled: px(0.),
+                content_draws: content_draws.clone(),
+                content: cx.new(|_| CountedContent(content_draws)),
+            }
+        });
+        cx.run_until_parked();
+        cx.simulate_mouse_move(point(px(150.), px(150.)), None, crate::Modifiers::none());
+        assert_eq!(button_color(cx).l, 0.);
+        let draws = view.read_with(cx, |view, _| view.content_draws.get());
+
+        hover_button(0, cx);
+        button_color(cx);
+        cx.executor().advance_clock(Duration::from_millis(45));
+        next_frame(cx);
+        let halfway = button_color(cx).l;
+        assert!(halfway > 0. && halfway < 1., "on its way: {halfway}");
+        hover_button(1, cx);
+        assert_eq!(button_color(cx).l, 0., "the one left is at rest at once");
+        cx.executor().advance_clock(Duration::from_millis(200));
+        next_frame(cx);
+        button_color(cx);
+        next_frame(cx);
+        assert_eq!(next_frame(cx), 0, "it stands still");
+        assert_eq!(
+            view.read_with(cx, |view, _| view.content_draws.get()),
+            draws,
+            "cached content beside the buttons is not drawn again"
+        );
+    }
+
+    #[gpui::test]
+    fn test_hover_brought_about_by_scrolling_does_not_fade(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| HoverFadeRows {
+            scrolled: px(0.),
+            content_draws: Default::default(),
+            content: cx.new(|_| CountedContent(Default::default())),
+        });
+        cx.run_until_parked();
+        hover_button(0, cx);
+        button_color(cx);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        next_frame(cx);
+        button_color(cx);
+        next_frame(cx);
+
+        cx.simulate_event(crate::ScrollWheelEvent {
+            position: point(px(10.), px(10.)),
+            ..Default::default()
+        });
+        view.update(cx, |view, cx| {
+            view.scrolled = px(20.);
+            cx.notify();
+        });
+        button_color(cx);
+        next_frame(cx);
+        button_color(cx);
+        assert_eq!(
+            next_frame(cx),
+            0,
+            "the row scrolled under the pointer just shows"
+        );
+    }
+
+    #[gpui::test]
+    fn test_hover_does_not_fade_with_reduced_motion(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, cx) = cx.add_window_view(|_, cx| HoverFadeRows {
+            scrolled: px(0.),
+            content_draws: Default::default(),
+            content: cx.new(|_| CountedContent(Default::default())),
+        });
+        cx.run_until_parked();
+        cx.simulate_mouse_move(point(px(150.), px(150.)), None, crate::Modifiers::none());
+        button_color(cx);
+        hover_button(0, cx);
         assert_eq!(button_color(cx).l, 1.);
         assert_eq!(next_frame(cx), 0);
     }

@@ -261,6 +261,20 @@ The certificate is not from Apple. It only proves that two builds come from the 
 
 Keep a copy of the certificate. A new one means a new value for `release_certificate_sha1` in `script/bundle-mac`, and everyone has to give the permissions again.
 
+## Check the interface on Linux
+
+`script/ui-check` starts the real app on Ubuntu, without a screen, and lets you or an agent use it by the names of its buttons. It needs no account: the project and the agent are made up.
+
+```sh
+script/ui-check start
+script/ui-check tree
+script/ui-check click 'button[name="Search everywhere"]'
+script/ui-check screenshot --out search.png
+script/ui-check stop
+```
+
+The tests in `script/ui-tests` use the app the same way. `script/ui-check test` builds the app and runs them. Finding elements, input and pictures come from [xa11y](https://xa11y.dev), the test runner is pytest. The skill `ui-check` in `.agents/skills` explains how to write a test.
+
 ## Check the interface with a script
 
 Flint can play a list of UI steps in the real app and save screenshots of its own windows. It needs no Screen Recording permission and works while the window is covered.

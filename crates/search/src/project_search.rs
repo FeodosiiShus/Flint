@@ -4743,6 +4743,16 @@ pub mod tests {
         });
         let outline = cx.update(|_, cx| {
             ui::enable_surface_motion(true, cx);
+            // The smooth caret runs on the real clock and would ask for frames after typing.
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .editor
+                        .cursor_animation
+                        .get_or_insert_default()
+                        .enabled = Some(false);
+                });
+            });
             cx.theme().colors().border
         });
         cx.run_until_parked();

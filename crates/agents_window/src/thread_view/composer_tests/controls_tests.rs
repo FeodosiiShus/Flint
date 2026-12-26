@@ -2539,18 +2539,28 @@ async fn the_suggestions_appear_without_motion_while_typing(cx: &mut TestAppCont
         });
     });
     cx.simulate_input("/");
-    let glass = |cx: &mut VisualTestContext| {
-        cx.update(|window, cx| {
-            window.refresh();
-            window.draw(cx).clear(cx);
-            window.painted_quads().len()
+    // Only the list and its surface: the caret under it comes and goes with the real clock.
+    let list_quads = |cx: &mut VisualTestContext| {
+        draw(cx);
+        let surface = assert_bounds(cx, "composer-suggestion-list").dilate(px(6.));
+        cx.update(|window, _| {
+            let surface = surface.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .iter()
+                .filter(|quad| {
+                    surface.contains(&quad.bounds.origin)
+                        && surface.contains(&quad.bounds.bottom_right())
+                })
+                .count()
         })
     };
-    let first = glass(cx);
+    let first = list_quads(cx);
+    assert!(first > 0, "the list is drawn");
     cx.executor().advance_clock(Duration::from_millis(400));
     cx.run_until_parked();
     assert_eq!(
-        glass(cx),
+        list_quads(cx),
         first,
         "the whole list is there from its first frame"
     );

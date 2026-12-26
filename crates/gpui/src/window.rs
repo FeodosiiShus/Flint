@@ -1216,6 +1216,11 @@ pub struct Window {
     pub(crate) rendered_entity_stack: Vec<EntityId>,
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
+    /// Set while painting the inside of an [`InteractiveElement::fade_hover_within`].
+    pub(crate) hover_fade: Option<Duration>,
+    /// Whether the pointer moved after the last scroll: a hover that scrolling brought about
+    /// does not fade.
+    pub(crate) hover_by_pointer: bool,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
@@ -2129,6 +2134,8 @@ impl Window {
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
+            hover_fade: None,
+            hover_by_pointer: false,
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input_active: false,
@@ -5885,6 +5892,11 @@ impl Window {
         };
         if self.last_input_modality != old_modality {
             self.refresh();
+        }
+        match &event {
+            PlatformInput::MouseMove(_) => self.hover_by_pointer = true,
+            PlatformInput::ScrollWheel(_) => self.hover_by_pointer = false,
+            _ => {}
         }
         self.is_key_repeating =
             matches!(&event, PlatformInput::KeyDown(key_down) if key_down.is_held);

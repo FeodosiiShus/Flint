@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Use the real Flint on Linux step by step, or run its UI tests.
+
+  script/ui-check start                          build Flint and open a made-up project
+  script/ui-check tree                           what the window shows: roles and names
+  script/ui-check click 'button[name="Commit"]'  click with the mouse, once the element holds still
+  script/ui-check wait 'tab[name="Files"]'       wait until it is shown; with --gone, until it is gone
+  script/ui-check type 'some text'               type into what has the focus
+  script/ui-check key p --held Meta,Shift        press a shortcut of the Mac app
+  script/ui-check screenshot --out after.png     save a picture
+  script/ui-check stop                           end Flint and all it started
+  script/ui-check test [PYTEST ARGUMENTS]        run the tests in script/ui-tests
+
+Compare pictures with "npx --yes odiff-bin@4.5.1 before.png after.png difference.png".
+
+Every other command goes to xa11y as it is ("script/ui-check guide" explains it), with the running
+Flint as the target. Flint gets a home, settings and a project of its own, only a made-up agent,
+and no network.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+UI_TESTS = ROOT / "script" / "ui-tests"
+sys.path.insert(0, str(UI_TESTS))
+sys.dont_write_bytecode = True
+
+import flint_app  # noqa: E402
+
+OUTPUT = ROOT / "target" / "ui-check"
+STATE = OUTPUT / "session.json"
+PYTHON_FOLDER = ROOT / "target" / "ui-check-python"
+TOOLCHAIN_FILE = ROOT / "tooling/lints/rust-toolchain.toml"
+WITHOUT_FLINT = ("guide", "capabilities")
+# These xa11y commands act on an application.
+TARGETED = ("tree", "find", "action", "text", "table", "relations", "events", "windows")
+
+
+class CheckError(Exception):
+    """Something to tell the user without a traceback."""
+
+
+def python():
+    """The Python that has the packages of script/ui-tests/requirements.txt."""
+    requirements = UI_TESTS / "requirements.txt"
+    installed = PYTHON_FOLDER / "installed.txt"
+    program = PYTHON_FOLDER / "bin" / "python"
+    if not installed.exists() or installed.read_text() != requirements.read_text():
+        print("Installing the packages of script/ui-tests/requirements.txt", file=sys.stderr)
+        subprocess.run([sys.executable, "-m", "venv", "--clear", str(PYTHON_FOLDER)], check=True)
+        install = [str(program), "-m", "pip", "install", "--quiet", "--disable-pip-version-check"]
+        subprocess.run([*install, "--require-hashes", "-r", str(requirements)], check=True)
+        installed.write_text(requirements.read_text())
+    return str(program)
+
+
+def install_missing_packages():
+    if not (packages := flint_app.missing_packages()):
+        return
+    print(f"Installing {' '.join(packages)}", file=sys.stderr)
+    elevate = [] if os.geteuid() == 0 else ["sudo", "-n"]
+    for command in (["apt-get", "update", "-qq"], ["apt-get", "install", "-y", "-qq", *packages]):
+        result = subprocess.run([*elevate, *command], capture_output=True, text=True)
+        if result.returncode != 0:
+            raise CheckError(f"Install {' '.join(packages)} first: {result.stderr.strip()[-400:]}")
+
+
+def build():
+    """Builds Flint as the checks do and returns the binary."""
+    nightly = next(line.split('"')[1] for line in TOOLCHAIN_FILE.read_text().splitlines() if line.startswith("channel"))
+    compiler = subprocess.run(["rustup", "which", "rustc"], cwd=ROOT, capture_output=True, text=True, check=True)
+    environment = {
+        **os.environ,
+        "CARGO_UNSTABLE_FEATURE_UNIFICATION": "true",
+        "CARGO_RESOLVER_FEATURE_UNIFICATION": "workspace",
+        "RUSTC": compiler.stdout.strip(),
+    }
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    log = OUTPUT / "build.log"
+    print(f"Building Flint. Progress: {log}", flush=True)
+    started = time.monotonic()
+    command = ["cargo", f"+{nightly}", "build", "--locked", "-p", "zed", "--bin", "flint"]
+    with log.open("w") as output:
+        result = subprocess.run(command, cwd=ROOT, env=environment, stdout=output, stderr=subprocess.STDOUT)
+    if result.returncode != 0:
+        errors = [line for line in log.read_text().splitlines() if line.startswith("error")]
+        raise CheckError("\n".join(["The build failed:", *errors[:10], f"The whole log: {log}"]))
+    print(f"Built in {time.monotonic() - started:.0f} s")
+    return Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "debug" / "flint"
+
+
+def options_of(arguments, **defaults):
+    """Reads `--name value` pairs; the rest are paths to open."""
+    paths = []
+    remaining = iter(arguments)
+    for argument in remaining:
+        name = argument.removeprefix("--").replace("-", "_")
+        if argument.startswith("--") and name in defaults:
+            defaults[name] = next(remaining, None)
+        elif argument.startswith("--"):
+            raise CheckError(f"There is no {argument}, only {', '.join(f'--{name}' for name in defaults)}")
+        else:
+            paths.append(Path(argument).resolve())
+    return defaults, paths
+
+
+def start(arguments):
+    """start [--binary FILE] [--settings JSON] [--scale NUMBER] [--start-page yes] [PATH...]"""
+    options, paths = options_of(arguments, binary=None, settings="{}", scale="1", start_page=None)
+    if STATE.exists():
+        stop([])
+    install_missing_packages()
+    python()
+    binary = Path(options["binary"]).resolve() if options["binary"] else build()
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    began = time.monotonic()
+    try:
+        scale = float(options["scale"])
+        settings = json.loads(options["settings"])
+    except ValueError as error:
+        raise CheckError(f"--scale takes a number and --settings JSON: {error}") from error
+    opened = [] if options["start_page"] else paths or None
+    if options["start_page"]:
+        # By default Flint opens an empty file when there is nothing to restore.
+        settings.setdefault("restore_on_startup", "launchpad")
+    desktop = flint_app.start_desktop(scale)
+    try:
+        flint = flint_app.start(desktop, binary, OUTPUT / "output.log", settings, opened, scale)
+    except BaseException:
+        desktop.stop()
+        raise
+    state = {
+        "desktop": str(desktop.folder),
+        "environment": desktop.environment,
+        "flint": str(flint.folder),
+        "process_id": flint.process_id,
+        "project": str(flint.project),
+    }
+    STATE.write_text(json.dumps(state, indent=2))
+    first = ["windows"] if opened is not None else ["find", flint_app.PROJECT_IS_OPEN]
+    shown = flint_app.wait_until(lambda: not flint.is_running or ask_xa11y(first).returncode == 0, 60)
+    if not shown or not flint.is_running:
+        reason = flint.why_it_ended()
+        stop([])
+        raise CheckError(f"Flint did not open a window. {reason}\nIts log: {flint.log}")
+    print(f"Flint is open after {time.monotonic() - began:.1f} s. Its project: {flint.project}")
+
+
+def session():
+    if not STATE.exists():
+        raise CheckError('Flint isn\'t running. Start it with "script/ui-check start"')
+    state = json.loads(STATE.read_text())
+    desktop = flint_app.Desktop(Path(state["desktop"]), state["environment"])
+    flint = flint_app.Flint(
+        Path(state["flint"]), OUTPUT / "output.log", state["process_id"], Path(state["project"])
+    )
+    return desktop, flint
+
+
+def stop(_arguments):
+    desktop, flint = session()
+    ended_before = not flint.is_running
+    reason = flint.why_it_ended() if ended_before else ""
+    left_behind = flint.stop()
+    desktop.stop()
+    STATE.unlink()
+    if ended_before:
+        print(f"Flint had ended already. {reason}")
+    elif left_behind:
+        print("Flint has ended, but these still ran and were ended too:", *left_behind, sep="\n  ")
+    else:
+        print("Flint has ended and left nothing behind")
+
+
+def ask_xa11y(arguments):
+    program = str(Path(python()).parent / "xa11y")
+    environment = dict(os.environ)
+    if arguments[0] not in WITHOUT_FLINT:
+        desktop, flint = session()
+        environment.update(desktop.environment)
+        if arguments[0] in TARGETED and not {"--pid", "--app", "--shell"} & set(arguments):
+            arguments = [*arguments, "--pid", str(flint.process_id)]
+    return subprocess.run([program, *arguments], env=environment, capture_output=True, text=True)
+
+
+def show(result):
+    """Prints what a command said, and why Flint has ended if that is what went wrong."""
+    # The object paths are longer than all the rest and of no use here.
+    print(re.sub(r' id="/org/a11y[^"]*"', "", result.stdout), end="")
+    print(result.stderr, end="", file=sys.stderr)
+    if result.returncode != 0 and STATE.exists():
+        _, flint = session()
+        if not flint.is_running:
+            print(f"Flint has ended. {flint.why_it_ended()}\nIts log: {flint.log}", file=sys.stderr)
+    return result.returncode
+
+
+def click(arguments):
+    """click SELECTOR [--button right] [--count 2] [--held Meta], or click --at X,Y"""
+    if arguments and not arguments[0].startswith("--"):
+        found = ask_xa11y(["find", arguments[0], "-o", "center", "--stable"])
+        if found.returncode != 0:
+            return show(found)
+        arguments = ["--at", found.stdout.strip(), *arguments[1:]]
+    return show(ask_xa11y(["click", *arguments]))
+
+
+def wait(arguments):
+    """wait SELECTOR [--gone]: wait up to 10 seconds until an element is shown, or until it is gone"""
+    selectors = [argument for argument in arguments if argument != "--gone"]
+    if len(selectors) != 1:
+        raise CheckError(wait.__doc__)
+    desktop, flint = session()
+    state = "hidden" if "--gone" in arguments else "visible"
+    program = f"""
+import sys, xa11y
+try:
+    xa11y.App.by_pid(int(sys.argv[1])).locator(sys.argv[2]).wait_{state}(10)
+except xa11y.XA11yError as error:
+    sys.exit(str(error))
+"""
+    command = [python(), "-c", program, str(flint.process_id), selectors[0]]
+    environment = {**os.environ, **desktop.environment}
+    return show(subprocess.run(command, env=environment, capture_output=True, text=True))
+
+
+def run_tests(arguments):
+    """test [PYTEST ARGUMENTS]. Builds Flint first, unless --flint names a binary."""
+    install_missing_packages()
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--flint", type=Path)
+    options, arguments = parser.parse_known_args(arguments)
+    # pytest runs in another folder, so a path from here has to be absolute.
+    arguments = [f"--flint={(options.flint or build()).resolve()}", *arguments]
+    if "--image-snapshot-update" not in arguments:
+        arguments.append("--image-snapshot-fail-if-missing")
+    return subprocess.run([python(), "-B", "-m", "pytest", *arguments], cwd=UI_TESTS).returncode
+
+
+COMMANDS = {"start": start, "stop": stop, "click": click, "wait": wait, "test": run_tests}
+
+
+def main():
+    arguments = sys.argv[1:]
+    if not arguments or arguments[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    command = COMMANDS.get(arguments[0])
+    if command and "--help" in arguments:
+        print(command.__doc__ or __doc__)
+        return 0
+    try:
+        return (command(arguments[1:]) if command else show(ask_xa11y(arguments))) or 0
+    except (CheckError, flint_app.FlintError) as error:
+        print(error, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

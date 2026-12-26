@@ -4045,7 +4045,7 @@ impl Render for SettingsWindow {
             .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
 
         client_side_decorations(
-            v_flex()
+            ui::fade_hover(v_flex(), cx)
                 .bg(cx.theme().colors().background)
                 .text_color(cx.theme().colors().text)
                 .size_full()
