@@ -605,6 +605,163 @@ impl AgentsTest {
     }
 }
 
+impl AgentsTest {
+    async fn edit(&mut self, path: &Path, old_text: &str, new_text: &str) {
+        std::fs::write(path, new_text).expect("the file is written");
+        self.launcher.agent().update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call", "toolCallId": path, "title": "Edit",
+                "kind": "edit", "status": "completed", "content": [{"type": "diff",
+                    "path": path, "oldText": old_text, "newText": new_text}]}),
+        );
+        self.cx.run_until_parked();
+    }
+
+    fn report_command(&mut self, call: &str) {
+        let agent = self.launcher.agent();
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "git",
+                "kind": "execute", "status": "in_progress"}),
+        );
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": call,
+                "status": "completed"}),
+        );
+    }
+
+    /// Waits until both the list above the message field and the Changes tab have these files.
+    async fn expect_changes(&mut self, expected: &[&Path]) {
+        let mut expected = expected
+            .iter()
+            .map(|path| path.to_path_buf())
+            .collect::<Vec<_>>();
+        expected.sort();
+        let mut shown = Vec::new();
+        let mut rows = 0;
+        for _ in 0..1000 {
+            self.cx.run_until_parked();
+            shown = self.view.read_with(&self.cx, |this, cx| {
+                let session = this.active_session().expect("a session is active");
+                let files = session.thread.read(cx).changed_files();
+                files.into_iter().map(|file| file.path).collect::<Vec<_>>()
+            });
+            shown.sort();
+            rows = 0;
+            while self
+                .bounds(&format!("inspector-change-name-{rows}"))
+                .is_some()
+            {
+                rows += 1;
+            }
+            if shown == expected && rows == expected.len() {
+                return;
+            }
+            self.cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        assert_eq!(shown, expected);
+        assert_eq!(rows, expected.len(), "the files in the Changes tab");
+    }
+}
+
+async fn session_with_changes_shown(folder: &Path, cx: &mut TestAppContext) -> AgentsTest {
+    let mut test = AgentsTest::open(folder, cx).await;
+    // The side panel is made only with the global state, which the app always has.
+    let app_state = test
+        .view
+        .read_with(&test.cx, |this, _| this.app_state.clone());
+    test.cx.update(|_, cx| AppState::set_global(app_state, cx));
+    test.write_task("fix the build");
+    test.start().await;
+    // Not a click: the start page is still leaving over the button.
+    test.cx.dispatch_action(ToggleReview);
+    test.cx.run_until_parked();
+    // Each part comes in on the test clock, once what holds it is on screen.
+    let mut frames = 0;
+    while test.bounds("inspector-changes-header").is_none() && frames < 20 {
+        test.cx.executor().advance_clock(Duration::from_millis(400));
+        frames += 1;
+    }
+    test.expect_bounds("inspector-changes-header");
+    test
+}
+
+#[gpui::test]
+async fn files_of_another_worktree_leave_the_changes_once_committed_or_restored(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.app.join("restored.ts"), "old\n").expect("the file is written");
+    git(&fixture.app, &["add", "restored.ts"]);
+    commit(&fixture.app, "second");
+    let other = fixture.linked_worktree("app-other");
+    let committed = other.join("packages/web/index.ts");
+    let restored = other.join("restored.ts");
+    let created = other.join("created.ts");
+    let unversioned = fixture.root.join("notes.txt");
+    let mut test = session_with_changes_shown(&fixture.app, cx).await;
+    test.edit(&committed, "export {}\n", "export const a = 1\n")
+        .await;
+    test.edit(&restored, "old\n", "new\n").await;
+    test.edit(&created, "", "created\n").await;
+    test.edit(&unversioned, "", "notes\n").await;
+    test.expect_changes(&[&committed, &restored, &created, &unversioned])
+        .await;
+
+    git(&other, &["add", "packages/web/index.ts"]);
+    git(&other, &["commit", "-m", "third"]);
+    test.report_command("commit");
+    test.expect_changes(&[&restored, &created, &unversioned])
+        .await;
+
+    git(&other, &["checkout", "--", "restored.ts"]);
+    std::fs::remove_file(&created).expect("the file is removed");
+    test.report_command("restore");
+    test.expect_changes(&[&unversioned]).await;
+}
+
+#[gpui::test]
+async fn files_of_removed_worktrees_leave_the_changes(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.app.join(".git/info/exclude"), ".worktrees/\n")
+        .expect("the file is written");
+    let beside = fixture.linked_worktree("app-other");
+    let inside = fixture.app.join(".worktrees/inner");
+    git(
+        &fixture.app,
+        &["worktree", "add", "-b", "inner", text(&inside)],
+    );
+    let unversioned = fixture.root.join("notes.txt");
+    let edited = [&beside, &inside].map(|worktree| worktree.join("packages/web/index.ts"));
+    let created = [&beside, &inside].map(|worktree| worktree.join("created.ts"));
+    let mut test = session_with_changes_shown(&fixture.app, cx).await;
+    for path in &edited {
+        test.edit(path, "export {}\n", "export const a = 1\n").await;
+    }
+    for path in &created {
+        test.edit(path, "", "created\n").await;
+    }
+    test.edit(&unversioned, "", "notes\n").await;
+    test.expect_changes(&[
+        &edited[0],
+        &edited[1],
+        &created[0],
+        &created[1],
+        &unversioned,
+    ])
+    .await;
+
+    for worktree in [&beside, &inside] {
+        git(
+            &fixture.app,
+            &["worktree", "remove", "--force", text(worktree)],
+        );
+    }
+    test.report_command("remove");
+    test.expect_changes(&[&unversioned]).await;
+}
+
 async fn started_on_default_base(folder: &Path, cx: &mut TestAppContext) -> SessionSummary {
     let mut test = AgentsTest::open(folder, cx).await;
     test.show_form().await;
