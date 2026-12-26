@@ -215,6 +215,31 @@ impl Harness {
     }
 
     async fn open_roots(cx: &mut TestAppContext, directory: TempTree, roots: &[&str]) -> Self {
+        let mut harness = Self::start(cx, directory, roots, |_, _, _| {}).await;
+        harness.wait_for_commit_buffer().await;
+        harness
+    }
+
+    /// Opens the commit dialog in the same turn that creates the panel, as a user who presses
+    /// the shortcut right after opening a project does.
+    async fn open_with_commit_modal_at_startup(
+        cx: &mut TestAppContext,
+        directory: TempTree,
+    ) -> Self {
+        Self::start(cx, directory, &["project"], |workspace, window, cx| {
+            let focus_handle = workspace.focus_handle(cx);
+            window.focus(&focus_handle, cx);
+            window.dispatch_action(Box::new(git::Commit), cx);
+        })
+        .await
+    }
+
+    async fn start(
+        cx: &mut TestAppContext,
+        directory: TempTree,
+        roots: &[&str],
+        after_panel: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
+    ) -> Self {
         cx.update(|cx| {
             let settings_store = SettingsStore::test(cx);
             cx.set_global(settings_store);
@@ -270,21 +295,37 @@ impl Harness {
         let panel = workspace.update_in(&mut visual_cx, |workspace, window, cx| {
             let panel = GitPanel::new_test(workspace, window, cx);
             workspace.add_panel(panel.clone(), window, cx);
+            after_panel(workspace, window, cx);
             panel
         });
-        let mut harness = Self {
+        Self {
             directory,
             project,
             workspace,
             panel,
             cx: visual_cx,
-        };
-        harness
-            .wait_for("the commit message buffer", |harness| {
-                harness.commit_buffer_is_loaded()
-            })
-            .await;
-        harness
+        }
+    }
+
+    async fn wait_for_commit_buffer(&mut self) {
+        self.wait_for("the commit message buffer", |harness| {
+            harness.commit_buffer_is_loaded()
+        })
+        .await;
+    }
+
+    fn activate_repository(&mut self, name: &str) {
+        let root = self.path(name);
+        self.project.update(&mut self.cx, |project, cx| {
+            let repository = project
+                .repositories(cx)
+                .values()
+                .find(|repository| repository.read(cx).work_directory_abs_path.as_ref() == root)
+                .cloned()
+                .expect("the repository is open");
+            repository.update(cx, |repository, cx| repository.set_as_active_repository(cx));
+        });
+        self.cx.run_until_parked();
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -2181,4 +2222,78 @@ async fn cloning_a_url_with_a_trailing_slash_opens_the_cloned_folder(cx: &mut Te
         })
         .await;
     assert_eq!(read(&cloned, "a.txt"), "one\n");
+}
+
+#[gpui::test]
+async fn a_message_typed_into_a_commit_dialog_opened_at_startup_is_committed(
+    cx: &mut TestAppContext,
+) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "file.txt", "one\n", "first");
+    write(&root, "file.txt", "two\n");
+    let mut harness = Harness::open_with_commit_modal_at_startup(cx, directory).await;
+    harness.wait_for_commit_buffer().await;
+    harness.wait_for_changes(1).await;
+    harness.wait_for_button(COMMIT_BUTTON).await;
+
+    harness.cx.simulate_input("Show a week");
+    harness.cx.dispatch_action(git::Commit);
+    harness.wait_for_idle().await;
+
+    assert_eq!(git(&root, &["log", "-1", "--format=%s"]), "Show a week");
+    assert_eq!(harness.message(), "");
+}
+
+#[gpui::test]
+async fn text_typed_before_the_commit_buffer_loads_is_kept(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "file.txt", "one\n", "first");
+    write(&root, "file.txt", "two\n");
+    let mut harness = Harness::open_with_commit_modal_at_startup(cx, directory).await;
+    assert!(!harness.commit_buffer_is_loaded());
+
+    harness.cx.simulate_input("Show a");
+    harness.wait_for_commit_buffer().await;
+    harness.wait_for_changes(1).await;
+    harness.wait_for_button(COMMIT_BUTTON).await;
+    assert_eq!(harness.message(), "Show a");
+    harness.cx.simulate_input(" week");
+    harness.click(COMMIT_BUTTON);
+    harness.wait_for_idle().await;
+
+    assert_eq!(git(&root, &["log", "-1", "--format=%s"]), "Show a week");
+    assert_eq!(harness.message(), "");
+}
+
+#[gpui::test]
+async fn the_commit_dialog_follows_a_repository_switch(cx: &mut TestAppContext) {
+    let (directory, first) = new_repository(cx);
+    let second = directory.path().join("second");
+    initialize(&second);
+    for root in [&first, &second] {
+        commit_file(root, "file.txt", "one\n", "first");
+        write(root, "file.txt", "two\n");
+    }
+    let first_head = head(&first);
+    let mut harness = Harness::open_roots(cx, directory, &["project", "second"]).await;
+    harness.wait_for_changes(1).await;
+    harness.open_commit_modal().await;
+    harness.cx.simulate_input("For the first");
+
+    harness.activate_repository("second");
+    harness.wait_for_commit_buffer().await;
+    harness.wait_for_changes(1).await;
+    harness.wait_for_button(COMMIT_BUTTON).await;
+    harness.cx.simulate_input("For the second");
+    harness.click(COMMIT_BUTTON);
+    harness.wait_for_idle().await;
+
+    assert_eq!(
+        git(&second, &["log", "-1", "--format=%s"]),
+        "For the second"
+    );
+    assert_eq!(head(&first), first_head);
+    harness.activate_repository("project");
+    harness.wait_for_commit_buffer().await;
+    assert_eq!(harness.message(), "For the first");
 }
