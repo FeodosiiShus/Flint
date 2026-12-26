@@ -603,11 +603,20 @@ impl CommitModal {
         }
     }
 
+    /// The handle that holds the focus when the message is what a key would act on: the
+    /// dialog's own until it has passed the focus on to the editor, the editor's afterwards.
+    fn message_focus_handle(&self, window: &Window, cx: &App) -> FocusHandle {
+        if self.focus_handle.is_focused(window) {
+            self.focus_handle.clone()
+        } else {
+            self.commit_editor.focus_handle(cx)
+        }
+    }
+
     fn on_commit(&mut self, _: &git::Commit, window: &mut Window, cx: &mut Context<Self>) {
         if self.completion.is_some() {
             if self
-                .commit_editor
-                .focus_handle(cx)
+                .message_focus_handle(window, cx)
                 .contains_focused(window, cx)
             {
                 self.submit(window, cx);
@@ -616,8 +625,9 @@ impl CommitModal {
             }
             return;
         }
+        let focus_handle = self.message_focus_handle(window, cx);
         let did_execute = self.git_panel.update(cx, |git_panel, cx| {
-            git_panel.commit(&self.commit_editor.focus_handle(cx), window, cx)
+            git_panel.commit(&focus_handle, window, cx)
         });
         if did_execute {
             cx.emit(DismissEvent);
@@ -639,8 +649,9 @@ impl CommitModal {
         if self.completion.is_some() {
             return;
         }
+        let focus_handle = self.message_focus_handle(window, cx);
         if self.git_panel.update(cx, |git_panel, cx| {
-            git_panel.amend(&self.commit_editor.focus_handle(cx), window, cx)
+            git_panel.amend(&focus_handle, window, cx)
         }) {
             cx.emit(DismissEvent);
         }
