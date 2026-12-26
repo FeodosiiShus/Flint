@@ -4888,6 +4888,7 @@ impl AgentThread {
             .iter()
             .chain(&self.command_changes.committed)
             .flat_map(|change| &change.covers)
+            .chain(&self.command_changes.undone)
             .map(Arc::as_ptr)
             .collect::<HashSet<_>>();
         for (edits, _) in &mut files {
