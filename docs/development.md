@@ -80,6 +80,10 @@ exec bash script/check-static
 
 `bash script/clippy` runs Clippy and, if `cargo-dylint` and `dylint-link` are installed, the project's [own lints](../tooling/lints/README.md).
 
+## Compare the windows with the design
+
+`script/design-picture` draws the code window (bottom side closed, then open) and the Agents window into `target/design-pictures/`, at the size of the pictures in the design folders: 2268 × 1418 pixels, in the dark theme. It works on macOS and in a Linux container without a screen or a GPU, where it installs the Vulkan driver (`mesa-vulkan-drivers`) with `apt-get` if there is none. The fonts, icons and themes are the ones the app ships. On Linux text is a little thinner than on a Mac.
+
 ## Continuous integration
 
 | Workflow                                                  | When it runs                                                       | What it does                                                                                                            |
