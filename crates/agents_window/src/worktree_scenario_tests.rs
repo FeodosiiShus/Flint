@@ -677,18 +677,25 @@ async fn session_with_changes_shown(folder: &Path, cx: &mut TestAppContext) -> A
     // Not a click: the start page is still leaving over the button.
     test.cx.dispatch_action(ToggleReview);
     test.cx.run_until_parked();
-    test.draw();
-    // The panel comes in on the test clock, and paints nothing in its first frame.
-    test.cx.executor().advance_clock(Duration::from_millis(400));
-    let header = test.bounds("inspector-changes-header");
+    // Each part comes in on the test clock, once what holds it is on screen.
+    let mut frames = 0;
+    while test.bounds("inspector-changes-header").is_none() && frames < 20 {
+        test.cx.executor().advance_clock(Duration::from_millis(400));
+        frames += 1;
+    }
     let is_open = test.view.read_with(&test.cx, |this, cx| {
         this.active_session()
             .is_some_and(|session| session.view.read(cx).review_open)
     });
-    let painted = test.cx.debug_bounds_with_prefix("inspector");
+    let painted = test
+        .cx
+        .debug_bounds_with_prefix("")
+        .into_iter()
+        .map(|(selector, _)| selector)
+        .collect::<Vec<_>>();
     assert!(
-        header.is_some(),
-        "the changes are shown; open: {is_open}, painted: {painted:#?}"
+        test.bounds("inspector-changes-header").is_some(),
+        "the changes are shown; open: {is_open}, painted: {painted:?}"
     );
     test
 }
