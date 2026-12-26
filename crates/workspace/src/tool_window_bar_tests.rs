@@ -291,9 +291,16 @@ async fn the_key_of_the_search_field_stands_together(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let binding = bounds(cx, "KEY_BINDING-k p");
+    let (key, gap) = cx.update(|_, cx| {
+        (
+            ui::TextSize::default().pixels(cx),
+            ui::DynamicSpacing::Base04.px(cx),
+        )
+    });
+    let apart = (glyph + key) * 2. + gap;
     assert!(
-        binding.size.width > glyph * 4. + px(2.),
-        "different keystrokes stay apart: {:?}",
+        (binding.size.width - apart).abs() < px(1.),
+        "different keystrokes stay apart: {:?} instead of {apart:?}",
         binding.size.width
     );
 }
