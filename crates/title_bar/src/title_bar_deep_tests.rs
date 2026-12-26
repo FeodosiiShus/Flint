@@ -4,6 +4,7 @@ use git::status::{GitSummary, TrackedSummary};
 use gpui::SharedString;
 use std::path::Path;
 
+#[path = "external_git_tests.rs"]
 mod external_git_tests;
 
 fn shared(text: &str) -> SharedString {
