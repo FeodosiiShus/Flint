@@ -129,6 +129,18 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("name: performance-${{ needs.plan.outputs.code }}-", self.measure)
         self.assertIn('script/ci-performance environment "${RUNNER_TEMP}/head"', self.measure)
 
+    def test_only_one_push_to_main_waits_and_a_started_one_finishes(self):
+        # GitHub keeps one waiting run for each group and replaces it with a newer one.
+        self.assertIn(
+            "group: ${{ github.workflow }}-${{ github.event_name == 'push' && 'main' || github.ref }}",
+            self.measure,
+        )
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", self.measure)
+
+    def test_the_measuring_job_is_named_after_the_code_that_pull_requests_wait_for(self):
+        self.assertIn("name: Measure ${{ needs.plan.outputs.code }}", self.measure)
+        self.assertIn('--wait-for "$MEASURED_BASE_CODE"', self.checks)
+
     def test_it_runs_after_every_push_to_main(self):
         trigger = self.measure.split("\npermissions:")[0]
         self.assertRegex(trigger, r"  push:\n    branches:\n      - main\n  pull_request:")
