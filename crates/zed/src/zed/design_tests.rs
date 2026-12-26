@@ -2396,6 +2396,18 @@ mod design_pixels {
             });
             let (mut project, fs) = open_design_project(cx).await;
             apply(&mut project, DEFAULT_CONFIGURATION);
+            project.cx.update(|_, cx| {
+                cx.update_global::<SettingsStore, _>(|store, cx| {
+                    store.update_user_settings(cx, |settings| {
+                        settings.theme.ui_font_family =
+                            Some(settings::FontFamilyName("Inter".into()));
+                        settings.theme.ui_font_size = Some(15_f32.into());
+                        settings.theme.buffer_font_family =
+                            Some(settings::FontFamilyName("JetBrains Mono".into()));
+                    });
+                });
+            });
+            settle(&mut project);
             set_gradient_picture(&mut project, &fs).await;
             set_theme(&mut project, "Eva Dark");
             save_design_states(&mut project);
