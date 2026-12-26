@@ -1940,13 +1940,14 @@ async fn open_worktree_workspace(
 }
 
 #[cfg(test)]
+mod rollback_tests;
+#[cfg(test)]
 #[path = "worktree_service_tests.rs"]
 mod worktree_service_tests;
 
 #[cfg(test)]
 #[path = "worktree_dialog_target_tests.rs"]
 mod worktree_target_mass_tests;
-
 #[cfg(test)]
 mod tests {
     use super::*;

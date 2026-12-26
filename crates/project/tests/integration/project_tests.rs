@@ -20,8 +20,8 @@ mod search;
 mod search_history;
 mod signature_help;
 mod trusted_worktrees;
+mod worktree_removal;
 mod yarn;
-
 use anyhow::Result;
 use async_trait::async_trait;
 use buffer_diff::{
