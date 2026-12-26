@@ -2,6 +2,9 @@ name: Checks
 
 on:
   pull_request:
+    # A draft gets quick checks. "ready_for_review" runs all of them, also without a new commit,
+    # and "converted_to_draft" replaces a full run that is no longer needed.
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
   workflow_dispatch:
 
 permissions:
@@ -79,11 +82,15 @@ jobs:
         id: plan
         env:
           EVENT_NAME: ${{ github.event_name }}
+          IS_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
         run: |
           mkdir -p "${RUNNER_TEMP}/plan"
           arguments=(plan --timings "${RUNNER_TEMP}/plan/test-timings.json" --output "${RUNNER_TEMP}/plan/plan.json")
           if [ "$EVENT_NAME" = "pull_request" ]; then
             arguments+=(--base HEAD^1 --passed "${RUNNER_TEMP}/passed-checks.json")
+          fi
+          if [ "$IS_DRAFT" = "true" ]; then
+            arguments+=(--draft)
           fi
           script/ci-plan "${arguments[@]}" >> "$GITHUB_OUTPUT"
 
@@ -326,6 +333,7 @@ jobs:
 
   audit:
     name: Security advisories
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -438,7 +446,9 @@ jobs:
           overwrite: true
 
   result:
-    name: Checks result
+    # script/ci-watch merges only after a run in which "Checks result" succeeded, so the quick
+    # checks of a draft must never have a job with that name.
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'Draft checks result' || 'Checks result' }}
     needs:
       - plan
       - format

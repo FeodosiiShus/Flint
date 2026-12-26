@@ -7,10 +7,11 @@ Flint is a macOS-only fork of the Zed editor, written in Rust on the GPUI framew
 Every change goes the same way, on a Mac and in a cloud session. The `ship-change` skill has the commands.
 
 1. Write the tests first, then the code that makes them pass.
-2. Don't run tests on this machine. Compile at most the crate you edit, then push and open a pull request: the tests run in CI.
-3. Wait with `script/ci-watch checks`, which ends at the first failed job. Fix it and push again at once, without waiting for the other jobs. Repeat until everything is green.
-4. Merge with `script/ci-watch merge <number>` as soon as CI is green, without asking. Never merge before that.
-5. If the app changed, publish it once from `main`, when everything planned is merged, and don't build single pull requests on macOS: `script/publish-mac` on a Mac, `script/ci-watch build` everywhere else.
+2. Don't run tests on this machine. Compile at most the crate you edit, then push and open the pull request as a draft. A draft gets quick checks: formatting and the tests of the crates it edits.
+3. Wait with `script/ci-watch checks`, which ends at the first failed job. Don't wait for the other jobs: collect the fixes for everything that is known to be wrong, and push them together.
+4. When the draft is green and you plan no more changes, mark it as ready. That starts the full checks, also without a new commit. Wait for them in the same way. If they show that more than a small fix is needed, turn the pull request back into a draft.
+5. Merge with `script/ci-watch merge <number>` as soon as the full checks are green, without asking. Never merge before that. The checks of a draft never allow a merge.
+6. If the app changed, publish it once from `main`, when everything planned is merged, and don't build single pull requests on macOS: `script/publish-mac` on a Mac, `script/ci-watch build` everywhere else.
 
 - After a push GitHub still reports failures of the run that the push cancelled, most often "Checks result". Before acting on a CI notification, run `script/ci-watch status` and ignore every run that it calls OUT OF DATE.
 - Run cargo and `ci-watch` in the background and end your turn when nothing else is left to do: you are woken when they finish. Waiting in the foreground with `sleep` or a loop hides a failure until the wait ends, so a Claude Code hook refuses it.
@@ -36,7 +37,7 @@ If a script checks code or needs tests of its own, you most likely skipped a ste
 - Feature unification hides missing feature declarations. After editing features or dependencies in a `Cargo.toml`, also run `cargo check -p <crate> --tests` without the prefix, and `cargo update --workspace --offline` to refresh `Cargo.lock`.
 - Always pass `-p` or `--workspace`: at the repository root bare cargo commands select only `zed`.
 - `cargo check -p <crate>` doesn't check the crates that depend on it. After changing a public API also run `cargo check -p zed`, or `--workspace --all-targets`.
-- CI (`.github/workflows/checks.yml`) runs only for pull requests, only on Ubuntu, and never on pushes to `main`. It skips checks whose inputs are the same as on `main` or already passed in the same pull request. `script/ci-plan` works out the inputs; a file that a crate reads from outside its own folder has to be listed there.
+- CI (`.github/workflows/checks.yml`) runs for pull requests or by hand, only on Ubuntu, and never on pushes to `main`. It skips checks whose inputs are the same as on `main` or already passed in the same pull request. `script/ci-plan` works out the inputs; a file that a crate reads from outside its own folder has to be listed there.
 
 # Limits for code
 
@@ -58,7 +59,7 @@ These mistakes compile, but lose errors or work, or panic:
 
 # Verification
 
-A change is done when CI is green for the final commit and the pull request is merged. Reading the code or a run from before the last push don't count. Name the checks and their results in your reply; if one can't run, name it and what blocks it.
+A change is done when the full checks are green for the final commit and the pull request is merged. Reading the code or a run from before the last push don't count. Name the checks and their results in your reply; if one can't run, name it and what blocks it.
 
 - Bug fix: push a test that reproduces the bug, see it fail in CI for the reported reason, then fix the bug and keep the test.
 - New or changed action, button, menu item, keybinding, panel or dialog: test it by dispatching the real action or simulating real input, and assert what the user would see. The `gpui-test` skill has the patterns.
