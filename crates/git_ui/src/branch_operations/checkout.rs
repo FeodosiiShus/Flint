@@ -1382,6 +1382,8 @@ fn is_fresh_repository(repository: &Repository) -> bool {
 }
 
 #[cfg(test)]
+mod force_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
 
