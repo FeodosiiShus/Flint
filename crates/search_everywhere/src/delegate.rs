@@ -13,7 +13,7 @@ use file_icons::FileIcons;
 use futures::future::join_all;
 use fuzzy_nucleo::{PathMatch, StringMatchCandidate};
 use gpui::{
-    Action, AnyElement, App, Context, DismissEvent, Div, Entity, FocusHandle, Role, Task,
+    Action, AnyElement, App, Context, DismissEvent, Div, Entity, FocusHandle, Role, Stateful, Task,
     WeakEntity, Window,
 };
 use language::Point;
@@ -22,9 +22,8 @@ use project::{Project, ProjectPath, Symbol};
 use search::text_finder::{SearchMatch, TextFinder};
 use settings::Settings;
 use ui::{
-    Checkbox, CloseButton, CloseButtonSize, Divider, HighlightedLabel, IslandTabMetrics,
-    KeyBinding, LabelLike, ListItem, ListItemSpacing, PopupRowMetrics, PopupRowStyle, Tooltip,
-    island_tab_colors, prelude::*, ui_density,
+    Checkbox, CloseButton, CloseButtonSize, HighlightedLabel, KeyBinding, LabelLike,
+    SELECTED_ROW_RADIUS, SIDE_TAB_GAP, SideTab, Tooltip, prelude::*, window_fills,
 };
 use util::{ResultExt, paths::PathMatcher, post_inc};
 use workspace::{
@@ -45,12 +44,14 @@ const ALL_TAB_FILE_LIMIT: usize = 6;
 const ALL_TAB_SYMBOL_LIMIT: usize = 6;
 const ALL_TAB_ACTION_LIMIT: usize = 6;
 const ALL_TAB_TEXT_LIMIT: usize = 6;
-const HEADER_PADDING_START: Pixels = px(4.);
-const HEADER_PADDING_END: Pixels = px(9.);
-const HEADER_PADDING_Y: Pixels = px(4.);
-const TAB_HORIZONTAL_PADDING: Pixels = px(12.);
-const QUERY_ROW_END_PADDING: Pixels = px(12.);
-const LIST_ROW_METRICS: PopupRowMetrics = PopupRowMetrics::for_style(PopupRowStyle::List);
+const FIELD_HEIGHT: Pixels = px(46.);
+const FIELD_GAP: Pixels = px(10.);
+const TEXT_INSET: Pixels = px(16.);
+const TABS_PADDING_BOTTOM: Pixels = px(6.);
+const ROW_HEIGHT: Pixels = px(30.);
+const ROW_INSET: Pixels = px(6.);
+const ROW_PADDING: Pixels = px(10.);
+const ROW_GAP: Pixels = px(8.);
 
 pub(crate) const TABS: [Tab; 6] = [
     Tab::All,
@@ -186,7 +187,19 @@ pub(crate) enum Source {
     Text,
 }
 
+type ResultsUpdate = Box<dyn FnOnce(&mut Results)>;
+
 impl Source {
+    fn has_section(self, section: Section) -> bool {
+        match section {
+            Section::RecentFiles => false,
+            Section::Files => self == Source::Files,
+            Section::Classes | Section::Symbols => self == Source::Symbols,
+            Section::Actions => self == Source::Actions,
+            Section::Text => self == Source::Text,
+        }
+    }
+
     fn is_fast(self) -> bool {
         matches!(self, Source::Files | Source::Actions)
     }
@@ -235,6 +248,8 @@ pub(crate) struct SearchEverywhereDelegate {
     pub(crate) action_candidates: Arc<[StringMatchCandidate]>,
     pub(crate) results: Results,
     pub(crate) entries: Vec<Entry>,
+    /// The tab `entries` were built for.
+    entries_tab: Tab,
     pub(crate) selected_index: usize,
     pub(crate) selection_moved: bool,
     pub(crate) search_count: usize,
@@ -243,6 +258,10 @@ pub(crate) struct SearchEverywhereDelegate {
     pub(crate) pending_fast_sources: usize,
     pub(crate) cancel_flag: Arc<AtomicBool>,
     pub(crate) search_in_flight: Arc<AtomicBool>,
+    /// Whether a source of the latest search has not answered yet.
+    searching: bool,
+    /// Empty answers that would blank the list while other sources are still searching.
+    held_updates: Vec<(Source, ResultsUpdate)>,
 }
 
 impl SearchEverywhereDelegate {
@@ -273,6 +292,7 @@ impl SearchEverywhereDelegate {
             action_candidates,
             results: Results::default(),
             entries: Vec::new(),
+            entries_tab: tab,
             selected_index: 0,
             selection_moved: false,
             search_count: 0,
@@ -281,6 +301,8 @@ impl SearchEverywhereDelegate {
             pending_fast_sources: 0,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             search_in_flight: Arc::new(AtomicBool::new(false)),
+            searching: false,
+            held_updates: Vec::new(),
         }
     }
 
@@ -353,16 +375,52 @@ impl SearchEverywhereDelegate {
         &mut self,
         search_id: usize,
         source: Source,
+        found_nothing: bool,
         cx: &mut Context<Picker<Self>>,
-        update: impl FnOnce(&mut Results),
+        update: impl FnOnce(&mut Results) + 'static,
     ) {
         if search_id != self.latest_search_id {
             return;
         }
+        // A held source has answered with nothing, so its old rows are not results any more.
+        let others_have_results = self.visible_sections().iter().any(|&section| {
+            !source.has_section(section)
+                && !self
+                    .held_updates
+                    .iter()
+                    .any(|(held, _)| held.has_section(section))
+                && self.section_len(section) > 0
+        });
+        if found_nothing && self.searching && !others_have_results && !self.entries.is_empty() {
+            self.held_updates.push((source, Box::new(update)));
+            return;
+        }
+        self.apply_held_updates();
+        self.apply_update(source, Box::new(update));
+        self.rebuild_entries();
+        cx.notify();
+    }
+
+    fn apply_update(&mut self, source: Source, update: ResultsUpdate) {
         update(&mut self.results);
         if source.is_fast() {
             self.pending_fast_sources = self.pending_fast_sources.saturating_sub(1);
         }
+        self.latest_search_has_results = true;
+    }
+
+    fn apply_held_updates(&mut self) {
+        for (source, update) in std::mem::take(&mut self.held_updates) {
+            self.apply_update(source, update);
+        }
+    }
+
+    fn finish_search(&mut self, search_id: usize, cx: &mut Context<Picker<Self>>) {
+        if search_id != self.latest_search_id {
+            return;
+        }
+        self.searching = false;
+        self.apply_held_updates();
         self.latest_search_has_results = true;
         self.rebuild_entries();
         cx.notify();
@@ -405,6 +463,15 @@ impl SearchEverywhereDelegate {
             None
         };
         let grouped = self.tab == Tab::All;
+        // A header only separates: a query that matched one section needs none.
+        let headers = grouped
+            && (self.query.is_empty()
+                || self
+                    .visible_sections()
+                    .iter()
+                    .filter(|&&section| self.section_len(section) > 0)
+                    .count()
+                    > 1);
 
         let mut entries = Vec::new();
         for &section in self.visible_sections() {
@@ -412,7 +479,7 @@ impl SearchEverywhereDelegate {
             if len == 0 {
                 continue;
             }
-            if grouped {
+            if headers {
                 entries.push(Entry::Header(section));
             }
             let shown = if grouped {
@@ -429,6 +496,7 @@ impl SearchEverywhereDelegate {
             entries.push(Entry::OpenInTextFinder);
         }
         self.entries = entries;
+        self.entries_tab = self.tab;
 
         self.selected_index = previously_selected
             .and_then(|selected| self.entries.iter().position(|entry| *entry == selected))
@@ -779,67 +847,31 @@ impl SearchEverywhereDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> impl IntoElement {
-        let metrics = IslandTabMetrics::for_density(ui_density(cx));
-        let unselected_border = cx.theme().colors().border_transparent;
-        let (selected_pill, selected_fills) = island_tab_colors(true, true, None, cx);
-        let (_, unselected_fills) = island_tab_colors(false, true, None, cx);
         let tabs = TABS
             .into_iter()
             .enumerate()
             .map(|(index, tab)| {
-                let selected = tab == self.tab;
-                let label = tab_label(tab);
-                div()
-                    .id(("search-everywhere-tab", index))
-                    .role(Role::Tab)
-                    .aria_label(label)
-                    .aria_selected(selected)
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(metrics.pill_height)
-                    .px(TAB_HORIZONTAL_PADDING)
-                    .rounded(metrics.pill_radius)
-                    .border_1()
-                    .cursor_pointer()
-                    .map(|this| {
-                        if selected {
-                            this.border_color(selected_pill.border)
-                                .when_some(selected_fills.pill, |this, pill_background| {
-                                    this.bg(pill_background)
-                                })
-                        } else {
-                            this.border_color(unselected_border).when_some(
-                                unselected_fills.hover,
-                                |this, hover_background| {
-                                    this.hover(move |style| style.bg(hover_background))
-                                },
-                            )
-                        }
-                    })
-                    .child(Label::new(label))
+                SideTab::new(("search-everywhere-tab", index), tab_label(tab))
+                    .toggle_state(tab == self.tab)
+                    .debug_selector(move || format!("search_everywhere_tab-{index}"))
                     .on_click(cx.listener(move |picker, _, window, cx| {
                         activate_tab(picker, tab, window, cx)
                     }))
             })
             .collect::<Vec<_>>();
+        // The tabs wrap in the row itself: a wrapping box of their own is measured too narrow
+        // for tabs whose focus outlines take no room.
         h_flex()
+            .id("search-everywhere-tabs")
+            .debug_selector(|| "search_everywhere_tabs".into())
+            .role(Role::TabList)
             .w_full()
             .flex_none()
             .flex_wrap()
-            .gap_x_4()
-            .gap_y_1()
-            .pl(HEADER_PADDING_START)
-            .pr(HEADER_PADDING_END)
-            .py(HEADER_PADDING_Y)
-            .child(
-                h_flex()
-                    .id("search-everywhere-tabs")
-                    .role(Role::TabList)
-                    .flex_wrap()
-                    .gap_y_1()
-                    .children(tabs),
-            )
+            .gap_x(SIDE_TAB_GAP)
+            .px(TEXT_INSET)
+            .pb(TABS_PADDING_BOTTOM)
+            .children(tabs)
             .child(
                 h_flex()
                     .ml_auto()
@@ -887,22 +919,24 @@ impl SearchEverywhereDelegate {
         h_flex()
             .w_full()
             .min_w_0()
-            .gap_1p5()
+            .gap(ROW_GAP)
             .children(icon.map(|icon| {
                 Icon::from_path(icon)
                     .color(Color::Muted)
-                    .size(IconSize::Small)
+                    .size(IconSize::Medium)
             }))
             .child(
-                HighlightedLabel::new(file_name, file_name_positions)
-                    .single_line()
-                    .flex_none(),
+                div().min_w_0().flex_shrink_0().max_w_full().child(
+                    HighlightedLabel::new(file_name, file_name_positions)
+                        .single_line()
+                        .truncate(),
+                ),
             )
             .child(
                 HighlightedLabel::new(directory, directory_positions)
                     .single_line()
                     .size(LabelSize::Small)
-                    .color(Color::Muted)
+                    .color(Color::Placeholder)
                     .flex_1()
                     .truncate_start(),
             )
@@ -978,14 +1012,14 @@ impl SearchEverywhereDelegate {
                     h_flex()
                         .w_full()
                         .min_w_0()
-                        .gap_2()
+                        .gap(ROW_GAP)
                         .child(div().flex_none().child(LabelLike::new().child(
                             project_symbols::symbol_label(symbol, &string_match.positions, cx),
                         )))
                         .child(
                             Label::new(location)
                                 .size(LabelSize::Small)
-                                .color(Color::Muted)
+                                .color(Color::Placeholder)
                                 .single_line()
                                 .truncate_start(),
                         )
@@ -1040,7 +1074,7 @@ impl SearchEverywhereDelegate {
                         .child(
                             Label::new(format!("{file_name}:{}", search_match.line_number))
                                 .size(LabelSize::Small)
-                                .color(Color::Muted)
+                                .color(Color::Placeholder)
                                 .single_line(),
                         )
                         .into_any_element(),
@@ -1051,7 +1085,7 @@ impl SearchEverywhereDelegate {
 }
 
 impl PickerDelegate for SearchEverywhereDelegate {
-    type ListItem = ListItem;
+    type ListItem = Stateful<Div>;
 
     fn name() -> &'static str {
         "search everywhere"
@@ -1070,7 +1104,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
     }
 
     fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
-        (!self.query.is_empty()).then(|| "Nothing found".into())
+        (!self.query.is_empty() && !self.searching).then(|| "Nothing found".into())
     }
 
     fn match_count(&self) -> usize {
@@ -1119,6 +1153,8 @@ impl PickerDelegate for SearchEverywhereDelegate {
         self.pending_fast_sources = 0;
         self.cancel_flag.store(true, Ordering::Release);
         self.cancel_flag = Arc::new(AtomicBool::new(false));
+        self.held_updates.clear();
+        self.searching = !self.query.is_empty();
         self.clear_inactive_results();
 
         if self.query.is_empty() {
@@ -1137,7 +1173,14 @@ impl PickerDelegate for SearchEverywhereDelegate {
         self.file_query = Some(file_finder::parse_file_search_query(&self.query));
         self.pending_fast_sources =
             usize::from(searches_files(self.tab)) + usize::from(searches_actions(self.tab));
-        self.rebuild_entries();
+        // Until a source answers, what is shown stays instead of a blank list.
+        let has_something_to_show = self
+            .visible_sections()
+            .iter()
+            .any(|&section| self.section_len(section) > 0);
+        if has_something_to_show || self.entries_tab != self.tab || self.entries.is_empty() {
+            self.rebuild_entries();
+        }
         cx.notify();
         let cancel_flag = self.cancel_flag.clone();
         let search_in_flight = self.search_in_flight.clone();
@@ -1158,6 +1201,11 @@ impl PickerDelegate for SearchEverywhereDelegate {
             };
             join_all(sources).await;
             search_in_flight.store(false, Ordering::Release);
+            picker
+                .update(cx, |picker, cx| {
+                    picker.delegate.finish_search(search_id, cx)
+                })
+                .log_err();
         })
     }
 
@@ -1294,25 +1342,24 @@ impl PickerDelegate for SearchEverywhereDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Div> {
-        let query_row = h_flex()
-            .h_9()
+        let field = h_flex()
+            .debug_selector(|| "search_everywhere_field".into())
+            .h(FIELD_HEIGHT)
             .flex_none()
-            .pl(LIST_ROW_METRICS.pill_inset_x + LIST_ROW_METRICS.content_padding_x)
-            .pr(QUERY_ROW_END_PADDING)
-            .gap_1p5()
+            .px(TEXT_INSET)
+            .gap(FIELD_GAP)
             .overflow_hidden()
             .child(
                 Icon::new(IconName::MagnifyingGlass)
-                    .size(IconSize::Small)
-                    .color(Color::Muted),
+                    .size(IconSize::Medium)
+                    .color(Color::Placeholder),
             )
             .child(div().flex_1().min_w_0().child(editor.render(window, cx)));
         Some(
             v_flex()
+                .child(field)
                 .child(self.render_header(window, cx))
-                .child(Divider::horizontal())
-                .child(query_row)
-                .child(Divider::horizontal()),
+                .child(div().h_px().w_full().bg(cx.theme().colors().border_variant)),
         )
     }
 
@@ -1333,6 +1380,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     )
                     .label("Include non-project items")
                     .label_size(LabelSize::Small)
+                    .label_color(Color::Placeholder)
                     .tooltip(move |_window, cx| {
                         Tooltip::for_action_in(
                             "Include Non-Project Items",
@@ -1363,48 +1411,59 @@ impl PickerDelegate for SearchEverywhereDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         let entry = self.entries.get(index).copied()?;
-        let row = ListItem::new(index)
-            .height(rems(1.75))
-            .spacing(ListItemSpacing::Sparse)
-            .inset(true);
-        let row = match entry {
-            Entry::Header(section) => row.selectable(false).child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(
-                        Label::new(section.title())
-                            .size(LabelSize::Small)
-                            .color(Color::Placeholder),
-                    )
-                    .child(div().flex_1().h_px().bg(cx.theme().colors().border_variant)),
-            ),
-            Entry::More(_) => row.toggle_state(selected).child(
-                Label::new("more…")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            ),
-            Entry::OpenInTextFinder => row.toggle_state(selected).child(
-                h_flex()
-                    .w_full()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        Label::new("Open in Text Finder")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .child(KeyBinding::for_action_in(
-                        &zed_actions::text_finder::Toggle,
-                        &self.previous_focus_handle,
-                        cx,
-                    )),
-            ),
-            Entry::Item(section, item_index) => row
-                .toggle_state(selected)
-                .child(self.render_item(section, item_index, cx)?),
+        let content = match entry {
+            Entry::Header(section) => Label::new(section.title())
+                .size(LabelSize::Small)
+                .color(Color::Placeholder)
+                .into_any_element(),
+            Entry::More(_) => Label::new("more…")
+                .size(LabelSize::Small)
+                .color(Color::Placeholder)
+                .into_any_element(),
+            Entry::OpenInTextFinder => h_flex()
+                .w_full()
+                .justify_between()
+                .gap(ROW_GAP)
+                .child(
+                    Label::new("Open in Text Finder")
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder),
+                )
+                .child(KeyBinding::for_action_in(
+                    &zed_actions::text_finder::Toggle,
+                    &self.previous_focus_handle,
+                    cx,
+                ))
+                .into_any_element(),
+            Entry::Item(section, item_index) => self.render_item(section, item_index, cx)?,
         };
-        Some(row)
+        let selected = selected && !matches!(entry, Entry::Header(_));
+        Some(
+            div()
+                .id(("search-everywhere-row", index))
+                .w_full()
+                .h(ROW_HEIGHT)
+                .px(ROW_INSET)
+                .role(Role::ListBoxOption)
+                .aria_selected(selected)
+                .debug_selector(move || format!("search_everywhere_row-{index}"))
+                .child(
+                    h_flex()
+                        .debug_selector(move || {
+                            if selected {
+                                "search_everywhere_selected_row".into()
+                            } else {
+                                format!("search_everywhere_row_fill-{index}")
+                            }
+                        })
+                        .size_full()
+                        .min_w_0()
+                        .px(ROW_PADDING)
+                        .rounded(SELECTED_ROW_RADIUS)
+                        .when(selected, |this| this.bg(window_fills(cx).open))
+                        .child(content),
+                ),
+        )
     }
 }
 

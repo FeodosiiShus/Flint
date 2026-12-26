@@ -39,30 +39,30 @@ Press `Shift` twice to search files, classes, symbols, actions and text in one p
 - In Files, `name:line` opens the file at that line.
 - In Actions, `⌥Enter` changes the key of the selected action.
 - `⌥⌘P` shows a preview.
+- The tabs stand under the search field. A list that holds more than one kind of result has a label above each kind.
 - "Include non-project items" adds ignored files and symbols from outside the project. `Shift` `Shift` on the All tab switches it.
 
 Classes and Symbols come from the language server, so they stay empty for languages without one. Text finds at most 100 matches; its last row opens the full text search.
 
 ## Tool windows
 
-The bars on the left and right edges open and close tool windows. Right-click a button to move its window to another side or to hide the button; the Changes window always stays on the left. "More Tool Windows" lists all of them, including hidden ones. Each side shows one tool window at a time.
+Each side of the window shows one tool window at a time, and the tool windows of a side are tabs.
 
-| Tool window                       | Key    |
-| --------------------------------- | ------ |
-| Project                           | `⌘1`   |
-| Terminal                          | `⌥F12` |
-| Search                            | `⌘3`   |
-| Project Diagnostics               | `⌘6`   |
-| [Git](git.md#the-git-tool-window) | `⌘9`   |
-| Language Services                 | `⌃⌘L`  |
+- The sidebar on the left has `Project` and `Changes`. On top of it is the search field, which opens Search Everywhere.
+- The bottom side has `Terminal`, `Search`, `Problems`, `Git` and `Services`. It is closed when you open a project. `Tool windows` at the foot of the sidebar opens the tool window you used last, the first time the Terminal, and closes it again. The red number on the button counts the errors in the project.
 
-To hide a tool window, click — in its header or its button in the bar. To show names under the icons:
+| Tool window                                  | Key    |
+| -------------------------------------------- | ------ |
+| Project                                      | `⌘1`   |
+| Terminal                                     | `⌥F12` |
+| Search                                       | `⌘3`   |
+| Problems (Project Diagnostics)               | `⌘6`   |
+| [Git](git.md#the-git-tool-window)            | `⌘9`   |
+| Services (Language Services)                 | `⌃⌘L`  |
 
-```json
-{
-  "tool_window_bars": { "show_names": true }
-}
-```
+Right-click a tab to move its window to another side or to hide its tab; the Changes window always stays on the left. A side on the right gets the same tabs. Right-click the empty part of the row to hide the side, and for what the window itself offers, such as a new terminal, splitting it or full size. `⋯` after the tabs appears when a tab is hidden or the tabs don't fit.
+
+The tabs of a window itself, such as several terminals, File and Project, or Log and Console, follow the tool windows after a thin line. The buttons of the Project tool window show while the mouse is over the sidebar.
 
 ### Terminal
 
@@ -97,7 +97,7 @@ To replace text, or to search with a regular expression or file filters, use `pa
 
 ### Project Diagnostics
 
-The File tab lists the problems of the current file, and the Project tab those of the whole project. The button in the bar shows the number of errors.
+The File tab lists the problems of the current file, and the Project tab those of the whole project. The `Problems` tab shows the number of errors.
 
 ### Language Services
 

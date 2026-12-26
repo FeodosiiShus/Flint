@@ -6745,9 +6745,9 @@ const BOTTOM_BREADCRUMB_HORIZONTAL_PADDING: f32 = 3.;
 const BOTTOM_BREADCRUMB_VERTICAL_PADDING: f32 = 3.;
 const BOTTOM_BREADCRUMB_SEPARATOR_WIDTH: f32 = 11.;
 /// Puts the first name 16 px from the island's edge, under the line numbers.
-const BOTTOM_BREADCRUMB_LEFT_GAP: f32 = 13.;
+const BOTTOM_BREADCRUMB_LEFT_GAP: f32 = 15.;
 /// The room below the names, which keeps them clear of the island's rounded corner.
-const BOTTOM_BREADCRUMB_BOTTOM_GAP: f32 = 5.;
+const BOTTOM_BREADCRUMB_BOTTOM_GAP: f32 = 4.;
 
 fn bottom_breadcrumb_strip_min_height(window: &Window, cx: &App) -> Pixels {
     let mut text_style = window.text_style();

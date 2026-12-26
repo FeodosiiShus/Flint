@@ -736,3 +736,145 @@ fn draws_the_windows_of_the_design_pictures() {
         );
     });
 }
+
+fn save_search(project: &mut Project, name: &str) {
+    for _ in 0..FRAMES_UNTIL_A_MENU_TAKES_FOCUS {
+        project.cx.run_until_parked();
+        project.cx.executor().advance_clock(SETTLE);
+        project.cx.run_until_parked();
+        project.cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    let image = project.cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window
+            .render_to_image()
+            .expect("the headless renderer captures the window")
+    });
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/design-pictures");
+    std::fs::create_dir_all(&directory).expect("the output directory is created");
+    image
+        .save(directory.join(format!("{name}.png")))
+        .expect("the image is saved");
+    let surface = project
+        .cx
+        .debug_bounds("picker_shell_surface")
+        .expect("search everywhere is open");
+    let scale = DEFAULT_CONFIGURATION.scale;
+    let pixels = |value: Pixels| (f32::from(value) * scale).round() as u32;
+    image::imageops::crop_imm(
+        &image,
+        pixels(surface.left()),
+        pixels(surface.top()),
+        pixels(surface.size.width),
+        pixels(surface.size.height),
+    )
+    .to_image()
+    .save(directory.join(format!("{name}-crop.png")))
+    .expect("the crop is saved");
+}
+
+fn search_everywhere_of(
+    project: &mut Project,
+    query: &str,
+    tab: zed_actions::search_everywhere::Tab,
+) {
+    project.cx.dispatch_action(menu::Cancel);
+    settle(project);
+    project
+        .cx
+        .dispatch_action(zed_actions::search_everywhere::Toggle { tab: Some(tab) });
+    settle(project);
+    project.cx.simulate_input(query);
+    settle(project);
+}
+
+fn toggle_preview(project: &mut Project) {
+    project.cx.update(|window, cx| {
+        let action = cx
+            .build_action("picker::TogglePreview", None)
+            .expect("the picker registers the action");
+        window.dispatch_action(action, cx);
+    });
+    settle(project);
+}
+
+#[test]
+fn draws_the_windows_of_the_design_pictures_with_search() {
+    use zed_actions::search_everywhere::Tab;
+
+    run_design_test_with_renderer(gpui_platform::current_headless_renderer, async |cx| {
+        let (mut project, fs) = open_web_app(cx).await;
+        for file in [
+            "packages/ui/src/button.tsx",
+            "packages/ui/src/button.module.css",
+            "packages/ui/src/button.test.tsx",
+            "packages/ui/src/icon-button.tsx",
+        ] {
+            fs.insert_file(Path::new(ROOT).join(file), Vec::new()).await;
+        }
+        apply(
+            &mut project,
+            Configuration {
+                window: WINDOW,
+                ..DEFAULT_CONFIGURATION
+            },
+        );
+        set_gradient_picture(&mut project, &fs).await;
+
+        search_everywhere_of(&mut project, "button", Tab::All);
+        save_search(&mut project, "search-results");
+        search_everywhere_of(&mut project, "", Tab::All);
+        save_search(&mut project, "search-recent");
+        search_everywhere_of(&mut project, "qqqqqq", Tab::All);
+        save_search(&mut project, "search-nothing");
+        search_everywhere_of(&mut project, "toggle", Tab::Actions);
+        save_search(&mut project, "search-actions");
+        search_everywhere_of(&mut project, "css", Tab::Text);
+        save_search(&mut project, "search-text");
+
+        search_everywhere_of(&mut project, "button", Tab::Files);
+        toggle_preview(&mut project);
+        save_search(&mut project, "search-preview");
+        toggle_preview(&mut project);
+
+        apply(
+            &mut project,
+            Configuration {
+                window: size(px(500.), px(600.)),
+                ..DEFAULT_CONFIGURATION
+            },
+        );
+        search_everywhere_of(&mut project, "button", Tab::All);
+        save_search(&mut project, "search-narrow");
+
+        apply(
+            &mut project,
+            Configuration {
+                window: WINDOW,
+                ..DEFAULT_CONFIGURATION
+            },
+        );
+        project.cx.update(|_, cx| {
+            let themes = theme::ThemeRegistry::global(cx);
+            let theme = assets::Assets
+                .load("themes/one/one.json")
+                .expect("the asset source answers")
+                .expect("the theme is bundled");
+            theme_settings::load_user_theme(&themes, &theme).expect("the theme parses");
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.theme = Some(settings::ThemeSelection::Static(
+                        settings::ThemeName("One Light".into()),
+                    ));
+                });
+            });
+            theme_settings::reload_theme(cx);
+        });
+        search_everywhere_of(&mut project, "button", Tab::All);
+        save_search(&mut project, "search-light");
+    });
+}

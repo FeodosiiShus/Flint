@@ -634,7 +634,7 @@ async fn neither_the_editor_nor_a_tool_window_blurs_what_is_behind_it(cx: &mut T
 }
 
 #[gpui::test]
-async fn the_tool_window_bars_are_static_glass_and_the_title_bar_shows_the_frame_picture(
+async fn the_frame_is_static_glass_and_the_title_bar_shows_the_frame_picture(
     cx: &mut TestAppContext,
 ) {
     let mut project = open_project(cx).await;
@@ -645,49 +645,28 @@ async fn the_tool_window_bars_are_static_glass_and_the_title_bar_shows_the_frame
         &mut project,
         title_bar::platform_title_bar::PLATFORM_TITLE_BAR_DEBUG_SELECTOR,
     );
-    let tool_window_bar = bounds_of(&mut project, "tool_window_bar_left");
-    let bar_pictures = pictures_clipped_to(&mut project, tool_window_bar);
     let viewport = project.cx.update(|window, _| window.viewport_size());
     let frame_pictures = pictures_clipped_to(
         &mut project,
         gpui::Bounds::new(gpui::point(px(0.), px(0.)), viewport),
     );
-    let (scale, backdrops, quads, editor_background) = project.cx.update(|window, cx| {
+    let (scale, backdrops, quads) = project.cx.update(|window, _| {
         (
             window.scale_factor(),
             window.painted_backdrops(),
             window.painted_quads(),
-            ui::ActiveTheme::theme(cx).colors().editor_background,
         )
     });
 
     assert!(
         backdrops.is_empty(),
-        "the bars and the title bar controls are static glass: {backdrops:?}"
+        "the sidebar and the title bar controls are static glass: {backdrops:?}"
     );
     let [frame_picture] = frame_pictures.as_slice() else {
         panic!("the frame picture is painted once over the whole window: {frame_pictures:?}");
     };
     let frame_opacity = ui::frame_image_opacity(PICTURE_OPACITY);
     assert!((frame_picture.opacity - frame_opacity).abs() < 0.01);
-
-    let [bar_picture] = bar_pictures.as_slice() else {
-        panic!("the left bar paints one blurred picture: {bar_pictures:?}");
-    };
-    assert!((bar_picture.opacity - frame_opacity).abs() < 0.01);
-    assert!(
-        scaled_close(bar_picture.bounds, frame_picture.bounds),
-        "the blurred picture lines up with the frame picture: {bar_picture:?}, {frame_picture:?}"
-    );
-    let tool_window_bar = tool_window_bar.scale(scale);
-    assert!(
-        quads.iter().any(|quad| {
-            quad.order > bar_picture.order
-                && scaled_close(quad.bounds, tool_window_bar)
-                && quad.background.as_solid() == Some(editor_background.opacity(ui::GLASS_TINT))
-        }),
-        "the bar tints its blurred picture with the editor background"
-    );
 
     let title_bar = title_bar.scale(scale);
     assert!(
@@ -1416,61 +1395,4 @@ fn ui_test_configurations_use_positive_font_sizes_and_scales() {
 fn ui_test_configurations_include_non_retina_and_retina_displays() {
     assert!(CONFIGURATIONS.iter().any(|(_, scale, _)| *scale == 1.));
     assert!(CONFIGURATIONS.iter().any(|(_, scale, _)| *scale == 2.));
-}
-
-#[gpui::test]
-async fn the_tool_window_bars_are_rounded_surfaces_with_the_blurred_picture_and_no_divider(
-    cx: &mut TestAppContext,
-) {
-    let mut project = open_project(cx).await;
-    set_background_picture(&mut project);
-    let mut bar_widths = Vec::new();
-
-    for density in [UiDensity::Default, UiDensity::Compact] {
-        configure(
-            &mut project,
-            if density == UiDensity::Compact {
-                20.
-            } else {
-                15.
-            },
-            2.,
-            density,
-        );
-        focus_project_panel(&mut project);
-        redraw(&mut project);
-
-        let bar = bounds_of(&mut project, "tool_window_bar_left");
-        let button = bounds_of(&mut project, "tool_window_button_left_0");
-        bar_widths.push(bar.size.width);
-        assert!(within(button.left(), bar.left()));
-        assert!(within(button.right(), bar.right()));
-        assert!(
-            project
-                .cx
-                .debug_bounds("tool_window_bar_divider_left")
-                .is_none(),
-            "no divider separates the bar from the islands at {density:?}"
-        );
-        let pictures = pictures_clipped_to(&mut project, bar);
-        let [picture] = pictures.as_slice() else {
-            panic!("the bar paints one blurred picture at {density:?}: {pictures:?}");
-        };
-        let (scale, corner_radius) = project.cx.update(|window, cx| {
-            (
-                window.scale_factor(),
-                ui::IslandMetrics::current(cx).corner_radius,
-            )
-        });
-        assert!(
-            (picture.content_mask.corner_radii.top_left.0 - f32::from(corner_radius) * scale).abs()
-                < 0.5,
-            "the bar has the island corner radius at {density:?}"
-        );
-        assert!((picture.opacity - ui::frame_image_opacity(PICTURE_OPACITY)).abs() < 0.01);
-    }
-    assert!(
-        bar_widths[0] > bar_widths[1],
-        "compact density keeps the narrower tool window stripe"
-    );
 }

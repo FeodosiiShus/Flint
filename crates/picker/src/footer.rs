@@ -107,6 +107,9 @@ impl<D: PickerDelegate> Picker<D> {
         }
 
         let focus_handle = self.focus_handle(cx);
+        if self.shell_style && actions.is_empty() {
+            return Some(self.render_shell_footer(cx).into_any_element());
+        }
 
         Some(
             h_flex()
@@ -124,6 +127,105 @@ impl<D: PickerDelegate> Picker<D> {
                 })
                 .into_any_element(),
         )
+    }
+
+    /// One line, "Preview" at the left and its key at the right. The buttons that move an open
+    /// preview stand beside the word.
+    fn render_shell_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let focus_handle = self.focus_handle(cx);
+        let preview_visible =
+            self.preview_layout().unwrap_or(preview::Layout::Hidden) != preview::Layout::Hidden;
+        h_flex()
+            .debug_selector(|| "picker_shell_footer".into())
+            .w_full()
+            .flex_none()
+            .h(crate::SHELL_ROW_HEIGHT)
+            .px(crate::SHELL_TEXT_INSET)
+            .gap_2()
+            .justify_between()
+            .border_t_1()
+            .border_color(cx.theme().colors().border_variant)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("picker-preview-toggle")
+                            .debug_selector(|| "picker_shell_preview_toggle".into())
+                            .role(gpui::Role::Button)
+                            .aria_label("Preview")
+                            .cursor_pointer()
+                            .child(Label::new("Preview").size(LabelSize::Small).color(
+                                if preview_visible {
+                                    Color::Default
+                                } else {
+                                    Color::Placeholder
+                                },
+                            ))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_preview_visible(window, cx)
+                            })),
+                    )
+                    .when(preview_visible, |this| {
+                        this.child(self.render_preview_position_buttons(cx))
+                    }),
+            )
+            .child(
+                KeyBinding::for_action_in(&TogglePreview, &focus_handle, cx)
+                    .size(rems_from_px(12_f32))
+                    .color(Color::Placeholder),
+            )
+    }
+
+    fn render_preview_position_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let right_focus_handle = self.focus_handle(cx);
+        let below_focus_handle = right_focus_handle.clone();
+        let current = self.preview_layout().unwrap_or(preview::Layout::Hidden);
+        h_flex()
+            .when(
+                !self.is_panel()
+                    || self.panel_preview_position == preview::PanelPreviewPosition::Below,
+                |this| {
+                    this.child(
+                        IconButton::new("picker-preview-below", IconName::DiffUnified)
+                            .icon_size(IconSize::Small)
+                            .toggle_state(current == preview::Layout::Below)
+                            .tooltip(move |_window, cx| {
+                                Tooltip::for_action_in(
+                                    "Preview Below",
+                                    &SetPreviewBelow,
+                                    &below_focus_handle,
+                                    cx,
+                                )
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.set_preview_layout(preview::Layout::Below, window, cx)
+                            })),
+                    )
+                },
+            )
+            .when(
+                !self.is_panel()
+                    || self.panel_preview_position == preview::PanelPreviewPosition::Right,
+                |this| {
+                    this.child(
+                        IconButton::new("picker-preview-right", IconName::DiffSplit)
+                            .icon_size(IconSize::Small)
+                            .toggle_state(current == preview::Layout::Right)
+                            .tooltip(move |_window, cx| {
+                                Tooltip::for_action_in(
+                                    "Preview to the Right",
+                                    &SetPreviewRight,
+                                    &right_focus_handle,
+                                    cx,
+                                )
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.set_preview_layout(preview::Layout::Right, window, cx)
+                            })),
+                    )
+                },
+            )
     }
 
     fn render_preview_controls(

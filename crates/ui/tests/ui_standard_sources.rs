@@ -256,7 +256,7 @@ fn every_dialog_has_the_standard_header() {
 const BUTTON_COMPONENT_ALLOWLIST: &[(&str, &str)] = &[
     (
         "crates/workspace/src/tool_window_bar.rs",
-        "the tool window stripe buttons",
+        "the search field and the Tool windows button of the sidebar",
     ),
     (
         "crates/title_bar/src/toolbar_widgets.rs",
