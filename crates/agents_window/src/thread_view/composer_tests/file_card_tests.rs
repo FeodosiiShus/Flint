@@ -534,54 +534,6 @@ async fn a_picture_that_loads_above_leaves_what_is_read_in_place(cx: &mut TestAp
     assert_eq!(scroll_top(&view, cx), read);
 }
 
-/// Where the entry `ix` is on the screen.
-fn entry_top(view: &Entity<ThreadView>, ix: usize, cx: &mut VisualTestContext) -> gpui::Pixels {
-    view.read_with(cx, |view, cx| {
-        let bounds = view.timeline.read(cx).list.bounds_for_item(ix);
-        bounds.expect("the entry is laid out").top()
-    })
-}
-
-#[gpui::test]
-async fn a_picture_that_loads_in_sight_leaves_what_is_below_it_in_place(cx: &mut TestAppContext) {
-    let app_state = init(cx);
-    write(&app_state, Path::new("/code/app/tall.png"), &tall_png()).await;
-    let launcher = agent(json!([]), json!([]));
-    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
-    let tall = link(Path::new("/code/app/tall.png"));
-    launcher.agent().update(
-        "session-1",
-        finished_tool(
-            "first",
-            json!({"content": [{"type": "content", "content": tall}]}),
-        ),
-    );
-    launcher.agent().update("session-1", long_text());
-    cx.run_until_parked();
-
-    // A jump into the history, with the picture's step at the top of what is read.
-    view.update(cx, |view, cx| {
-        view.timeline.update(cx, |timeline, cx| {
-            timeline.list.scroll_to(gpui::ListOffset {
-                item_ix: 0,
-                offset_in_item: px(0.),
-            });
-            cx.notify();
-        });
-    });
-    // Drawn without letting the background read the file yet.
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-    });
-    assert!(!has_bounds(cx, "tool-first-file-0-thumbnail-ready"));
-    let read = entry_top(&view, 1, cx);
-    cx.run_until_parked();
-    draw(cx);
-    assert_bounds(cx, "tool-first-file-0-thumbnail-ready");
-    assert_eq!(entry_top(&view, 1, cx), read);
-}
-
 #[gpui::test]
 async fn a_picture_drawn_again_is_there_at_once_while_the_answer_is_typed(cx: &mut TestAppContext) {
     let app_state = init(cx);

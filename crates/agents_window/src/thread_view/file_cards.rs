@@ -6,7 +6,6 @@ use crate::AgentSession;
 use gpui::WindowVisibility;
 use std::time::Instant;
 use std::{
-    cell::RefCell,
     collections::HashSet,
     hash::{DefaultHasher, Hash as _, Hasher as _},
     path::{Path, PathBuf},
@@ -18,8 +17,8 @@ use anyhow::{Context as _, Result};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use fs::Fs;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, ElementId, MouseButton, ObjectFit, Pixels, RenderImage,
-    RenderOnce, Size, StyledImage as _, Task, WeakEntity, Window, img,
+    App, ClipboardItem, Context, ElementId, MouseButton, ObjectFit, RenderImage, RenderOnce, Size,
+    StyledImage as _, Subscription, Task, WeakEntity, Window, img,
 };
 use pulldown_cmark::{Event, Parser, Tag, TagEnd, TextMergeStream};
 use ui::{ContextMenu, Tooltip, prelude::*, right_click_menu};
@@ -27,8 +26,6 @@ use util::{ResultExt as _, size::format_file_size};
 use workspace::AppState;
 
 mod remembered;
-
-use remembered::Slot;
 
 use super::{
     links::{self, LinkTarget},
@@ -393,37 +390,37 @@ fn data_bytes(data: &str, is_base64: bool) -> Result<Vec<u8>> {
 
 struct CardState {
     preview: Preview,
-    /// Where the cards of its row were drawn last.
-    place: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     _loading: Task<()>,
+    _release: Subscription,
 }
 
 impl CardState {
-    fn new(file: AgentFile, is_typing: bool, slot: Slot, cx: &mut Context<Self>) -> Self {
+    fn new(file: AgentFile, is_typing: bool, cx: &mut Context<Self>) -> Self {
         let key = remembered::key(&file.source);
         let preview = AppState::try_global(cx)
             .filter(|_| !is_typing)
             .map(|app_state| cx.background_spawn(preview_of(file, app_state.fs.clone())));
         Self {
             preview: remembered::recall(key, cx).unwrap_or_default(),
-            place: Rc::default(),
             _loading: cx.spawn(async move |this, cx| {
                 let Some(preview) = preview else {
                     return;
                 };
                 let preview = preview.await;
                 this.update(cx, |this, cx| {
-                    let shown = preview.thumbnail.as_ref().map(|(_, shown)| *shown);
-                    if this.preview.thumbnail.is_none()
-                        && let Some(shown) = shown
-                    {
-                        slot.keep_read_in_place(&this.place.borrow(), shown, cx);
-                    }
                     remembered::remember(key, &preview, cx);
                     this.preview = preview;
                     cx.notify();
                 })
                 .ok();
+            }),
+            // A frame the cache let go of while the card showed it was painted again.
+            _release: cx.on_release(move |this, cx| {
+                if let Some((frame, _)) = this.preview.thumbnail.take()
+                    && !remembered::keeps(key, &frame, cx)
+                {
+                    cx.drop_image(frame, None);
+                }
             }),
         }
     }
@@ -648,10 +645,6 @@ struct FileCard {
     on_right_press: PressedFile,
     selector: String,
     file: AgentFile,
-    /// Which row of the conversation it is in, and which of its cards it is.
-    row: usize,
-    card: usize,
-    place: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     /// The agent may still be writing the file, so it is read again once the turn ends.
     is_typing: bool,
     timeline: WeakEntity<Timeline>,
@@ -665,22 +658,13 @@ impl RenderOnce for FileCard {
             file,
             is_typing,
             timeline,
-            row,
-            card,
-            place,
         } = self;
         let mut hasher = DefaultHasher::new();
         (&file, is_typing).hash(&mut hasher);
         let key = ElementId::NamedInteger(selector.clone().into(), hasher.finish());
-        let slot = Slot {
-            timeline: timeline.clone(),
-            row,
-            card,
-        };
         let state = window.use_keyed_state(key.clone(), cx, |_, cx| {
-            CardState::new(file.clone(), is_typing, slot, cx)
+            CardState::new(file.clone(), is_typing, cx)
         });
-        state.update(cx, |state, _| state.place = place);
         let preview = &state.read(cx).preview;
         let (detail, thumbnail, is_missing) = (
             preview.detail.clone(),
@@ -726,7 +710,6 @@ impl RenderOnce for FileCard {
 
 /// Draws the cards of `files` below each other; `prefix` tells them from those of every other row.
 pub(super) fn render_file_cards(
-    row: usize,
     prefix: &str,
     files: &[AgentFile],
     is_typing: bool,
@@ -741,19 +724,13 @@ pub(super) fn render_file_cards(
             .ok();
     });
     (!files.is_empty()).then(|| {
-        let place = Rc::<RefCell<Vec<Bounds<Pixels>>>>::default();
-        let drawn = place.clone();
         h_flex()
-            .on_children_prepainted(move |bounds, _, _| *drawn.borrow_mut() = bounds)
             .flex_wrap()
             .w_full()
             .min_w_0()
             .items_start()
             .gap(BLOCK_GAP)
             .children(files.iter().enumerate().map(|(index, file)| FileCard {
-                row,
-                card: index,
-                place: place.clone(),
                 on_right_press: on_right_press.clone(),
                 selector: format!("{prefix}-file-{index}"),
                 file: file.clone(),
