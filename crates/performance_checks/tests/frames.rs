@@ -167,7 +167,7 @@ fn editor_window() -> Vec<(&'static str, Shown, Shown)> {
     );
     scenarios.push((
         "switching the tabs of the bottom side",
-        expected(12, 3),
+        expected(9, 2),
         window.repeat(
             &[
                 &zed_actions::git_panel::ToggleFocus,

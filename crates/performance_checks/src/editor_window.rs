@@ -73,10 +73,11 @@ impl PlatformHeadlessRenderer for SceneRecorder {
         if IS_RECORDING.get() {
             let mut hasher = DefaultHasher::new();
             format!(
-                "{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
+                "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
                 scene.backdrops,
                 scene.shadows,
                 scene.quads,
+                scene.paths,
                 scene.underlines,
                 scene.monochrome_sprites,
                 scene.subpixel_sprites,
@@ -117,6 +118,8 @@ pub struct EditorWindow {
     window: WindowContext,
     workspace: Entity<Workspace>,
     _project_directory: tempfile::TempDir,
+    /// Off where instructions are counted, so that only what the app does is counted.
+    is_looking: bool,
 }
 
 impl EditorWindow {
@@ -165,6 +168,7 @@ impl EditorWindow {
             window,
             workspace,
             _project_directory: directory,
+            is_looking: true,
         };
         this.add_panels();
         this.open_tabs();
@@ -197,6 +201,13 @@ impl EditorWindow {
             }
         }
         panic!("the window doesn't come to rest");
+    }
+
+    /// A window in which nothing happens by itself and nothing looks at what is drawn.
+    pub fn open_to_measure() -> Self {
+        let mut this = Self::open();
+        this.is_looking = false;
+        this
     }
 
     fn add_panels(&mut self) {
@@ -248,6 +259,14 @@ impl EditorWindow {
 
     /// Does the action and records what the window shows until it stays as it is.
     fn record(&mut self, input: impl FnOnce(&mut WindowContext)) -> Shown {
+        if !self.is_looking {
+            let drawn = DRAWN_FRAMES.get();
+            input(&mut self.window);
+            self.draw_until_nothing_changes();
+            let frames = DRAWN_FRAMES.get() - drawn;
+            assert!(frames > 0, "the action draws the window");
+            return Shown { frames, looks: 0 };
+        }
         self.draw_until_nothing_changes();
         FRAMES.with_borrow_mut(Vec::clear);
         IS_RECORDING.set(true);

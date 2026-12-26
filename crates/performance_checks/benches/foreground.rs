@@ -97,8 +97,14 @@ fn switch_sessions(mut agents: OpenAgents) -> OpenAgents {
 }
 
 fn window_with_tree() -> EditorWindow {
-    let mut window = EditorWindow::open();
+    let mut window = EditorWindow::open_to_measure();
     window.prepare(zed_actions::project_panel::ToggleFocus);
+    window
+}
+
+fn window_with_two_sides() -> EditorWindow {
+    let mut window = window_with_tree();
+    window.prepare(zed_actions::search_panel::ToggleFocus);
     window
 }
 
@@ -111,7 +117,7 @@ fn scroll_sidebar(mut window: EditorWindow) -> EditorWindow {
 }
 
 #[library_benchmark]
-#[bench::left_and_all(args = (), setup = window_with_tree)]
+#[bench::left_and_bottom(args = (), setup = window_with_two_sides)]
 fn toggle_sides(mut window: EditorWindow) -> EditorWindow {
     window.repeat(&[&workspace::ToggleLeftDock, &workspace::ToggleLeftDock], 3);
     window.repeat(&[&workspace::ToggleAllDocks, &workspace::ToggleAllDocks], 3);
