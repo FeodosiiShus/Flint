@@ -42,8 +42,8 @@ defaults:
 
 jobs:
   format:
-    name: Format
-    if: inputs.format
+    name: Format and dependencies
+    if: inputs.format || inputs.audit
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -53,42 +53,36 @@ jobs:
           persist-credentials: false
 
       - name: Check formatting
+        if: inputs.format
         run: |
           rustup toolchain install
           cargo fmt --all -- --check
 
       - name: Install cargo-shear
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.format }}
         uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
         with:
           tool: cargo-shear
 
       - name: Check for unused dependencies
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.format }}
         run: cargo shear --locked --deny-warnings
 
-  check-app:
-    name: Check app
-    if: inputs.check-app
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install cargo-audit
+        if: ${{ !cancelled() && inputs.audit }}
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
         with:
-          persist-credentials: false
+          tool: cargo-audit
 
-      - name: Set up Rust
-        uses: ./.github/actions/setup-rust
-        with:
-          cache-key: linux-check
-
-      - name: Check app crates compile
-        run: cargo check --locked --package zed --package cli
+      # RustSec's database of vulnerable, unsound and unmaintained crates, checked against the
+      # locked versions; unmaintained crates only warn. audit.yml finds new entries of the database.
+      - name: Check Cargo.lock against the RustSec advisory database
+        if: ${{ !cancelled() && inputs.audit }}
+        run: cargo audit
 
   clippy:
     name: Clippy
-    if: inputs.clippy
+    if: inputs.clippy || inputs.check-app
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -98,12 +92,20 @@ jobs:
           persist-credentials: false
 
       - name: Set up Rust
+        id: setup
         uses: ./.github/actions/setup-rust
         with:
           cache-key: linux-check
 
+      # Clippy sees the crates with the features that the tests turn on. The app has to compile
+      # without them too.
+      - name: Check app crates compile
+        if: inputs.check-app
+        run: cargo check --locked --package zed --package cli
+
       # The workspace lints in Cargo.toml only hold if something checks them.
       - name: Run clippy
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.clippy }}
         run: cargo clippy --locked --workspace --all-targets -- --deny warnings
 
   dylint:
@@ -265,25 +267,6 @@ jobs:
           script/ci-performance compare "${RUNNER_TEMP}/head"
           --head "${RUNNER_TEMP}/numbers/head" --base "${RUNNER_TEMP}/numbers/base"
 
-  audit:
-    name: Security advisories
-    if: inputs.audit
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Install cargo-audit
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
-        with:
-          tool: cargo-audit
-
-      # RustSec's database of vulnerable, unsound and unmaintained crates, checked against the
-      # locked versions; unmaintained crates only warn.
-      - name: Check Cargo.lock against the RustSec advisory database
-        run: cargo audit
-
   test:
     name: Tests (${{ matrix.shard.name }})
     if: inputs.shards != '[]'
@@ -382,11 +365,9 @@ jobs:
     name: Record what passed
     needs:
       - format
-      - check-app
       - clippy
       - dylint
       - performance
-      - audit
       - test
     # Also after a failure or a newer push, so that the next run only repeats what has not passed yet.
     if: always()

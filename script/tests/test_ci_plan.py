@@ -235,6 +235,19 @@ class ManifestTest(PlanTest):
         self.replace("Cargo.toml", 'tokens = "1"', 'tokens = "1.0"')
         self.assertEqual(self.retested(), set())
 
+    def test_only_the_locked_versions_and_its_settings_need_an_audit(self):
+        def needs_audit():
+            return self.snapshot().job_key("audit") != self.base.job_key("audit")
+
+        self.append("crates/engine/src/gears.rs")
+        self.assertFalse(needs_audit())
+        self.append("Cargo.lock", "\n# changed\n")
+        self.assertTrue(needs_audit())
+        self.write("Cargo.lock", FILES["Cargo.lock"])
+        self.assertFalse(needs_audit())
+        self.write(".cargo/audit.toml", "[advisories]\n")
+        self.assertTrue(needs_audit())
+
     def test_a_build_profile_retests_everything(self):
         self.append("Cargo.toml", "\n[profile.dev]\nopt-level = 1\n")
         self.assertEqual(self.retested(), set(MEMBERS))
@@ -607,6 +620,14 @@ class RecordTest(unittest.TestCase):
 
     def test_a_job_that_was_skipped_is_not_recorded(self):
         self.assertEqual(self.passed({"clippy": {"result": "skipped"}}), set())
+
+    def test_a_check_that_is_a_step_of_another_job_passes_with_it(self):
+        self.plan["jobs"] |= {"audit": "key-audit", "check-app": "key-app"}
+        self.assertEqual(
+            self.passed({"clippy": {"result": "success"}, "format": {"result": "failure"}}),
+            {"key-clippy", "key-app"},
+        )
+        self.assertEqual(self.passed({"format": {"result": "success"}}), {"key-format", "key-audit"})
 
     def test_successful_jobs_are_recorded(self):
         jobs = {"clippy": {"result": "success"}, "format": {"result": "cancelled"}}
