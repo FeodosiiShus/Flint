@@ -9430,12 +9430,7 @@ pub async fn restore_multiworkspace(
     apply_restored_multiworkspace_state(window_handle, &state, app_state.fs.clone(), cx).await;
     persistence::forget_unopened_window(&multi_workspace, cx).await;
 
-    window_handle
-        .update(cx, |_, window, _cx| {
-            window.activate_window();
-        })
-        .ok();
-
+    // The window isn't raised again: the user may have moved on to another one meanwhile.
     Ok(window_handle)
 }
 
