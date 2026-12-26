@@ -59,6 +59,13 @@ impl AgentImage {
         self.base64.as_ptr().addr()
     }
 
+    /// The file as it was sent. Takes long, and belongs into the background.
+    pub fn bytes(&self) -> Result<Vec<u8>> {
+        BASE64_STANDARD
+            .decode(self.base64.as_bytes())
+            .context("the picture is not base64")
+    }
+
     /// Takes long, and belongs into the background.
     pub fn decode(&self) -> Result<DynamicImage> {
         let bytes = BASE64_STANDARD

@@ -1,6 +1,6 @@
-use gpui::{App, Hsla, Pixels, px};
+use gpui::{App, Hsla, Pixels, Window, px};
 use theme::ActiveTheme as _;
-use ui::{GLASS_RADIUS_XLARGE, prelude::*};
+use ui::{GLASS_RADIUS_XLARGE, prelude::*, utils::TRAFFIC_LIGHT_PADDING};
 
 pub(crate) const COLUMN_WIDTH: Pixels = px(768.);
 pub(crate) const COLUMN_INSET: Pixels = px(16.);
@@ -67,4 +67,13 @@ pub(crate) fn failure_color(cx: &App) -> Hsla {
 
 pub(crate) fn column() -> Div {
     div().mx_auto().w_full().min_w_0().max_w(COLUMN_WIDTH)
+}
+
+/// Where the contents of the title row start, to keep clear of the window's buttons.
+pub(crate) fn window_controls_inset(window: &Window) -> Pixels {
+    let hides_controls = window.is_fullscreen() || window.is_simple_fullscreen();
+    match PlatformStyle::platform() {
+        PlatformStyle::Mac if !hides_controls => px(TRAFFIC_LIGHT_PADDING),
+        PlatformStyle::Mac | PlatformStyle::Linux | PlatformStyle::Windows => px(8.),
+    }
 }

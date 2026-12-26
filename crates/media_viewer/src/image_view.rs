@@ -1,7 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use gpui::{
-    Entity, EntityId, EventEmitter, FocusHandle, Focusable, ObjectFit, Subscription, Task, img,
+    Entity, EntityId, EventEmitter, FocusHandle, Focusable, Image, ObjectFit, Subscription, Task,
+    img,
 };
 use project::{ImageItem, Project, image_store::ImageItemEvent};
 use ui::prelude::*;
@@ -18,6 +22,8 @@ enum ImageSource {
     Item(Entity<ImageItem>),
     /// A file that is shown outside of a project.
     File(PathBuf),
+    /// A picture that is in no file, such as a pasted one.
+    Data(Arc<Image>),
 }
 
 pub struct ImageView {
@@ -49,6 +55,14 @@ impl ImageView {
             _subscription: None,
         }
     }
+
+    pub fn for_image(image: Arc<Image>, cx: &mut Context<Self>) -> Self {
+        Self {
+            source: ImageSource::Data(image),
+            focus_handle: cx.focus_handle(),
+            _subscription: None,
+        }
+    }
 }
 
 impl EventEmitter<MediaViewerEvent> for ImageView {}
@@ -64,6 +78,7 @@ impl Render for ImageView {
         let picture = match &self.source {
             ImageSource::Item(image) => img(image.read(cx).image.clone()),
             ImageSource::File(path) => img(path.clone()),
+            ImageSource::Data(image) => img(image.clone()),
         };
         v_flex()
             .size_full()
@@ -93,6 +108,7 @@ impl Item for ImageView {
                 crate::file_tab_title(&project_path, image.abs_path(cx), detail, cx)
             }
             ImageSource::File(path) => crate::path_title(path),
+            ImageSource::Data(_) => "Image".into(),
         }
     }
 
@@ -110,6 +126,7 @@ impl Item for ImageView {
                 }
             }
             ImageSource::File(path) => path.display().to_string(),
+            ImageSource::Data(_) => return None,
         };
         Some(tooltip.into())
     }
@@ -168,6 +185,10 @@ impl Item for ImageView {
             ImageSource::File(path) => {
                 let path = path.clone();
                 cx.new(|cx| Self::for_file(path, cx))
+            }
+            ImageSource::Data(image) => {
+                let image = image.clone();
+                cx.new(|cx| Self::for_image(image, cx))
             }
         };
         Task::ready(Some(view))

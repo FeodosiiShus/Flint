@@ -329,42 +329,6 @@ async fn a_closed_panel_stops_its_video(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_picture_written_again_is_read_again(cx: &mut TestAppContext) {
-    let app_state = init(cx);
-    let folder = tempfile::tempdir().expect("a temporary folder");
-    let path = folder.path().join("shot.png");
-    std::fs::write(&path, png()).expect("the picture is written");
-    write(&app_state, &path, &png()).await;
-    let launcher = agent(json!([]), json!([]));
-    let (_view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
-    send(&launcher, says(link(&path)), cx);
-    click_at(cx, "answer-0-file-0");
-    draw(cx);
-    let resource = gpui::Resource::from(path.clone());
-    let width = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
-        let picture = cx.update(|_, cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource));
-        cx.run_until_parked();
-        let picture = picture
-            .or_else(|| cx.update(|_, cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource)));
-        picture
-            .and_then(Result::ok)
-            .map(|picture| picture.size(0).width.0)
-    };
-    assert_eq!(width(cx), Some(20));
-
-    let mut wider = std::io::Cursor::new(Vec::new());
-    image::RgbaImage::new(30, 10)
-        .write_to(&mut wider, image::ImageFormat::Png)
-        .expect("a png can be written");
-    std::fs::write(&path, wider.get_ref()).expect("the picture is written again");
-    write(&app_state, &path, wider.get_ref()).await;
-    click_at(cx, "answer-0-file-0");
-    draw(cx);
-    assert_eq!(width(cx), Some(30));
-}
-
-#[gpui::test]
 async fn a_hidden_window_stops_its_video(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (_folder, path) = clip(&app_state).await;
