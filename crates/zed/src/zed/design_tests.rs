@@ -2549,6 +2549,11 @@ mod design_pixels {
 
         let mut agents = open_design_conversation(project, "Push the branch", Vec::new());
         save_both_themes(project, &mut agents, "permission");
+        agents.simulate_click(point(px(518.), px(754.)), Modifiers::none());
+        settle_window(&mut agents);
+        save_both_themes(project, &mut agents, "plan");
+        agents.simulate_click(point(px(518.), px(754.)), Modifiers::none());
+        settle_window(&mut agents);
         scroll_to_the_top(&mut agents);
         click_if_drawn(&mut agents, "thread-steps-1");
         click_if_drawn(&mut agents, "thread-tool-header-1");
