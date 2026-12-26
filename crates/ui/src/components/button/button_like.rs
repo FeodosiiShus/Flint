@@ -8,7 +8,7 @@ use smallvec::SmallVec;
 
 use crate::{
     ButtonMetrics, COMPONENT_CORNER_RADII, ChromeRegion, DynamicSpacing, ElevationIndex,
-    ToolbarWidgetColors, prelude::*, ui_density,
+    ToolbarWidgetColors, Tooltip, prelude::*, ui_density,
 };
 
 const FOCUS_RING_WIDTH: Pixels = px(2.);
@@ -873,15 +873,23 @@ impl RenderOnce for ButtonLike {
                 .as_ref()
                 .is_some_and(|focus_handle| focus_handle.is_focused(window));
 
+        // The tooltip says what an icon stands for, also to who can't see it.
+        let aria_description = self.aria_description.or_else(|| {
+            let tooltip = self.tooltip.as_ref().filter(|_| window.is_a11y_active())?;
+            let tooltip = tooltip(window, cx).downcast::<Tooltip>().ok()?;
+            tooltip.read(cx).title_text()
+        });
+
         self.base
             .h_flex()
             .id(self.id.clone())
             .role(self.aria_role.unwrap_or(Role::Button))
+            .aria_disabled(self.disabled)
             .when_some(self.aria_label, |this, label| this.aria_label(label))
             .when_some(self.aria_keyshortcuts, |this, keyshortcuts| {
                 this.aria_keyshortcuts(keyshortcuts)
             })
-            .when_some(self.aria_description, |this, description| {
+            .when_some(aria_description, |this, description| {
                 this.aria_description(description)
             })
             .when_some(self.aria_value, |this, value| this.aria_value(value))
