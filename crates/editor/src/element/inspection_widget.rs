@@ -1078,13 +1078,13 @@ mod tests {
         let count_width = count_only - 2. * f32::from(STATUS_EDGE_PADDING);
 
         assert!(
-            (one_group - count_only - 17.).abs() < 0.5,
-            "a group adds IntelliJ's 16 px icon and a 1 px gap to the count, got {}",
+            (one_group - count_only - 19.).abs() < 0.5,
+            "a group adds a 16 px icon and a 3 px gap to the count, got {}",
             one_group - count_only
         );
         assert!(
-            (two_groups - one_group - count_width - 23.).abs() < 0.5,
-            "a second group adds the 6 px group gap, the 16 px icon and the 1 px gap, got {}",
+            (two_groups - one_group - count_width - 25.).abs() < 0.5,
+            "a second group adds the 6 px group gap, the 16 px icon and the 3 px gap, got {}",
             two_groups - one_group - count_width
         );
     }

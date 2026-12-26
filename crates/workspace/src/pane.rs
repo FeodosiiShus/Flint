@@ -9038,7 +9038,7 @@ mod tests {
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
 
-        cx.simulate_resize(size(px(300.), px(300.)));
+        cx.simulate_resize(size(px(220.), px(300.)));
 
         add_labeled_item(&pane, "untitled", false, cx);
         add_labeled_item(&pane, "untitled", false, cx);
@@ -9137,7 +9137,7 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-        cx.simulate_resize(size(px(500.), px(600.)));
+        cx.simulate_resize(size(px(300.), px(600.)));
 
         add_described_items(&pane, &HIDDEN_TABS_LABELS, cx);
 
@@ -9164,7 +9164,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn island_tab_strip_of_a_pane_has_the_intellij_height_and_spaced_centered_end_buttons(
+    async fn the_tab_row_is_40_px_with_centered_end_buttons_as_close_as_the_tabs(
         cx: &mut TestAppContext,
     ) {
         init_test(cx);
@@ -9173,7 +9173,7 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-        cx.simulate_resize(size(px(500.), px(600.)));
+        cx.simulate_resize(size(px(300.), px(600.)));
 
         add_described_items(&pane, &HIDDEN_TABS_LABELS, cx);
 
@@ -9231,7 +9231,7 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-        cx.simulate_resize(size(px(500.), px(600.)));
+        cx.simulate_resize(size(px(300.), px(600.)));
 
         add_described_items(&pane, &HIDDEN_TABS_LABELS, cx);
         assert!(
@@ -9267,7 +9267,7 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-        cx.simulate_resize(size(px(500.), px(600.)));
+        cx.simulate_resize(size(px(300.), px(600.)));
 
         add_described_items(&pane, &HIDDEN_TABS_LABELS, cx);
         cx.update(|window, cx| window.blur(cx));
@@ -9725,7 +9725,7 @@ mod tests {
         for separate_rows in [false, true] {
             for pinned_count in [1, 3] {
                 set_pinned_tabs_separate_row(cx, separate_rows);
-                let (pane, cx) = pane_with_tabs(pinned_count, px(900.), cx).await;
+                let (pane, cx) = pane_with_tabs(pinned_count, px(700.), cx).await;
                 for active_index in [0, pinned_count, TAB_TITLES.len() - 1] {
                     activate_tab(&pane, active_index, cx);
                     for pinned_index in 0..pinned_count {
@@ -9743,7 +9743,7 @@ mod tests {
         init_test(cx);
         for show_hidden_tabs_button in [true, false] {
             set_show_hidden_tabs_button(cx, show_hidden_tabs_button);
-            let (pane, cx) = pane_with_tabs(8, px(600.), cx).await;
+            let (pane, cx) = pane_with_tabs(8, px(450.), cx).await;
             for active_index in (0..TAB_TITLES.len()).chain((0..TAB_TITLES.len()).rev()) {
                 activate_tab(&pane, active_index, cx);
                 assert_tab_is_whole(&pane, active_index, cx);
@@ -9892,7 +9892,9 @@ mod tests {
                 let (workspace, cx) =
                     cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
                 let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-                cx.simulate_resize(size(px(220.), px(600.)));
+                // One row also holds the buttons, so it needs more room than the second of two.
+                let width = if separate_rows { px(160.) } else { px(200.) };
+                cx.simulate_resize(size(width, px(600.)));
                 add_described_items(&pane, &HIDDEN_TABS_LABELS, cx);
                 pane.update_in(cx, |pane, window, cx| {
                     for index in 0..pinned_count {
@@ -10024,7 +10026,7 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-        cx.simulate_resize(size(px(500.), px(600.)));
+        cx.simulate_resize(size(px(300.), px(600.)));
 
         add_described_items(&pane, &HIDDEN_TABS_LABELS, cx);
         let hidden_indices = painted_hidden_tab_indices(&pane, HIDDEN_TABS_LABELS.len(), cx);
@@ -10062,7 +10064,7 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-        cx.simulate_resize(size(px(500.), px(600.)));
+        cx.simulate_resize(size(px(300.), px(600.)));
 
         add_described_items(&pane, &HIDDEN_TABS_LABELS, cx);
         let tab_bar_bounds = pane.read_with(cx, |pane, _| pane.tab_bar_scroll_handle.bounds());
@@ -10110,7 +10112,7 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-        cx.simulate_resize(size(px(500.), px(600.)));
+        cx.simulate_resize(size(px(300.), px(600.)));
 
         add_described_items(&pane, &HIDDEN_TABS_LABELS, cx);
         let hidden_indices = painted_hidden_tab_indices(&pane, HIDDEN_TABS_LABELS.len(), cx);
@@ -10150,7 +10152,7 @@ mod tests {
         let (workspace, cx) =
             cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
         let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-        cx.simulate_resize(size(px(500.), px(600.)));
+        cx.simulate_resize(size(px(300.), px(600.)));
 
         for (index, label) in HIDDEN_TABS_LABELS.into_iter().enumerate() {
             add_described_items(&pane, &[label], cx);
@@ -11050,7 +11052,8 @@ mod tests {
             assert!(unpinned.top() >= pinned.bottom());
         } else {
             assert!(
-                (pinned.right() - unpinned.left()).abs() <= HIDDEN_TAB_VISIBILITY_TOLERANCE,
+                (pinned.right() + ui::PILL_TAB_GAP - unpinned.left()).abs()
+                    <= HIDDEN_TAB_VISIBILITY_TOLERANCE,
                 "pinned {pinned:?}, unpinned {unpinned:?}"
             );
         }

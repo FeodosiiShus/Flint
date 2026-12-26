@@ -488,6 +488,8 @@ mod tests {
         });
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
+        let keystroke = gpui::Keystroke::parse("enter").expect("enter is a key");
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
 
         assert_eq!(probe.read_with(cx, |probe, _| probe.open), 1);
     }

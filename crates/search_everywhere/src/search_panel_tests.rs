@@ -250,7 +250,7 @@ async fn test_confirming_a_result_in_the_panel_keeps_the_panel_and_its_results(
 
     let picker = panel_picker(&panel, cx);
     type_query(cx, "qzalpha");
-    assert_eq!(entries(&picker, cx), vec!["# Files", "qzalpha.txt"]);
+    assert_eq!(entries(&picker, cx), vec!["qzalpha.txt"]);
     assert_eq!(selected_entry(&picker, cx), "qzalpha.txt");
 
     cx.dispatch_action(menu::Confirm);
@@ -267,7 +267,7 @@ async fn test_confirming_a_result_in_the_panel_keeps_the_panel_and_its_results(
     });
     assert_eq!(
         entries(&picker, cx),
-        vec!["# Files", "qzalpha.txt"],
+        vec!["qzalpha.txt"],
         "the results are kept"
     );
 }
@@ -304,7 +304,7 @@ async fn test_escape_in_the_panel_returns_focus_to_the_editor(cx: &mut TestAppCo
     assert_panel_visible(&workspace, &panel, cx);
     assert_eq!(
         entries(&picker, cx),
-        vec!["# Files", "qzalpha.txt"],
+        vec!["qzalpha.txt"],
         "dismissing keeps the results"
     );
 }
