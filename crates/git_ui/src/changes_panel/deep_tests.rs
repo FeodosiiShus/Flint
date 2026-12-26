@@ -345,6 +345,6 @@ fn status_color_unmodified_is_modified() {
 fn panel_constants_are_stable() {
     assert_eq!(PANEL_KEY, "GitChangesPanel");
     assert_eq!(PANEL_NAME, "Changes");
-    assert_eq!(DEFAULT_WIDTH, px(380.));
+    assert_eq!(DEFAULT_WIDTH, ui::SIDEBAR_WIDTH);
     assert_eq!(MIN_WIDTH, px(240.));
 }
