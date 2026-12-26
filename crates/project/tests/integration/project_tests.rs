@@ -13769,6 +13769,81 @@ async fn test_rename_that_also_renames_file(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_rename_that_deletes_folders(cx: &mut gpui::TestAppContext) {
+    init_test(cx);
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/dir"),
+        json!({
+            "one.rs": "const ONE: usize = 1;",
+            "old.rs": "",
+            "empty": {},
+            "full": { "nested": { "two.rs": "" } },
+        }),
+    )
+    .await;
+
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+    language_registry.add(rust_lang());
+    let mut fake_servers = language_registry.register_fake_lsp(
+        "Rust",
+        FakeLspAdapter {
+            capabilities: lsp::ServerCapabilities {
+                rename_provider: Some(lsp::OneOf::Left(true)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+
+    let (buffer, _handle) = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/dir/one.rs"), cx)
+        })
+        .await
+        .unwrap();
+
+    let fake_server = fake_servers.next().await.unwrap();
+    cx.executor().run_until_parked();
+
+    let response = project.update(cx, |project, cx| {
+        project.perform_rename(buffer.clone(), 7, "THREE".to_string(), None, cx)
+    });
+    fake_server
+        .set_request_handler::<lsp::request::Rename, _, _>(|_params, _| async move {
+            let delete = |path: &str, recursive: bool| {
+                lsp::DocumentChangeOperation::Op(lsp::ResourceOp::Delete(lsp::DeleteFile {
+                    uri: Uri::from_file_path(path).unwrap(),
+                    options: Some(lsp::DeleteFileOptions {
+                        recursive: Some(recursive),
+                        ignore_if_not_exists: None,
+                        annotation_id: None,
+                    }),
+                }))
+            };
+            Ok(Some(lsp::WorkspaceEdit {
+                changes: None,
+                document_changes: Some(DocumentChanges::Operations(vec![
+                    delete(path!("/dir/old.rs"), false),
+                    delete(path!("/dir/empty"), false),
+                    delete(path!("/dir/full"), true),
+                ])),
+                change_annotations: None,
+            }))
+        })
+        .next()
+        .await
+        .unwrap();
+    response.await.unwrap();
+
+    assert_eq!(fs.files(), [PathBuf::from(path!("/dir/one.rs"))]);
+    assert!(!fs.is_dir(Path::new(path!("/dir/empty"))).await);
+    assert!(!fs.is_dir(Path::new(path!("/dir/full"))).await);
+}
+
+#[gpui::test]
 async fn test_search(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
