@@ -7579,4 +7579,6 @@ mod saved_sessions_tests;
 #[cfg(test)]
 mod window_swap_tests;
 #[cfg(test)]
+mod working_folder_tests;
+#[cfg(test)]
 mod worktree_scenario_tests;

@@ -1563,6 +1563,15 @@ impl ComposerArea {
         rows
     }
 
+    /// The words of the line under the message field, for tests.
+    #[cfg(test)]
+    pub(crate) fn footer_texts(&self, cx: &App) -> Vec<SharedString> {
+        self.footer_parts(cx)
+            .into_iter()
+            .map(|part| part.text)
+            .collect()
+    }
+
     fn footer_parts(&self, cx: &App) -> Vec<FooterPart> {
         let thread = self.thread.read(cx);
         let now = Utc::now();

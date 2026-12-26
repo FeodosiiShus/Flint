@@ -19,17 +19,17 @@ use crate::{
 const FOLDER: &str = "/code/app";
 
 /// A repository in which agents work.
-struct Checkout {
-    fs: Arc<FakeFs>,
-    launcher: Arc<FakeLauncher>,
-    view: Entity<AgentsWindow>,
-    cx: VisualTestContext,
+pub(crate) struct Checkout {
+    pub(crate) fs: Arc<FakeFs>,
+    pub(crate) launcher: Arc<FakeLauncher>,
+    pub(crate) view: Entity<AgentsWindow>,
+    pub(crate) cx: VisualTestContext,
 }
 
 type Change = (&'static str, Option<&'static str>, &'static str);
 
 impl Checkout {
-    async fn new(committed: &[(&str, &str)], cx: &mut TestAppContext) -> Self {
+    pub(crate) async fn new(committed: &[(&str, &str)], cx: &mut TestAppContext) -> Self {
         let app_state = init(cx);
         let fs = app_state.fs.as_fake();
         fs.insert_tree(FOLDER, json!({".git": {}})).await;
@@ -63,15 +63,15 @@ impl Checkout {
         self.fs.insert_file(path, text.as_bytes().to_vec()).await;
     }
 
-    fn start(&mut self, harness: Harness) -> ThreadId {
+    pub(crate) fn start(&mut self, harness: Harness) -> ThreadId {
         add_session(&self.view, harness, "go on", &mut self.cx)
     }
 
-    fn agent(&self) -> FakeAgentHandle {
+    pub(crate) fn agent(&self) -> FakeAgentHandle {
         self.launcher.agent()
     }
 
-    fn start_turn(&mut self, id: ThreadId) {
+    pub(crate) fn start_turn(&mut self, id: ThreadId) {
         let thread = self.view.read_with(&self.cx, |this, _| {
             this.session(id)
                 .expect("the session is there")
@@ -97,7 +97,7 @@ impl Checkout {
         );
     }
 
-    fn edit(&mut self, call: &str, path: &str, old_text: &str, new_text: &str) {
+    pub(crate) fn edit(&mut self, call: &str, path: &str, old_text: &str, new_text: &str) {
         self.agent().update(
             "s",
             json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Edit",
@@ -145,14 +145,14 @@ impl Checkout {
         );
     }
 
-    fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         self.cx.run_until_parked();
         self.cx.executor().advance_clock(Duration::from_secs(4));
         self.cx.run_until_parked();
     }
 
     #[track_caller]
-    fn assert_changes(&mut self, id: ThreadId, expected: &[Change]) {
+    pub(crate) fn assert_changes(&mut self, id: ThreadId, expected: &[Change]) {
         self.settle();
         let mut shown = self.view.read_with(&self.cx, |this, cx| {
             let session = this.session(id).expect("the session is there");
