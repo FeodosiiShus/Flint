@@ -2107,3 +2107,49 @@ async fn a_deinitialized_submodule_with_unpushed_commits_keeps_the_worktree(
 
     assert_worktree_stays(&worktree, "no remote", cx).await;
 }
+
+#[gpui::test]
+async fn the_branch_of_a_worktree_deleted_outside_flint_can_be_checked_out_again(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let gone = fixture.linked_worktree("agent");
+    std::fs::remove_dir_all(&gone).expect("the worktree is removed");
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+    let form = test.show_form().await;
+
+    test.check_out(&form, "agent").await;
+    test.start().await;
+
+    let session = test.session();
+    assert_eq!(session.branch.as_deref(), Some("agent"));
+    assert!(session.directory.is_dir());
+}
+
+#[gpui::test]
+async fn the_folder_of_a_worktree_deleted_outside_flint_can_be_used_again(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let gone = fixture.agent_path();
+    git(
+        &fixture.app,
+        &["worktree", "add", "-b", "earlier", text(&gone)],
+    );
+    std::fs::remove_dir_all(&gone).expect("the worktree is removed");
+
+    let checkout = resolve(
+        &fixture.app,
+        new_worktree(
+            &fixture.app,
+            gone.clone(),
+            based_on("refs/heads/main", None),
+        ),
+        cx,
+    )
+    .await
+    .expect("the folder is free");
+
+    assert_eq!(checkout.directory, gone);
+    assert!(local_branch_exists(&fixture.app, "earlier"));
+}
