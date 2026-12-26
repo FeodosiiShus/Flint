@@ -562,6 +562,9 @@ struct AgentSession {
     opened_session: Option<SharedString>,
     checkout_read: Option<CheckoutRead>,
     checkout_read_is_queued: bool,
+    /// How often Git was asked about the checkout, for tests.
+    #[cfg(test)]
+    checkout_reads: usize,
     _head_watch: Task<()>,
     /// The repositories that changed files were found in, which may be gone by now.
     changed_repositories: HashSet<PathBuf>,
@@ -5454,6 +5457,8 @@ impl AgentsWindow {
                 opened_session: None,
                 checkout_read: None,
                 checkout_read_is_queued: false,
+                #[cfg(test)]
+                checkout_reads: 0,
                 working: None,
                 _working_head_watch: Task::ready(()),
                 _head_watch: head_watch,
@@ -5552,6 +5557,10 @@ impl AgentsWindow {
         };
         if std::mem::replace(&mut session.checkout_read_is_queued, true) {
             return;
+        }
+        #[cfg(test)]
+        {
+            session.checkout_reads += 1;
         }
         let directory = session.directory.clone();
         let thread = session.thread.downgrade();

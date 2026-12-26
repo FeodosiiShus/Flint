@@ -223,6 +223,20 @@ fn retries_asked_for() -> Value {
     json!({"claudeCode": {"emitRawSDKMessages": [{"type": "system", "subtype": "api_retry"}]}})
 }
 
+/// The `_meta` of a Claude Code session without the hook that tells where its shell is, whose
+/// file is another for each thread.
+#[track_caller]
+fn without_shell_hook(mut meta: Value) -> Value {
+    let options = meta["claudeCode"]
+        .as_object_mut()
+        .and_then(|claude| claude.remove("options"))
+        .expect("the hook is asked for");
+    for event in ["PostToolUse", "PostToolUseFailure"] {
+        assert_eq!(options["settings"]["hooks"][event][0]["matcher"], "Bash");
+    }
+    meta
+}
+
 fn effort(thread: &AgentThread) -> String {
     thread
         .options
@@ -570,8 +584,12 @@ async fn past_sessions_are_listed_and_replayed(cx: &mut TestAppContext) {
         assert_eq!(thread.title.as_ref(), "Fix the build");
         assert_eq!(thread.status, ThreadStatus::Idle);
     });
+    let mut loads = requests(&launcher, "session/load");
+    for load in &mut loads {
+        load["_meta"] = without_shell_hook(load["_meta"].take());
+    }
     assert_eq!(
-        requests(&launcher, "session/load"),
+        loads,
         [
             json!({"sessionId": "old-1", "cwd": "/code/app", "mcpServers": [],
             "_meta": retries_asked_for()})
@@ -2476,7 +2494,7 @@ async fn only_claude_code_is_asked_for_its_retries(cx: &mut TestAppContext) {
         cx.run_until_parked();
         let sent = requests(&launcher, "session/new")[0]["_meta"].clone();
         match harness {
-            Harness::ClaudeCode => assert_eq!(sent, retries_asked_for()),
+            Harness::ClaudeCode => assert_eq!(without_shell_hook(sent), retries_asked_for()),
             _ => assert_eq!(sent, Value::Null),
         }
     }
