@@ -182,18 +182,15 @@ def end_of_item(text: str, start: int) -> int:
     return len(text) - 1
 
 
-def unshipped_spans(
-    text: str, systems: tuple[str, ...] = SHIPPED_AND_TESTED_ON
-) -> list[tuple[int, int]]:
-    """The parts of a file that an app for one of these systems doesn't contain. By default those
-    that the app for macOS doesn't contain or the tests on Linux don't compile. A mutant in there
-    says nothing about the app or always survives."""
+def unshipped_spans(text: str) -> list[tuple[int, int]]:
+    """The parts of a file that the app for macOS doesn't contain or the tests on Linux don't
+    compile. A mutant in there says nothing about the app or always survives."""
     code = without_strings_and_comments(text)
     spans = []
     for attribute in CFG.finditer(code):
         end = closing(code, attribute.end() - 1)
         predicate = text[attribute.end() : end]
-        if all(holds(predicate, system) is not False for system in systems):
+        if all(holds(predicate, system) is not False for system in SHIPPED_AND_TESTED_ON):
             continue
         if attribute["inner"]:
             return [(0, len(text))]
@@ -202,23 +199,21 @@ def unshipped_spans(
     return spans
 
 
-def unshipped_lines(text: str, systems: tuple[str, ...] = SHIPPED_AND_TESTED_ON) -> set[int]:
+def unshipped_lines(text: str) -> set[int]:
     lines: set[int] = set()
-    for start, end in unshipped_spans(text, systems):
+    for start, end in unshipped_spans(text):
         lines.update(range(text.count("\n", 0, start) + 1, text.count("\n", 0, end) + 2))
     return lines
 
 
-def unshipped_files(
-    sources: dict[str, bytes], systems: tuple[str, ...] = SHIPPED_AND_TESTED_ON
-) -> set[str]:
+def unshipped_files(sources: dict[str, bytes]) -> set[str]:
     """The files of modules that are declared in a part of the code that doesn't ship."""
     marked = {}
     for path, content in sources.items():
         text = content.decode(errors="replace")
         pieces = []
         position = 0
-        for start, end in sorted(unshipped_spans(text, systems)):
+        for start, end in sorted(unshipped_spans(text)):
             if start < position:
                 continue
             pieces.append(text[position:start])

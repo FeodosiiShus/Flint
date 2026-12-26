@@ -1,0 +1,11 @@
+# https://github.com/minikin/cargo-crap: finds complex functions without tests.
+uncovered-hints = true
+exclude = [
+    # Not in the app: it is only built for macOS, and these are for Linux or for the tests.
+    "crates/gpui_linux/**",
+    "crates/gpui_wgpu/**",
+    "crates/performance_checks/**",
+    "crates/bench_metrics/**",
+    "crates/extension_api/**",
+    "tooling/**",
+]

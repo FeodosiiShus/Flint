@@ -169,24 +169,20 @@ The first form takes the lines that differ from `origin/main`, the second a whol
 
 ### Find code without tests
 
-"Coverage" runs all tests once a week and records which lines they run. The number itself says little, so the report is a list of functions, the most dangerous first. A function is higher on it when:
+"Coverage" runs all tests once a week with [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) and records which lines they run. The summary of the run has:
 
-- more of its lines never run;
-- it was changed in more commits of the last 90 days;
-- it writes files, Git repositories, worktrees, agent sessions or the database, above all in the lines that never run;
-- mutants [survived](#find-weak-tests) in it in recent pull requests: its lines run, but nothing checks what they do.
+- the functions that are the most dangerous to change. [cargo-crap](https://github.com/minikin/cargo-crap) scores them: the more branches a function has and the fewer of its lines run, the higher it is. The last column has the lines that never run;
+- the files that change the most, from [hotspots](https://github.com/Stephen-Collins-tech/hotspots). A function on the first list in one of these files is the best place to start;
+- how many functions of each crate Linux doesn't compile. Most are only in the app for macOS, so nothing is known about their tests.
 
-Code that only draws is lower. To see the list of one crate, with the lines that never run:
+To get the list for one crate from the newest report:
 
 ```sh
-script/weak-spots list <crate>
+cargo install --locked cargo-crap
+script/weak-spots <crate>
 ```
 
-It takes the newest report of `main` and needs `gh auth login`. Functions that moved since then are shown where they are now. The summary of the run has the list for the whole app. To measure again, start the workflow with `gh workflow run coverage.yml`.
-
-- The tests run on Linux. Code that only exists on macOS is counted separately and is not on the list, whether it has tests or not.
-- A line that runs isn't always checked. Break it and see if a test fails before you rely on it.
-- User data is recognized by the names of the functions that write it, such as `atomic_write`. Add new ones to `USER_DATA` in [`script/weak-spots`](../script/weak-spots).
+A line that runs isn't always checked, which is what [mutants](#find-weak-tests) are for. To measure again, start the workflow under Actions → Coverage → Run workflow.
 
 ### Check the tests of a crate
 

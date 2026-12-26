@@ -45,8 +45,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          mkdir -p "${RUNNER_TEMP}/plan"
-          script/weak-spots timings --output "${RUNNER_TEMP}/plan/test-timings.json"
+          # An estimate from the size of the sources replaces the timings when there are none.
+          gh run download --name test-timings --dir "${RUNNER_TEMP}/plan" ||
+            mkdir -p "${RUNNER_TEMP}/plan"
           script/ci-plan plan --timings "${RUNNER_TEMP}/plan/test-timings.json" \
             --output "${RUNNER_TEMP}/plan/plan.json" >> "$GITHUB_OUTPUT"
 
@@ -93,60 +94,90 @@ jobs:
           SHARD_PACKAGES: ${{ matrix.shard.packages }}
           SHARD_FEATURES: ${{ matrix.shard.features }}
           SHARD_PARTITION: ${{ matrix.shard.partition }}
-          SHARD_INDEX: ${{ strategy.job-index }}
         run: |
-          script/weak-spots measure --packages "$SHARD_PACKAGES" --features "$SHARD_FEATURES" \
-            --partition "$SHARD_PARTITION" --output "${RUNNER_TEMP}/measured/lines-${SHARD_INDEX}.json"
-          df -h .
+          # The default is a file for every test process, which fills the disk.
+          export LLVM_PROFILE_FILE_NAME="flint-%8m.profraw"
+          source <(cargo llvm-cov show-env --sh --no-cfg-coverage)
+          arguments=(--locked --profile ci --tests --no-tests=warn)
+          for package in ${SHARD_PACKAGES}; do
+            arguments+=(--package "${package}")
+          done
+          if [ -n "${SHARD_FEATURES}" ]; then
+            arguments+=(--features "${SHARD_FEATURES}")
+          fi
+          if [ -n "${SHARD_PARTITION}" ]; then
+            arguments+=(--partition "${SHARD_PARTITION}")
+          fi
+          cargo nextest run "${arguments[@]}"
+          cargo llvm-cov report --lcov --output-path "${RUNNER_TEMP}/lcov.info"
+          # cargo-crap finds the files by their path in the repository.
+          sed -i "s|^SF:${GITHUB_WORKSPACE}/|SF:|" "${RUNNER_TEMP}/lcov.info"
 
       - name: Upload the measurement
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: coverage-lines-${{ strategy.job-index }}
-          path: ${{ runner.temp }}/measured
+          name: coverage-shard-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/lcov.info
           retention-days: 7
           overwrite: true
 
   report:
     name: Coverage report
-    needs: [plan, measure]
-    # With a shard missing, the code that only its tests run would look untested.
-    if: needs.measure.result == 'success'
+    needs: measure
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       RUSTUP_TOOLCHAIN: stable
     steps:
+      # hotspots ranks files by the commits of the last year.
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
-      # A little more than script/weak-spots looks at.
-      - name: Get the recent history
-        run: git fetch --quiet --no-tags --shallow-since="100 days ago" origin "$GITHUB_SHA"
+      - name: Install cargo-crap and hotspots
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        with:
+          tool: cargo-crap@0.13.0,hotspots-cli@7.0.2
 
       - name: Download the measurements
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: coverage-lines-*
-          path: ${{ runner.temp }}/measured
+          pattern: coverage-shard-*
+          path: ${{ runner.temp }}/shards
 
-      - name: Download the mutants that survived
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: script/weak-spots survivors --output "${RUNNER_TEMP}/survivors"
-
+      # cargo-crap adds up the records of a file that is in the report several times.
       - name: Write the report
-        env:
-          SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.sha }}
         run: |
-          script/weak-spots report --measured "${RUNNER_TEMP}/measured" \
-            --survivors "${RUNNER_TEMP}/survivors" --url "$SOURCE_URL" \
-            --output "${RUNNER_TEMP}/coverage/coverage.json" > "${RUNNER_TEMP}/coverage-summary.md"
-          cp "${RUNNER_TEMP}/coverage-summary.md" "${RUNNER_TEMP}/coverage/summary.md"
-          cat "${RUNNER_TEMP}/coverage-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          mkdir "${RUNNER_TEMP}/coverage"
+          cat "${RUNNER_TEMP}"/shards/*/lcov.info > "${RUNNER_TEMP}/coverage/lcov.info"
+          cd "${RUNNER_TEMP}/coverage"
+          crap() {
+            (cd "$GITHUB_WORKSPACE" && cargo crap --workspace --lcov "${RUNNER_TEMP}/coverage/lcov.info" "$@")
+          }
+          crap --all-rows --format json --output "$PWD/functions.json"
+          {
+            echo "## Complex functions without tests"
+            echo
+            crap --missing skip --top 40 --format markdown
+            echo
+            echo "## Files that change the most"
+            echo
+            echo '```'
+            hotspots "$GITHUB_WORKSPACE" --top 20
+            echo '```'
+            echo
+            echo "## Not measured"
+            echo
+            echo "Linux doesn't compile these functions. Most of them are only in the app for macOS."
+            echo
+            echo "| Crate | Functions |"
+            echo "| --- | ---: |"
+            jq -r '[.entries[] | select(.coverage == null)] | group_by(.crate) | sort_by(-length)[]
+              | "| \(.[0].crate) | \(length) |"' functions.json
+          } > summary.md
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
