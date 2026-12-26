@@ -34,13 +34,11 @@ def has_numbers(code: str) -> bool:
     )
 
 
-def is_needed(code: str, base_code: str, is_forced: bool) -> bool:
+def is_needed(code: str, is_forced: bool) -> bool:
     if not code:
         print("There is no code to measure.")
     elif is_forced:
         return True
-    elif code == base_code:
-        print("This push doesn't change the measured code; the push before it measures it.")
     elif has_numbers(code):
         print("The numbers of this code exist already.")
     else:
@@ -51,10 +49,9 @@ def is_needed(code: str, base_code: str, is_forced: bool) -> bool:
 def main(arguments: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="script/ci-measure-main")
     parser.add_argument("--code", required=True)
-    parser.add_argument("--base-code", required=True)
     parser.add_argument("--force", action="store_true")
     options = parser.parse_args(arguments)
-    line = f"needed={json.dumps(is_needed(options.code, options.base_code, options.force))}"
+    line = f"needed={json.dumps(is_needed(options.code, options.force))}"
     print(line)
     if path := os.environ.get("GITHUB_OUTPUT"):
         with Path(path).open("a", encoding="utf-8") as file:

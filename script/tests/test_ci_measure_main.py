@@ -53,13 +53,13 @@ class NeededTest(unittest.TestCase):
     def test_code_without_numbers_is_measured(self):
         others = [artifact("performance-bbb-env"), artifact("performance-aaaa-env")]
         self.assertEqual(
-            self.needed("--code", "aaa", "--base-code", "bbb", artifacts=others), "needed=true"
+            self.needed("--code", "aaa", artifacts=others), "needed=true"
         )
 
     def test_numbers_of_the_merged_pull_request_are_enough(self):
         self.assertEqual(
             self.needed(
-                "--code", "aaa", "--base-code", "bbb", artifacts=[artifact("performance-aaa-env")]
+                "--code", "aaa", artifacts=[artifact("performance-aaa-env")]
             ),
             "needed=false",
         )
@@ -70,21 +70,15 @@ class NeededTest(unittest.TestCase):
             artifact("performance-aaa-env", from_fork=True),
         ]
         self.assertEqual(
-            self.needed("--code", "aaa", "--base-code", "bbb", artifacts=unusable), "needed=true"
+            self.needed("--code", "aaa", artifacts=unusable), "needed=true"
         )
 
-    def test_a_push_that_leaves_the_measured_code_alone_is_left_to_the_push_before_it(self):
-        self.assertEqual(self.needed("--code", "aaa", "--base-code", "aaa"), "needed=false")
-
-    def test_an_unknown_base_is_measured(self):
-        self.assertEqual(self.needed("--code", "aaa", "--base-code", ""), "needed=true")
-
     def test_nothing_to_measure(self):
-        self.assertEqual(self.needed("--code", "", "--base-code", ""), "needed=false")
+        self.assertEqual(self.needed("--code", ""), "needed=false")
 
     def test_a_listing_that_fails_measures(self):
         self.assertEqual(
-            self.needed("--code", "aaa", "--base-code", "bbb", is_listing_broken=True),
+            self.needed("--code", "aaa", is_listing_broken=True),
             "needed=true",
         )
 
@@ -92,8 +86,6 @@ class NeededTest(unittest.TestCase):
         self.assertEqual(
             self.needed(
                 "--code",
-                "aaa",
-                "--base-code",
                 "aaa",
                 "--force",
                 artifacts=[artifact("performance-aaa-env")],
@@ -126,6 +118,11 @@ class WorkflowTest(unittest.TestCase):
                 self.assertLessEqual(
                     self.found(pattern, self.measure), self.found(pattern, self.checks)
                 )
+
+    def test_every_push_is_looked_up_by_its_own_code(self):
+        # The code of HEAD^1 that ci-plan names is built with the settings of HEAD, so it equals
+        # the code of HEAD after a push that only changes those.
+        self.assertNotIn("measured-base-code", self.measure)
 
     def test_the_numbers_get_the_name_that_pull_requests_look_for(self):
         self.assertIn("name: performance-${{ needs.plan.outputs.measured-base-code }}-", self.checks)

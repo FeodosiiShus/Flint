@@ -39,12 +39,11 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 2
           persist-credentials: false
 
       - name: Name the measured code
         id: plan
-        run: script/ci-plan plan --base HEAD^1 --output "${RUNNER_TEMP}/plan.json" >> "$GITHUB_OUTPUT"
+        run: script/ci-plan plan --output "${RUNNER_TEMP}/plan.json" >> "$GITHUB_OUTPUT"
 
       # A pull request that changes this workflow measures anyway, to show that it works.
       - name: Look for its numbers
@@ -52,10 +51,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CODE: ${{ steps.plan.outputs.measured-code }}
-          BASE_CODE: ${{ steps.plan.outputs.measured-base-code }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          arguments=(--code "$CODE" --base-code "$BASE_CODE")
+          arguments=(--code "$CODE")
           if [ "$EVENT_NAME" = "pull_request" ]; then
             arguments+=(--force)
           fi
