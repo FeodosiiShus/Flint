@@ -4571,7 +4571,6 @@ impl AgentsWindow {
     fn stop_agent(&mut self, id: ThreadId, cx: &mut Context<Self>) -> Option<AgentSession> {
         let index = self.sessions.iter().position(|session| session.id == id)?;
         let session = self.sessions.remove(index);
-        self.notifications.forget(id, cx);
         let activity_id = session.activity_id;
         cx.update_default_global::<AgentActivity, _>(|activity, _| {
             activity.remove_session(activity_id)
@@ -4605,6 +4604,8 @@ impl AgentsWindow {
             None => self.session_after_removal(id, cx),
         };
         let session = self.stop_agent(id, cx);
+        // Only here: a session that merely starts again keeps what it told.
+        self.notifications.forget(id, cx);
         self.recent_sessions.retain(|recent| *recent != id);
         if let Some(open) = &mut self.session_switcher
             && open.previous_session == Some(id)

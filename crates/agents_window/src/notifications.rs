@@ -33,11 +33,9 @@ fn short(text: &str) -> String {
 
 impl SessionNotifications {
     pub(crate) fn track(&mut self, id: ThreadId, thread: &AgentThread) {
-        let tracked = Tracked {
-            is_busy: thread.awaits_first_answer(),
-            ..Tracked::default()
-        };
-        self.0.insert(id, tracked);
+        let tracked = self.0.entry(id).or_default();
+        tracked.is_busy = thread.awaits_first_answer();
+        tracked.is_waiting = false;
     }
 
     fn dismiss(&mut self, id: ThreadId, cx: &App) {
