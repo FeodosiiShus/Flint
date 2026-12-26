@@ -412,12 +412,21 @@ async fn stopping_closes_the_tools_that_still_ran(cx: &mut TestAppContext) {
     start_tools(&launcher);
     cx.run_until_parked();
     thread.update(cx, |thread, cx| thread.cancel(cx));
-    let closed = [
-        ToolCallStatus::Failed,
-        ToolCallStatus::Completed,
-        ToolCallStatus::Failed,
-    ];
-    thread.read_with(cx, |thread, _| assert_eq!(tool_statuses(thread), closed));
+    let statuses = |subagent| [ToolCallStatus::Failed, ToolCallStatus::Completed, subagent];
+    // Claude Code's subagent may run on in the background, so only its adapter
+    // says that it stopped.
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(tool_statuses(thread), statuses(ToolCallStatus::Pending))
+    });
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "subagent_update", "sessionId": "child-1",
+            "state": {"state": "idle", "stopReason": "cancelled"}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(tool_statuses(thread), statuses(ToolCallStatus::Failed))
+    });
 
     // The agent's last word on a tool still counts.
     launcher.agent().update(

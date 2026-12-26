@@ -133,6 +133,8 @@ actions!(
     ]
 );
 
+// With the frame's gaps at both sides the conversation starts at 260 px, as in the design.
+const DEFAULT_SIDEBAR_WIDTH: Pixels = px(252.);
 const MIN_SIDEBAR_WIDTH: Pixels = px(200.);
 const MAX_SIDEBAR_WIDTH: Pixels = px(480.);
 /// What the sidebar leaves for the session beside it.
@@ -3081,7 +3083,7 @@ impl AgentsWindow {
             - IslandMetrics::current(cx).column_gap * 3.
             - MIN_CONTENT_WIDTH;
         self.sidebar_width
-            .unwrap_or(ui::SIDEBAR_WIDTH)
+            .unwrap_or(DEFAULT_SIDEBAR_WIDTH)
             .min(MAX_SIDEBAR_WIDTH)
             .min(room)
             .max(MIN_SIDEBAR_WIDTH)
@@ -5520,6 +5522,13 @@ impl AgentsWindow {
             let Ok(hidden) = thread.read_with(cx, |thread, _| thread.hidden_files()) else {
                 return;
             };
+            let Ok(taken_back) = thread.read_with(cx, |thread, _| thread.taken_back()) else {
+                return;
+            };
+            let heads = taken_back
+                .iter()
+                .map(|file| (file.path.clone(), file.head.clone()))
+                .collect::<HashMap<_, _>>();
             let paths = files
                 .iter()
                 .map(|file| file.path.clone())
@@ -5539,6 +5548,7 @@ impl AgentsWindow {
                             &directory,
                             git_binary,
                             &paths,
+                            &heads,
                             &mut seen_repositories,
                         )
                         .await;
@@ -5553,7 +5563,7 @@ impl AgentsWindow {
                 }
             })
             .ok();
-            let (uncommitted, committed) = cx
+            let (uncommitted, committed, put_back) = cx
                 .background_spawn({
                     let fs = fs.clone();
                     async move {
@@ -5581,10 +5591,25 @@ impl AgentsWindow {
                                 worktree::Committed::Unlike(_) => None,
                             })
                             .collect::<Vec<_>>();
-                        (uncommitted, committed)
+                        let mut put_back = HashSet::new();
+                        for file in taken_back {
+                            match worktree::text_on_disk(fs.as_ref(), &file.path).await {
+                                Ok(disk) if disk == file.before => {
+                                    put_back.insert(file.path);
+                                }
+                                Ok(_) => {}
+                                Err(error) => log::debug!("{error:#}"),
+                            }
+                        }
+                        (uncommitted, committed, put_back)
                     }
                 })
                 .await;
+            if !put_back.is_empty() {
+                thread
+                    .update(cx, |thread, cx| thread.note_put_back(&put_back, cx))
+                    .ok();
+            }
             if !uncommitted.is_empty() {
                 thread
                     .update(cx, |thread, cx| thread.note_uncommitted(uncommitted, cx))
