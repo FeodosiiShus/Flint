@@ -885,15 +885,13 @@ impl Pane {
         self.tab_bar_in_tool_window_header && !self.zoomed
     }
 
+    /// `None` while there is nothing to switch between.
     pub(crate) fn render_tool_window_header_tab_bar(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if self.active_item().is_none() {
-            return gpui::Empty.into_any();
-        }
-        (self.render_tab_bar.clone())(self, window, cx)
+    ) -> Option<AnyElement> {
+        (self.items_len() > 1).then(|| (self.render_tab_bar.clone())(self, window, cx))
     }
 
     pub fn set_should_display_welcome_page(&mut self, should_display_welcome_page: bool) {
@@ -3558,6 +3556,10 @@ impl Pane {
                 let item_actions = self
                     .active_item()
                     .and_then(|item| item.tab_bar_actions(window, cx));
+                // The row of a tool window has tabs only; its buttons are in the row's menu.
+                if self.shows_tab_bar_in_tool_window_header() {
+                    return tab_bar;
+                }
                 let (left_children, right_children) = if self.show_tab_bar_buttons {
                     let render_tab_buttons = self.render_tab_bar_buttons.clone();
                     render_tab_buttons(self, window, cx)

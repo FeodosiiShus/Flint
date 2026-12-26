@@ -154,9 +154,9 @@
     // Values are clamped to the [0.0, 1.0] range.
     "inactive_opacity": 1.0,
   },
-  // Layout mode of the bottom dock. Defaults to "full"
+  // Layout mode of the bottom dock. Defaults to "contained"
   //   choices: contained, full, left_aligned, right_aligned
-  "bottom_dock_layout": "full",
+  "bottom_dock_layout": "contained",
   "tool_window_bars": {
     "show_names": false,
   },
@@ -863,7 +863,7 @@
     // Delay in milliseconds before tooltips appear for project panel titles.
     "title_tooltip_delay": "default",
     // Default width of the project panel.
-    "default_width": 300,
+    "default_width": 260,
     // Where to dock the project panel. Can be 'left' or 'right'.
     "dock": "left",
     // Spacing between worktree entries in the project panel. Can be 'comfortable' or 'standard'.
@@ -1807,8 +1807,8 @@
     // Timeout for hover and Cmd-click path hyperlink discovery in milliseconds. Specifying a
     // timeout of `0` will disable path hyperlinking in terminal.
     "path_hyperlink_timeout_ms": 1,
-    // Whether to show a badge on the terminal panel icon with the count of open terminals.
-    "show_count_badge": true,
+    // Whether to show the number of open terminals beside the Terminal tab.
+    "show_count_badge": false,
     // Whether to invoke the OS-specific alert sound when the terminal bell (BEL character) is printed.
     "bell": "off",
   },

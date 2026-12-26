@@ -145,7 +145,6 @@ use task::{DebugScenario, SharedTaskContext};
 use theme::{ActiveTheme, ClientDecorationsExt, SystemAppearance};
 use theme_settings::ThemeSettings;
 pub use tool_window_bar::stripe_separator_color;
-use tool_window_bar::{ToolWindowBar, ToolWindowBarSide};
 pub use toolbar::{
     PaneSearchBarCallbacks, Toolbar, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
 };
@@ -1573,8 +1572,6 @@ pub struct Workspace {
     panes_by_item: HashMap<EntityId, WeakEntity<Pane>>,
     active_pane: Entity<Pane>,
     last_active_center_pane: Option<WeakEntity<Pane>>,
-    left_tool_window_bar: Entity<ToolWindowBar>,
-    right_tool_window_bar: Entity<ToolWindowBar>,
     pub(crate) modal_layer: Entity<ModalLayer>,
     toast_layer: Entity<ToastLayer>,
     titlebar_item: Option<AnyView>,
@@ -1916,25 +1913,6 @@ impl Workspace {
             .root::<MultiWorkspace>()
             .flatten()
             .map(|mw| mw.downgrade());
-        let left_tool_window_bar = cx.new(|cx| {
-            ToolWindowBar::new(
-                ToolWindowBarSide::Left,
-                left_dock.clone(),
-                bottom_dock.clone(),
-                right_dock.clone(),
-                cx,
-            )
-        });
-        let right_tool_window_bar = cx.new(|cx| {
-            ToolWindowBar::new(
-                ToolWindowBarSide::Right,
-                left_dock.clone(),
-                bottom_dock.clone(),
-                right_dock.clone(),
-                cx,
-            )
-        });
-
         let session_id = app_state.session.read(cx).id().to_owned();
 
         let (serializable_items_tx, serializable_items_rx) =
@@ -1947,6 +1925,10 @@ impl Workspace {
             cx.observe_window_activation(window, Self::on_window_activation_changed),
             // The toast is drawn in the notification stack, which only this view lays out.
             cx.observe(&toast_layer, |_, _, cx| cx.notify()),
+            // The sidebar shows whether the bottom side is open and its errors, also while that
+            // dock, which would redraw the window itself, is not drawn.
+            cx.observe(&bottom_dock, |_, _, cx| cx.notify()),
+            cx.observe(&right_dock, |_, _, cx| cx.notify()),
             cx.observe_global_in::<SettingsStore>(window, |this, window, cx| {
                 // Settings can only affect the title through these two values,
                 // so skip the recomputation when they are unchanged.
@@ -2047,8 +2029,6 @@ impl Workspace {
             panes_by_item: Default::default(),
             active_pane: center_pane.clone(),
             last_active_center_pane: Some(center_pane.downgrade()),
-            left_tool_window_bar,
-            right_tool_window_bar,
             modal_layer,
             toast_layer,
             titlebar_item: None,
@@ -4430,7 +4410,7 @@ impl Workspace {
 
             if dock.active_panel().is_none() {
                 let Some(panel_ix) = dock
-                    .first_enabled_panel_idx(cx)
+                    .first_enabled_panel_idx(window, cx)
                     .log_with_level(log::Level::Info)
                 else {
                     return;
@@ -8166,7 +8146,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
-        let metrics = ui::IslandMetrics::current(cx);
         let center = self
             .center
             .render(
@@ -8185,13 +8164,13 @@ impl Workspace {
                 this.track_focus(&self.region_focus_handles.editor)
             })
             .size_full()
-            .px(metrics.half_column_gap())
-            .py(metrics.half_gap())
             .child(ui::island(center, cx).debug_selector(|| "center_island".into()))
     }
 
-    fn with_tool_window_bars(&self, workspace_area: Stateful<Div>, cx: &App) -> Div {
-        let metrics = ui::IslandMetrics::current(cx);
+    /// The frame around the sidebar and the islands: the sidebar reaches the window's left edge,
+    /// an island ends one gap before an edge.
+    fn render_frame_area(&self, workspace_area: Stateful<Div>, cx: &App) -> Div {
+        let gap = ui::IslandMetrics::current(cx).gap;
         div()
             .relative()
             .flex()
@@ -8199,11 +8178,10 @@ impl Workspace {
             .flex_1()
             .w_full()
             .overflow_hidden()
-            .px(metrics.half_column_gap())
-            .pb(metrics.half_gap())
-            .child(self.left_tool_window_bar.clone())
+            .when(!self.left_dock.read(cx).is_open(), |this| this.pl(gap))
+            .pr(gap)
+            .pb(gap)
             .child(workspace_area)
-            .child(self.right_tool_window_bar.clone())
     }
 
     pub fn for_window(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
@@ -8885,7 +8863,7 @@ impl Render for Workspace {
                     .flex()
                     .flex_col()
                     .child(
-                        self.with_tool_window_bars(
+                        self.render_frame_area(
                             div()
                                 .id("workspace")
                                 .relative()
@@ -9255,13 +9233,14 @@ impl Render for Workspace {
                                             this.uncovered_surface(cx)
                                         })
                                         .child(zoomed_element);
-                                    let metrics = ui::IslandMetrics::current(cx);
+                                    let gap = ui::IslandMetrics::current(cx).gap;
                                     let overlay = div()
                                         .occlude()
                                         .absolute()
                                         .inset_0()
-                                        .px(metrics.half_column_gap())
-                                        .py(metrics.half_gap())
+                                        .when(self.left_dock.read(cx).is_open(), |this| {
+                                            this.pl(gap)
+                                        })
                                         .child(
                                             ui::island(zoomed_content, cx)
                                                 .debug_selector(|| "zoomed_island".into()),
@@ -14862,296 +14841,56 @@ mod tests {
         (workspace, panels, cx)
     }
 
-    #[gpui::test]
-    async fn test_tool_window_bars_list_panels_per_side(cx: &mut TestAppContext) {
-        let (_workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-
-        let left_bar = cx
-            .debug_bounds("tool_window_bar_left")
-            .expect("the left tool window bar is shown by default");
-        let right_bar = cx
-            .debug_bounds("tool_window_bar_right")
-            .expect("the right tool window bar is shown by default");
-        let left_dock_button = cx
-            .debug_bounds("tool_window_button_left_0")
-            .expect("the left dock panel has a button");
-        let bottom_dock_button = cx
-            .debug_bounds("tool_window_button_bottom_0")
-            .expect("the bottom dock panel has a button");
-        let right_dock_button = cx
-            .debug_bounds("tool_window_button_right_0")
-            .expect("the right dock panel has a button");
-        let more_button = cx
-            .debug_bounds("tool_window_more_button")
-            .expect("the left bar has a More tool windows button");
-
-        assert!(left_bar.right() <= right_bar.left());
-        for (name, button) in [
-            ("left dock", left_dock_button),
-            ("bottom dock", bottom_dock_button),
-            ("more", more_button),
-        ] {
-            assert!(
-                left_bar.contains(&button.center()),
-                "the {name} button belongs to the left bar: bar {left_bar:?}, button {button:?}"
-            );
-            assert!(!right_bar.contains(&button.center()));
-        }
-        assert!(right_bar.contains(&right_dock_button.center()));
-        assert!(!left_bar.contains(&right_dock_button.center()));
-
-        assert!(
-            left_dock_button.bottom() <= more_button.top(),
-            "left dock panels come first, then the More button"
-        );
-        assert!(
-            more_button.bottom() < bottom_dock_button.top(),
-            "bottom dock panels sit in the lower group of the left bar"
-        );
-        assert!(
-            bottom_dock_button.bottom() > left_bar.center().y,
-            "the bottom group is pushed to the lower half of the bar"
-        );
-    }
-
-    #[gpui::test]
-    async fn test_tool_window_bar_stacks_bottom_dock_buttons_upward_by_priority(
-        cx: &mut TestAppContext,
-    ) {
-        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-        workspace.update_in(cx, |workspace, window, cx| {
-            for (activation_priority, icon) in
-                [(300, IconName::GitBranch), (200, IconName::MagnifyingGlass)]
-            {
-                let panel = cx.new(|cx| {
-                    TestPanel::new_with_icon(DockPosition::Bottom, activation_priority, icon, cx)
-                });
-                workspace.add_panel(panel, window, cx);
-            }
-        });
-        cx.run_until_parked();
-
-        let left_bar = cx
-            .debug_bounds("tool_window_bar_left")
-            .expect("the left tool window bar is shown by default");
-        let more_button = cx
-            .debug_bounds("tool_window_more_button")
-            .expect("the left bar has a More tool windows button");
-        let lowest_priority = cx
-            .debug_bounds("tool_window_button_bottom_0")
-            .expect("the first bottom dock panel has a button");
-        let middle_priority = cx
-            .debug_bounds("tool_window_button_bottom_1")
-            .expect("the second bottom dock panel has a button");
-        let highest_priority = cx
-            .debug_bounds("tool_window_button_bottom_2")
-            .expect("the third bottom dock panel has a button");
-
-        assert!(
-            more_button.bottom() < highest_priority.top(),
-            "the whole bottom group sits below the More button"
-        );
-        assert!(
-            highest_priority.bottom() <= middle_priority.top(),
-            "a higher activation priority sits higher in the bottom group"
-        );
-        assert!(
-            middle_priority.bottom() <= lowest_priority.top(),
-            "the lowest activation priority is the bottom-most button, like IntelliJ's bottom stripe"
-        );
-        assert!(
-            left_bar.contains(&lowest_priority.center()),
-            "the bottom group stays in the left bar: bar {left_bar:?}, button {lowest_priority:?}"
-        );
-    }
-
-    #[gpui::test]
-    async fn test_right_tool_window_bar_is_hidden_without_right_dock_buttons(
-        cx: &mut TestAppContext,
-    ) {
-        let (workspace, [_, _, right_panel], cx) = tool_window_bar_test_workspace(cx).await;
-        assert!(
-            cx.debug_bounds("tool_window_bar_right").is_some(),
-            "the right bar is shown while the right dock has a panel button"
-        );
-
-        workspace.update_in(cx, |workspace, window, cx| {
-            workspace.remove_panel(&right_panel, window, cx);
-        });
-        cx.run_until_parked();
-
-        assert_eq!(
-            cx.debug_bounds("tool_window_bar_right"),
-            None,
-            "an empty right bar draws no stripe"
-        );
-        assert!(
-            cx.debug_bounds("tool_window_bar_left").is_some(),
-            "the left bar keeps its More tool windows button"
-        );
-        let center = cx
-            .debug_bounds("center_island")
-            .expect("the center island is painted");
-        let window_width = cx.update(|window, _| window.viewport_size().width);
-        assert_eq!(
-            window_width - center.right(),
-            px(4.),
-            "without the right bar the editor island keeps one column gap to the window edge"
-        );
-    }
-
-    #[gpui::test]
-    async fn test_tool_window_bar_click_toggles_panel(cx: &mut TestAppContext) {
-        let (workspace, [left_panel, _, _], cx) = tool_window_bar_test_workspace(cx).await;
-
-        workspace.read_with(cx, |workspace, cx| {
-            assert!(!workspace.left_dock().read(cx).is_open());
-        });
-
-        let button = cx
-            .debug_bounds("tool_window_button_left_0")
-            .expect("the left dock panel has a button");
-        cx.simulate_click(button.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-
-        workspace.update_in(cx, |workspace, window, cx| {
-            let dock = workspace.left_dock().read(cx);
-            assert!(dock.is_open(), "clicking a closed panel's button opens it");
-            assert_eq!(
-                dock.visible_panel().map(|panel| panel.panel_id()),
-                Some(left_panel.entity_id())
-            );
-            assert!(
-                left_panel
-                    .read(cx)
-                    .focus_handle(cx)
-                    .contains_focused(window, cx),
-                "opening a panel from the bar focuses it"
-            );
-        });
-
-        let button = cx
-            .debug_bounds("tool_window_button_left_0")
-            .expect("the left dock panel keeps its button");
-        cx.simulate_click(button.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-
-        workspace.read_with(cx, |workspace, cx| {
-            assert!(
-                !workspace.left_dock().read(cx).is_open(),
-                "clicking the open panel's button closes its dock"
-            );
-        });
-    }
-
-    #[gpui::test]
-    async fn test_center_island_is_one_column_gap_from_the_bars(cx: &mut TestAppContext) {
-        let (_workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-
-        let left_bar = cx
-            .debug_bounds("tool_window_bar_left")
-            .expect("the left tool window bar is shown by default");
-        let right_bar = cx
-            .debug_bounds("tool_window_bar_right")
-            .expect("the right tool window bar is shown by default");
-        let center = cx
-            .debug_bounds("center_island")
-            .expect("the center island is painted");
-        assert_eq!(center.left() - left_bar.right(), px(4.));
-        assert_eq!(right_bar.left() - center.right(), px(4.));
-    }
-
-    #[gpui::test]
-    async fn tool_window_bar_button_paints_the_intellij_fill_pill(cx: &mut TestAppContext) {
-        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-        open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
-
-        let settings = cx.update(|_, cx| WorkspaceSettings::get_global(cx).tool_window_bars);
-        let metrics = crate::tool_window_bar::ToolWindowButtonMetrics::new(&settings);
-        let fill_color = cx.update(|_, cx| ui::ToolbarWidgetColors::on_frame(cx).open);
-        let scale = cx.update(|window, _| window.scale_factor());
-        let button = cx
-            .debug_bounds("tool_window_button_left_0")
-            .expect("the open panel has a bar button")
-            .scale(scale);
-
-        let fill = cx
-            .update(|window, _| {
-                window.painted_quads().into_iter().find(|quad| {
-                    quad.background.as_solid() == Some(fill_color)
-                        && button.contains(&quad.bounds.center())
-                })
-            })
-            .expect("the open button paints its fill pill");
-
-        let close_to = |actual: f32, expected: f32| (actual - expected).abs() < 0.5;
-        assert!(
-            close_to(
-                fill.bounds.size.width.0,
-                f32::from(metrics.fill_width) * scale
-            ),
-            "the pill is {} wide, IntelliJ's fill at the default icon size; button {:?}, fill {:?}",
-            f32::from(metrics.fill_width),
-            button.size,
-            fill.bounds,
-        );
-        assert!(
-            close_to(
-                fill.bounds.size.height.0,
-                f32::from(metrics.fill_height) * scale
-            ),
-            "the pill is {} high",
-            f32::from(metrics.fill_height),
-        );
-        assert!(
-            close_to(
-                fill.bounds.left().0 - button.left().0,
-                f32::from(metrics.fill_insets.left) * scale
-            ),
-            "the pill keeps IntelliJ's {} px inset to the window edge",
-            f32::from(metrics.fill_insets.left),
-        );
-        assert!(
-            close_to(
-                button.right().0 - fill.bounds.right().0,
-                f32::from(metrics.fill_insets.right) * scale
-            ),
-            "the pill keeps IntelliJ's {} px inset towards the editor",
-            f32::from(metrics.fill_insets.right),
-        );
-        assert!(
-            close_to(
-                fill.bounds.top().0 - button.top().0,
-                f32::from(metrics.fill_insets.top) * scale
-            ),
-            "the pill keeps IntelliJ's {} px inset above it",
-            f32::from(metrics.fill_insets.top),
-        );
-        assert!(
-            close_to(
-                button.bottom().0 - fill.bounds.bottom().0,
-                f32::from(metrics.fill_insets.bottom) * scale
-            ),
-            "the pill keeps IntelliJ's {} px inset below it",
-            f32::from(metrics.fill_insets.bottom),
-        );
-        assert!(
-            close_to(
-                fill.corner_radii.top_left.0,
-                f32::from(metrics.radius) * scale
-            ),
-            "the pill keeps IntelliJ's {} px corner radius",
-            f32::from(metrics.radius),
-        );
-    }
-
     fn painted_bounds(selector: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
         cx.debug_bounds(selector)
             .unwrap_or_else(|| panic!("{selector} is painted"))
     }
 
+    fn open_all_docks(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        for position in [
+            DockPosition::Bottom,
+            DockPosition::Left,
+            DockPosition::Right,
+        ] {
+            open_dock_with_center_focus(workspace, position, cx);
+        }
+    }
+
     #[gpui::test]
-    async fn the_center_island_is_level_with_the_bars_and_docks_at_every_width_and_scale(
+    async fn every_side_lists_its_tool_windows_as_tabs(cx: &mut TestAppContext) {
+        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
+        open_all_docks(&workspace, cx);
+
+        for (dock, tab) in [
+            ("tool_window_left", "tool_window_tab_left_0"),
+            ("tool_window_bottom", "tool_window_tab_bottom_0"),
+            ("tool_window_right", "tool_window_tab_right_0"),
+        ] {
+            let dock = painted_bounds(dock, cx);
+            let tab = painted_bounds(tab, cx);
+            assert!(dock.contains(&tab.center()), "{tab:?} is in {dock:?}");
+        }
+    }
+
+    #[gpui::test]
+    async fn without_a_right_side_the_editor_island_ends_one_gap_before_the_window_edge(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, [_, _, right_panel], cx) = tool_window_bar_test_workspace(cx).await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.remove_panel(&right_panel, window, cx);
+        });
+        cx.run_until_parked();
+
+        let center = painted_bounds("center_island", cx);
+        let viewport = cx.update(|window, _| window.viewport_size());
+        assert_eq!(center.left(), px(6.), "with the sidebar hidden");
+        assert_eq!(viewport.width - center.right(), px(6.));
+        assert_eq!(viewport.height - center.bottom(), px(6.));
+    }
+
+    #[gpui::test]
+    async fn the_sidebar_and_the_islands_are_level_at_every_width_and_scale(
         cx: &mut TestAppContext,
     ) {
         let (workspace, panels, cx) = tool_window_bar_test_workspace(cx).await;
@@ -15162,18 +14901,11 @@ mod tests {
             SettingsStore::update_global(cx, |store, cx| {
                 store.update_user_settings(cx, |settings| {
                     settings.theme.ui_density = Some(settings::UiDensity::Compact);
-                    settings.workspace.bottom_dock_layout = Some(settings::BottomDockLayout::Full);
                 });
             });
         });
         cx.run_until_parked();
-        for position in [
-            DockPosition::Bottom,
-            DockPosition::Left,
-            DockPosition::Right,
-        ] {
-            open_dock_with_center_focus(&workspace, position, cx);
-        }
+        open_all_docks(&workspace, cx);
 
         for width in [700., 1100., 2200.] {
             cx.simulate_resize(size(px(width), px(800.)));
@@ -15181,8 +14913,6 @@ mod tests {
                 cx.simulate_scale_factor_change(scale);
                 cx.run_until_parked();
 
-                let left_bar = painted_bounds("tool_window_bar_left", cx);
-                let right_bar = painted_bounds("tool_window_bar_right", cx);
                 let left_dock = painted_bounds("tool_window_left", cx);
                 let right_dock = painted_bounds("tool_window_right", cx);
                 let bottom_dock = painted_bounds("tool_window_bottom", cx);
@@ -15190,50 +14920,21 @@ mod tests {
                 let viewport = cx.update(|window, _| window.viewport_size());
                 let configuration = format!("width {width}, scale {scale}");
 
-                for (name, first, second) in [
-                    ("left bar top", left_bar.top(), center.top()),
-                    ("right bar top", right_bar.top(), center.top()),
-                    ("left dock top", left_dock.top(), center.top()),
-                    ("right dock top", right_dock.top(), center.top()),
-                    ("left dock bottom", left_dock.bottom(), center.bottom()),
-                    ("right dock bottom", right_dock.bottom(), center.bottom()),
-                    ("left bar bottom", left_bar.bottom(), bottom_dock.bottom()),
-                    ("right bar bottom", right_bar.bottom(), bottom_dock.bottom()),
-                    ("bottom dock left", bottom_dock.left(), left_dock.left()),
-                    ("bottom dock right", bottom_dock.right(), right_dock.right()),
-                ] {
-                    assert!(
-                        f32::from(first - second).abs() <= 0.5 / scale,
-                        "{name} is level, {configuration}: {first:?} and {second:?}"
-                    );
-                }
                 for (name, gap, expected) in [
+                    ("window to sidebar", left_dock.left(), 0.),
+                    ("sidebar to center", center.left() - left_dock.right(), 0.),
+                    ("left dock top", left_dock.top() - center.top(), 0.),
                     (
-                        "left bar to left dock",
-                        left_dock.left() - left_bar.right(),
-                        2.,
+                        "sidebar bottom",
+                        left_dock.bottom() - bottom_dock.bottom(),
+                        0.,
                     ),
-                    ("left dock to center", center.left() - left_dock.right(), 2.),
-                    (
-                        "center to right dock",
-                        right_dock.left() - center.right(),
-                        2.,
-                    ),
-                    (
-                        "right dock to right bar",
-                        right_bar.left() - right_dock.right(),
-                        2.,
-                    ),
-                    (
-                        "center to bottom dock",
-                        bottom_dock.top() - center.bottom(),
-                        4.,
-                    ),
-                    (
-                        "bars to window bottom",
-                        viewport.height - left_bar.bottom(),
-                        4.,
-                    ),
+                    ("center to right side", right_dock.left() - center.right(), 0.),
+                    ("right side to window", viewport.width - right_dock.right(), 4.),
+                    ("center to bottom", bottom_dock.top() - center.bottom(), 4.),
+                    ("bottom left", bottom_dock.left() - center.left(), 0.),
+                    ("bottom right", bottom_dock.right() - center.right(), 0.),
+                    ("window bottom", viewport.height - bottom_dock.bottom(), 4.),
                 ] {
                     assert!(
                         (f32::from(gap) - expected).abs() <= 1. / scale + 0.01,
@@ -15266,7 +14967,6 @@ mod tests {
             SettingsStore::update_global(cx, |store, cx| {
                 store.update_user_settings(cx, |settings| {
                     settings.workspace.zoomed_padding = Some(false);
-                    settings.workspace.bottom_dock_layout = Some(settings::BottomDockLayout::Full);
                 });
             });
         });
@@ -15279,7 +14979,7 @@ mod tests {
         let center = painted_bounds("center_island", cx);
         let fills_before_zoom = editor_fill_bounds(cx);
         let scale = cx.update(|window, _| window.scale_factor());
-        for island in [left_dock, bottom_dock, center] {
+        for island in [bottom_dock, center] {
             assert!(fills_before_zoom.contains(&island.scale(scale)));
         }
 
@@ -15287,7 +14987,10 @@ mod tests {
         cx.run_until_parked();
 
         let zoomed = painted_bounds("zoomed_island", cx);
-        assert_eq!(zoomed.origin, point(left_dock.left(), center.top()));
+        assert_eq!(
+            zoomed.origin,
+            point(left_dock.left() + px(6.), center.top())
+        );
         assert_eq!(
             zoomed.bottom_right(),
             point(center.right(), bottom_dock.bottom())
@@ -15297,7 +15000,6 @@ mod tests {
             vec![zoomed.scale(scale)],
             "only the zoomed island is visible over the frame"
         );
-        assert!(cx.debug_bounds("tool_window_bar_left").is_some());
 
         bottom_panel.update(cx, |_, cx| cx.emit(PanelEvent::ZoomOut));
         cx.run_until_parked();
@@ -15411,7 +15113,7 @@ mod tests {
     ) {
         let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
         workspace.update_in(cx, |workspace, window, cx| {
-            workspace.toggle_dock(DockPosition::Left, window, cx);
+            workspace.toggle_dock(DockPosition::Bottom, window, cx);
         });
         cx.run_until_parked();
 
@@ -15419,8 +15121,8 @@ mod tests {
             cx.update(|_, cx| gpui::Background::from(cx.theme().colors().editor_background));
         let tool_window_fills = |cx: &mut VisualTestContext| {
             let tool_window = cx
-                .debug_bounds("tool_window_left")
-                .expect("the left tool window is open");
+                .debug_bounds("tool_window_bottom")
+                .expect("the bottom tool window is open");
             cx.update(|window, _| {
                 let tool_window = tool_window.scale(window.scale_factor());
                 window
@@ -15440,8 +15142,8 @@ mod tests {
             "like IntelliJ's Islands, a background image keeps the tool window on the editor colour"
         );
         let tool_window = cx
-            .debug_bounds("tool_window_left")
-            .expect("the left tool window is open");
+            .debug_bounds("tool_window_bottom")
+            .expect("the bottom tool window is open");
         let (scale_factor, sprites) =
             cx.update(|window, _| (window.scale_factor(), window.painted_polychrome_sprites()));
         let tool_window_center = tool_window.center().scale(scale_factor);
@@ -15665,11 +15367,10 @@ mod tests {
             open_dock_with_center_focus(&workspace, position, cx);
         }
 
-        let left_bar = painted_bounds("tool_window_bar_left", cx);
         let left_dock = painted_bounds("tool_window_left", cx);
-        let right_dock = painted_bounds("tool_window_right", cx);
         let bottom_dock = painted_bounds("tool_window_bottom", cx);
         let center = painted_bounds("center_island", cx);
+        let viewport = cx.update(|window, _| window.viewport_size());
 
         let (scale_factor, quads, frame_fill) = cx.update(|window, cx| {
             (
@@ -15680,19 +15381,8 @@ mod tests {
         });
         for (name, gap) in [
             (
-                "left bar to left dock",
-                point(
-                    (left_bar.right() + left_dock.left()) / 2.,
-                    center.center().y,
-                ),
-            ),
-            (
-                "left dock to center",
-                point((left_dock.right() + center.left()) / 2., center.center().y),
-            ),
-            (
-                "center to right dock",
-                point((center.right() + right_dock.left()) / 2., center.center().y),
+                "the sidebar",
+                point(left_dock.center().x, left_dock.center().y),
             ),
             (
                 "center to bottom dock",
@@ -15700,6 +15390,14 @@ mod tests {
                     center.center().x,
                     (center.bottom() + bottom_dock.top()) / 2.,
                 ),
+            ),
+            (
+                "the right edge",
+                point(viewport.width - px(2.), center.center().y),
+            ),
+            (
+                "the bottom edge",
+                point(center.center().x, viewport.height - px(2.)),
             ),
         ] {
             let gap = gap.scale(scale_factor);
@@ -15720,167 +15418,6 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    async fn tool_window_bar_buttons_fill_the_width_of_their_bar(cx: &mut TestAppContext) {
-        let (_workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-
-        let left_bar = cx
-            .debug_bounds("tool_window_bar_left")
-            .expect("the left tool window bar is shown by default");
-        let right_bar = cx
-            .debug_bounds("tool_window_bar_right")
-            .expect("the right tool window bar is shown by default");
-        let first = cx
-            .debug_bounds("tool_window_button_left_0")
-            .expect("the left dock panel has a button");
-        let last = cx
-            .debug_bounds("tool_window_button_bottom_0")
-            .expect("the bottom dock panel has a button");
-        let right_button = cx
-            .debug_bounds("tool_window_button_right_0")
-            .expect("the right dock panel has a button");
-
-        assert_eq!(
-            first.top(),
-            left_bar.top(),
-            "the first button starts at the top of the bar"
-        );
-        assert_eq!(
-            left_bar.bottom(),
-            last.bottom(),
-            "the bottom group ends flush with the bar"
-        );
-        assert_eq!(
-            (first.left(), first.right()),
-            (left_bar.left(), left_bar.right())
-        );
-        assert_eq!(
-            (right_button.left(), right_button.right()),
-            (right_bar.left(), right_bar.right())
-        );
-    }
-
-    #[gpui::test]
-    async fn tool_window_bar_icon_is_centered_in_the_fill_pill(cx: &mut TestAppContext) {
-        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-        open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
-
-        let fill_color = cx.update(|_, cx| ui::ToolbarWidgetColors::on_frame(cx).open);
-        let scale = cx.update(|window, _| window.scale_factor());
-        let button = cx
-            .debug_bounds("tool_window_button_left_0")
-            .expect("the open panel has a bar button")
-            .scale(scale);
-        let icon = cx
-            .debug_bounds("tool_window_button_left_0_icon")
-            .expect("the bar button draws its icon")
-            .scale(scale);
-        let fill = cx
-            .update(|window, _| {
-                window.painted_quads().into_iter().find(|quad| {
-                    quad.background.as_solid() == Some(fill_color)
-                        && button.contains(&quad.bounds.center())
-                })
-            })
-            .expect("the open button paints its fill pill");
-
-        let close_to = |actual: f32, expected: f32| (actual - expected).abs() < 0.5;
-        assert!(
-            close_to(icon.center().x.0, fill.bounds.center().x.0),
-            "the icon is centered horizontally in the pill, not in the stripe box: icon {icon:?}, pill {:?}",
-            fill.bounds,
-        );
-        assert!(
-            close_to(icon.center().y.0, fill.bounds.center().y.0),
-            "the icon is centered vertically in the pill: icon {icon:?}, pill {:?}",
-            fill.bounds,
-        );
-    }
-
-    #[gpui::test]
-    async fn tool_window_bar_separator_is_centered_over_the_fill_pill(cx: &mut TestAppContext) {
-        let (_workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-
-        for compact in [false, true] {
-            if compact {
-                cx.update(|_, cx| {
-                    SettingsStore::update_global(cx, |store, cx| {
-                        store.update_user_settings(cx, |settings| {
-                            settings.theme.ui_density = Some(settings::UiDensity::Compact);
-                        });
-                    });
-                });
-                cx.run_until_parked();
-            }
-
-            let settings = cx.update(|_, cx| WorkspaceSettings::get_global(cx).tool_window_bars);
-            let metrics = crate::tool_window_bar::ToolWindowButtonMetrics::new(&settings);
-            let slot = cx
-                .debug_bounds("tool_window_bar_separator")
-                .expect("the left bar separates its top group from the More button");
-            let line = cx
-                .debug_bounds("tool_window_bar_separator_line")
-                .expect("the separator draws its line");
-
-            assert_eq!(line.size.width, px(24.));
-            assert_eq!(line.size.height, px(1.));
-            assert_eq!(
-                line.left() - slot.left(),
-                metrics.fill_insets.left + (metrics.fill_width - px(24.)) / 2.,
-                "the 24 px line is centered over the fill pill, compact: {compact}"
-            );
-            assert_eq!(
-                line.top() - slot.top(),
-                px(5.),
-                "the line sits in the middle of IntelliJ's 11 px separator slot"
-            );
-        }
-    }
-
-    #[gpui::test]
-    async fn tool_window_bar_more_button_paints_the_intellij_hover_pill(cx: &mut TestAppContext) {
-        let (_workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-
-        let settings = cx.update(|_, cx| WorkspaceSettings::get_global(cx).tool_window_bars);
-        let metrics = crate::tool_window_bar::ToolWindowButtonMetrics::new(&settings);
-        let hover_color = cx.update(|_, cx| ui::ToolbarWidgetColors::on_frame(cx).hover);
-        let scale = cx.update(|window, _| window.scale_factor());
-        let more = cx
-            .debug_bounds("tool_window_more_button")
-            .expect("the left bar has a More tool windows button");
-        assert_eq!(more.size.width, metrics.box_width);
-        assert_eq!(more.size.height, metrics.box_height);
-
-        cx.simulate_mouse_move(more.center(), None, gpui::Modifiers::none());
-        let more = more.scale(scale);
-        let fill = cx
-            .update(|window, _| {
-                window.painted_quads().into_iter().find(|quad| {
-                    quad.background.as_solid() == Some(hover_color)
-                        && more.contains(&quad.bounds.center())
-                })
-            })
-            .expect("hovering the More button paints its fill pill");
-
-        let close_to = |actual: f32, expected: f32| (actual - expected).abs() < 0.5;
-        assert!(close_to(
-            fill.bounds.size.width.0,
-            f32::from(metrics.fill_width) * scale
-        ));
-        assert!(close_to(
-            fill.bounds.size.height.0,
-            f32::from(metrics.fill_height) * scale
-        ));
-        assert!(close_to(
-            fill.bounds.left().0 - more.left().0,
-            f32::from(metrics.fill_insets.left) * scale
-        ));
-        assert!(close_to(
-            fill.corner_radii.top_left.0,
-            f32::from(metrics.radius) * scale
-        ));
-    }
-
     fn open_dock_with_center_focus(
         workspace: &Entity<Workspace>,
         position: DockPosition,
@@ -15892,31 +15429,6 @@ mod tests {
             window.focus(&center_focus, cx);
         });
         cx.run_until_parked();
-    }
-
-    fn innermost_painted_quad(position: Point<Pixels>, cx: &mut VisualTestContext) -> gpui::Quad {
-        cx.update(|window, _| {
-            let position = position.scale(window.scale_factor());
-            window
-                .painted_quads()
-                .into_iter()
-                .filter(|quad| !quad.background.is_transparent() && quad.bounds.contains(&position))
-                .min_by(|first, second| {
-                    let first_area = first.bounds.size.width.0 * first.bounds.size.height.0;
-                    let second_area = second.bounds.size.width.0 * second.bounds.size.height.0;
-                    first_area
-                        .total_cmp(&second_area)
-                        .then_with(|| second.order.cmp(&first.order))
-                })
-                .expect("a solid background is painted at the position")
-        })
-    }
-
-    fn innermost_painted_background(position: Point<Pixels>, cx: &mut VisualTestContext) -> Hsla {
-        innermost_painted_quad(position, cx)
-            .background
-            .as_solid()
-            .expect("the innermost background is solid")
     }
 
     #[gpui::test]
@@ -16006,9 +15518,7 @@ mod tests {
         });
         cx.run_until_parked();
 
-        // IntelliJ's 3 px tool window inset is taken up by the island rim at the default gap.
-        let content_inset = px(0.);
-        for (header_selector, island_selector, content_selector) in [
+        for (header_selector, dock_selector, content_selector) in [
             (
                 "tool_window_header_left",
                 "tool_window_left",
@@ -16020,119 +15530,27 @@ mod tests {
                 "tool_window_content_bottom",
             ),
         ] {
-            let header = cx
-                .debug_bounds(header_selector)
-                .expect("an open dock shows its header");
-            let island = cx
-                .debug_bounds(island_selector)
-                .expect("an open dock renders its island");
-            let content = cx
-                .debug_bounds(content_selector)
-                .expect("an open dock renders its panel");
-            assert_eq!(
-                header.origin,
-                island.origin + gpui::point(content_inset, content_inset),
-                "{header_selector} starts the IntelliJ content inset inside the top left corner of its island"
-            );
-            assert_eq!(
-                header.size.width,
-                island.size.width - content_inset * 2.,
-                "{header_selector} spans its island minus the content inset"
-            );
-            assert!(
-                header.size.height > px(0.),
-                "{header_selector} takes vertical space"
-            );
+            let header = painted_bounds(header_selector, cx);
+            let dock = painted_bounds(dock_selector, cx);
+            let content = painted_bounds(content_selector, cx);
+            assert_eq!(header.size.width, dock.size.width, "{header_selector}");
+            assert!(header.top() >= dock.top(), "{header_selector}");
             assert_eq!(
                 content.top(),
                 header.bottom(),
                 "the panel starts right below {header_selector}"
             );
-            assert_eq!(
-                content.bottom(),
-                island.bottom() - content_inset,
-                "the panel fills the rest of the island under {header_selector}"
-            );
-            assert_eq!(
-                island.right() - header.right(),
-                content_inset,
-                "{header_selector} keeps the content inset on the right too"
-            );
         }
         assert_eq!(
-            cx.debug_bounds("tool_window_header_right"),
-            None,
-            "the closed right dock has no header"
+            painted_bounds("tool_window_header_bottom", cx).origin,
+            painted_bounds("tool_window_bottom", cx).origin,
+            "the row of the bottom tabs is the top of its island"
         );
-    }
-
-    #[gpui::test]
-    async fn tool_window_header_actions_show_on_hover_focus_or_setting(cx: &mut TestAppContext) {
-        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-        open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
-
-        let header = cx
-            .debug_bounds("tool_window_header_left")
-            .expect("the open left dock has a header");
-        let center = cx
-            .debug_bounds("center_island")
-            .expect("the center island is painted");
         assert_eq!(
-            cx.debug_bounds("tool_window_header_hide_left"),
-            None,
-            "the actions stay hidden while the dock is neither hovered nor focused"
+            painted_bounds("tool_window_header_bottom", cx).size.height,
+            ui::TAB_ROW_HEIGHT
         );
-
-        cx.simulate_mouse_move(header.center(), None, gpui::Modifiers::none());
-        let hide = cx
-            .debug_bounds("tool_window_header_hide_left")
-            .expect("hovering the dock reveals the hide button");
-        assert!(
-            header.contains(&hide.center()),
-            "the hide button sits in the header: header {header:?}, hide {hide:?}"
-        );
-
-        cx.simulate_mouse_move(center.center(), None, gpui::Modifiers::none());
-        assert_eq!(
-            cx.debug_bounds("tool_window_header_hide_left"),
-            None,
-            "leaving the dock hides the actions again"
-        );
-
-        cx.simulate_click(header.center(), gpui::Modifiers::none());
-        cx.simulate_mouse_move(center.center(), None, gpui::Modifiers::none());
-        assert!(
-            cx.debug_bounds("tool_window_header_hide_left").is_some(),
-            "a focused dock keeps its actions visible without hover"
-        );
-
-        workspace.update_in(cx, |workspace, window, cx| {
-            let center_focus = workspace.active_pane().focus_handle(cx);
-            window.focus(&center_focus, cx);
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            cx.debug_bounds("tool_window_header_hide_left"),
-            None,
-            "moving focus out of the dock hides the actions"
-        );
-
-        cx.update(|_, cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings
-                        .workspace
-                        .tool_window_headers
-                        .get_or_insert_default()
-                        .always_show_actions = Some(true);
-                });
-            });
-        });
-        cx.run_until_parked();
-        assert!(
-            cx.debug_bounds("tool_window_header_hide_left").is_some(),
-            "always_show_actions shows the actions without hover or focus"
-        );
+        assert_eq!(cx.debug_bounds("tool_window_header_right"), None);
     }
 
     actions!(
@@ -16194,26 +15612,17 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn tool_window_header_panel_actions_precede_hide(cx: &mut TestAppContext) {
+    async fn tool_window_header_panel_actions_keep_their_order(cx: &mut TestAppContext) {
         let (workspace, _first_runs, _second_runs, cx) =
             tool_window_header_action_test_workspace(cx).await;
         open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
 
-        let header = cx
-            .debug_bounds("tool_window_header_left")
-            .expect("the open left dock has a header");
+        let header = painted_bounds("tool_window_header_left", cx);
         cx.simulate_mouse_move(header.center(), None, gpui::Modifiers::none());
-        let first = cx
-            .debug_bounds("tool_window_header_action_first_left")
-            .expect("hovering the dock reveals the first panel action");
-        let second = cx
-            .debug_bounds("tool_window_header_action_second_left")
-            .expect("hovering the dock reveals the second panel action");
-        let hide = cx
-            .debug_bounds("tool_window_header_hide_left")
-            .expect("hovering the dock reveals the hide button");
+        let first = painted_bounds("tool_window_header_action_first_left", cx);
+        let second = painted_bounds("tool_window_header_action_second_left", cx);
 
-        for (name, bounds) in [("first", first), ("second", second), ("hide", hide)] {
+        for (name, bounds) in [("first", first), ("second", second)] {
             assert!(
                 header.contains(&bounds.center()),
                 "the {name} button sits in the header: header {header:?}, button {bounds:?}"
@@ -16223,75 +15632,39 @@ mod tests {
             first.right() <= second.left(),
             "the panel actions keep their declared order"
         );
-        assert!(
-            second.right() <= hide.left(),
-            "the hide button stays the last header action"
-        );
+        assert_eq!(first.size, size(px(22.), px(22.)));
+        assert_eq!(header.right() - second.right(), px(8.));
     }
 
     #[gpui::test]
-    async fn tool_window_header_panel_actions_follow_hover_focus_or_setting(
-        cx: &mut TestAppContext,
-    ) {
+    async fn tool_window_header_panel_actions_follow_hover_or_setting(cx: &mut TestAppContext) {
         let (workspace, _first_runs, _second_runs, cx) =
             tool_window_header_action_test_workspace(cx).await;
         open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
 
-        let header = cx
-            .debug_bounds("tool_window_header_left")
-            .expect("the open left dock has a header");
-        let center = cx
-            .debug_bounds("center_island")
-            .expect("the center island is painted");
-        assert_eq!(
-            cx.debug_bounds("tool_window_header_action_first_left"),
-            None,
-            "the panel actions stay hidden while the dock is neither hovered nor focused"
-        );
-        assert_eq!(
-            cx.debug_bounds("tool_window_header_action_second_left"),
-            None,
-            "every panel action stays hidden while the dock is neither hovered nor focused"
-        );
+        let sidebar = painted_bounds("tool_window_left", cx);
+        let center = painted_bounds("center_island", cx);
+        let shown = |cx: &mut VisualTestContext| {
+            let first = cx.debug_bounds("tool_window_header_action_first_left");
+            let second = cx.debug_bounds("tool_window_header_action_second_left");
+            assert_eq!(first.is_some(), second.is_some());
+            first.is_some()
+        };
+        assert!(!shown(cx), "the actions stay hidden without the mouse");
 
-        cx.simulate_mouse_move(header.center(), None, gpui::Modifiers::none());
-        assert!(
-            cx.debug_bounds("tool_window_header_action_first_left")
-                .is_some()
-                && cx
-                    .debug_bounds("tool_window_header_action_second_left")
-                    .is_some(),
-            "hovering the dock reveals the panel actions"
+        cx.simulate_mouse_move(
+            point(sidebar.center().x, sidebar.bottom() - px(100.)),
+            None,
+            gpui::Modifiers::none(),
         );
+        assert!(shown(cx), "they show while the mouse is anywhere over the sidebar");
 
+        cx.simulate_click(
+            painted_bounds("tool_window_header_left", cx).center(),
+            gpui::Modifiers::none(),
+        );
         cx.simulate_mouse_move(center.center(), None, gpui::Modifiers::none());
-        assert_eq!(
-            cx.debug_bounds("tool_window_header_action_first_left"),
-            None,
-            "leaving the dock hides the panel actions again"
-        );
-
-        cx.simulate_click(header.center(), gpui::Modifiers::none());
-        cx.simulate_mouse_move(center.center(), None, gpui::Modifiers::none());
-        assert!(
-            cx.debug_bounds("tool_window_header_action_first_left")
-                .is_some()
-                && cx
-                    .debug_bounds("tool_window_header_action_second_left")
-                    .is_some(),
-            "a focused dock keeps its panel actions visible without hover"
-        );
-
-        workspace.update_in(cx, |workspace, window, cx| {
-            let center_focus = workspace.active_pane().focus_handle(cx);
-            window.focus(&center_focus, cx);
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            cx.debug_bounds("tool_window_header_action_first_left"),
-            None,
-            "moving focus out of the dock hides the panel actions"
-        );
+        assert!(!shown(cx), "focus alone doesn't show them");
 
         cx.update(|_, cx| {
             SettingsStore::update_global(cx, |store, cx| {
@@ -16305,14 +15678,7 @@ mod tests {
             });
         });
         cx.run_until_parked();
-        assert!(
-            cx.debug_bounds("tool_window_header_action_first_left")
-                .is_some()
-                && cx
-                    .debug_bounds("tool_window_header_action_second_left")
-                    .is_some(),
-            "always_show_actions shows the panel actions without hover or focus"
-        );
+        assert!(shown(cx), "always_show_actions shows them without hover");
     }
 
     #[gpui::test]
@@ -16374,129 +15740,6 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn tool_window_header_without_panel_actions_renders_no_action_buttons(
-        cx: &mut TestAppContext,
-    ) {
-        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-        open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
-
-        let header = cx
-            .debug_bounds("tool_window_header_left")
-            .expect("the open left dock has a header");
-        cx.simulate_mouse_move(header.center(), None, gpui::Modifiers::none());
-        assert!(
-            cx.debug_bounds("tool_window_header_hide_left").is_some(),
-            "hovering the dock reveals the hide button"
-        );
-        assert_eq!(
-            cx.debug_bounds("tool_window_header_action_first_left"),
-            None,
-            "a panel without header actions renders no action button"
-        );
-        assert_eq!(
-            cx.debug_bounds("tool_window_header_action_second_left"),
-            None,
-            "a panel without header actions renders no action button"
-        );
-    }
-
-    #[gpui::test]
-    async fn tool_window_header_hide_button_closes_its_dock_only_when_shown(
-        cx: &mut TestAppContext,
-    ) {
-        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-        open_dock_with_center_focus(&workspace, DockPosition::Right, cx);
-
-        let header = cx
-            .debug_bounds("tool_window_header_right")
-            .expect("the open right dock has a header");
-        let center = cx
-            .debug_bounds("center_island")
-            .expect("the center island is painted");
-        cx.simulate_mouse_move(header.center(), None, gpui::Modifiers::none());
-        let hide = cx
-            .debug_bounds("tool_window_header_hide_right")
-            .expect("hovering the dock reveals the hide button");
-        cx.simulate_mouse_move(center.center(), None, gpui::Modifiers::none());
-
-        cx.simulate_click(hide.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-        workspace.read_with(cx, |workspace, cx| {
-            assert!(
-                workspace.right_dock().read(cx).is_open(),
-                "a click where the hidden hide button sits does not close the dock"
-            );
-        });
-
-        cx.simulate_click(hide.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-        workspace.read_with(cx, |workspace, cx| {
-            assert!(
-                !workspace.right_dock().read(cx).is_open(),
-                "the shown hide button closes its dock"
-            );
-        });
-        assert_eq!(
-            cx.debug_bounds("tool_window_header_right"),
-            None,
-            "a closed dock has no header"
-        );
-    }
-
-    #[gpui::test]
-    async fn tool_window_header_offers_only_the_hide_button(cx: &mut TestAppContext) {
-        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-        for (position, header_selector, hide_selector) in [
-            (
-                DockPosition::Left,
-                "tool_window_header_left",
-                "tool_window_header_hide_left",
-            ),
-            (
-                DockPosition::Bottom,
-                "tool_window_header_bottom",
-                "tool_window_header_hide_bottom",
-            ),
-            (
-                DockPosition::Right,
-                "tool_window_header_right",
-                "tool_window_header_hide_right",
-            ),
-        ] {
-            open_dock_with_center_focus(&workspace, position, cx);
-            let key = position.key();
-            let header = cx
-                .debug_bounds(header_selector)
-                .expect("the open dock has a header");
-            cx.simulate_mouse_move(header.center(), None, gpui::Modifiers::none());
-            let hide = cx
-                .debug_bounds(hide_selector)
-                .expect("hovering the dock reveals the hide button");
-            assert_eq!(
-                header.right() - hide.right(),
-                px(8.),
-                "the hide button ends the {key} header"
-            );
-            let header_parts = cx
-                .debug_bounds_with_prefix("tool_window_header_")
-                .into_iter()
-                .map(|(selector, _)| selector)
-                .filter(|selector| {
-                    selector.ends_with(&format!("_{key}"))
-                        && selector != header_selector
-                        && !selector.starts_with("tool_window_header_title_")
-                        && !selector.starts_with("tool_window_header_content_")
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(
-                header_parts,
-                vec![hide_selector.to_string()],
-                "a panel without header actions shows only Hide in its {key} header, no Options"
-            );
-        }
-    }
-
-    #[gpui::test]
     async fn tool_window_header_right_click_opens_the_panel_menu(cx: &mut TestAppContext) {
         let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
         open_dock_with_center_focus(&workspace, DockPosition::Bottom, cx);
@@ -16520,7 +15763,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn tool_window_header_is_skipped_for_a_panel_hosting_its_own_pane(
+    async fn a_panel_hosting_its_own_pane_still_has_the_tabs_of_its_side(
         cx: &mut TestAppContext,
     ) {
         let (workspace, [_left_panel, bottom_panel, _right_panel], cx) =
@@ -16544,11 +15787,11 @@ mod tests {
         open_dock_with_center_focus(&workspace, DockPosition::Bottom, cx);
         open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
 
-        assert_eq!(
-            cx.debug_bounds("tool_window_header_bottom"),
-            None,
-            "a panel that hosts its own tab strip has no tool window header"
+        assert!(
+            cx.debug_bounds("tool_window_header_bottom").is_some(),
+            "the tool windows of the side are reached by their tabs"
         );
+        assert_eq!(cx.debug_bounds("tool_window_header_content_bottom"), None);
         assert!(
             cx.debug_bounds("tool_window_content_bottom").is_some(),
             "the pane hosting panel still renders its content"
@@ -16589,18 +15832,23 @@ mod tests {
         bottom_panel.update(cx, |panel, _| panel.pane = Some(pane.clone()));
 
         open_dock_with_center_focus(&workspace, DockPosition::Bottom, cx);
-        let header = cx
-            .debug_bounds("tool_window_header_bottom")
-            .expect("a terminal-like panel shows the tool window header");
-        let title = cx
-            .debug_bounds("tool_window_header_title_bottom")
-            .expect("the header names the panel");
-        let tabs = cx
-            .debug_bounds("tool_window_header_content_bottom")
-            .expect("the header shows the pane's tabs");
+        assert_eq!(
+            cx.debug_bounds("tool_window_header_content_bottom"),
+            None,
+            "one tab has nothing to switch to"
+        );
+
+        pane.update_in(cx, |pane, window, cx| {
+            let item = Box::new(cx.new(TestItem::new));
+            pane.add_item(item, true, true, None, window, cx);
+        });
+        cx.run_until_parked();
+        let header = painted_bounds("tool_window_header_bottom", cx);
+        let tab = painted_bounds("tool_window_tab_bottom_0", cx);
+        let tabs = painted_bounds("tool_window_header_content_bottom", cx);
         assert!(
-            title.right() <= tabs.left() && header.contains(&tabs.center()),
-            "the tabs follow the panel name inside the header: header {header:?}, title {title:?}, tabs {tabs:?}"
+            tab.right() <= tabs.left() && header.contains(&tabs.center()),
+            "the pane's tabs follow the tool windows: header {header:?}, tab {tab:?}, tabs {tabs:?}"
         );
         pane.update_in(cx, |pane, window, cx| {
             assert!(
@@ -16628,9 +15876,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn tool_window_header_shows_panel_content_between_title_and_buttons(
-        cx: &mut TestAppContext,
-    ) {
+    async fn tool_window_header_shows_panel_content_after_the_tabs(cx: &mut TestAppContext) {
         let (workspace, [_left_panel, bottom_panel, _right_panel], cx) =
             tool_window_bar_test_workspace(cx).await;
         open_dock_with_center_focus(&workspace, DockPosition::Bottom, cx);
@@ -16647,405 +15893,22 @@ mod tests {
         });
         cx.run_until_parked();
 
-        let header = cx
-            .debug_bounds("tool_window_header_bottom")
-            .expect("the open bottom dock has a header");
-        cx.simulate_mouse_move(header.center(), None, gpui::Modifiers::none());
-        let title = cx
-            .debug_bounds("tool_window_header_title_bottom")
-            .expect("the header shows the panel title before its content");
-        let content = cx
-            .debug_bounds("tool_window_header_content_bottom")
-            .expect("notifying the panel re-renders the header with its content");
-        let hide = cx
-            .debug_bounds("tool_window_header_hide_bottom")
-            .expect("hovering the dock reveals the hide button");
-
-        assert_eq!(
-            title.left() - header.left(),
-            px(12.),
-            "the title keeps IntelliJ's 12px header label inset on the left"
-        );
-        assert_eq!(
-            content.left() - title.right(),
-            px(16.),
-            "the content starts after IntelliJ's 16px header label inset on the right"
-        );
+        let header = painted_bounds("tool_window_header_bottom", cx);
+        let tab = painted_bounds("tool_window_tab_bottom_0", cx);
+        let content = painted_bounds("tool_window_header_content_bottom", cx);
+        assert!(tab.right() < content.left(), "{tab:?}, {content:?}");
         assert_eq!(
             (content.top(), content.bottom()),
             (header.top(), header.bottom()),
             "the content spans the header height"
         );
-        assert!(
-            content.right() <= hide.left(),
-            "the content ends before the hide button: content {content:?}, hide {hide:?}"
-        );
     }
 
     #[gpui::test]
-    async fn tool_window_header_title_keeps_intellij_label_inset_without_panel_content(
-        cx: &mut TestAppContext,
-    ) {
+    async fn tool_window_more_menu_is_only_there_for_hidden_tool_windows(cx: &mut TestAppContext) {
         let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
         open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
-
-        let header = cx
-            .debug_bounds("tool_window_header_left")
-            .expect("the open left dock has a header");
-        let title = cx
-            .debug_bounds("tool_window_header_title_left")
-            .expect("the header shows the panel title");
-        assert_eq!(
-            title.left() - header.left(),
-            px(12.),
-            "the title keeps IntelliJ's 12px header label inset on the left"
-        );
-    }
-
-    #[gpui::test]
-    async fn tool_window_header_actions_use_the_intellij_toolbar_geometry(cx: &mut TestAppContext) {
-        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-        open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
-
-        let header = cx
-            .debug_bounds("tool_window_header_left")
-            .expect("the open left dock has a header");
-        cx.simulate_mouse_move(header.center(), None, gpui::Modifiers::none());
-        let hide = cx
-            .debug_bounds("tool_window_header_hide_left")
-            .expect("hovering the dock reveals the hide button");
-
-        assert_eq!(
-            hide.size.width,
-            px(22.),
-            "the hide button is IntelliJ's 22 px toolbar button"
-        );
-        assert_eq!(hide.size.height, px(22.));
-        assert!(
-            (f32::from(hide.center().y) - f32::from(header.center().y)).abs() < 0.5,
-            "the hide button is centered in the header: header {header:?}, button {hide:?}"
-        );
-        assert_eq!(
-            header.right() - hide.right(),
-            px(8.),
-            "the toolbar keeps IntelliJ's 8 px right inset"
-        );
-    }
-
-    #[gpui::test]
-    async fn tool_window_header_draws_a_bottom_line_only_under_header_tabs(
-        cx: &mut TestAppContext,
-    ) {
-        let (workspace, [left_panel, _, _], cx) = tool_window_bar_test_workspace(cx).await;
-        open_dock_with_center_focus(&workspace, DockPosition::Bottom, cx);
-        open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
-
-        let line_color = cx.update(|_, cx| cx.theme().colors().background);
-        let scale = cx.update(|window, _| window.scale_factor());
-        let close_to = |actual: f32, expected: f32| (actual - expected).abs() < 0.5;
-        let header_bottom_line = |selector: &'static str, cx: &mut VisualTestContext| {
-            let header = cx
-                .debug_bounds(selector)
-                .expect("the open dock has a header")
-                .scale(scale);
-            cx.update(|window, _| {
-                window.painted_quads().into_iter().find(|quad| {
-                    !quad.background.is_transparent()
-                        && close_to(quad.bounds.size.height.0, scale)
-                        && close_to(quad.bounds.size.width.0, header.size.width.0)
-                        && close_to(quad.bounds.bottom().0, header.bottom().0)
-                })
-            })
-        };
-
-        assert!(
-            header_bottom_line("tool_window_header_bottom", cx).is_none(),
-            "a bottom tool window without header tabs has no line under its header"
-        );
-        assert!(
-            header_bottom_line("tool_window_header_left", cx).is_none(),
-            "a left tool window header at rest has no bottom line, like IntelliJ's drawBottomLine"
-        );
-
-        let header_content = cx.new(|_| TestHeaderContent);
-        left_panel.update(cx, |panel, cx| {
-            panel.header_content = Some(header_content.into());
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let tabs_line = header_bottom_line("tool_window_header_left", cx).expect(
-            "a left tool window with header tabs draws the line, like IntelliJ's tabbed header",
-        );
-        assert_eq!(
-            tabs_line.background.as_solid(),
-            Some(line_color),
-            "the line has ToolWindow.Header.borderColor, the main window background"
-        );
-    }
-
-    #[gpui::test]
-    async fn tool_window_more_menu_lists_panels_by_their_tool_window_title(
-        cx: &mut TestAppContext,
-    ) {
-        let (_workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-        let more = cx
-            .debug_bounds("tool_window_more_button")
-            .expect("the left bar has a More tool windows button");
-        cx.simulate_click(more.center(), gpui::Modifiers::none());
-        cx.run_until_parked();
-
-        assert!(
-            cx.debug_bounds("MENU_ITEM-Test").is_some(),
-            "the More menu names a panel by its stripe title, like the tool window header"
-        );
-        assert_eq!(
-            cx.debug_bounds("MENU_ITEM-Test Panel"),
-            None,
-            "the More menu drops the \" Panel\" suffix"
-        );
-    }
-
-    #[gpui::test]
-    async fn tool_window_bar_names_drop_the_panel_suffix_and_split_two_word_titles(
-        cx: &mut TestAppContext,
-    ) {
-        let (_workspace, [left_panel, _, _], cx) = tool_window_bar_test_workspace(cx).await;
-        left_panel.update(cx, |panel, cx| {
-            panel.icon_tooltip = "Project Diagnostics Panel";
-            cx.notify();
-        });
-        cx.update(|_, cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings
-                        .workspace
-                        .tool_window_bars
-                        .get_or_insert_default()
-                        .show_names = Some(true);
-                });
-            });
-        });
-        cx.run_until_parked();
-
-        let two_word_button = cx
-            .debug_bounds("tool_window_button_left_0")
-            .expect("the left dock panel has a button");
-        let two_word_label = cx
-            .debug_bounds("tool_window_button_left_0_label")
-            .expect("show_names draws the panel name under the icon");
-        assert_eq!(
-            two_word_label.size.height,
-            px(26.),
-            "\"Project Diagnostics\" splits at its first space into two 13 px lines"
-        );
-        assert_eq!(
-            two_word_button.size.height,
-            px(67.),
-            "the named box grows by one label line"
-        );
-
-        let one_word_button = cx
-            .debug_bounds("tool_window_button_bottom_0")
-            .expect("the bottom dock panel has a button");
-        let one_word_label = cx
-            .debug_bounds("tool_window_button_bottom_0_label")
-            .expect("show_names draws the panel name under the icon");
-        assert_eq!(
-            one_word_label.size.height,
-            px(13.),
-            "\"Test Panel\" is shown as \"Test\", one line without the panel suffix"
-        );
-        assert_eq!(one_word_button.size.height, px(54.));
-    }
-
-    #[gpui::test]
-    async fn tool_window_bar_button_menu_toggles_show_tool_window_names(cx: &mut TestAppContext) {
-        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-        let fs = FakeFs::new(cx.executor());
-        fs::Fs::create_dir(fs.as_ref(), paths::config_dir())
-            .await
-            .unwrap();
-        let settings_fs: Arc<dyn fs::Fs> = fs.clone();
-        cx.update(|_, cx| <dyn fs::Fs>::set_global(settings_fs.clone(), cx));
-
-        let button = cx
-            .debug_bounds("tool_window_button_left_0")
-            .expect("the left dock panel has a button");
-        cx.simulate_mouse_down(button.center(), MouseButton::Right, gpui::Modifiers::none());
-        cx.simulate_mouse_up(button.center(), MouseButton::Right, gpui::Modifiers::none());
-        cx.run_until_parked();
-
-        let dock_right = cx
-            .debug_bounds("MENU_ITEM-Dock Right")
-            .expect("the stripe button menu moves the panel to another dock");
-        let show_names = cx
-            .debug_bounds("MENU_ITEM-Show Tool Window Names")
-            .expect("the stripe button menu ends with IntelliJ's Show Tool Window Names");
-        assert!(
-            dock_right.top() < show_names.top(),
-            "Show Tool Window Names follows the move entries, like SquareStripeButton's popup"
-        );
-
-        cx.simulate_click(show_names.center(), gpui::Modifiers::none());
-        cx.executor().advance_clock(Duration::from_millis(200));
-        cx.run_until_parked();
-        let settings_text = SettingsStore::load_settings(&settings_fs)
-            .await
-            .expect("the settings file is readable");
-        let parsed: serde_json::Value = settings::parse_json_with_comments(&settings_text)
-            .expect("the settings file is valid JSON");
-        assert_eq!(
-            parsed["tool_window_bars"]["show_names"],
-            serde_json::json!(true),
-            "the entry turns tool window names on in the user settings"
-        );
-
-        open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
-        let header = cx
-            .debug_bounds("tool_window_header_left")
-            .expect("the open left dock has a header");
-        cx.simulate_mouse_down(header.center(), MouseButton::Right, gpui::Modifiers::none());
-        cx.simulate_mouse_up(header.center(), MouseButton::Right, gpui::Modifiers::none());
-        cx.run_until_parked();
-        assert!(
-            cx.debug_bounds("MENU_ITEM-Dock Right").is_some(),
-            "the header menu is open"
-        );
-        assert_eq!(
-            cx.debug_bounds("MENU_ITEM-Show Tool Window Names"),
-            None,
-            "the tool window header menu has no Show Tool Window Names entry"
-        );
-    }
-
-    fn assert_empty_stripe_menu_offers_only_show_names(
-        selector: &'static str,
-        cx: &mut VisualTestContext,
-    ) {
-        let empty_area = cx
-            .debug_bounds(selector)
-            .expect("the bar has empty stripe space between its button groups");
-        assert!(empty_area.size.height > px(0.));
-        assert_eq!(
-            cx.debug_bounds("MENU_ITEM-Show Tool Window Names"),
-            None,
-            "no menu is open before right-clicking {selector}"
-        );
-
-        cx.simulate_mouse_down(
-            empty_area.center(),
-            MouseButton::Right,
-            gpui::Modifiers::none(),
-        );
-        cx.simulate_mouse_up(
-            empty_area.center(),
-            MouseButton::Right,
-            gpui::Modifiers::none(),
-        );
-        cx.run_until_parked();
-
-        assert!(
-            cx.debug_bounds("MENU_ITEM-Show Tool Window Names")
-                .is_some(),
-            "right-clicking {selector} offers Show Tool Window Names"
-        );
-        assert_eq!(
-            cx.debug_bounds("MENU_ITEM-Dock Right"),
-            None,
-            "the empty stripe menu has no panel entries"
-        );
-    }
-
-    #[gpui::test]
-    async fn tool_window_bar_empty_left_stripe_right_click_offers_only_show_tool_window_names(
-        cx: &mut TestAppContext,
-    ) {
-        let (_workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-        assert_empty_stripe_menu_offers_only_show_names("tool_window_bar_empty_area_left", cx);
-    }
-
-    #[gpui::test]
-    async fn tool_window_bar_empty_right_stripe_right_click_offers_only_show_tool_window_names(
-        cx: &mut TestAppContext,
-    ) {
-        let (_workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-        assert_empty_stripe_menu_offers_only_show_names("tool_window_bar_empty_area_right", cx);
-    }
-
-    #[gpui::test]
-    async fn tool_window_bar_tooltips_show_without_a_delay(cx: &mut TestAppContext) {
-        let (_workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-        let tooltip_background = cx.update(|_, cx| cx.theme().colors().elevated_surface_background);
-        let tooltip_is_painted = |cx: &mut VisualTestContext| {
-            cx.update(|window, _| {
-                let tooltip_radius =
-                    f32::from(ui::TOOLTIP_METRICS.corner_radius) * window.scale_factor();
-                window.painted_quads().into_iter().any(|quad| {
-                    quad.background.as_solid() == Some(tooltip_background)
-                        && (quad.corner_radii.top_left.0 - tooltip_radius).abs() < 0.5
-                })
-            })
-        };
-        let center = cx
-            .debug_bounds("center_island")
-            .expect("the center island is painted");
-
-        for selector in ["tool_window_button_left_0", "tool_window_more_button"] {
-            cx.simulate_mouse_move(center.center(), None, gpui::Modifiers::none());
-            cx.executor().advance_clock(Duration::from_secs(1));
-            cx.run_until_parked();
-            assert!(
-                !tooltip_is_painted(cx),
-                "no tooltip is shown before hovering {selector}"
-            );
-
-            let button = cx
-                .debug_bounds(selector)
-                .expect("the left bar shows the button");
-            cx.simulate_mouse_move(button.center(), None, gpui::Modifiers::none());
-            cx.run_until_parked();
-            assert!(
-                tooltip_is_painted(cx),
-                "{selector} shows its tooltip at once, like IntelliJ's setInitialDelay(0)"
-            );
-        }
-    }
-
-    #[gpui::test]
-    async fn inactive_window_dims_tool_window_bar_content_only(cx: &mut TestAppContext) {
-        let (workspace, _panels, cx) = tool_window_bar_test_workspace(cx).await;
-        open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
-        cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-
-        let bar = cx
-            .debug_bounds("tool_window_bar_left")
-            .expect("the left tool window bar is shown by default");
-        let button = cx
-            .debug_bounds("tool_window_button_left_0")
-            .expect("the open left panel has a bar button");
-        let active_button = innermost_painted_background(button.center(), cx);
-        let active_bar = innermost_painted_background(bar.center(), cx);
-
-        cx.deactivate_window();
-        let inactive_button = innermost_painted_background(button.center(), cx);
-        assert!(
-            (inactive_button.a - active_button.a * ui::INACTIVE_FRAME_CONTENT_OPACITY).abs() < 1e-6,
-            "an inactive window dims the open panel button: active {active_button:?}, inactive {inactive_button:?}"
-        );
-        assert_eq!(
-            innermost_painted_background(bar.center(), cx),
-            active_bar,
-            "the tool window bar background is never dimmed"
-        );
-
-        cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-        assert_eq!(
-            innermost_painted_background(button.center(), cx),
-            active_button,
-            "activating the window restores the button"
-        );
+        assert_eq!(cx.debug_bounds("tool_window_more_left"), None);
     }
 
     #[gpui::test]

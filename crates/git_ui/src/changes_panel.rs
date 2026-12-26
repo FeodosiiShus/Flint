@@ -25,7 +25,7 @@ actions!(
 
 const PANEL_KEY: &str = "GitChangesPanel";
 const PANEL_NAME: &str = "Changes";
-const DEFAULT_WIDTH: Pixels = px(380.);
+const DEFAULT_WIDTH: Pixels = ui::SIDEBAR_WIDTH;
 const MIN_WIDTH: Pixels = px(240.);
 
 fn status_letter(status: FileStatus) -> &'static str {
