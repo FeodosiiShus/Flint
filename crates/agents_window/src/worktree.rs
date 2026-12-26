@@ -7,6 +7,7 @@ use std::{
 use anyhow::{Context as _, Result, anyhow};
 use askpass::AskPassDelegate;
 use fs::Fs;
+use futures::StreamExt as _;
 use git::repository::{Branch, FetchOptions, GitRepository, Remote, RepoPath};
 use git_ui_core::worktree_dialog::{
     NewWorktreeRequest, RepositoryRefs, WorktreeBranch, WorktreeFormBackend, WorktreeFormRepository,
@@ -430,7 +431,157 @@ pub async fn remove_worktree(fs: &dyn Fs, path: &Path, git_binary: Option<&Path>
         return Err(anyhow!("{} is not in a git repository", path.display()));
     };
     let repository = fs.open_repo(&repository.repository.main_repository_path(), git_binary)?;
-    repository.remove_worktree(path.to_path_buf(), false).await
+    let Err(error) = repository.remove_worktree(path.to_path_buf(), false).await else {
+        return Ok(());
+    };
+    // Git removes a worktree that has submodules only by force, whatever state they are in.
+    // The message can be translated, so `.gitmodules` counts too.
+    if !error.to_string().contains("submodule") && !fs.is_file(&path.join(".gitmodules")).await {
+        return Err(error);
+    }
+    ensure_nothing_is_lost(fs, git_binary.unwrap_or(Path::new("git")), path).await?;
+    repository.remove_worktree(path.to_path_buf(), true).await
+}
+
+// The checks follow Orca's `worktree-removal-preflight.ts` and `worktree-submodule-repositories.ts`.
+async fn ensure_nothing_is_lost(fs: &dyn Fs, git: &Path, worktree: &Path) -> Result<()> {
+    let name_of = |path: &Path, root: &Path| {
+        format!(
+            "the submodule {}",
+            path.strip_prefix(root).unwrap_or(path).display()
+        )
+    };
+    let mut checkouts = vec![worktree.to_path_buf()];
+    while let Some(checkout) = checkouts.pop() {
+        let index = git_output(git, &checkout, &["ls-files", "--stage", "-z"]).await?;
+        for entry in index.split('\0') {
+            let Some((_, gitlink)) = entry
+                .strip_prefix("160000 ")
+                .and_then(|entry| entry.split_once('\t'))
+            else {
+                continue;
+            };
+            let submodule = checkout.join(gitlink);
+            let name = name_of(&submodule, worktree);
+            if fs.metadata(&submodule.join(".git")).await?.is_none() {
+                // `git status` doesn't see files in a submodule that is not checked out.
+                if fs.is_dir(&submodule).await {
+                    anyhow::ensure!(
+                        fs.read_dir(&submodule).await?.next().await.is_none(),
+                        "{name} is not checked out, but its folder has files"
+                    );
+                }
+                continue;
+            }
+            let status = git_output(
+                git,
+                &submodule,
+                &[
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=all",
+                    "--ignored",
+                    "--ignore-submodules=none",
+                ],
+            )
+            .await?;
+            anyhow::ensure!(
+                status.is_empty(),
+                "{name} has modified, untracked or ignored files"
+            );
+            // `git status` skips the files that are marked as unchanged.
+            let marks = git_output(git, &submodule, &["ls-files", "-v", "-z"]).await?;
+            for entry in marks.split('\0') {
+                if let Some((mark, path)) = entry.split_once(' ')
+                    && (mark == "S" || mark.chars().any(|mark| mark.is_ascii_lowercase()))
+                {
+                    anyhow::ensure!(
+                        fs.metadata(&submodule.join(path)).await?.is_none(),
+                        "{name} has files that git is told not to check for changes"
+                    );
+                }
+            }
+            ensure_pushed(git, &submodule, &[], &name).await?;
+            checkouts.push(submodule);
+        }
+    }
+
+    // A submodule's repository goes with the worktree, also when it is not checked out any more.
+    let git_directory = git_output(git, worktree, &["rev-parse", "--absolute-git-dir"]).await?;
+    let modules = Path::new(git_directory.trim_end()).join("modules");
+    let mut directories = vec![modules.clone()];
+    while let Some(directory) = directories.pop() {
+        if !fs.is_dir(&directory).await {
+            continue;
+        }
+        let mut entries = fs.read_dir(&directory).await?;
+        while let Some(entry) = entries.next().await {
+            let entry = entry?;
+            if !fs.is_dir(&entry).await {
+                return Err(anyhow!("{} is not a submodule repository", entry.display()));
+            }
+            if !fs.is_file(&entry.join("HEAD")).await {
+                directories.push(entry);
+                continue;
+            }
+            let name = name_of(&entry, &modules);
+            let linked = entry.join("worktrees");
+            if fs.is_dir(&linked).await {
+                anyhow::ensure!(
+                    fs.read_dir(&linked).await?.next().await.is_none(),
+                    "{name} has worktrees of its own"
+                );
+            }
+            ensure_pushed(git, &entry, &["--git-dir=.", "--work-tree=."], &name).await?;
+            directories.push(entry.join("modules"));
+        }
+    }
+
+    let status = git_output(
+        git,
+        worktree,
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+    )
+    .await?;
+    anyhow::ensure!(status.is_empty(), "it has modified or untracked files");
+    Ok(())
+}
+
+async fn ensure_pushed(git: &Path, directory: &Path, location: &[&str], name: &str) -> Result<()> {
+    let mut arguments = location.to_vec();
+    arguments.extend([
+        "rev-list",
+        "--max-count=1",
+        "--all",
+        "--reflog",
+        "--not",
+        "--remotes",
+    ]);
+    let unpushed = git_output(git, directory, &arguments).await?;
+    anyhow::ensure!(unpushed.is_empty(), "{name} has commits that no remote has");
+    Ok(())
+}
+
+async fn git_output(git: &Path, directory: &Path, arguments: &[&str]) -> Result<String> {
+    let output = util::command::new_command(git)
+        .arg("--no-optional-locks")
+        .args(arguments)
+        .current_dir(directory)
+        .output()
+        .await?;
+    anyhow::ensure!(
+        output.status.success(),
+        "git failed in {}: {}",
+        directory.display(),
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    // A path read lossily would look like a missing one, and so like nothing to lose.
+    String::from_utf8(output.stdout).context("git printed a path that is not unicode")
 }
 
 pub fn session_directory(folder_repository: &FolderRepository, worktree: &Path) -> PathBuf {

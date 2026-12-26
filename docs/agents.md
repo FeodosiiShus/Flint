@@ -58,7 +58,7 @@ If an agent stops working by itself, Retry starts it again in the same session. 
 
 ## History
 
-The button at the bottom of the sidebar, or `⇧⌘H`, shows the sessions you started in Flint, including closed ones. Search them, open or restore one, or delete it. Deleting also removes the session from the agent if the agent supports that; omp doesn't, so there it disappears only from Flint. Deleting the last session in a linked worktree asks whether to delete the worktree too; its branch stays.
+The button at the bottom of the sidebar, or `⇧⌘H`, shows the sessions you started in Flint, including closed ones. Search them, open or restore one, or delete it. Deleting also removes the session from the agent if the agent supports that; omp doesn't, so there it disappears only from Flint. Deleting the last session in a linked worktree asks whether to delete the worktree too; its branch stays. A worktree with uncommitted changes is not deleted. One with submodules is also kept if a submodule has ignored files or commits that no remote has.
 
 The whole conversation belongs to the agent. Flint keeps the list of sessions and, on your Mac, the end of each conversation, so that it can show it right away. If an agent can't load an old session, or the agent or the session's folder is gone, this end is all you see of it. Deleting a session deletes it too.
 

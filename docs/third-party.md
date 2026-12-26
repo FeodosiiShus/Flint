@@ -21,6 +21,8 @@ The font selection for text in SVG images, in `crates/gpui/src/svg_renderer.rs`,
 
 The handling of Kiro in `crates/agents_window/src/thread` that makes Stop wait for the start of a turn and hides the fetch of cloud settings follows `packages/provider-kiro/src/server/adapter.ts` and `packages/provider-acp/src/server/adapter.ts` of [T3 Code](https://github.com/pingdotgg/t3code), commit `d0fb04dff072d23cc97ae5bf90d03aa2d6521cd1`. Which of Kiro's model errors means a missing login, in `crates/agents_window/src/acp.rs`, follows `src/main/acp/acp-dialects/kiro-dialect.ts` of [Orca](https://github.com/stablyai/orca), commit `2c9750169f10eba00a42a6c98fd9c1c1d2058fa6`. The recorded messages in `CLOUD_CONFIG` in `crates/agents_window/src/thread/kiro/fixtures.rs` come from `crates/cyril-core/tests/fixtures/kas/startup-cloud-config-2.21.0.jsonl` of [cyril](https://github.com/dwalleck/cyril), commit `086d51bb2f509d33a3ef7f26f7244970480c936f`. All three are licensed under MIT: Copyright (c) 2026 T3 Tools Inc., Copyright (c) 2026 Lovecast Inc., and Copyright (c) 2026 Daryl Walleck.
 
+The checks before a worktree with submodules is deleted, in `crates/agents_window/src/worktree.rs`, follow `src/main/git/worktrees/removal/worktree-removal-preflight.ts` and `worktree-submodule-repositories.ts` of [Orca](https://github.com/stablyai/orca), commit `0e01758944468a7d8b2db96c149f6fd787579fed`, MIT, Copyright (c) 2026 Lovecast Inc.
+
 The rest of this page lists what comes from [JetBrains/intellij-community](https://github.com/JetBrains/intellij-community), licensed under Apache-2.0. JetBrains and IntelliJ names and logos are trademarks of JetBrains s.r.o.
 
 ## Code and colors
