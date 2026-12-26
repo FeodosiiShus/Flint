@@ -2190,7 +2190,7 @@ impl Workspace {
 
             eprintln!(
                 "DUMP open roots {:?} restored {:?} found {:?} others {:?} requesting {:?}",
-                paths_to_open,
+                project_paths.iter().map(|(path, _)| path).collect::<Vec<_>>(),
                 restored_workspace,
                 serialized_workspace.as_ref().map(|ws| ws.id),
                 workspaces_in_other_windows,
