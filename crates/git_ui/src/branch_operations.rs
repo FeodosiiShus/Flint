@@ -18,6 +18,8 @@ pub mod smart_operation;
 pub mod update_dialog;
 
 #[cfg(test)]
+mod no_commit_merge_tests;
+#[cfg(test)]
 pub(crate) mod operation_tests;
 #[cfg(test)]
 mod scenario_tests;
