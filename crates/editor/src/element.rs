@@ -9189,6 +9189,7 @@ impl Element for EditorElement {
                         self.add_accessible_lines(
                             &snapshot,
                             start_row..end_row,
+                            &redacted_ranges,
                             first_line_origin,
                             line_height,
                             bounds,
