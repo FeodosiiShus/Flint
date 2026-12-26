@@ -80,6 +80,8 @@ Exit status 4 means that the pull request is merged, but `main` had moved in tha
 
 Only when the app changed, and once from `main`, after everything planned for this version is merged. If other sessions still have open pull requests for it, leave the build to whoever coordinates them. In both cases the app is compiled once, the tests run on it, and that same DMG is released.
 
+Before that, run `pipx run loq==0.2.0 tighten`. It lowers the numbers in `loq.toml` for the files that got shorter, so that they can't grow back. If it changes something, merge that with the last pull request of the version. `loq check` alone doesn't complain about a number that is too high.
+
 | Where you work  | Command                 |
 | --------------- | ----------------------- |
 | On a Mac        | `script/publish-mac`    |

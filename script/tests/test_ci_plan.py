@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import re
 import subprocess
 import tempfile
 import unittest
@@ -667,13 +668,28 @@ class RepositoryTest(unittest.TestCase):
         workflows = ci_plan.REPOSITORY_ROOT / ".github/workflows"
         checks = (workflows / "checks.yml").read_text()
         run_checks = (workflows / "run-checks.yml").read_text()
-        needed_by_record = run_checks.split("\n  record:\n")[1].split("    if:")[0]
+        jobs = dict(re.findall(r"\n  ([\w-]+):\n(    name: .+?)(?=\n  [\w-]+:\n|\Z)", run_checks, re.DOTALL))
+        needed_by_record = jobs["record"].split("    if:")[0]
         for job in ci_plan.JOBS:
+            owner = ci_plan.SHARED_JOBS.get(job, job)
+            # All checks that this job of run-checks.yml makes.
+            checked = [name for name in ci_plan.JOBS if ci_plan.SHARED_JOBS.get(name, name) == owner]
             with self.subTest(job):
                 self.assertIn(f"      {job}: ${{{{ steps.plan.outputs.{job} }}}}\n", checks)
                 self.assertIn(f"      {job}: ${{{{ needs.plan.outputs.{job} == 'true' }}}}\n", checks)
-                self.assertRegex(run_checks, rf"\n  {job}:\n    name: .+\n    if: inputs\.{job}\n")
-                self.assertIn(f"      - {job}\n", needed_by_record)
+                condition = re.search(r"\n    if: (.+)\n", jobs[owner])[1]
+                self.assertEqual(
+                    sorted(condition.split(" || ")), sorted(f"inputs.{name}" for name in checked)
+                )
+                self.assertIn(f"      - {owner}\n", needed_by_record)
+                if len(checked) > 1:
+                    # Each check of a shared job has a command that runs for it, and only for it.
+                    steps = jobs[owner].split("\n      - name: ")[1:]
+                    own = [step for step in steps if re.search(rf"\n        if: .*inputs\.{job}\b", step)]
+                    self.assertTrue(any("\n        run: " in step for step in own))
+                    for step in own:
+                        others = [name for name in checked if name != job]
+                        self.assertFalse(any(f"inputs.{name}" in step for name in others))
 
 
 if __name__ == "__main__":

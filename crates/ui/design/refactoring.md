@@ -25,10 +25,10 @@ The elements come first, in this order. Each group ends with its pictures.
 | 4 | menus, popovers, dialogs, notifications | 1 |
 | 5 | spinner, progress, empty and error state, banner, chip, keys | #203 |
 
-Then the areas. The files that are too long are split first, into modules of the same crate (`docs/structure-plan.md`). **An area starts when none of its files has an `expect(file_too_long)` any more**, so that nobody has to merge a moved file:
+Then the areas. The files that are too long are split first, into modules of the same crate (`docs/structure-plan.md`). **An area starts when none of its files has a rule of its own in `loq.toml` any more**, so that nobody has to merge a moved file:
 
 ```sh
-git grep -l "file_too_long" -- <the files of the area>
+grep "<the folder of the area>" loq.toml
 ```
 
 Where a table names no split, this still applies.
