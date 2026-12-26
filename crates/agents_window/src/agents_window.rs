@@ -6316,7 +6316,10 @@ impl AgentsWindow {
 
     fn render_checkout_chip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let label: SharedString = match self.checkout_mode {
-            CheckoutMode::Local => "Local".into(),
+            CheckoutMode::Local => match self.checkouts.current_branch() {
+                Some(branch) => format!("Local · {branch}").into(),
+                None => "Local".into(),
+            },
             CheckoutMode::NewWorktree => "New worktree".into(),
             CheckoutMode::ExistingWorktree => self
                 .selected_worktree
@@ -6515,7 +6518,10 @@ impl AgentsWindow {
                             .items_center()
                             .gap(px(2.))
                             .child(model_picker)
-                            .children(effort_picker)
+                            .children(
+                                effort_picker
+                                    .map(|picker| div().ml(design::EFFORT_PULL).child(picker)),
+                            )
                             .child(
                                 div()
                                     .debug_selector(|| "start-agent-session".into())
@@ -7173,6 +7179,7 @@ pub(crate) fn floating_card(cx: &App) -> Div {
 
 pub(crate) fn composer_card(cx: &App) -> Div {
     design::raised_card(design::CARD_RADIUS, cx)
+        .border_color(design::composer_border(cx))
         .v_flex()
         .w_full()
 }

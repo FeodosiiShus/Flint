@@ -13,15 +13,28 @@ pub(crate) const CARD_RADIUS: Pixels = GLASS_RADIUS_XLARGE;
 pub(crate) const THUMBNAIL_HEIGHT: Pixels = px(80.);
 pub(crate) const THUMBNAIL_MAX_WIDTH: Pixels = px(144.);
 pub(crate) const ROUND_BUTTON_SIDE: Pixels = px(28.);
+/// How far the effort button moves over the empty end of the model button beside it.
+pub(crate) const EFFORT_PULL: Pixels = px(-4.);
 
 const DARK_RAISED_LIGHT: f32 = 0.06;
 const LIGHT_RAISED_SHADE: f32 = 0.04;
+const DARK_COMPOSER_BORDER: f32 = 0.12;
+const LIGHT_COMPOSER_BORDER: f32 = 0.12;
 
 pub(crate) fn raised_fill(cx: &App) -> Hsla {
     if cx.theme().appearance().is_light() {
         gpui::black().opacity(LIGHT_RAISED_SHADE)
     } else {
         gpui::white().opacity(DARK_RAISED_LIGHT)
+    }
+}
+
+/// The outline of the message field, which the theme's border colors are too dark for.
+pub(crate) fn composer_border(cx: &App) -> Hsla {
+    if cx.theme().appearance().is_light() {
+        gpui::black().opacity(LIGHT_COMPOSER_BORDER)
+    } else {
+        gpui::white().opacity(DARK_COMPOSER_BORDER)
     }
 }
 

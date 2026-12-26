@@ -1495,7 +1495,6 @@ impl Render for AgentsSidebar {
             .child(
                 v_flex()
                     .id("agents-sidebar")
-                    .pt_2()
                     .capture_any_mouse_down(cx.listener(
                         |this, event: &MouseDownEvent, window, _| {
                             if event.click_count == 1 {
