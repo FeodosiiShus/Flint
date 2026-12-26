@@ -4046,7 +4046,6 @@ impl GitRepository for FakeGitRepository {
         future::ready(Ok(String::new())).boxed()
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn diff_stat(
         &self,
         diff: git::repository::DiffStatType,
@@ -4055,6 +4054,7 @@ impl GitRepository for FakeGitRepository {
         self.line_stats(diff, path_prefixes)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn checkpoint(&self) -> BoxFuture<'static, Result<GitRepositoryCheckpoint>> {
         let executor = self.executor.clone();
         let fs = self.fs.clone();
