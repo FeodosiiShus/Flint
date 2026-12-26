@@ -2211,6 +2211,51 @@ mod design_pixels {
         }
     }
 
+    /// A soft blue-grey gradient, like the one behind the glass in the design pictures.
+    async fn set_gradient_picture(project: &mut Project, fs: &FakeFs) {
+        let picture = image::RgbaImage::from_fn(567, 355, |x, y| {
+            let (x, y) = (x as f32 / 566., y as f32 / 354.);
+            let glow = |center_x: f32, center_y: f32| {
+                (1. - (x - center_x).hypot(y - center_y) * 1.6).max(0.)
+            };
+            let (low_left, top_right) = (glow(0.1, 0.8), glow(0.85, 0.));
+            let channel = |base: f32, low: f32, top: f32| {
+                (base + low * low_left + top * top_right).min(255.) as u8
+            };
+            image::Rgba([
+                channel(38., 55., 55.),
+                channel(46., 66., 40.),
+                channel(62., 88., 62.),
+                255,
+            ])
+        });
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        picture
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .expect("the picture encodes");
+        let path = Path::new(PICTURE_DIRECTORY).join("gradient.png");
+        fs.insert_tree(PICTURE_DIRECTORY, json!({})).await;
+        fs.insert_file(&path, encoded.into_inner()).await;
+        project.cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.project.background_image =
+                        Some(settings::BackgroundImageSettingsContent {
+                            editor_and_tools: Some(settings::BackgroundImageLayerContent {
+                                path: Some(path.to_string_lossy().into_owned()),
+                                opacity: Some(settings::BackgroundImageOpacity(
+                                    PICTURE_OPACITY_PERCENT,
+                                )),
+                                ..Default::default()
+                            }),
+                            empty_frame: None,
+                        });
+                });
+            });
+        });
+        settle(project);
+    }
+
     fn open_agents_window(project: &mut Project) -> VisualTestContext {
         let code_window = project.cx.update(|window, _| window.window_handle());
         let agents_window = TestAppContext::update(&mut project.cx, |cx| {
@@ -2346,7 +2391,7 @@ mod design_pixels {
         run_pixel_test(async |cx| {
             let (mut project, fs) = open_design_project(cx).await;
             apply(&mut project, DEFAULT_CONFIGURATION);
-            super::super::design_picture::set_gradient_picture(&mut project, &fs).await;
+            set_gradient_picture(&mut project, &fs).await;
             let mut agents = open_agents_window(&mut project);
             agents.simulate_resize(size(px(1512.), px(945.)));
             agents.simulate_scale_factor_change(1.5);
@@ -2835,5 +2880,3 @@ mod tool_window_film {
         });
     }
 }
-
-mod design_picture;
