@@ -201,6 +201,25 @@ class FindTest(PerformanceTest):
     def test_missing_numbers_are_measured_again(self):
         self.assertIn("found=false", self.find([])[0])
 
+    def test_numbers_of_all_parts_are_used_when_the_part_has_none(self):
+        searches = []
+
+        def github(path):
+            if path.endswith("/zip"):
+                content = io.BytesIO()
+                with zipfile.ZipFile(content, "w") as archive:
+                    archive.writestr(f"{NUMBERS}.out.base@measured", "old")
+                return content.getvalue()
+            searches.append(path.partition("name=")[2].partition("&")[0])
+            usable = [self.artifact(1, "2026-01-01T00:00:00Z")] if searches[-1] == "all" else []
+            return json.dumps({"artifacts": usable}).encode()
+
+        numbers = self.directory / "numbers"
+        with mock.patch.object(ci_performance, "github", github):
+            _, output = self.run_script("find", "part", "all", "other", "--numbers", numbers)
+        self.assertEqual(searches, ["part", "all"])
+        self.assertIn("found=true", output)
+
     def test_a_failed_download_measures_again_instead_of_failing(self):
         output, _, _ = self.find([self.artifact(1, "2026-01-01T00:00:00Z")], downloadable=False)
         self.assertIn("found=false", output)
