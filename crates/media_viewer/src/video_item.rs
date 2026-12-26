@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{App, AppContext as _, Context, Entity, Task};
 use project::{Project, ProjectEntryId, ProjectItem, ProjectPath};
@@ -13,6 +13,13 @@ pub struct VideoItem {
     project: Entity<Project>,
     path: ProjectPath,
     entry_id: Option<ProjectEntryId>,
+}
+
+pub fn is_video_path(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        let extension = extension.to_string_lossy().to_lowercase();
+        VIDEO_EXTENSIONS.contains(&extension.as_str())
+    })
 }
 
 pub fn is_video_file(project: &Entity<Project>, path: &ProjectPath, cx: &App) -> bool {

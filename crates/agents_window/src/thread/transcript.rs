@@ -15,7 +15,7 @@ use std::{
 
 use gpui::{Image, SharedString};
 
-use super::{AgentImage, ThreadEntry, ThreadEvent, ToolEntry};
+use super::{AgentFile, AgentImage, ThreadEntry, ThreadEvent, ToolEntry};
 
 pub(super) const MIN_GENERATING: Duration = Duration::from_millis(250);
 pub(super) const MIN_ESTIMATED_TOKENS: f64 = 8.;
@@ -35,6 +35,7 @@ pub struct Transcript {
     user_images: HashMap<usize, Vec<Arc<Image>>>,
     user_image_numbers: HashMap<usize, Vec<usize>>,
     answer_images: HashMap<usize, Vec<AgentImage>>,
+    answer_files: HashMap<usize, Vec<AgentFile>>,
     /// How many of the entries, from the first on, the listeners know.
     published: usize,
     updated: BTreeSet<usize>,
@@ -133,11 +134,35 @@ impl Transcript {
             .unwrap_or_default()
     }
 
-    pub fn ends_with_image(&self) -> bool {
-        self.entries
-            .len()
-            .checked_sub(1)
-            .is_some_and(|last| self.answer_images.contains_key(&last))
+    /// Adds a file to the answer that is the last entry.
+    pub fn add_answer_file(&mut self, file: AgentFile) {
+        let Some(index) = self.entries.len().checked_sub(1) else {
+            return;
+        };
+        self.answer_files.entry(index).or_default().push(file);
+        self.note_update(index);
+    }
+
+    pub fn answer_files(&self, index: usize) -> &[AgentFile] {
+        self.answer_files
+            .get(&index)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// Whether the last entry is an answer that ends in a picture or a file.
+    pub fn ends_with_attachment(&self) -> bool {
+        self.entries.len().checked_sub(1).is_some_and(|last| {
+            self.answer_images.contains_key(&last) || self.answer_files.contains_key(&last)
+        })
+    }
+
+    pub fn take_answer_files(&mut self) -> HashMap<usize, Vec<AgentFile>> {
+        std::mem::take(&mut self.answer_files)
+    }
+
+    pub fn replace_answer_files(&mut self, files: HashMap<usize, Vec<AgentFile>>) {
+        self.answer_files = files;
     }
 
     pub fn take_answer_images(&mut self) -> HashMap<usize, Vec<AgentImage>> {
@@ -276,6 +301,7 @@ impl Transcript {
         self.user_image_numbers =
             without_entry(std::mem::take(&mut self.user_image_numbers), index);
         self.answer_images = without_entry(std::mem::take(&mut self.answer_images), index);
+        self.answer_files = without_entry(std::mem::take(&mut self.answer_files), index);
         if index < self.published {
             self.published -= 1;
             self.removed.push(index..index + 1);
@@ -304,6 +330,7 @@ impl Transcript {
         self.user_images.clear();
         self.user_image_numbers.clear();
         self.answer_images.clear();
+        self.answer_files.clear();
         self.was_replaced |= self.published > 0;
         self.published = 0;
         self.updated.clear();
@@ -373,6 +400,7 @@ mod tests {
             background: false,
             line: None,
             images: Vec::new(),
+            files: Vec::new(),
             readings: Default::default(),
         })
     }

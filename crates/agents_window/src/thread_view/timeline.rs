@@ -2,7 +2,7 @@
 //! a view of its own, drawn again only when the transcript or how it is shown changed.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     ops::Range,
     rc::Rc,
@@ -13,7 +13,7 @@ use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, ElementId, Entity, EntityId, EventEmitter,
     FocusHandle, FollowMode, HighlightStyle, Hsla, ListAlignment, ListOffset, ListState, Pixels,
-    Point, SharedString, StyledText, Subscription, Window, list, point, px, relative,
+    Point, SharedString, StyledText, Subscription, WeakEntity, Window, list, point, px, relative,
 };
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use theme::ActiveTheme as _;
@@ -28,8 +28,9 @@ use super::{
     attachments::{sent_images, shown_text},
     child_session_view::{OpenedSubagent, SubagentClocks},
     code_blocks::{MAX_SHOWN_LINES, PreparedOutput, copy_button, copyable, render_output},
+    file_cards,
     format::{format_duration, line_counts, thought_preview},
-    links::{self, NamedFiles},
+    links::{self, LinkMenu, NamedFiles},
     named,
     permission_prompts::{PermissionPrompts, is_in_transcript},
     pictures::render_pictures,
@@ -43,7 +44,8 @@ use crate::{
     harness::Harness,
     text_style::{AgentText, StyledAgentText as _, markdown_style},
     thread::{
-        AgentThread, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus, ToolEntry, ToolOutput,
+        AgentFile, AgentThread, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus, ToolEntry,
+        ToolOutput,
         keywords::{self, KeywordLetter},
     },
 };
@@ -124,6 +126,8 @@ fn message_is_long(text: &str) -> bool {
 pub(crate) enum TimelineEvent {
     OpenedSubagent(Option<EntryKey>),
     TextsChanged,
+    /// A picture or a video to show beside the conversation.
+    OpenFile(std::path::PathBuf),
 }
 
 impl EventEmitter<TimelineEvent> for Timeline {}
@@ -138,6 +142,10 @@ pub(crate) struct Timeline {
     runs: Vec<steps::Run>,
     waited_tools: HashSet<SharedString>,
     pub(super) messages: Vec<Option<UserMessageText>>,
+    /// The files of each answer.
+    text_files: RefCell<HashMap<EntityId, file_cards::AnswerFiles>>,
+    /// The file card under the right click that is being handled, and whether its file is gone.
+    pub(super) pressed_file: Option<(AgentFile, bool)>,
     /// What the rows show of a stored conversation until all of it is there.
     stored_tail: Option<Rc<[ThreadEntry]>>,
     /// How many thoughts started at each instant.
@@ -155,6 +163,8 @@ pub(crate) struct Timeline {
     pub(super) tools: ToolCache,
     pub(super) pulses: Pulses,
     pub(super) opened: Option<OpenedSubagent>,
+    pub(super) link_menu: Option<LinkMenu>,
+    this: WeakEntity<Self>,
     pub(super) subagent_focus: FocusHandle,
     pub(super) clocks: SubagentClocks,
     /// The height at the end of the timeline that other views float over; its last row scrolls
@@ -233,6 +243,8 @@ impl Timeline {
             runs: Vec::new(),
             waited_tools: existing_waited_tools,
             messages: Vec::new(),
+            text_files: RefCell::default(),
+            pressed_file: None,
             stored_tail,
             thoughts_started: HashMap::default(),
             messages_sent: HashMap::default(),
@@ -244,6 +256,8 @@ impl Timeline {
             tools: ToolCache::default(),
             pulses,
             opened: None,
+            link_menu: None,
+            this: cx.weak_entity(),
             subagent_focus: cx.focus_handle(),
             clocks,
             bottom_inset,
@@ -818,11 +832,14 @@ impl Timeline {
         style: &MarkdownStyle,
         cx: &App,
     ) -> MarkdownElement {
+        let timeline = self.this.clone();
         let directory = self.thread.read(cx).directory.clone();
         let named_files = self.named_files.clone();
         let named_from = directory.clone();
         MarkdownElement::new(markdown.clone(), style.clone())
-            .on_url_click(move |url, window, cx| links::open(&url, &directory, window, cx))
+            .on_url_click(move |url, window, cx| {
+                links::follow(&url, &directory, &timeline, window, cx)
+            })
             .on_code_span_link(move |code, cx| {
                 NamedFiles::link(&named_files, code, &named_from, cx)
             })
@@ -1879,8 +1896,19 @@ impl Timeline {
                 let images = self.thread.read(cx).answer_images(index);
                 let pictures = (!images.is_empty())
                     .then(|| render_pictures(&format!("answer-{index}"), images));
-                if text.is_empty() && !images.is_empty() {
-                    return div().w_full().children(pictures).into_any_element();
+                let files = self.answer_files(index, text, markdown.entity_id(), cx);
+                let thread = self.thread.read(cx);
+                let is_typing = matches!(thread.status, ThreadStatus::Working { .. })
+                    && index + 1 == thread.shown_entries().len();
+                let cards = self.file_cards(&format!("answer-{index}"), &files, is_typing, cx);
+                let has_attachments = pictures.is_some() || cards.is_some();
+                if text.is_empty() && has_attachments {
+                    return v_flex()
+                        .w_full()
+                        .gap_2()
+                        .children(pictures)
+                        .children(cards)
+                        .into_any_element();
                 }
                 let answer = self.agent_markdown(markdown, &self.markdown_style, cx);
                 let copied = markdown.downgrade();
@@ -1894,24 +1922,77 @@ impl Timeline {
                     },
                     cx,
                 );
-                if pictures.is_none() {
+                if !has_attachments {
                     return message.into_any_element();
                 }
                 v_flex()
                     .w_full()
                     .min_w_0()
+                    .gap_2()
                     .child(message)
                     .children(pictures)
+                    .children(cards)
                     .into_any_element()
             }
             ThreadEntry::Thought { text, .. } => self.render_thought_single(index, text, cx),
-            ThreadEntry::Tool(tool) => self.render_tool(index, tool, window, cx),
+            ThreadEntry::Tool(tool) => {
+                let step = self.render_tool(index, tool, window, cx);
+                if !tool.has_files() {
+                    return step;
+                }
+                let directory = self.thread.read(cx).directory.clone();
+                let files = file_cards::resolved(
+                    tool.files
+                        .iter()
+                        .chain(tool.reading(ToolEntry::sent_files).iter())
+                        .cloned(),
+                    &directory,
+                );
+                let is_running = matches!(
+                    tool.status,
+                    ToolCallStatus::Pending | ToolCallStatus::InProgress
+                );
+                let cards = self.file_cards(&format!("tool-{}", tool.id), &files, is_running, cx);
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_2()
+                    .child(step)
+                    .children(cards)
+                    .into_any_element()
+            }
             ThreadEntry::Subagent(session_id) => self.render_child_session(index, session_id, cx),
             ThreadEntry::TurnEnd(stats) => self
                 .render_turn_footer(index, Some(stats), cx)
                 .unwrap_or_else(|| gpui::Empty.into_any_element()),
             ThreadEntry::Notice { text, is_error } => render_notice_row(index, text, *is_error),
         }
+    }
+
+    /// The files of an answer: those that came with it, and those its text names.
+    fn answer_files(
+        &self,
+        index: usize,
+        text: &str,
+        markdown: EntityId,
+        cx: &App,
+    ) -> Rc<[AgentFile]> {
+        let thread = self.thread.read(cx);
+        self.text_files
+            .borrow_mut()
+            .entry(markdown)
+            .or_default()
+            .update(text, thread.answer_files(index), &thread.directory)
+    }
+
+    fn file_cards(
+        &self,
+        prefix: &str,
+        files: &[AgentFile],
+        is_typing: bool,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        file_cards::render_file_cards(prefix, files, is_typing, cx.weak_entity())
     }
 
     fn render_start_state(&self, cx: &App) -> Option<AnyElement> {
@@ -2087,7 +2168,8 @@ impl Render for Timeline {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .overflow_hidden();
+            .overflow_hidden()
+            .children(self.link_menu.as_ref().map(LinkMenu::render));
         if let Some(subagent) = self.render_opened_subagent(window, cx) {
             return timeline.child(subagent);
         }

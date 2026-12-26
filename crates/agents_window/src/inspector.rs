@@ -18,6 +18,7 @@ use gpui::{
     Stateful, Subscription, Task, UniformListScrollHandle, Window, list, px, uniform_list,
 };
 use language::{Buffer, LanguageRegistry, language_settings::SoftWrap};
+use media_viewer::{ImageView, VideoView};
 use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use theme::ActiveTheme as _;
 use ui::{
@@ -31,7 +32,7 @@ use crate::{
     CloseSession, ToggleReview, open_in_editor,
     sidebar::{search_field, splice_changed_items},
     text_style::AgentText,
-    thread::{AgentThread, DiffLine, DiffState, FileDiff, ThreadEntry, ThreadEvent},
+    thread::{AgentThread, DiffLine, DiffState, FileDiff, FileKind, ThreadEntry, ThreadEvent},
     thread_view::{
         KnownCounts, PreparedDiff, TextMetrics, change_name, copyable, files_changed_label,
         line_counts, named, relative_path, render_diff, sum_of_counts,
@@ -96,6 +97,8 @@ enum FileContent {
         buffer: Entity<Buffer>,
         editor: Entity<Editor>,
     },
+    Image(Entity<ImageView>),
+    Video(Entity<VideoView>),
     Failed(SharedString),
 }
 
@@ -248,6 +251,7 @@ impl Inspector {
             editor
         });
         let subscriptions = vec![
+            cx.observe_self(Self::pause_hidden_videos),
             cx.observe_in(&thread, window, |this, _, window, cx| {
                 this.refresh_changes(window, cx)
             }),
@@ -425,6 +429,8 @@ impl Inspector {
             FileContent::Loaded { editor, .. } => {
                 self.keep_focus_of(&editor.focus_handle(cx), window, cx)
             }
+            FileContent::Image(view) => self.keep_focus_of(&view.focus_handle(cx), window, cx),
+            FileContent::Video(view) => self.keep_focus_of(&view.focus_handle(cx), window, cx),
             FileContent::Loading | FileContent::Failed(_) => {}
         }
     }
@@ -640,7 +646,10 @@ impl Inspector {
         let tab = self.tabs.iter().find(|tab| &tab.path == path)?;
         match &tab.content {
             FileContent::Loaded { buffer, .. } => Some(buffer.read(cx).text()),
-            FileContent::Loading | FileContent::Failed(_) => None,
+            FileContent::Loading
+            | FileContent::Image(_)
+            | FileContent::Video(_)
+            | FileContent::Failed(_) => None,
         }
     }
 
@@ -749,7 +758,58 @@ impl Inspector {
         cx.notify();
     }
 
+    /// Shows a picture or a video in the viewer the editor has for it, which reads the file itself.
+    fn load_media(&self, path: PathBuf, kind: FileKind, cx: &mut Context<Self>) -> Task<()> {
+        let fs = self.fs.clone();
+        cx.spawn(async move |this, cx| {
+            let metadata = fs.metadata(&path).await;
+            this.update(cx, |this, cx| {
+                // A file that is shown already goes on, as a video that plays.
+                let is_shown = this.tabs.iter().any(|tab| {
+                    tab.path == path
+                        && matches!(tab.content, FileContent::Image(_) | FileContent::Video(_))
+                });
+                let content = match metadata {
+                    Ok(Some(metadata)) if !metadata.is_dir => {
+                        if is_shown {
+                            return;
+                        }
+                        if kind == FileKind::Video {
+                            FileContent::Video(cx.new(|cx| VideoView::for_file(path.clone(), cx)))
+                        } else {
+                            FileContent::Image(cx.new(|cx| ImageView::for_file(path.clone(), cx)))
+                        }
+                    }
+                    Ok(_) => FileContent::Failed("The file no longer exists.".into()),
+                    Err(error) => FileContent::Failed(format!("{error:#}").into()),
+                };
+                this.set_content(&path, content, cx);
+            })
+            .ok();
+        })
+    }
+
+    /// A video that is out of sight would go on being heard.
+    fn pause_hidden_videos(&mut self, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            if let FileContent::Video(view) = &tab.content
+                && self.active_file.as_ref() != Some(&tab.path)
+            {
+                view.update(cx, |view, cx| view.pause(cx));
+            }
+        }
+    }
+
     fn load_file(&self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        match FileKind::of(&path) {
+            // An SVG is also read as the text it is.
+            kind @ (FileKind::Image | FileKind::Video)
+                if !path.extension().is_some_and(|extension| extension == "svg") =>
+            {
+                return self.load_media(path, kind, cx);
+            }
+            FileKind::Image | FileKind::Video | FileKind::Audio | FileKind::Other => {}
+        }
         let fs = self.fs.clone();
         let language_registry = self.language_registry.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -775,7 +835,10 @@ impl Inspector {
                     let tab = this.tabs.iter().find(|tab| tab.path == path)?;
                     match &tab.content {
                         FileContent::Loaded { buffer, .. } => Some(buffer.clone()),
-                        FileContent::Loading | FileContent::Failed(_) => None,
+                        FileContent::Loading
+                        | FileContent::Image(_)
+                        | FileContent::Video(_)
+                        | FileContent::Failed(_) => None,
                     }
                 })
                 .ok()
@@ -1499,6 +1562,8 @@ impl Inspector {
                 .size_full()
                 .child(file_editor(editor, cx))
                 .into_any_element(),
+            FileContent::Image(view) => div().size_full().child(view.clone()).into_any_element(),
+            FileContent::Video(view) => div().size_full().child(view.clone()).into_any_element(),
         };
         v_flex()
             .w_full()

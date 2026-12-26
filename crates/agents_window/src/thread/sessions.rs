@@ -1807,11 +1807,13 @@ impl AgentThread {
         let user_images = self.entries.take_user_images();
         let user_image_numbers = self.entries.take_user_image_numbers();
         let answer_images = self.entries.take_answer_images();
+        let answer_files = self.entries.take_answer_files();
         super::TranscriptState {
             entries: self.entries.take(),
             user_images,
             user_image_numbers,
             answer_images,
+            answer_files,
             plan: std::mem::take(&mut self.plan),
             permissions: std::mem::take(&mut self.permissions),
             elicitations: std::mem::take(&mut self.elicitations),
@@ -1841,6 +1843,7 @@ impl AgentThread {
         self.entries
             .replace_user_image_numbers(state.user_image_numbers);
         self.entries.replace_answer_images(state.answer_images);
+        self.entries.replace_answer_files(state.answer_files);
         self.plan = state.plan;
         self.permissions = state.permissions;
         self.elicitations = state.elicitations;

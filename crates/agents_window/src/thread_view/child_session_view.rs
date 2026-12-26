@@ -1092,11 +1092,7 @@ impl Timeline {
                     super::row_menu::copy(selection.to_string(), cx)
                 })
             })
-            .when_some(link, |menu, link| {
-                menu.entry("Copy Link", None, move |_, cx| {
-                    super::row_menu::copy(link.to_string(), cx)
-                })
-            })
+            .when_some(link, super::links::link_entries)
             .when_some(text, |menu, text| {
                 menu.entry(copy_label, None, move |_, cx| {
                     super::row_menu::copy(text.clone(), cx)
@@ -1371,6 +1367,7 @@ impl Timeline {
                         sections,
                         &self.thread.read(cx).directory,
                         Some(&prepared.summary.label),
+                        Some(&cx.weak_entity()),
                         window,
                         cx,
                     ))
@@ -1513,6 +1510,7 @@ mod tests {
                         background: false,
                         line: None,
                         images: Vec::new(),
+                        files: Vec::new(),
                         readings: Default::default(),
                     })
                 })

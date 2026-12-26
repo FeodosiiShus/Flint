@@ -27,6 +27,7 @@ mod child_session_view;
 mod code_blocks;
 pub(crate) mod composer;
 mod elicitation_card;
+mod file_cards;
 mod find;
 mod format;
 mod kiro_panel;
@@ -318,6 +319,15 @@ impl ThreadView {
                         }
                     }
                     TimelineEvent::TextsChanged => {}
+                    TimelineEvent::OpenFile(path) => {
+                        this.show_panel(window, cx);
+                        if let Some(inspector) = this.inspector.as_ref() {
+                            let path = path.clone();
+                            inspector.update(cx, move |inspector, cx| {
+                                inspector.open_file(path, window, cx)
+                            });
+                        }
+                    }
                 },
             ),
             cx.observe(&composer_area, |this, _, cx| {

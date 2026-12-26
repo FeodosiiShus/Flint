@@ -184,11 +184,19 @@ Work that goes on in the background is shown in its step and above the message f
 
 A path in an answer, such as `src/main.rs:12`, is a link if the file exists: click it to open the file at that line.
 
-To copy the address of a link in an answer, right-click it and choose Copy Link.
+A click on a web or mail link from the agent asks what to do: **Open in Browser**, which `Enter` picks, or **Copy Link**. `Esc` or a click elsewhere closes the menu. A right click on the link offers both too.
 
 Text in your messages, commands and output can be selected and copied with the menu like an answer. Long messages start folded under Show more, and pictures you sent stay above their message.
 
 `⌘F` finds text in the conversation while you are in it: `Enter` or `⌘G` goes to the next match, `⇧Enter` or `⇧⌘G` to the previous one, and `Esc` closes the bar. Elsewhere `⌘F` still searches the sessions. What you type or paste after a click on the conversation goes to the message field.
+
+### Files from the agent
+
+A file that the agent hands over shows as a card below its answer or step: a picture as a thumbnail, a video as its first frame, anything else with an icon, its name and its size. This covers files the agent's tools send, such as Claude Code's file sending, and pictures, videos, sound, documents and archives that an answer links to or names by path. Links to source files stay plain links.
+
+Click a picture or a video to open it beside the conversation, where videos play with sound. Other files open in the editor. Right-click a card to open it in the editor, show it in Finder or copy its path. A card says when its file is gone or can't be read. A file on the web is only opened when you click it.
+
+Limits: videos don't play in the conversation itself, and pictures larger than 32 MB have no thumbnail. A path written as plain text has to start with `/`, `~/`, `./` or `../` to become a card.
 
 ### Review the changes
 

@@ -23,6 +23,7 @@ fn tool_steps_read_like_a_log_of_what_happened() {
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     };
     let label = |entry: thread::ToolEntry| thread_view::tool_label(&entry).to_string();
@@ -8257,6 +8258,7 @@ fn simple_tool() -> thread::ToolEntry {
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     }
 }

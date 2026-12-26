@@ -59,6 +59,7 @@ fn scroll_diff(mut editor: OpenEditor) -> OpenEditor {
 #[bench::steps_10(args = (10), setup = OpenAgents::with_running_turn)]
 #[bench::steps_400(args = (400), setup = OpenAgents::with_running_turn)]
 #[bench::paragraphs_200(args = (200), setup = OpenAgents::with_long_answer)]
+#[bench::file_names_200(args = (200), setup = OpenAgents::with_answer_naming_files)]
 fn stream_answer(mut agents: OpenAgents) -> OpenAgents {
     agents.stream(20);
     agents
