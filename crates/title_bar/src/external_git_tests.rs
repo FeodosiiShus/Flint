@@ -118,3 +118,12 @@ async fn external_git_branch_of_a_linked_worktree_shows(cx: &mut TestAppContext)
     git(&linked, &["checkout", "main"]);
     check_out_outside(&linked, &app.join(".git/worktrees/linked"), cx).await;
 }
+
+#[cfg(unix)]
+#[gpui::test]
+async fn external_git_branch_of_a_folder_opened_through_a_symlink_shows(cx: &mut TestAppContext) {
+    let (_directory, app) = repository();
+    let link = app.with_file_name("link");
+    std::os::unix::fs::symlink(&app, &link).expect("the link is made");
+    check_out_outside(&link, &app.join(".git"), cx).await;
+}
