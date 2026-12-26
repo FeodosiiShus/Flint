@@ -93,6 +93,7 @@ Flint remembers the filters, the scope and the popup's size. If a symbol has one
 The top right corner of the editor counts errors, warnings and weak warnings, or shows a green check.
 
 - `F2` and `⇧F2` go to the next and previous problem. They visit errors first, and warnings only when no errors are left.
+- Point at the counts for buttons that go to the previous and next problem.
 - Click the counts to list the problems in the [Project Diagnostics](tool-windows.md#project-diagnostics) tool window.
 - Point at the counts to choose what this editor highlights: all problems, only errors, or nothing.
 
@@ -117,7 +118,7 @@ AVIF, HEIC and JPEG XL images don't open. Videos with AV1 inside don't play in W
 
 ## Breadcrumbs
 
-The strip below the editor shows which class and function the caret is in. Click it for the outline of the file, or right-click it to copy the file's path.
+The line at the bottom of the editor shows which class and function the caret is in. Click it for the outline of the file, or right-click it to copy the file's path.
 
 ```json
 {
@@ -133,6 +134,7 @@ The strip below the editor shows which class and function the caret is in. Click
 
 ## Tabs
 
+- A tab shows its close button when it is open or the mouse is over it. A dot marks unsaved changes, and a pin a pinned tab. The name of a preview tab is in italics.
 - When tabs don't fit, a ˅ button lists the hidden ones.
 - The ⋮ button and the right-click menu of a tab have the actions for closing, splitting and pinning.
 - Test files, such as `a.spec.ts` or anything in `__tests__`, have a green tab. `"tabs": { "file_colors": false }` turns that off.
