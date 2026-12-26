@@ -1508,7 +1508,7 @@ impl Render for AgentsSidebar {
             Some((history, _)) => history.clone().into_any_element(),
             None => self.render_list(window, cx).into_any_element(),
         };
-        v_flex()
+        ui::fade_hover(v_flex(), cx)
             .size_full()
             .uncovered_surface(cx)
             .child(
