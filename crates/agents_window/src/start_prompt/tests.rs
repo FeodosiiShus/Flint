@@ -137,7 +137,7 @@ async fn a_mentioned_folder_reaches_the_agent_as_a_link(cx: &mut TestAppContext)
     let sent = sent_prompts(&launcher);
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0][1]["type"], "resource_link");
-    assert_eq!(sent[0][1]["uri"], "file:///code/app/src/");
+    assert_eq!(sent[0][1]["uri"], "file:///code/app/src");
 }
 
 #[gpui::test]
