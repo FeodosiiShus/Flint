@@ -6,6 +6,7 @@ Every button, field, menu, row and surface of the app comes from here. The desig
 
 - `design/elements.md`: which element to use for what, its sizes and its states.
 - `design/elements/dark/<Element>.webp` and `design/elements/light/<Element>.webp`: how it looks, in every state. The pictures are drawn from the elements themselves, at scale 1.5. Divide what you measure in them by 1.5.
+- `design/planned/planned.md`: samples whose elements are not in `ui` yet.
 - `design/inventory.md`: where the app shows what, and what is still drawn by hand there.
 - `design/refactoring.md`: the order in which the screens move to these elements. Take one area per pull request.
 
