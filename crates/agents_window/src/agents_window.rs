@@ -6,7 +6,7 @@
 )]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 7764 lines")
+    expect(file_too_long, reason = "at most 7757 lines")
 )]
 mod acp;
 mod adapter_install;
@@ -103,7 +103,7 @@ use thread_view::attachments::{
 };
 use thread_view::composer::ComposerDraft;
 use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
-use thread_view::{KnownCounts, ThreadView};
+use thread_view::{KnownCounts, ThreadView, browse_files_button};
 use usage::{CommandRunner, SystemCommandRunner, UsageEnvironment, UsageMonitor, UsageSources};
 use worktree::{CheckoutChoice, FolderWorktreeFormBackend, WorktreeEntry};
 
@@ -6373,7 +6373,7 @@ impl AgentsWindow {
 
     fn render_title_row(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.render_session_title(cx);
-        let actions = self.render_session_actions(cx);
+        let actions = self.render_session_actions(window, cx);
         let sidebar_width = (!self.sidebar_hidden).then(|| self.fitted_sidebar_width(window, cx));
         h_flex()
             .debug_selector(|| "agents-title-row".into())
@@ -6458,7 +6458,11 @@ impl AgentsWindow {
         )
     }
 
-    fn render_session_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_session_actions(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         self.active_session?;
         // While a session is read, the buttons look as they did, but do nothing: what is on screen
         // is another session.
@@ -6469,6 +6473,8 @@ impl AgentsWindow {
         let changed_files =
             session.map_or(0, |session| session.thread.read(cx).changed_file_count());
         let review_open = session.is_some_and(|session| session.view.read(cx).review_open);
+        let room = self.content_width(window, cx);
+        let files_shown = session.is_some_and(|it| it.view.read(cx).shows_files(room, window, cx));
         let review_label = if changed_files == 0 {
             String::new()
         } else {
@@ -6499,20 +6505,7 @@ impl AgentsWindow {
                             }),
                     ),
                 )
-                .child(
-                    div()
-                        .debug_selector(|| "browse-session-files".into())
-                        .child(
-                            IconButton::new("browse-session-files", IconName::FolderOpen)
-                                .icon_size(IconSize::Small)
-                                .tooltip(Tooltip::text("Browse Files"))
-                                .on_click(move |_, window, cx| {
-                                    let Some(view) = &view else { return };
-                                    view.update(cx, |view, cx| view.browse_files(window, cx))
-                                        .ok();
-                                }),
-                        ),
-                )
+                .child(browse_files_button(view, files_shown))
                 .child(
                     div().debug_selector(|| "open-session-folder".into()).child(
                         IconButton::new("open-session-folder", IconName::ArrowUpRight)
