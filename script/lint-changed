@@ -63,7 +63,8 @@ run Clippy env RUSTC="$(rustup which rustc)" RUSTC_WORKSPACE_WRAPPER="$(rustup w
 if [[ "$MODE" == push ]]; then
     compgen -G "target/dylint/target/$toolchain-*/debug/deps/libgpui-*" > /dev/null &&
         command -v cargo-dylint > /dev/null || leave_to_ci "Dylint"
-    run Dylint env DYLINT_RUSTFLAGS="-D file_too_long" \
+    # Incremental data would double the space that the build takes.
+    run Dylint env CARGO_INCREMENTAL=0 DYLINT_RUSTFLAGS="-D file_too_long" \
         cargo dylint --all -- --locked --all-targets "${packages[@]}"
 fi
 echo "$state" > "$passed"

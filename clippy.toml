@@ -1,5 +1,6 @@
 allow-private-module-inception = true
 avoid-breaking-exported-api = false
+# The same three limits are in crates/git/clippy.toml, which replaces this file there.
 allow-unwrap-in-tests = true
 excessive-nesting-threshold = 10
 too-many-lines-threshold = 150

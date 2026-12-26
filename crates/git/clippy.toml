@@ -1,6 +1,6 @@
 allow-private-module-inception = true
 avoid-breaking-exported-api = false
-# Clippy reads only the nearest file, so these repeat the limits in the one at the root.
+# This file replaces clippy.toml at the root, so it repeats the three limits from there.
 allow-unwrap-in-tests = true
 excessive-nesting-threshold = 10
 too-many-lines-threshold = 150
