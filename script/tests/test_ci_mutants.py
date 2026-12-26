@@ -403,6 +403,15 @@ class SweepTest(unittest.TestCase):
         self.pulls = [pull_request()]
         self.checks = [checks_run()]
         self.mutants = []
+        self.dispatched = []
+        # Branches whose workflow file is from before "workflow_dispatch".
+        self.outdated = set()
+
+    def dispatch(self, repository, branch, commit, base):
+        if branch in self.outdated:
+            return False
+        self.dispatched.append(f"inputs[commit]={commit}")
+        return True
 
     def answer(self, path):
         query = dict(re.findall(r"[?&](\w+)=([^&]+)", path))
@@ -437,10 +446,12 @@ class SweepTest(unittest.TestCase):
             with mock.patch.object(ci_mutants, "github", self.answer):
                 with mock.patch.object(ci_mutants.ci_plan, "command_output") as command:
                     with mock.patch.object(ci_mutants, "cancel") as cancel:
-                        with contextlib.redirect_stderr(io.StringIO()):
-                            ci_mutants.gate(path)
+                        with mock.patch.object(ci_mutants, "dispatch", self.dispatch):
+                            with contextlib.redirect_stderr(io.StringIO()):
+                                ci_mutants.gate(path)
+        command.assert_not_called()
         cancelled = [f"cancel {call.args[1]}" for call in cancel.call_args_list]
-        return cancelled + [" ".join(call.args) for call in command.call_args_list]
+        return cancelled + self.dispatched
 
     def failed_elsewhere(self):
         return checks_run("zzz", "other", 9, conclusion="failure")
@@ -452,6 +463,13 @@ class SweepTest(unittest.TestCase):
 
     def test_a_commit_that_waited_starts_after_another_run_ends(self):
         self.assertIn("inputs[commit]=abc", self.sweep(self.failed_elsewhere())[0])
+
+    def test_a_branch_that_cannot_be_started_does_not_stop_the_others(self):
+        self.heads["old"] = "o"
+        self.pulls.insert(0, pull_request("o", "old"))
+        self.checks.insert(0, checks_run("o", "old", 8))
+        self.outdated = {"old"}
+        self.assertEqual(self.sweep(self.failed_elsewhere()), ["inputs[commit]=abc"])
 
     def test_nothing_starts_while_two_pull_requests_are_checked(self):
         self.checks += [
@@ -487,6 +505,23 @@ class CancelTest(unittest.TestCase):
     def test_any_other_refusal_fails_the_job(self):
         with self.assertRaises(SystemExit):
             self.cancel(1, b"gh: Resource not accessible by integration (HTTP 403)")
+
+
+class DispatchTest(unittest.TestCase):
+    def dispatch(self, exit_code, error):
+        completed = subprocess.CompletedProcess([], exit_code, b"", error)
+        with mock.patch.object(ci_mutants.subprocess, "run", return_value=completed):
+            with contextlib.redirect_stderr(io.StringIO()):
+                return ci_mutants.dispatch("owner/name", "old", "abc", "base")
+
+    def test_an_outdated_workflow_file_is_passed_over(self):
+        error = b"gh: Workflow does not have 'workflow_dispatch' trigger (HTTP 422)"
+        self.assertFalse(self.dispatch(1, error))
+        self.assertTrue(self.dispatch(0, b""))
+
+    def test_any_other_refusal_fails_the_job(self):
+        with self.assertRaises(SystemExit):
+            self.dispatch(1, b"gh: Unexpected inputs provided (HTTP 422)")
 
 
 if __name__ == "__main__":
