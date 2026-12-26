@@ -1182,11 +1182,7 @@ fn finished_subagents_take_their_results() {
                     "output": "", "aborted": true, "tokens": 0, "durationMs": 10},
             ],
         }})),
-        failure: None,
-        background: false,
-        line: None,
-        images: Vec::new(),
-        readings: Default::default(),
+        ..crate::tests::simple_tool()
     };
     let subagents = tool.subagents();
     assert_eq!(
@@ -3025,6 +3021,7 @@ fn subagents_say_which_model_they_ran_on() {
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     };
     let subagents = tool.subagents();
@@ -3660,6 +3657,7 @@ fn task_tool(details: Value) -> ToolEntry {
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     }
 }

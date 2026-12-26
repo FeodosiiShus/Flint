@@ -1514,11 +1514,7 @@ mod tests {
                         raw_output: None,
                         raw_input: None,
                         tool_name: None,
-                        failure: None,
-                        background: false,
-                        line: None,
-                        images: Vec::new(),
-                        readings: Default::default(),
+                        ..crate::tests::simple_tool()
                     })
                 })
                 .collect(),

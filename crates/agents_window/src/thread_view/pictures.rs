@@ -78,7 +78,7 @@ impl PictureState {
 }
 
 /// `picture` as it is painted, without the pixels nobody would see.
-fn rendered(picture: DynamicImage, shown: Size<f32>) -> RenderImage {
+pub(super) fn rendered(picture: DynamicImage, shown: Size<f32>) -> RenderImage {
     let width = (shown.width * KEPT_SCALE).ceil() as u32;
     let height = (shown.height * KEPT_SCALE).ceil() as u32;
     let picture = if picture.width() > width || picture.height() > height {
@@ -94,7 +94,7 @@ fn rendered(picture: DynamicImage, shown: Size<f32>) -> RenderImage {
 }
 
 /// The size `picture` is shown in where there is room for it.
-fn shown_size(picture: Size<u32>) -> Size<f32> {
+pub(super) fn shown_size(picture: Size<u32>) -> Size<f32> {
     let (width, height) = (picture.width as f32, picture.height as f32);
     let scale = (MAX_WIDTH / width).min(MAX_HEIGHT / height).min(1.);
     size(width * scale, height * scale)

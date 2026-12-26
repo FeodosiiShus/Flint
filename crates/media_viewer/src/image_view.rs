@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gpui::{
     Entity, EntityId, EventEmitter, FocusHandle, Focusable, ObjectFit, Subscription, Task, img,
@@ -14,10 +14,16 @@ use workspace::{
 
 use crate::MediaViewerEvent;
 
+enum ImageSource {
+    Item(Entity<ImageItem>),
+    /// A file that is shown outside of a project.
+    File(PathBuf),
+}
+
 pub struct ImageView {
-    image: Entity<ImageItem>,
+    source: ImageSource,
     focus_handle: FocusHandle,
-    _subscription: Subscription,
+    _subscription: Option<Subscription>,
 }
 
 impl ImageView {
@@ -30,9 +36,17 @@ impl ImageView {
             ImageItemEvent::Reloaded | ImageItemEvent::MetadataUpdated => cx.notify(),
         });
         Self {
-            image,
+            source: ImageSource::Item(image),
             focus_handle: cx.focus_handle(),
-            _subscription: subscription,
+            _subscription: Some(subscription),
+        }
+    }
+
+    pub fn for_file(path: PathBuf, cx: &mut Context<Self>) -> Self {
+        Self {
+            source: ImageSource::File(path),
+            focus_handle: cx.focus_handle(),
+            _subscription: None,
         }
     }
 }
@@ -47,6 +61,10 @@ impl Focusable for ImageView {
 
 impl Render for ImageView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let picture = match &self.source {
+            ImageSource::Item(image) => img(image.read(cx).image.clone()),
+            ImageSource::File(path) => img(path.clone()),
+        };
         v_flex()
             .size_full()
             .track_focus(&self.focus_handle)
@@ -56,7 +74,7 @@ impl Render for ImageView {
             .justify_center()
             .overflow_hidden()
             .child(
-                img(self.image.read(cx).image.clone())
+                picture
                     .size_full()
                     .object_fit(ObjectFit::Contain)
                     .debug_selector(|| "image-preview".into()),
@@ -68,20 +86,30 @@ impl Item for ImageView {
     type Event = MediaViewerEvent;
 
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString {
-        let image = self.image.read(cx);
-        let project_path = image.project_path(cx);
-        crate::file_tab_title(&project_path, image.abs_path(cx), detail, cx)
+        match &self.source {
+            ImageSource::Item(image) => {
+                let image = image.read(cx);
+                let project_path = image.project_path(cx);
+                crate::file_tab_title(&project_path, image.abs_path(cx), detail, cx)
+            }
+            ImageSource::File(path) => crate::path_title(path),
+        }
     }
 
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString> {
-        let image = self.image.read(cx);
-        let tooltip = match image.abs_path(cx) {
-            Some(abs_path) => abs_path.display().to_string(),
-            None => image
-                .project_path(cx)
-                .path
-                .display(path::PathStyle::local())
-                .into_owned(),
+        let tooltip = match &self.source {
+            ImageSource::Item(image) => {
+                let image = image.read(cx);
+                match image.abs_path(cx) {
+                    Some(abs_path) => abs_path.display().to_string(),
+                    None => image
+                        .project_path(cx)
+                        .path
+                        .display(path::PathStyle::local())
+                        .into_owned(),
+                }
+            }
+            ImageSource::File(path) => path.display().to_string(),
         };
         Some(tooltip.into())
     }
@@ -113,7 +141,9 @@ impl Item for ImageView {
         cx: &App,
         f: &mut dyn FnMut(EntityId, &dyn project::ProjectItem),
     ) {
-        f(self.image.entity_id(), self.image.read(cx));
+        if let ImageSource::Item(image) = &self.source {
+            f(image.entity_id(), image.read(cx));
+        }
     }
 
     fn buffer_kind(&self, _cx: &App) -> ItemBufferKind {
@@ -130,8 +160,17 @@ impl Item for ImageView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Option<Entity<Self>>> {
-        let image = self.image.clone();
-        Task::ready(Some(cx.new(|cx| Self::new(image, cx))))
+        let view = match &self.source {
+            ImageSource::Item(image) => {
+                let image = image.clone();
+                cx.new(|cx| Self::new(image, cx))
+            }
+            ImageSource::File(path) => {
+                let path = path.clone();
+                cx.new(|cx| Self::for_file(path, cx))
+            }
+        };
+        Task::ready(Some(view))
     }
 
     fn show_toolbar(&self) -> bool {

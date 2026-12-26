@@ -31,6 +31,7 @@ mod child_session_view;
 mod code_blocks;
 pub(crate) mod composer;
 mod elicitation_card;
+mod file_cards;
 mod find;
 mod format;
 mod kiro_panel;
@@ -322,6 +323,7 @@ impl ThreadView {
                         }
                     }
                     TimelineEvent::TextsChanged => {}
+                    TimelineEvent::OpenFile(path) => this.open_in_panel(path.clone(), window, cx),
                 },
             ),
             cx.observe(&composer_area, |this, _, cx| {
@@ -332,11 +334,7 @@ impl ThreadView {
                 this.layout.measured_for.set(None);
                 cx.notify();
             }),
-            cx.observe_window_visibility(window, |_, visibility, _, cx| {
-                if visibility.is_visible() {
-                    cx.notify();
-                }
-            }),
+            cx.observe_window_visibility(window, Self::window_visibility_changed),
         ];
         let directory = thread.read(cx).directory.clone();
         let fs = AppState::try_global(cx).map(|app_state| app_state.fs.clone());
@@ -517,6 +515,7 @@ impl ThreadView {
     pub fn toggle_review(&mut self, _: &ToggleReview, window: &mut Window, cx: &mut Context<Self>) {
         if self.review_open {
             self.review_open = false;
+            self.pause_media(cx);
             let was_covered = std::mem::take(&mut self.conversation_covered);
             // The panel takes what it has focused with it.
             if was_covered

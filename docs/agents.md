@@ -190,6 +190,14 @@ Text in your messages, commands and output can be selected and copied with the m
 
 `⌘F` finds text in the conversation while you are in it: `Enter` or `⌘G` goes to the next match, `⇧Enter` or `⇧⌘G` to the previous one, and `Esc` closes the bar. Elsewhere `⌘F` still searches the sessions. What you type or paste after a click on the conversation goes to the message field.
 
+### Files from the agent
+
+A file that the agent hands over shows below its answer or step. A picture shows as it is and a video as its first frame, several of them side by side; point at one for its name and size. Anything else is a line with an icon, its name and its size. This covers files the agent's tools send, such as Claude Code's file sending, and pictures, videos, sound, documents and archives that an answer links to or names by path. Links to source files stay plain links.
+
+Click a picture or a video to open it beside the conversation, where videos play with sound. Other files open in the editor. Right-click a file to open it in the editor, show it in Finder or copy its path. Its line says when a file is gone or can't be read. A file on the web is only opened when you click it.
+
+Limits: videos don't play in the conversation itself, and pictures larger than 32 MB show as a line. A path written as plain text has to start with `/`, `~/`, `./` or `../` to show as a file.
+
 ### Review the changes
 
 `⇧⌘R` opens a panel with the changed files, whole diffs included, and the files of the session's folder. `A` stands for an added file, `M` for a changed one and `D` for a deleted one. Open files and folders are read again after each command of the agent, and when you come back to the window, the session or the panel.
