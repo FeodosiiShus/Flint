@@ -171,7 +171,3 @@ package(gpui_apple)
 | (package(which_key) & kind(lib) & test(test_map_pending_keystrokes_uses_platform_mapper))
 | (package(agents_window) & kind(lib) & test(the_kiro_database_follows_the_data_home))
 '''
-
-[profile.hunt]
-fail-fast = false
-slow-timeout = { period = "300s", terminate-after = 4 }
