@@ -686,7 +686,7 @@ fn draws_the_windows_of_the_design_pictures() {
 
         let code_window = project.cx.update(|window, _| window.window_handle());
         let agents_window = TestAppContext::update(&mut project.cx, |cx| {
-            agents_window::test_support::open_with_conversation(code_window, cx)
+            agents_window::test_support::open_design_conversation(code_window, cx)
         })
         .expect("the agents window opens");
         let mut agents = VisualTestContext::from_window(agents_window, &project.cx);
