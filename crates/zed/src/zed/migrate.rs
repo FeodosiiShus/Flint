@@ -237,7 +237,7 @@ impl Render for MigrationBanner {
                             }),
                     ),
             )
-            .child(
+            .child(div().debug_selector(|| "BACKUP_AND_MIGRATE".into()).child(
                 Button::new("backup-and-migrate", "Backup and Update").on_click({
                     let workspace = self.workspace.clone();
                     move |_, window, cx| {
@@ -254,7 +254,7 @@ impl Render for MigrationBanner {
                         task.detach_and_notify_err(workspace.clone(), window, cx);
                     }
                 }),
-            )
+            ))
             .into_any_element()
     }
 }
@@ -324,3 +324,6 @@ async fn write_settings_migration(fs: Arc<dyn Fs>) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod migrate_tests;
