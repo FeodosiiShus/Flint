@@ -30,7 +30,7 @@ use chrono::{DateTime, Utc};
 use db::kvp::KeyValueStore;
 use editor::{Editor, EditorEvent};
 use fs::Fs;
-use futures::channel::oneshot;
+use futures::{StreamExt as _, channel::oneshot};
 use git_ui_core::worktree_dialog::{
     NewWorktreeForm, NewWorktreeFormEvent, NewWorktreePrefill, NewWorktreeRequest,
     WorktreeFormRepository, recent_repositories,
@@ -159,6 +159,7 @@ const CONTENT_HOLD: Duration = Duration::from_millis(100);
 /// How often timers of working agents update.
 const CLOCK_TICK: Duration = Duration::from_secs(1);
 const CHECKOUT_MAX_AGE: Duration = Duration::from_secs(3);
+const HEAD_WATCH_LATENCY: Duration = Duration::from_millis(100);
 /// How long the result of looking for the agents is reused when the window comes back.
 const HARNESS_SEARCH_MAX_AGE: Duration = Duration::from_secs(30);
 /// How old the stored models of the chosen agent get before the start page fetches them again.
@@ -549,6 +550,7 @@ struct AgentSession {
     opened_session: Option<SharedString>,
     checkout_read: Option<CheckoutRead>,
     checkout_read_is_queued: bool,
+    _head_watch: Task<()>,
     /// The last of the Git calls in the background, which waits for those before it.
     git_work: Task<()>,
     followed_turn: Option<std::time::Instant>,
@@ -5328,6 +5330,7 @@ impl AgentsWindow {
                 opened_session: None,
                 checkout_read: None,
                 checkout_read_is_queued: false,
+                _head_watch: self.watch_head(id, new_session.directory.clone(), cx),
                 git_work: Task::ready(()),
                 followed_turn: None,
                 _subscriptions: subscriptions,
@@ -5336,6 +5339,45 @@ impl AgentsWindow {
         self.follow_turn(id, cx);
         self.watch_usage_of_live_sessions(cx);
         self.schedule_hibernation(cx);
+    }
+
+    /// Reads the checkout again when its head moves, whoever moves it: a subagent, the user in a
+    /// terminal or an editor.
+    fn watch_head(&self, id: ThreadId, directory: PathBuf, cx: &mut Context<Self>) -> Task<()> {
+        let fs = self.app_state.fs.clone();
+        let git_binary = self.services.git_binary.clone();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn({
+                    let fs = fs.clone();
+                    async move {
+                        worktree::repository_for_folder(
+                            fs.as_ref(),
+                            &directory,
+                            git_binary.as_deref(),
+                        )
+                        .await
+                    }
+                })
+                .await;
+            let Some(found) = found.log_err().flatten() else {
+                return;
+            };
+            let (mut events, _watcher) =
+                fs.watch(&found.repository.path(), HEAD_WATCH_LATENCY).await;
+            while let Some(events) = events.next().await {
+                let is_head_moved = events
+                    .iter()
+                    .any(|event| event.path.file_name().is_some_and(|name| name == "HEAD"));
+                if is_head_moved
+                    && this
+                        .update(cx, |this, cx| this.read_checkout(id, CHECKOUT_MAX_AGE, cx))
+                        .is_err()
+                {
+                    break;
+                }
+            }
+        })
     }
 
     fn read_checkout(&mut self, id: ThreadId, min_age: Duration, cx: &mut Context<Self>) {
@@ -5395,37 +5437,42 @@ impl AgentsWindow {
                 .iter()
                 .map(|file| file.path.clone())
                 .collect::<Vec<_>>();
-            let checked = cx
+            let (mut committed_texts, branch) = cx
                 .background_spawn({
                     let fs = fs.clone();
                     let directory = directory.clone();
                     let git_binary = git_binary.clone();
                     async move {
-                        checked_out(fs.as_ref(), &directory, git_binary.as_deref(), &paths).await
+                        let git_binary = git_binary.as_deref();
+                        let committed =
+                            worktree::committed_files(fs.as_ref(), &directory, git_binary, &paths)
+                                .await;
+                        let branch = checked_out_branch(fs.as_ref(), &directory, git_binary).await;
+                        (committed, branch)
                     }
                 })
                 .await;
-            match checked {
-                Ok(Some(checked_out)) => {
-                    let committed = cx
-                        .background_spawn(async move {
-                            files
-                                .into_iter()
-                                .filter_map(|file| match checked_out.committed.get(&file.path)? {
-                                    worktree::Committed::Whole(text) => {
-                                        Some(file.as_committed(text.as_deref()))
-                                    }
-                                    worktree::Committed::Text(text) => file.committed_in(text),
-                                })
-                                .collect::<Vec<_>>()
+            let committed = cx
+                .background_spawn(async move {
+                    files
+                        .into_iter()
+                        .filter_map(|file| match committed_texts.remove(&file.path)? {
+                            worktree::Committed::Whole(text) => {
+                                Some(file.as_committed(text.as_deref()))
+                            }
+                            worktree::Committed::Text(text) => file.committed_in(&text),
                         })
-                        .await;
-                    if !committed.is_empty() {
-                        thread
-                            .update(cx, |thread, cx| thread.note_committed(committed, cx))
-                            .ok();
-                    }
-                    this.update(cx, |this, cx| this.set_branch(id, checked_out.branch, cx))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            if !committed.is_empty() {
+                thread
+                    .update(cx, |thread, cx| thread.note_committed(committed, cx))
+                    .ok();
+            }
+            match branch {
+                Ok(Some(branch)) => {
+                    this.update(cx, |this, cx| this.set_branch(id, branch, cx))
                         .ok();
                 }
                 Ok(None) => {}
@@ -6714,42 +6761,29 @@ async fn local_branch(
     let folder = folder.to_path_buf();
     let git_binary = git_binary.map(Path::to_path_buf);
     cx.background_spawn(async move {
-        checked_out(fs.as_ref(), &folder, git_binary.as_deref(), &[])
+        checked_out_branch(fs.as_ref(), &folder, git_binary.as_deref())
             .await
             .log_err()?
-            .and_then(|checked| checked.branch)
+            .flatten()
     })
     .await
 }
 
-struct CheckedOut {
-    branch: Option<SharedString>,
-    committed: HashMap<PathBuf, worktree::Committed>,
-}
-
-async fn checked_out(
+/// `None` when `folder` is in no checkout, `Some(None)` when its head is detached.
+async fn checked_out_branch(
     fs: &dyn Fs,
     folder: &Path,
     git_binary: Option<&Path>,
-    changed_paths: &[PathBuf],
-) -> anyhow::Result<Option<CheckedOut>> {
+) -> anyhow::Result<Option<Option<SharedString>>> {
     let Some(repository) = worktree::repository_for_folder(fs, folder, git_binary).await? else {
         return Ok(None);
-    };
-    let committed = if changed_paths.is_empty() {
-        HashMap::default()
-    } else {
-        worktree::committed_files(fs, &repository, changed_paths).await?
     };
     let work_directory = fs.canonicalize(&repository.work_directory).await?;
     Ok(worktree::list_worktrees(repository.repository.as_ref())
         .await?
         .into_iter()
         .find(|worktree| worktree.path == work_directory)
-        .map(|worktree| CheckedOut {
-            branch: worktree.branch.map(Into::into),
-            committed,
-        }))
+        .map(|worktree| worktree.branch.map(Into::into)))
 }
 
 async fn resolve_checkout(

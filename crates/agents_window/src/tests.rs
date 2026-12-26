@@ -1169,6 +1169,9 @@ pub(crate) mod window {
             )
             .await;
         fake_fs.set_head_and_index_for_repo(dot_git, &[("a.rs", "one\n".to_string())]);
+        fake_fs
+            .insert_tree("/elsewhere", json!({"c.rs": "c\n"}))
+            .await;
         let launcher = crate::sidebar::tests::silent_agent();
         let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
         let id = add_session(&view, Harness::ClaudeCode, "edit", &mut cx);
@@ -1283,8 +1286,104 @@ pub(crate) mod window {
         cx.executor().advance_clock(Duration::from_secs(4));
         cx.run_until_parked();
         view.read_with(&cx, |this, cx| {
-            assert!(this.session(id).unwrap().thread.read(cx).changed_files().is_empty());
+            assert!(
+                this.session(id)
+                    .unwrap()
+                    .thread
+                    .read(cx)
+                    .changed_files()
+                    .is_empty()
+            );
         });
+    }
+
+    #[gpui::test]
+    async fn files_of_a_removed_worktree_leave_changes(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.clone();
+        let fake_fs = fs.as_fake();
+        fake_fs.insert_tree("/code/app", json!({".git": {}})).await;
+        fake_fs
+            .insert_tree(
+                "/code/app-other",
+                json!({".git": {}, "a.rs": "new\n", "src": {"b.rs": "new\n"}}),
+            )
+            .await;
+        fake_fs.set_head_and_index_for_repo(
+            Path::new("/code/app-other/.git"),
+            &[
+                ("a.rs", "old\n".to_string()),
+                ("src/b.rs", "old\n".to_string()),
+            ],
+        );
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
+        let id = add_session(&view, Harness::Codex, "edit", &mut cx);
+        let agent = launcher.agent();
+        for path in ["/code/app-other/a.rs", "/code/app-other/src/b.rs"] {
+            agent.update(
+                "s",
+                json!({"sessionUpdate": "tool_call", "toolCallId": path, "title": "Edit",
+                    "kind": "edit", "status": "completed", "content": [{"type": "diff",
+                        "path": path, "oldText": "old\n", "newText": "new\n"}]}),
+            );
+        }
+        let count = |cx: &mut VisualTestContext| {
+            crate::sidebar::tests::end_turn(&agent);
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_secs(4));
+            cx.run_until_parked();
+            view.read_with(cx, |this, cx| {
+                let session = this.session(id).expect("the session is there");
+                session.thread.read(cx).changed_file_count()
+            })
+        };
+        assert_eq!(count(&mut cx), 2);
+
+        fs.remove_dir(
+            Path::new("/code/app-other"),
+            fs::RemoveOptions {
+                recursive: true,
+                ignore_if_not_exists: false,
+            },
+        )
+        .await
+        .expect("the worktree is removed");
+        assert_eq!(count(&mut cx), 0);
+    }
+
+    #[gpui::test]
+    async fn the_branch_follows_a_checkout_made_outside_the_chat(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let fs = app_state.fs.clone();
+        let fake_fs = fs.as_fake();
+        fake_fs.insert_tree("/code/app", json!({".git": {}})).await;
+        let dot_git = Path::new("/code/app/.git");
+        fake_fs.set_branch_name(dot_git, Some("main"));
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (view, mut cx) = open(app_state, Vec::new(), launcher, cx);
+        let id = add_session(&view, Harness::KiroCli, "edit", &mut cx);
+        cx.run_until_parked();
+
+        for branch in ["topic", "other"] {
+            cx.executor().advance_clock(Duration::from_secs(4));
+            fake_fs.set_branch_name(dot_git, Some(branch));
+            fake_fs
+                .insert_file(
+                    "/code/app/.git/HEAD",
+                    format!("ref: refs/heads/{branch}").into_bytes(),
+                )
+                .await;
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_secs(4));
+            cx.run_until_parked();
+            view.read_with(&cx, |this, cx| {
+                let session = this.session(id).expect("the session is there");
+                assert_eq!(session.branch.as_deref(), Some(branch));
+                let stored = this.store.read(cx).entry(id).expect("it is stored");
+                assert_eq!(stored.branch.as_deref(), Some(branch));
+            });
+        }
     }
 
     #[gpui::test]
