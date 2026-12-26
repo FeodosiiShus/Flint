@@ -738,8 +738,8 @@ struct DraggedProjectEntryView {
 }
 
 const TREE_ICON_SIZE: Pixels = px(16.);
-const TREE_CHEVRON_ICON_GAP: Pixels = px(4.);
-const TREE_ICON_TEXT_GAP: Pixels = px(6.);
+const TREE_CHEVRON_ICON_GAP: Pixels = px(6.);
+const TREE_ICON_TEXT_GAP: Pixels = px(5.);
 /// From the edge of the panel to the chevron of a top level row.
 const TREE_INSET_LEFT: Pixels = px(15.);
 const TREE_HEADER_INSET_LEFT: Pixels = px(16.);
@@ -7006,7 +7006,7 @@ impl ProjectPanel {
                                 .min_w_0()
                                 .child(self.filename_editor.clone())
                         } else {
-                            h_flex().min_w_0().map(|this| {
+                            h_flex().min_w_0().overflow_hidden().map(|this| {
                                 match self.state.ancestors.get(&entry_id) {
                                     Some(folded_ancestors) => {
                                         this.children(self.render_folder_elements(
@@ -7081,7 +7081,9 @@ impl ProjectPanel {
                             );
                         },
                     ))
-                    .overflow_x(),
+                    .when(settings.scrollbar.horizontal_scroll, |this| {
+                        this.overflow_x()
+                    }),
             )
             .when_some(validation_color_and_message, |this, (color, message)| {
                 this.relative().child(deferred(
@@ -7138,6 +7140,14 @@ impl ProjectPanel {
                             "project_panel_path_component_{}_{index}",
                             entry_id.to_usize()
                         )))
+                        // Only the last name of a folded path gives way, with an ellipsis.
+                        .map(|this| {
+                            if index == components_len - 1 {
+                                this.min_w_0()
+                            } else {
+                                this.flex_none()
+                            }
+                        })
                         .when(index == 0, |this| this.ml_neg_0p5())
                         .px_0p5()
                         .rounded_xs()
@@ -7222,6 +7232,7 @@ impl ProjectPanel {
                         .child(
                             Label::new(component)
                                 .single_line()
+                                .truncate()
                                 .color(filename_text_color)
                                 .when(bold_folder_labels && !is_file, |this| {
                                     this.weight(FontWeight::SEMIBOLD)

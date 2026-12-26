@@ -1054,7 +1054,7 @@ pub struct ProjectPanelScrollbarSettingsContent {
     /// When false, the view is locked to the leftmost position and
     /// long file names are clipped.
     ///
-    /// Default: true
+    /// Default: false
     pub horizontal_scroll: Option<bool>,
 }
 
