@@ -23,11 +23,7 @@ fn tool_steps_read_like_a_log_of_what_happened() {
         raw_output: None,
         raw_input: None,
         tool_name: None,
-        failure: None,
-        background: false,
-        line: None,
-        images: Vec::new(),
-        readings: Default::default(),
+        ..crate::tests::simple_tool()
     };
     let label = |entry: thread::ToolEntry| thread_view::tool_label(&entry).to_string();
     assert_eq!(
@@ -2592,7 +2588,7 @@ pub(crate) mod window {
         cx.run_until_parked();
     }
 
-    fn click_painted(selector: &'static str, cx: &mut VisualTestContext) {
+    pub(crate) fn click_painted(selector: &'static str, cx: &mut VisualTestContext) {
         draw_agents_window(cx);
         let bounds = cx
             .debug_bounds(selector)
@@ -8246,7 +8242,7 @@ fn worktree_label_keeps_unicode_paths() {
     assert_eq!(worktree_label(&worktree).as_ref(), "ветка — /код/ветка");
 }
 
-fn simple_tool() -> thread::ToolEntry {
+pub(crate) fn simple_tool() -> thread::ToolEntry {
     thread::ToolEntry {
         id: "t".into(),
         title: "Tool".into(),
@@ -8262,6 +8258,7 @@ fn simple_tool() -> thread::ToolEntry {
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     }
 }

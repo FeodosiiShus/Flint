@@ -71,6 +71,8 @@ pub(super) fn step_kind(
         ThreadEntry::Tool(tool) => {
             if waited_tools.contains(&tool.id)
                 || tool.kind == ToolKind::SwitchMode
+                // What the agent hands over is never hidden in a fold.
+                || tool.has_files()
                 || !tool.reading(ToolEntry::subagents).is_empty()
             {
                 return None;
@@ -427,6 +429,7 @@ mod tests {
             background: false,
             line: None,
             images: Vec::new(),
+            files: Vec::new(),
             readings: Default::default(),
         })
     }

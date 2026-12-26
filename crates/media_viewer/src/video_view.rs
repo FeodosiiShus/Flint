@@ -1,4 +1,7 @@
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use gpui::{
     AnyElement, App, Bounds, Context, DispatchPhase, Entity, EntityId, EventEmitter, FocusHandle,
@@ -24,8 +27,23 @@ use crate::{
 
 const PROGRESS_UPDATES_PER_SECOND: f64 = 10.0;
 
+enum VideoSource {
+    Item(Entity<VideoItem>),
+    /// A file that is shown outside of a project.
+    File(PathBuf),
+}
+
+impl VideoSource {
+    fn abs_path(&self, cx: &App) -> Option<PathBuf> {
+        match self {
+            Self::Item(item) => item.read(cx).abs_path(cx),
+            Self::File(path) => Some(path.clone()),
+        }
+    }
+}
+
 pub struct VideoView {
-    item: Entity<VideoItem>,
+    source: VideoSource,
     focus_handle: FocusHandle,
     player: Box<dyn VideoBackend>,
     seek_preview: Option<f32>,
@@ -34,7 +52,7 @@ pub struct VideoView {
     displayed_image: Option<Arc<RenderImage>>,
     rendered_playback: Option<PlaybackSnapshot>,
     is_polling: bool,
-    _item_subscription: Subscription,
+    _item_subscription: Option<Subscription>,
 }
 
 #[derive(PartialEq)]
@@ -47,13 +65,28 @@ struct PlaybackSnapshot {
 
 impl VideoView {
     pub(crate) fn new(item: Entity<VideoItem>, cx: &mut Context<Self>) -> Self {
-        let path = item.read(cx).abs_path(cx);
-        let player = create_video_backend(path);
-        Self::with_player(item, player, cx)
+        let player = create_video_backend(item.read(cx).abs_path(cx));
+        Self::with_player(VideoSource::Item(item), player, cx)
+    }
+
+    pub fn for_file(path: PathBuf, cx: &mut Context<Self>) -> Self {
+        let player = create_video_backend(Some(path.clone()));
+        Self::with_player(VideoSource::File(path), player, cx)
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.player.is_playing()
+    }
+
+    pub fn pause(&mut self, cx: &mut Context<Self>) {
+        if self.player.is_playing() {
+            self.player.pause();
+            cx.notify();
+        }
     }
 
     fn with_player(
-        item: Entity<VideoItem>,
+        source: VideoSource,
         player: Box<dyn VideoBackend>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -63,13 +96,16 @@ impl VideoView {
             }
         })
         .detach();
-        let item_subscription = cx.observe(&item, |_, _, cx| {
-            cx.emit(MediaViewerEvent::UpdateTab);
-            cx.notify();
-        });
+        let item_subscription = match &source {
+            VideoSource::Item(item) => Some(cx.observe(item, |_, _, cx| {
+                cx.emit(MediaViewerEvent::UpdateTab);
+                cx.notify();
+            })),
+            VideoSource::File(_) => None,
+        };
         Self {
             _item_subscription: item_subscription,
-            item,
+            source,
             focus_handle: cx.focus_handle(),
             player,
             seek_preview: None,
@@ -352,7 +388,7 @@ impl Render for VideoView {
             format_time(display_time),
             format_time(duration.unwrap_or(0.0))
         );
-        let local_path = self.item.read(cx).abs_path(cx);
+        let local_path = self.source.abs_path(cx);
         let video_element = match status {
             PlaybackStatus::Failed(message) => v_flex()
                 .size_full()
@@ -464,8 +500,13 @@ impl Item for VideoView {
     type Event = MediaViewerEvent;
 
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString {
-        let item = self.item.read(cx);
-        file_tab_title(item.path(), item.abs_path(cx), detail, cx)
+        match &self.source {
+            VideoSource::Item(item) => {
+                let item = item.read(cx);
+                file_tab_title(item.path(), item.abs_path(cx), detail, cx)
+            }
+            VideoSource::File(path) => crate::path_title(path),
+        }
     }
 
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
@@ -473,14 +514,23 @@ impl Item for VideoView {
     }
 
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString> {
-        let path = self.item.read(cx);
-        Some(
-            path.abs_path(cx)
-                .map(|path| SharedString::from(path.display().to_string()))
-                .unwrap_or_else(|| {
-                    SharedString::from(path.path().path.display(PathStyle::local()).into_owned())
-                }),
-        )
+        match &self.source {
+            VideoSource::Item(item) => {
+                let item = item.read(cx);
+                Some(
+                    item.abs_path(cx)
+                        .map(|path| SharedString::from(path.display().to_string()))
+                        .unwrap_or_else(|| {
+                            item.path()
+                                .path
+                                .display(PathStyle::local())
+                                .into_owned()
+                                .into()
+                        }),
+                )
+            }
+            VideoSource::File(path) => Some(path.display().to_string().into()),
+        }
     }
 
     fn tab_content(&self, params: TabContentParams, _window: &Window, cx: &App) -> AnyElement {
@@ -506,7 +556,9 @@ impl Item for VideoView {
         cx: &App,
         f: &mut dyn FnMut(EntityId, &dyn project::ProjectItem),
     ) {
-        f(self.item.entity_id(), self.item.read(cx));
+        if let VideoSource::Item(item) = &self.source {
+            f(item.entity_id(), item.read(cx));
+        }
     }
 
     fn buffer_kind(&self, _cx: &App) -> ItemBufferKind {
@@ -523,8 +575,17 @@ impl Item for VideoView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Option<Entity<Self>>> {
-        let item = self.item.clone();
-        Task::ready(Some(cx.new(|cx| Self::new(item, cx))))
+        let view = match &self.source {
+            VideoSource::Item(item) => {
+                let item = item.clone();
+                cx.new(|cx| Self::new(item, cx))
+            }
+            VideoSource::File(path) => {
+                let path = path.clone();
+                cx.new(|cx| Self::for_file(path, cx))
+            }
+        };
+        Task::ready(Some(view))
     }
 
     fn deactivated(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {

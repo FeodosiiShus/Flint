@@ -11,12 +11,14 @@ mod image_view;
 mod tests;
 mod video_item;
 pub mod video_player;
+mod video_poster;
 mod video_view;
 
 use std::path::{Path, PathBuf};
 
 pub use image_view::ImageView;
-pub use video_item::{VideoItem, is_video_file};
+pub use video_item::{VideoItem, is_video_file, is_video_path};
+pub use video_poster::video_poster;
 pub use video_view::VideoView;
 
 use gpui::{App, SharedString};
@@ -50,6 +52,14 @@ pub(crate) fn file_tab_title(
         return file_name.to_string_lossy().into_owned().into();
     }
     tab_title(Some(path), detail, cx)
+}
+
+pub(crate) fn path_title(path: &Path) -> SharedString {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+        .into()
 }
 
 pub(crate) fn tab_title(path: Option<&ProjectPath>, detail: usize, _cx: &App) -> SharedString {

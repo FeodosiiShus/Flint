@@ -41,6 +41,7 @@ use crate::{
 };
 
 mod activity;
+mod agent_file;
 mod agent_image;
 pub mod child_sessions;
 pub mod claude;
@@ -66,6 +67,10 @@ use activity::{
     Generated, Loading, MidTurnMessages, RunningTurn, SentMessage, estimated_argument_tokens,
     estimated_tokens,
 };
+#[cfg(test)]
+pub(crate) use agent_file::HASHED_FILES;
+use agent_file::files_of;
+pub use agent_file::{AgentFile, FileKind, FileSource};
 pub use agent_image::{AgentImage, decode_picture};
 use child_sessions::ChildSessions;
 use mentions::MentionDelivery;
@@ -229,6 +234,8 @@ pub struct ToolEntry {
     pub line: Option<u32>,
     /// The pictures it returned.
     pub images: Vec<AgentImage>,
+    /// The files its content names. See [`Self::sent_files`] for the rest.
+    pub files: Vec<AgentFile>,
     pub readings: ToolReadings,
 }
 
@@ -1603,7 +1610,7 @@ pub(in crate::thread) struct TranscriptState {
     entries: Vec<ThreadEntry>,
     user_images: HashMap<usize, Vec<Arc<Image>>>,
     user_image_numbers: HashMap<usize, Vec<usize>>,
-    answer_images: HashMap<usize, Vec<AgentImage>>,
+    attachments: transcript::AnswerAttachments,
     plan: Vec<PlanItem>,
     permissions: Vec<PendingPermission>,
     elicitations: Vec<elicitation::Elicitation>,
@@ -4069,6 +4076,9 @@ impl AgentThread {
                 if let Some(image) = AgentImage::of(&chunk.content, &[]) {
                     let message_id = chunk.message_id.map(|id| id.0.to_string());
                     self.add_answer_image(image, message_id, cx);
+                } else if let Some(file) = AgentFile::of(&chunk.content) {
+                    let message_id = chunk.message_id.map(|id| id.0.to_string());
+                    self.add_answer_file(file, message_id, cx);
                 } else if let Some(text) = text_of(&chunk.content) {
                     let text = self.kiro_visible_text(&text);
                     if !text.is_empty() {
@@ -4507,26 +4517,10 @@ impl AgentThread {
         }
     }
 
-    fn add_answer_image(
-        &mut self,
-        image: AgentImage,
-        message_id: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        let starts_message = message_id.is_some() && message_id != self.assistant_message_id;
-        if starts_message {
-            self.assistant_message_id = message_id;
-        }
-        if starts_message || !matches!(self.entries.last(), Some(ThreadEntry::Assistant { .. })) {
-            self.push_assistant_text("", cx);
-        }
-        self.entries.add_answer_image(image);
-    }
-
     fn append_assistant_text(&mut self, text: &str, cx: &mut Context<Self>) {
         // Text after a picture belongs below it.
         if !matches!(self.entries.last(), Some(ThreadEntry::Assistant { .. }))
-            || self.entries.ends_with_image()
+            || self.entries.ends_with_attachment()
         {
             self.push_assistant_text(text, cx);
             return;
@@ -4559,7 +4553,10 @@ impl AgentThread {
             .entries
             .len()
             .checked_sub(interruptions + 1)
-            .filter(|index| self.entries.answer_images(*index).is_empty())
+            .filter(|index| {
+                self.entries.answer_images(*index).is_empty()
+                    && self.entries.answer_files(*index).is_empty()
+            })
             .and_then(|index| self.entries.entry_mut(index))
         else {
             return false;
@@ -5521,6 +5518,7 @@ fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> 
         failure: tool_failure(tool_call.status, tool_call.meta.as_ref()),
         background,
         images,
+        files: files_of(&tool_call.content),
         readings: ToolReadings::default(),
     };
     if let Some(output) = output {
@@ -5551,6 +5549,7 @@ fn new_tool(update: &schema::ToolCallUpdate) -> ToolEntry {
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: ToolReadings::default(),
     }
 }
@@ -5586,6 +5585,7 @@ fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) -> bool {
             fields.locations.as_deref().unwrap_or_default(),
         );
         tool.images = images_of(content, &tool.images);
+        tool.files = files_of(content);
         if let Some(output) = output_of(content) {
             tool.replace_streamed_output(&output);
         } else if !content

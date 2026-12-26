@@ -3334,7 +3334,7 @@ impl AgentsWindow {
             && Some(previous) != id
             && let Some(session) = self.session_mut(previous)
         {
-            session.last_worked = now;
+            session.leave(now, cx);
         }
         if let Some(id) = id
             && let Some(session) = self.session_mut(id)

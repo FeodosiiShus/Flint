@@ -29,6 +29,8 @@ Comparing after a turn the files that were changed at its start, in `crates/agen
 
 The rest of this page lists what comes from [JetBrains/intellij-community](https://github.com/JetBrains/intellij-community), licensed under Apache-2.0. JetBrains and IntelliJ names and logos are trademarks of JetBrains s.r.o.
 
+Which files of an answer are shown as cards, by their extension, in `crates/agents_window/src/thread/agent_file.rs` and `crates/agents_window/src/thread_view/file_cards.rs`, follows the idea of `packages/shared/src/mediaPreview.ts` of [T3 Code](https://github.com/pingdotgg/t3code), commit `142829be`. No code was copied. MIT, Copyright (c) 2026 T3 Tools Inc.
+
 ## Code and colors
 
 | In Flint                                                                                  | Source                                                                                                                                                                                                                    | Commit or tag                              |
