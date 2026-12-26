@@ -2127,9 +2127,7 @@ async fn the_branch_of_a_worktree_deleted_outside_flint_can_be_checked_out_again
 }
 
 #[gpui::test]
-async fn the_folder_of_a_worktree_deleted_outside_flint_can_be_used_again(
-    cx: &mut TestAppContext,
-) {
+async fn the_folder_of_a_worktree_deleted_outside_flint_can_be_used_again(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let gone = fixture.agent_path();
     git(

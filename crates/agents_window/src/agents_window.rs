@@ -1040,6 +1040,10 @@ impl AgentsWindow {
                         this.wake_hibernated_session(id, cx);
                         this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                     }
+                    // Worktrees come and go in the terminal and the editor.
+                    if let Some(folder) = this.selected_folder.clone() {
+                        this.read_checkouts(folder, cx);
+                    }
                     this.detect_harnesses_on_activation(cx);
                     this.visit_watched_session(window, cx);
                     this.schedule_hibernation(cx);
@@ -1640,6 +1644,12 @@ impl AgentsWindow {
         self.selected_folder = Some(folder.clone());
         self.schedule_state_save(cx);
         self.fetch_effort_unasked(cx);
+        self.read_checkouts(folder, cx);
+        cx.notify();
+    }
+
+    /// Reads which worktrees the folder's repository has, for the start page.
+    fn read_checkouts(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
         let fs = self.app_state.fs.clone();
         let git_binary = self.services.git_binary.clone();
         self._refresh_checkouts = cx.spawn(async move |this, cx| {
@@ -1677,6 +1687,8 @@ impl AgentsWindow {
                     if this.selected_folder.as_ref() != Some(&folder) {
                         return None;
                     }
+                    let worktrees_changed = this.checkouts_folder.as_ref() == Some(&folder)
+                        && this.checkouts.worktrees != checkouts.worktrees;
                     if !checkouts.is_repository {
                         this.checkout_mode = CheckoutMode::Local;
                     }
@@ -1691,13 +1703,23 @@ impl AgentsWindow {
                     this.checkouts = checkouts;
                     this.checkouts_folder = Some(folder.clone());
                     cx.notify();
-                    Some(this.window_handle)
+                    Some((this.window_handle, worktrees_changed))
                 })
                 .ok()
                 .flatten();
-            if let Some(window_handle) = window_handle {
+            if let Some((window_handle, worktrees_changed)) = window_handle {
                 cx.update_window(window_handle, |_, window, cx| {
-                    this.update(cx, |this, cx| this.sync_worktree_form(window, cx))
+                    this.update(cx, |this, cx| {
+                        this.sync_worktree_form(window, cx);
+                        // The form says which worktree holds a branch or a folder.
+                        if worktrees_changed && let Some(form) = this.worktree_form.clone() {
+                            form.update(cx, |form, cx| {
+                                if let Some(repository) = form.repository().cloned() {
+                                    form.select_repository(repository, window, cx);
+                                }
+                            });
+                        }
+                    })
                 })
                 .ok();
             }
@@ -4179,15 +4201,21 @@ impl AgentsWindow {
                         worktree::remove_worktree(fs.as_ref(), &path, git_binary.as_deref()).await
                     })
                     .await;
-                if let Err(error) = result {
-                    let problem = format!("The worktree {} stays: {error:#}", worktree.display());
-                    this.update_in(cx, |this, _window, cx| {
+                this.update_in(cx, |this, _window, cx| match result {
+                    Ok(()) => {
+                        if let Some(folder) = this.selected_folder.clone() {
+                            this.read_checkouts(folder, cx);
+                        }
+                    }
+                    Err(error) => {
+                        let problem =
+                            format!("The worktree {} stays: {error:#}", worktree.display());
                         this.sidebar.update(cx, |sidebar, cx| {
                             sidebar.report_history_problem(problem.into(), cx)
                         });
-                    })
-                    .ok();
-                }
+                    }
+                })
+                .ok();
             }
             anyhow::Ok(())
         })
