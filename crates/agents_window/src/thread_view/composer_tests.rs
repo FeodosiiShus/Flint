@@ -1296,7 +1296,25 @@ pub(crate) fn open_composer_menu(cx: &mut VisualTestContext) {
 
 pub(crate) fn press_composer_menu(cx: &mut VisualTestContext, label: &str) {
     open_composer_menu(cx);
-    click_at(cx, &format!("MENU_ITEM-{label}"));
+    let entry = format!("MENU_ITEM-{label}");
+    draw(cx);
+    if !has_bounds(cx, &entry) {
+        open_more_commands(cx);
+    }
+    click_at(cx, &entry);
+}
+
+pub(super) fn open_more_commands(cx: &mut VisualTestContext) {
+    draw(cx);
+    let trigger = if has_bounds(cx, "MENU_ITEM-More omp commands") {
+        "MENU_ITEM-More omp commands"
+    } else {
+        "MENU_ITEM-More Kiro commands"
+    };
+    click_at(cx, trigger);
+    // The submenu is placed by the frame after the one that opens it.
+    draw(cx);
+    draw(cx);
 }
 
 fn scroll_wheel(
@@ -2184,6 +2202,25 @@ async fn limits_move_nothing_else_in_the_footer_when_they_arrive(cx: &mut TestAp
             );
         }
     }
+}
+
+#[gpui::test]
+async fn usage_without_limits_still_has_something_to_point_at(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.cost = Some(crate::thread::SessionCost {
+                amount: 0.21,
+                currency: "USD".into(),
+            });
+            cx.notify();
+        });
+    });
+    draw(cx);
+    let details = assert_bounds(cx, "footer-usage-details");
+    assert!(details.size.width > gpui::px(0.));
 }
 
 fn agent_that_keeps_working() -> Arc<FakeLauncher> {

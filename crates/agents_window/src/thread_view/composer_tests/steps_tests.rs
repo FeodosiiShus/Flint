@@ -382,3 +382,19 @@ async fn an_opened_command_is_not_said_again_above_its_output(cx: &mut TestAppCo
     assert_bounds(cx, "tool-command");
     assert!(!has_bounds(cx, "command-text"));
 }
+
+#[gpui::test]
+async fn one_folded_step_says_what_it_was_about_once_opened(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.run_until_parked();
+    push_entries(&view, cx, vec![read_tool(0, ToolCallStatus::Completed)]);
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-tool-title-0"));
+
+    click_at(cx, "thread-tool-header-0");
+    draw(cx);
+    assert_bounds(cx, "thread-tool-title-0");
+}

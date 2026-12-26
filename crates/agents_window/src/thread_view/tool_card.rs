@@ -251,6 +251,31 @@ impl Timeline {
         })
     }
 
+    /// What one step was about, under the line that only counts it.
+    pub(super) fn render_tool_title(
+        &self,
+        index: usize,
+        tool: &ToolEntry,
+        summary: &ToolSummary,
+        cx: &Context<Self>,
+    ) -> Div {
+        let label = Label::new(summary.label.clone())
+            .color(Color::Muted)
+            .truncate();
+        let label = match &summary.location {
+            Some(location) => self.render_location(index, location, label, cx),
+            None => div().min_w_0().child(label).into_any_element(),
+        };
+        h_flex()
+            .debug_selector(move || format!("thread-tool-title-{index}"))
+            .w_full()
+            .min_w_0()
+            .min_h(px(28.))
+            .gap_2()
+            .child(self.tool_status_icon(tool, cx))
+            .child(h_flex().flex_1().min_w_0().child(label))
+    }
+
     fn render_tool_header(
         &self,
         index: usize,

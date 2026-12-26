@@ -1,7 +1,8 @@
 use gpui::Modifiers;
 use serde_json::from_value;
 
-use super::view_tests::answer;
+use super::controls_tests::{busy_agent, requests, type_and_send};
+use super::view_tests::{answer, queued_messages};
 use super::*;
 use crate::thread::{AgentQuota, ThreadStatus, TurnStats};
 use crate::thread_view::omp_panel::OmpTab;
@@ -166,9 +167,26 @@ async fn the_plus_menu_attaches_opens_history_and_lists_the_harness_entries(
     {
         let (omp_view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
         open_composer_menu(cx);
-        assert_bounds(cx, "MENU_ITEM-Model roles");
-        assert_bounds(cx, "MENU_ITEM-Compact");
-        assert_bounds(cx, "MENU_ITEM-Fork into a copy");
+        let short = [
+            "Attach files…",
+            "Past conversations",
+            "Models…",
+            "Task agents",
+            "Session tree",
+            "More omp commands",
+        ]
+        .map(|label| assert_bounds(cx, &format!("MENU_ITEM-{label}")));
+        assert!(
+            short
+                .windows(2)
+                .all(|pair| pair[0].bottom() <= pair[1].top())
+        );
+        assert!(short[0].top() >= px(0.), "the menu is not cut off");
+        assert!(!has_bounds(cx, "MENU_ITEM-Compact"));
+        open_more_commands(cx);
+        for label in ["Model roles", "Extensions", "Compact", "Fork into a copy"] {
+            assert_bounds(cx, &format!("MENU_ITEM-{label}"));
+        }
         assert!(!has_bounds(cx, "MENU_ITEM-Context"));
         click_at(cx, "MENU_ITEM-Model roles");
         cx.run_until_parked();
@@ -179,6 +197,8 @@ async fn the_plus_menu_attaches_opens_history_and_lists_the_harness_entries(
 
     let (kiro_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
     open_composer_menu(cx);
+    assert!(!has_bounds(cx, "MENU_ITEM-Context"));
+    open_more_commands(cx);
     assert_bounds(cx, "MENU_ITEM-Context");
     assert_bounds(cx, "MENU_ITEM-Rewind");
     assert!(!has_bounds(cx, "MENU_ITEM-Model roles"));
@@ -287,4 +307,34 @@ async fn the_card_is_wide_and_centred_and_lines_up_with_the_answer(cx: &mut Test
     let field_text_x = composer.left() + px(1.) + px(15.);
     let answer_text_x = row.left() + crate::design::COLUMN_INSET;
     assert_eq!(field_text_x, answer_text_x);
+}
+
+#[gpui::test]
+async fn a_waiting_message_is_one_row_that_is_sent_at_once_from_its_menu(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = busy_agent();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    type_and_send(cx, &["first"]);
+    draw(cx);
+    let field = assert_bounds(cx, "thread-composer");
+    type_and_send(cx, &["second"]);
+    draw(cx);
+
+    let row = assert_bounds(cx, "thread-queue-item-0");
+    let strip = assert_bounds(cx, "thread-strip");
+    assert_eq!(row.size.height, strip.size.height);
+    assert!(row.bottom() <= strip.top());
+    assert_eq!(
+        assert_bounds(cx, "thread-composer").bottom(),
+        field.bottom()
+    );
+    assert!(!has_bounds(cx, "thread-queue-send-0"));
+    let change = assert_bounds(cx, "thread-queue-change-0");
+    let remove = assert_bounds(cx, "thread-queue-remove-0");
+    assert!(change.right() <= remove.left() && remove.right() <= row.right());
+
+    controls_tests::right_click(cx, "thread-queue-item-0");
+    click_at(cx, "MENU_ITEM-Send Now");
+    assert_eq!(requests(&launcher, "session/cancel").len(), 1);
+    assert_eq!(queued_messages(&view, cx), ["second"]);
 }

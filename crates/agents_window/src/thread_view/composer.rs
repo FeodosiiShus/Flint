@@ -27,6 +27,7 @@ use ui::{
     GatedSurface as _, LoadingGate, PopoverMenu, PopoverMenuHandle, ReadyGate, SurfaceMotion,
     SurfacePresence, Tooltip, prelude::*,
 };
+use util::ResultExt as _;
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use super::{
@@ -53,6 +54,7 @@ use super::{
     session_controls::{SessionPickerDelegate, history_entry_label},
     suggestions::{EarlyKey, SuggestionKind, Suggestions},
     timeline::EntryKey,
+    tool_body::ToolSection,
     tool_body::{ToolCache, ToolLook, render_sections},
 };
 use crate::{
@@ -822,11 +824,16 @@ impl ComposerArea {
                     )
                     .into_any_element()
                 });
-                let details = self
+                let (details, shows_call) = self
                     .render_permission_details(index, permission, window, cx)
-                    .unwrap_or_else(|| {
-                        command_box(permission.title.clone().into(), cx).into_any_element()
+                    .map_or((None, false), |(details, shows_call)| {
+                        (Some(details), shows_call)
                     });
+                // The title is often the command, and the output beside it need not repeat it.
+                let title = (!shows_call).then(|| {
+                    command_box(permission.title.clone(), cx)
+                        .debug_selector(move || format!("permission-title-{index}"))
+                });
                 design::question_card(cx)
                     .debug_selector(move || format!("permission-card-{index}"))
                     .flex()
@@ -834,7 +841,8 @@ impl ComposerArea {
                     .p_3()
                     .gap_3()
                     .child(question_header(question_title(thread, permission), show))
-                    .child(details)
+                    .children(title)
+                    .children(details)
                     .child(PermissionPrompts::render_answers(
                         &self.permission_prompts,
                         index,
@@ -848,14 +856,14 @@ impl ComposerArea {
 
     /// What a permission is asked for, as the terminal's prompt shows it: the
     /// plan Claude Code's ExitPlanMode wants approved, the edit or the
-    /// command.
+    /// command. The flag says that the command or the change itself is among it.
     fn render_permission_details(
         &self,
         index: usize,
         permission: &PendingPermission,
         window: &Window,
         cx: &App,
-    ) -> Option<AnyElement> {
+    ) -> Option<(AnyElement, bool)> {
         let thread = self.thread.read(cx);
         let sections = thread
             .permission_tool(permission)
@@ -870,8 +878,14 @@ impl ComposerArea {
                     .sections
             })
             .filter(|sections| !sections.is_empty())?;
+        let shows_call = sections.iter().any(|section| {
+            matches!(
+                section,
+                ToolSection::Command { .. } | ToolSection::Diff { .. }
+            )
+        });
         let scroll = self.permission_prompts.read(cx).details_scroll(permission);
-        Some(
+        Some((
             request_inset(("permission-details", index), &scroll, cx)
                 .debug_selector(move || format!("permission-details-{index}"))
                 .children(
@@ -887,7 +901,8 @@ impl ComposerArea {
                     .map(|section| div().flex_none().w_full().min_w_0().child(section)),
                 )
                 .into_any_element(),
-        )
+            shows_call,
+        ))
     }
 
     /// Keeps one card per form the agent waits on, so what the user has
@@ -1341,20 +1356,25 @@ impl ComposerArea {
                     window,
                     cx,
                     move |mut menu, _window, cx| {
+                        menu = menu.fixed_width(px(250.).into());
                         let attach_view = weak_view.clone();
-                        menu = menu.entry("Attach files…", None, move |window, cx| {
-                            attach_view
-                                .update(cx, |_, cx| {
-                                    pick_files(
-                                        window,
-                                        cx,
-                                        |this: &mut ComposerArea, paths, window, cx| {
-                                            this.attach(Incoming::Files(paths), window, cx);
-                                        },
-                                    );
-                                })
-                                .ok();
-                        });
+                        menu = menu.item(
+                            ContextMenuEntry::new("Attach files…")
+                                .icon(IconName::Image)
+                                .handler(move |window, cx| {
+                                    attach_view
+                                        .update(cx, |_, cx| {
+                                            pick_files(
+                                                window,
+                                                cx,
+                                                |this: &mut ComposerArea, paths, window, cx| {
+                                                    this.attach(Incoming::Files(paths), window, cx);
+                                                },
+                                            );
+                                        })
+                                        .log_err();
+                                }),
+                        );
                         let history = weak_thread
                             .read_with(cx, |thread, _| history_entry_label(thread))
                             .ok()
@@ -1364,18 +1384,23 @@ impl ComposerArea {
                                 .read_with(cx, |thread, _| thread.status.is_running())
                                 .unwrap_or(true);
                             let show = history_menu.clone();
-                            menu =
-                                menu.item(ContextMenuEntry::new(label).disabled(running).handler(
-                                    move |window, cx| {
-                                        let show = show.clone();
-                                        // Opened after this menu has given the focus back, so
-                                        // that closing the list returns it there again.
-                                        window.defer(cx, move |window, cx| {
-                                            window
-                                                .defer(cx, move |window, cx| show.show(window, cx));
-                                        });
-                                    },
-                                ));
+                            let can_resume = weak_thread
+                                .read_with(cx, |thread, _| thread.can_resume())
+                                .unwrap_or(false);
+                            let icon = if can_resume {
+                                IconName::Clock
+                            } else {
+                                IconName::Plus
+                            };
+                            let entry = ContextMenuEntry::new(label).icon(icon);
+                            menu = menu.item(entry.disabled(running).handler(move |window, cx| {
+                                let show = show.clone();
+                                // Opened after this menu has given the focus back, so
+                                // that closing the list returns it there again.
+                                window.defer(cx, move |window, cx| {
+                                    window.defer(cx, move |window, cx| show.show(window, cx));
+                                });
+                            }));
                         }
                         let running = weak_thread
                             .read_with(cx, |thread, _| thread.status.is_running())
@@ -1810,17 +1835,31 @@ impl ComposerArea {
                 is_kept
             });
         }
-        let (right, left): (Vec<_>, Vec<_>) = parts.into_iter().partition(|part| part.is_trailing);
+        let (mut right, left): (Vec<_>, Vec<_>) =
+            parts.into_iter().partition(|part| part.is_trailing);
         let details = self.usage_details(cx);
+        // The details need something to point at, also without limits or room for them.
+        if right.is_empty() && !details.is_empty() {
+            right.push(FooterPart {
+                rank: FooterRank::Quota,
+                selector: "footer-usage-details",
+                icon: None,
+                text: "Usage".into(),
+                color: Color::Placeholder,
+                is_trailing: true,
+                tooltip: None,
+            });
+        }
         let tooltip_rows = details.clone();
         let right = h_flex()
             .id("session-footer-right")
             .min_w_0()
             .items_center()
             .when(!details.is_empty(), |this| {
-                this.tooltip(Tooltip::element(move |_, _| {
-                    usage_details_table(&tooltip_rows)
-                }))
+                this.tooltip(move |_, cx| {
+                    let rows = tooltip_rows.clone();
+                    cx.new(|_| UsageCard { rows }).into()
+                })
             })
             .child(footer_parts_row(right, true));
         h_flex()
@@ -2292,9 +2331,31 @@ fn footer_parts_row(parts: Vec<FooterPart>, with_separators: bool) -> Div {
         .children(elements)
 }
 
+/// The card has room to spell out the short names of the line under the message field.
+fn limit_name(label: &SharedString) -> SharedString {
+    match label.as_ref() {
+        "5h" => "5 hours".into(),
+        "7d" => "7 days".into(),
+        _ => label.clone(),
+    }
+}
+
+/// The card of the limits. A plain tooltip stops at the width of a sentence, which cuts it off.
+struct UsageCard {
+    rows: Vec<(SharedString, SharedString)>,
+}
+
+impl Render for UsageCard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        ui::tooltip_container(cx, |container, _| {
+            container.child(usage_details_table(&self.rows))
+        })
+    }
+}
+
 fn usage_details_table(rows: &[(SharedString, SharedString)]) -> AnyElement {
     v_flex()
-        .w(px(330.))
+        .w(px(306.))
         .gap(px(2.))
         .children(rows.iter().map(|(label, value)| {
             if value.is_empty() {
@@ -2302,6 +2363,11 @@ fn usage_details_table(rows: &[(SharedString, SharedString)]) -> AnyElement {
                     .color(Color::Default)
                     .into_any_element()
             } else {
+                // A limit reads "3% · resets in 2h": the reset stands alone at the right.
+                let (amount, reset) = match value.split_once(" · ") {
+                    Some((amount, reset)) => (SharedString::from(amount.to_string()), Some(reset)),
+                    None => (value.clone(), None),
+                };
                 h_flex()
                     .w_full()
                     .gap(px(10.))
@@ -2309,15 +2375,11 @@ fn usage_details_table(rows: &[(SharedString, SharedString)]) -> AnyElement {
                         div()
                             .w(px(92.))
                             .flex_none()
-                            .child(Label::new(label.clone()).color(Color::Muted)),
+                            .child(Label::new(limit_name(label)).color(Color::Muted)),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .justify_end()
-                            .child(Label::new(value.clone()).color(Color::Placeholder)),
+                    .child(div().flex_1().min_w_0().child(Label::new(amount)))
+                    .children(
+                        reset.map(|reset| Label::new(reset.to_string()).color(Color::Placeholder)),
                     )
                     .into_any_element()
             }

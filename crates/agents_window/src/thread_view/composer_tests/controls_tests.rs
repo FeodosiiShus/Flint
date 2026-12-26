@@ -26,7 +26,7 @@ use crate::{
     },
 };
 
-fn requests(launcher: &Arc<FakeLauncher>, name: &str) -> Vec<Value> {
+pub(super) fn requests(launcher: &Arc<FakeLauncher>, name: &str) -> Vec<Value> {
     launcher
         .agent()
         .received
@@ -443,7 +443,7 @@ async fn the_activity_bar_opens_and_closes_its_parts(cx: &mut TestAppContext) {
 }
 
 /// An agent that takes images and works on a prompt until the test ends the turn.
-fn busy_agent() -> Arc<FakeLauncher> {
+pub(super) fn busy_agent() -> Arc<FakeLauncher> {
     Arc::new(FakeLauncher::new(|message, agent| {
         let id = &message["id"];
         match method(message) {
@@ -474,7 +474,7 @@ fn end_turn(launcher: &Arc<FakeLauncher>, reason: &str, cx: &mut VisualTestConte
     cx.run_until_parked();
 }
 
-fn type_and_send(cx: &mut VisualTestContext, texts: &[&str]) {
+pub(super) fn type_and_send(cx: &mut VisualTestContext, texts: &[&str]) {
     for text in texts {
         cx.simulate_input(text);
         cx.simulate_keystrokes("enter");
@@ -593,7 +593,7 @@ async fn a_queued_message_is_sent_now(cx: &mut TestAppContext) {
     cx.simulate_input("third ");
     paste_image(cx, b"shot");
     cx.simulate_keystrokes("enter");
-    click_at(cx, "thread-queue-send-1");
+    send_now(cx, "thread-queue-item-1");
     assert_eq!(requests(&launcher, "session/cancel").len(), 1);
     end_turn(&launcher, "cancelled", cx);
     assert_eq!(queued_messages(&view, cx), ["second"]);
@@ -2064,6 +2064,46 @@ async fn a_permission_card_for_an_edit_names_the_file_before_it_is_allowed(
     let card = assert_bounds(cx, "permission-card-0");
     let path = assert_bounds(cx, "permission-\"ask-1\"-0-file");
     assert!(card.contains(&path.center()));
+}
+
+#[gpui::test]
+async fn a_permission_card_for_a_described_command_shows_the_command(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.ask(
+                "ask-1",
+                "session/request_permission",
+                json!({
+                    "sessionId": "session-1",
+                    "toolCall": {"toolCallId": "run", "title": "rm -rf target",
+                        "kind": "execute", "status": "pending", "content": [
+                            {"type": "content", "content":
+                                {"type": "text", "text": "Remove the build"}}]},
+                    "options": permission_options(),
+                }),
+            ),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let long = answer(&"A paragraph of the answer.\n\n".repeat(80), cx);
+    push_entries(&view, cx, vec![user("before"), long]);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    view.update(cx, |view, cx| {
+        view.timeline
+            .update(cx, |timeline, cx| timeline.scroll_to_row(0, cx))
+    });
+    draw(cx);
+    draw(cx);
+    let card = assert_bounds(cx, "permission-card-0");
+    assert!(card.contains(&assert_bounds(cx, "permission-title-0").center()));
+    assert_bounds(cx, "permission-details-0");
 }
 
 #[gpui::test]
@@ -5619,8 +5659,7 @@ fn is_panel_revealed(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> O
 async fn omps_panel_with_its_settings_at_hand_is_seen_at_once(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (_launcher, _cli, view, cx) = open_omp(&app_state, cx);
-    open_composer_menu(cx);
-    click_at(cx, "MENU_ITEM-Model roles");
+    press_composer_menu(cx, "Model roles");
     draw(cx);
     assert_eq!(is_panel_revealed(&view, cx), Some(true));
 }
@@ -5633,8 +5672,7 @@ async fn omps_panel_stays_unseen_while_its_settings_are_read(cx: &mut TestAppCon
         view.thread
             .update(cx, |thread, _| thread.set_omp_cli(Arc::new(UnansweringCli)))
     });
-    open_composer_menu(cx);
-    click_at(cx, "MENU_ITEM-Model roles");
+    press_composer_menu(cx, "Model roles");
     draw(cx);
     assert_eq!(is_panel_revealed(&view, cx), Some(false));
 
@@ -5651,8 +5689,7 @@ async fn omps_panel_stays_unseen_while_its_settings_are_read(cx: &mut TestAppCon
 async fn omps_menu_and_tabs_open_its_panel(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (launcher, cli, view, cx) = open_omp(&app_state, cx);
-    open_composer_menu(cx);
-    click_at(cx, "MENU_ITEM-Model roles");
+    press_composer_menu(cx, "Model roles");
     assert_eq!(omp_tab(&view, cx), Some(OmpTab::Roles));
     for (label, tab) in [
         ("Extensions", OmpTab::Extensions),
@@ -5679,8 +5716,7 @@ async fn omps_roles_are_set_and_cleared(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (_launcher, cli, _view, cx) = open_omp(&app_state, cx);
     cx.simulate_resize(gpui::size(px(1200.), px(900.)));
-    open_composer_menu(cx);
-    click_at(cx, "MENU_ITEM-Model roles");
+    press_composer_menu(cx, "Model roles");
     draw(cx);
 
     open_popover(cx, "omp-role-level-smol");
@@ -5716,8 +5752,7 @@ async fn omps_agents_are_switched_and_overridden(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (_launcher, cli, view, cx) = open_omp(&app_state, cx);
     cx.simulate_resize(gpui::size(px(1200.), px(900.)));
-    open_composer_menu(cx);
-    click_at(cx, "MENU_ITEM-Task agents");
+    press_composer_menu(cx, "Task agents");
     draw(cx);
     let index = view.read_with(cx, |view, cx| {
         let config = view.thread.read(cx).omp.config.as_ref();
@@ -5764,8 +5799,7 @@ async fn omps_agents_keep_what_was_changed_elsewhere(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (_launcher, cli, _view, cx) = open_omp(&app_state, cx);
     cx.simulate_resize(gpui::size(px(1200.), px(900.)));
-    open_composer_menu(cx);
-    click_at(cx, "MENU_ITEM-Task agents");
+    press_composer_menu(cx, "Task agents");
     draw(cx);
     cli.changed_elsewhere.lock().extend([
         ("task.disabledAgents".to_string(), json!(["reviewer"])),
@@ -5796,8 +5830,7 @@ async fn omps_panel_reads_the_settings_each_time_it_opens(cx: &mut TestAppContex
     let app_state = init(cx);
     let (_launcher, cli, _view, cx) = open_omp(&app_state, cx);
     cx.simulate_resize(gpui::size(px(1200.), px(900.)));
-    open_composer_menu(cx);
-    click_at(cx, "MENU_ITEM-Model roles");
+    press_composer_menu(cx, "Model roles");
     draw(cx);
     assert_bounds(cx, "omp-role-clear-smol");
     click_at(cx, "omp-panel-close");
@@ -5805,8 +5838,7 @@ async fn omps_panel_reads_the_settings_each_time_it_opens(cx: &mut TestAppContex
     cli.changed_elsewhere
         .lock()
         .insert("modelRoles".into(), json!({}));
-    open_composer_menu(cx);
-    click_at(cx, "MENU_ITEM-Model roles");
+    press_composer_menu(cx, "Model roles");
     draw(cx);
     assert!(!has_bounds(cx, "omp-role-clear-smol"));
 }
@@ -5815,8 +5847,7 @@ async fn omps_panel_reads_the_settings_each_time_it_opens(cx: &mut TestAppContex
 async fn omps_extensions_are_switched_by_provider(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (launcher, _cli, _view, cx) = open_omp(&app_state, cx);
-    open_composer_menu(cx);
-    click_at(cx, "MENU_ITEM-Extensions");
+    press_composer_menu(cx, "Extensions");
     click_at(cx, "omp-provider-0");
     assert_eq!(
         requests(&launcher, "_omp/extensions/toggle"),
@@ -5933,11 +5964,7 @@ async fn omps_terminal_hands_the_session_back(cx: &mut TestAppContext) {
     click_at(cx, "omp-pick-up");
     assert!(!is_in_terminal(cx));
 
-    open_composer_menu(cx);
-    click_at(
-        cx,
-        "MENU_ITEM-Continue in omp's terminal (tree, branch, settings…)",
-    );
+    press_composer_menu(cx, "Continue in omp's terminal (tree, branch, settings…)");
     assert_eq!(*cli.terminals.lock(), [terminal.clone(), terminal]);
     view.read_with(cx, |view, cx| {
         assert!(view.thread.read(cx).entries.iter().any(|entry| matches!(
@@ -5956,9 +5983,8 @@ async fn omps_menu_runs_its_commands(cx: &mut TestAppContext) {
         .iter()
         .flat_map(|(_, actions)| *actions);
     for action in actions {
-        open_composer_menu(cx);
         let sent_before = prompts(&launcher).len();
-        click_at(cx, &format!("MENU_ITEM-{}", action.label));
+        press_composer_menu(cx, action.label);
         if action.command == "/model" {
             assert_bounds(cx, "model-hub");
             assert_eq!(prompts(&launcher).len(), sent_before);
@@ -5970,8 +5996,7 @@ async fn omps_menu_runs_its_commands(cx: &mut TestAppContext) {
         let sent = prompts(&launcher).pop().expect("omp is asked");
         assert_eq!(sent[0]["text"], json!(action.command), "{}", action.label);
     }
-    open_composer_menu(cx);
-    click_at(cx, "MENU_ITEM-Fork into a copy");
+    press_composer_menu(cx, "Fork into a copy");
     assert_eq!(requests(&launcher, "session/fork").len(), 1);
 }
 
@@ -6288,4 +6313,10 @@ async fn a_wide_panels_file_tree_hides_and_shows_again(cx: &mut TestAppContext) 
         view.read_with(cx, |view, _| view.review_panel().is_none()),
         "the keys of the window still work"
     );
+}
+
+fn send_now(cx: &mut VisualTestContext, row: &str) {
+    draw(cx);
+    right_click(cx, row);
+    click_at(cx, "MENU_ITEM-Send Now");
 }
