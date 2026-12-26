@@ -884,6 +884,35 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn files_in_a_submodule_of_a_linked_worktree_are_changes(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (_library, _directory, folder) = repository_of_repositories();
+        let worktrees = tempfile::tempdir().expect("a temporary directory");
+        let worktree = worktrees
+            .path()
+            .canonicalize()
+            .expect("the directory exists")
+            .join("other");
+        let path = worktree.to_str().expect("the path is text");
+        git(&folder, &["worktree", "add", path, "-b", "other"]);
+        git(
+            &worktree,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "update",
+                "--init",
+            ],
+        );
+
+        let command = || write(&worktree, "libs/s/f", "one\ntwo\n");
+        let changes = changes_of(&worktree, command, cx).await;
+
+        assert_eq!(changes, [(Some("one\n".to_string()), 1, 0)]);
+    }
+
+    #[gpui::test]
     async fn files_in_submodules_and_nested_repositories_are_changes(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
         let (_library, _directory, folder) = repository_of_repositories();

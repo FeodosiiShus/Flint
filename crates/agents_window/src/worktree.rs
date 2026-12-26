@@ -208,7 +208,8 @@ async fn is_linked_worktree(fs: &dyn Fs, folder: &Path, common_directory: &Path)
     };
     let git_directory = resolve_symlinks(fs, &folder.join(git_directory.trim())).await;
     let worktrees = resolve_symlinks(fs, &common_directory.join("worktrees")).await;
-    git_directory.starts_with(worktrees)
+    // The submodules of a worktree have their folders further down.
+    git_directory.parent() == Some(worktrees.as_path())
 }
 
 /// What the last commit has of a file.
