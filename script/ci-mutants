@@ -869,7 +869,9 @@ def github(path: str):
 
 
 def gate(event: Path) -> None:
-    run = json.loads(event.read_text(encoding="utf-8"))["workflow_run"]
+    content = json.loads(event.read_text(encoding="utf-8"))
+    # "workflow_run.repository" doesn't name the default branch, the repository of the event does.
+    run = {**content["workflow_run"], "repository": content["repository"]}
     repository = run["repository"]["full_name"]
     branch, commit = run["head_branch"], run["head_sha"]
     # Unlike "git/ref", this answers with an empty list when the branch is gone.
