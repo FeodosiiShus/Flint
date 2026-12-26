@@ -10,6 +10,7 @@ use crate::{
     window::PrepaintStateIndex,
 };
 use accesskit::{Node, NodeId, Role};
+use collections::FxHashMap;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
@@ -81,6 +82,19 @@ impl A11y {
         self.nodes.previous_journal = previous;
     }
 
+    /// Where to return to if what is prepainted next is discarded. `None` while the tree isn't built.
+    pub(crate) fn checkpoint(&self) -> Option<Checkpoint> {
+        self.is_active().then(|| Checkpoint {
+            journal_length: self.nodes.journal.len(),
+            node_count: self.nodes.all_nodes.len(),
+            open_node: self.nodes.nodes_stack.last().cloned(),
+            open_name: self.nodes.names_stack.last().cloned(),
+            texts_in_place: self.nodes.texts_in_place.clone(),
+            focus: self.nodes.focus,
+            active_descendant: self.nodes.active_descendant,
+        })
+    }
+
     /// Adds the node of an element whose children follow. Returns whether it was added.
     pub(crate) fn open_node(&mut self, id: NodeId, node: Node, bounds: Bounds<Pixels>) -> bool {
         let role = node.role();
@@ -95,7 +109,46 @@ impl A11y {
     }
 }
 
+/// How far the tree was built before a prepaint that may be discarded, see [`Window::transact`].
+pub(crate) struct Checkpoint {
+    journal_length: usize,
+    node_count: usize,
+    open_node: Option<Node>,
+    open_name: Option<String>,
+    texts_in_place: FxHashMap<u64, usize>,
+    focus: Option<NodeId>,
+    active_descendant: Option<NodeId>,
+}
+
 impl A11yNodeBuilder {
+    /// Removes everything that was added since the checkpoint.
+    pub(crate) fn roll_back(&mut self, checkpoint: Checkpoint) {
+        for entry in self.journal.drain(checkpoint.journal_length..) {
+            match entry {
+                JournalEntry::Open { id, .. }
+                | JournalEntry::Leaf { id, .. }
+                | JournalEntry::Text { id, .. } => {
+                    self.seen_ids.remove(&id);
+                }
+                JournalEntry::Close { .. }
+                | JournalEntry::Focusable { .. }
+                | JournalEntry::Focused { .. }
+                | JournalEntry::ActiveDescendant { .. } => {}
+            }
+        }
+        self.all_nodes.truncate(checkpoint.node_count);
+        // Prepainting is balanced, so only what is added to the innermost open node can remain.
+        if let (Some(node), Some(open_node)) = (self.nodes_stack.last_mut(), checkpoint.open_node) {
+            *node = open_node;
+        }
+        if let (Some(name), Some(open_name)) = (self.names_stack.last_mut(), checkpoint.open_name) {
+            *name = open_name;
+        }
+        self.texts_in_place = checkpoint.texts_in_place;
+        self.focus = checkpoint.focus;
+        self.active_descendant = checkpoint.active_descendant;
+    }
+
     fn has_focus(&self) -> bool {
         self.focus.is_some()
     }
@@ -270,9 +323,10 @@ pub(crate) fn scaled_rect(bounds: Bounds<Pixels>, scale: f32) -> accesskit::Rect
 mod tests {
     use super::{A11y, JournalEntry};
     use crate::{
-        self as gpui, AnyView, AppContext as _, Bounds, Context, Entity, IntoElement,
-        ParentElement as _, Render, SharedString, StyleRefinement, Styled as _, TestAppContext,
-        Text, Window, div,
+        self as gpui, AnyView, AppContext as _, AvailableSpace, Bounds, Context, Entity,
+        InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+        StatefulInteractiveElement as _, StyleRefinement, Styled as _, TestAppContext, Text,
+        Window, canvas, div,
     };
     use accesskit::{Node, NodeId, Rect, Role, TreeUpdate};
     use std::sync::{
@@ -428,6 +482,58 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|window, _| assert_eq!(shown_texts(window), ["After", "In the panel"]));
+    }
+
+    /// Prepaints its content, discards it and prepaints it again, as a list does to scroll.
+    struct PrepaintedTwice;
+
+    impl Render for PrepaintedTwice {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let content = || {
+                div()
+                    .child("Plain text")
+                    .child(div().id("save").role(Role::Button).child("Save"))
+                    .into_any_element()
+            };
+            let prepaint = canvas(
+                move |bounds, window, cx| {
+                    let space = bounds.size.map(AvailableSpace::Definite);
+                    let discarded = window.transact(|window| {
+                        content().prepaint_as_root(bounds.origin, space, window, cx);
+                        Err::<(), ()>(())
+                    });
+                    assert!(discarded.is_err());
+                    window
+                        .transact(|window| {
+                            content().prepaint_as_root(bounds.origin, space, window, cx);
+                            Ok::<(), ()>(())
+                        })
+                        .ok();
+                },
+                |_, _, _, _| {},
+            );
+            div()
+                .id("around")
+                .role(Role::ListItem)
+                .size_full()
+                .child("Item")
+                .child(prepaint.size_full())
+        }
+    }
+
+    #[gpui::test]
+    fn what_a_list_discards_is_not_read_twice(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| PrepaintedTwice);
+        let nodes = cx.update(|window, cx| window.read_accessibility_tree(cx));
+        let names = |role| {
+            nodes
+                .iter()
+                .filter(|node| node.role() == role)
+                .map(|node| node.label().unwrap_or_default())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(Role::Button), ["Save"]);
+        assert_eq!(names(Role::ListItem), ["Item Plain text"]);
     }
 
     #[gpui::test]
