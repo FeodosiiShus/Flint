@@ -35,7 +35,7 @@ use anyhow::Context as _;
 use chrono::{DateTime, Utc};
 use db::kvp::KeyValueStore;
 use editor::{Editor, EditorEvent};
-use fs::Fs;
+use fs::{Fs, RemoveOptions};
 use futures::channel::oneshot;
 use git_ui_core::worktree_dialog::{
     NewWorktreeForm, NewWorktreeFormEvent, NewWorktreePrefill, NewWorktreeRequest,
@@ -4668,6 +4668,12 @@ impl AgentsWindow {
     fn stop_agent(&mut self, id: ThreadId, cx: &mut Context<Self>) -> Option<AgentSession> {
         let index = self.sessions.iter().position(|session| session.id == id)?;
         let session = self.sessions.remove(index);
+        if let Some(file) = session.thread.read(cx).shell_folder_file() {
+            let file = file.to_path_buf();
+            let fs = self.app_state.fs.clone();
+            cx.background_spawn(async move { remove_shell_folder_file(fs.as_ref(), &file).await })
+                .detach_and_log_err(cx);
+        }
         let activity_id = session.activity_id;
         cx.update_default_global::<AgentActivity, _>(|activity, _| {
             activity.remove_session(activity_id)
@@ -5910,7 +5916,12 @@ impl AgentsWindow {
         let fs = self.app_state.fs.clone();
         self.queue_git_work(id, cx, async move |_, cx| {
             let written = cx
-                .background_spawn(async move { fs.load(&file).await })
+                .background_spawn(async move {
+                    let written = fs.load(&file).await?;
+                    // A command that runs no hook, as a rejected one, must not find it again.
+                    remove_shell_folder_file(fs.as_ref(), &file).await.log_err();
+                    anyhow::Ok(written)
+                })
                 .await;
             match written {
                 Ok(folder) => {
@@ -7175,6 +7186,14 @@ async fn load_folder_repository(
         worktree::repository_for_folder(fs.as_ref(), &folder, git_binary.as_deref()).await
     })
     .await
+}
+
+async fn remove_shell_folder_file(fs: &dyn Fs, file: &Path) -> anyhow::Result<()> {
+    let options = RemoveOptions {
+        recursive: false,
+        ignore_if_not_exists: true,
+    };
+    fs.remove_file(file, options).await
 }
 
 /// The branch checked out in `folder`. A folder outside git, or a repository

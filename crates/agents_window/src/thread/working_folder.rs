@@ -76,7 +76,13 @@ pub(super) fn ask_for_shell_folder(mut params: Value, file: Option<&Path>) -> Va
     let Some(directory) = file.parent() else {
         return params;
     };
-    let command = format!("mkdir -p {} && pwd > {}", quoted(directory), quoted(file));
+    // A subagent's shell is its own. Only the input of its hooks names an `agent_id`, and the
+    // same words in a command are escaped there.
+    let command = format!(
+        "input=$(cat); case $input in *'\"agent_id\":'*) ;; *) mkdir -p {} && pwd > {} ;; esac",
+        quoted(directory),
+        quoted(file)
+    );
     let hook = json!([{"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]);
     params["_meta"]["claudeCode"]["options"]["settings"]["hooks"] =
         json!({"PostToolUse": hook, "PostToolUseFailure": hook});
