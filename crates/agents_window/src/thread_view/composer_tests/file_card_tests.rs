@@ -500,6 +500,26 @@ async fn a_picture_unfolds_once_and_stays(cx: &mut TestAppContext) {
     }
 }
 
+fn scroll_to_entry(view: &Entity<ThreadView>, item_ix: usize, cx: &mut VisualTestContext) {
+    view.update(cx, |view, cx| {
+        view.timeline.update(cx, |timeline, cx| {
+            timeline.list.scroll_to(gpui::ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        });
+    });
+}
+
+/// Where the entry `ix` is on the screen.
+fn entry_top(view: &Entity<ThreadView>, ix: usize, cx: &mut VisualTestContext) -> gpui::Pixels {
+    view.read_with(cx, |view, cx| {
+        let bounds = view.timeline.read(cx).list.bounds_for_item(ix);
+        bounds.expect("the entry is laid out").top()
+    })
+}
+
 #[gpui::test]
 async fn a_picture_that_loads_above_leaves_what_is_read_in_place(cx: &mut TestAppContext) {
     let app_state = init(cx);
@@ -517,21 +537,32 @@ async fn a_picture_that_loads_above_leaves_what_is_read_in_place(cx: &mut TestAp
     launcher.agent().update("session-1", long_text());
     cx.run_until_parked();
 
-    view.update(cx, |view, cx| {
-        view.timeline.update(cx, |timeline, cx| {
-            timeline.list.scroll_to(gpui::ListOffset {
-                item_ix: 1,
-                offset_in_item: px(0.),
-            });
-            cx.notify();
-        });
+    scroll_to_entry(&view, 1, cx);
+    // Drawn without letting the background read the file yet.
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
     });
-    draw(cx);
     let read = scroll_top(&view, cx);
     assert_eq!(read.0, 1);
+    let top = entry_top(&view, 1, cx);
     cx.run_until_parked();
     draw(cx);
     assert_eq!(scroll_top(&view, cx), read);
+    assert_eq!(entry_top(&view, 1, cx), top);
+
+    // Once read, the picture is there at once when its step comes back into sight.
+    scroll_to_entry(&view, 0, cx);
+    draw(cx);
+    scroll_to_entry(&view, 1, cx);
+    draw(cx);
+    draw(cx);
+    scroll_to_entry(&view, 0, cx);
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert_bounds(cx, "tool-first-file-0-thumbnail-ready");
 }
 
 #[gpui::test]
