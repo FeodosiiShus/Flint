@@ -5072,19 +5072,6 @@ impl AgentThread {
             .filter(|change| change.is_removal)
             .map(|change| ((change.turn, change.diff.path()), change))
             .collect::<HashMap<_, _>>();
-        let moved_on = changes
-            .iter()
-            .filter_map(|change| {
-                let old_path = change.renamed_from.as_deref()?;
-                removals.get(&(change.turn, old_path))
-            })
-            .map(|removal| Arc::as_ptr(&removal.diff.file))
-            .collect::<HashSet<_>>();
-        let deleted = removals
-            .values()
-            .map(|removal| Arc::as_ptr(&removal.diff.file))
-            .filter(|removal| !moved_on.contains(removal))
-            .collect::<HashSet<_>>();
         let indices = listed
             .iter()
             .enumerate()
@@ -5117,18 +5104,14 @@ impl AgentThread {
             else {
                 continue;
             };
-            // Neither a file made again at the old path, nor one that is gone from the new path
-            // or holds only parts of its text there, is a rename any more.
+            // Neither a file made again at the old path, nor one whose new path holds only parts
+            // of its text, is a rename any more.
             let is_rename = old_source
                 .edits
                 .last()
                 .is_some_and(|edit| Arc::ptr_eq(edit, &removal.diff.file))
                 && new.file.old_text.is_none()
-                && new_source.excerpts.len() <= 1
-                && new_source
-                    .edits
-                    .last()
-                    .is_none_or(|edit| !deleted.contains(&Arc::as_ptr(edit)));
+                && new_source.excerpts.len() <= 1;
             if !is_rename {
                 continue;
             }

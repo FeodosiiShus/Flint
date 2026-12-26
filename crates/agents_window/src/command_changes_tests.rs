@@ -841,5 +841,22 @@ async fn a_renamed_file_that_is_then_deleted_is_not_a_rename(cx: &mut TestAppCon
         .await
         .expect("the file is there");
     checkout.run_command("rm core.rs");
-    checkout.assert_changes(id, &[("big.rs", Some("one\n"), ""), ("core.rs", None, "")]);
+    // The new path left the list with its file, so what took it away is listed by itself.
+    checkout.assert_changes(
+        id,
+        &[
+            ("big.rs", Some("one\n"), ""),
+            ("core.rs", Some("one\n"), ""),
+        ],
+    );
+    let is_renamed = checkout.view.read_with(&checkout.cx, |this, cx| {
+        let session = this.session(id).expect("the session is there");
+        session
+            .thread
+            .read(cx)
+            .changed_diffs()
+            .iter()
+            .any(|diff| diff.renamed_from.is_some())
+    });
+    assert!(!is_renamed);
 }
