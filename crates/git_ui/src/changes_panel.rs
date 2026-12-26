@@ -239,6 +239,12 @@ impl ChangesPanel {
         &self.entries
     }
 
+    /// The added and deleted lines the summary shows.
+    #[cfg(test)]
+    pub(crate) fn line_totals(&self) -> (u32, u32) {
+        (self.added, self.deleted)
+    }
+
     fn change_count(&self) -> usize {
         self.entries.len()
     }

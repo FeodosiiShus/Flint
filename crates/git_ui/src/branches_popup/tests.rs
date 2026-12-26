@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 4153 lines")
+    expect(file_too_long, reason = "at most 4141 lines")
 )]
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -30,6 +30,8 @@ use super::rows::{PopupRow, summarize};
 use super::tree::RefRow;
 use super::*;
 use crate::branch_operations::integrate;
+
+mod opening;
 
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -2115,20 +2117,6 @@ async fn a_separator_keeps_the_rows_clear_of_the_search_field(cx: &mut TestAppCo
             "{selector} starts below the separator: {label:?}"
         );
     }
-}
-
-#[test]
-fn packed_sizes_respect_the_intellij_minimum_and_the_twenty_row_cap() {
-    let minimum = packed_size(px(100.), 3, px(4.));
-    assert_eq!(minimum.width, px(MIN_WIDTH_PX));
-    assert_eq!(minimum.height, px(MIN_HEIGHT_PX));
-    let wide = packed_size(px(500.), 3, px(4.));
-    assert_eq!(wide.width, px(502.));
-    assert_eq!(packed_size(px(2000.), 3, px(4.)).width, MAX_WIDTH);
-    assert_eq!(
-        packed_size(px(0.), 40, px(4.)).height,
-        packed_size(px(0.), MAX_VISIBLE_ROWS, px(4.)).height
-    );
 }
 
 #[gpui::test]
