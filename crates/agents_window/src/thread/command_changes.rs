@@ -872,7 +872,9 @@ mod tests {
             write(&folder, "libs/s/f", "one\ntwo\n");
             write(&folder, "nested/g", "one\ntwo\nthree\n");
         };
-        let changes = changes_of(&folder, command, cx).await;
+        let mut changes = changes_of(&folder, command, cx).await;
+        // A submodule that was clean at the start is compared after the other checkouts.
+        changes.sort_by_key(|(_, added, _)| *added);
 
         let before = Some("one\n".to_string());
         assert_eq!(changes, [(before.clone(), 1, 0), (before, 2, 0)]);
