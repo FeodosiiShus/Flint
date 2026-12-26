@@ -489,7 +489,7 @@ impl ComposerArea {
         if status.is_none() && background.is_none() && edits.is_none() {
             return None;
         }
-        let has_changes = !self.thread.read(cx).changed_diffs().is_empty();
+        let has_changes = edits.is_some();
         Some(
             h_flex()
                 .debug_selector(|| "thread-strip".into())
@@ -542,7 +542,12 @@ impl ComposerArea {
     fn render_edits(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let thread = self.thread.read(cx);
         let changed = thread.changed_diffs();
-        if changed.is_empty() {
+        // The files and their lines come in one step: before anything has been compared, there
+        // are no numbers to go with the files.
+        if changed
+            .iter()
+            .all(|diff| KnownCounts::of(diff) == KnownCounts::NotYet)
+        {
             return None;
         }
         let counts = total_counts_if_known(changed);
