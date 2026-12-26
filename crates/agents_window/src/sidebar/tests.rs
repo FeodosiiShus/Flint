@@ -316,9 +316,19 @@ async fn the_focus_ring_of_a_search_field_fades_in_and_typing_does_not_wait(
 
     let mut window = TestWindow::new(cx);
     window.add("/code/app", "one");
-    window
-        .cx
-        .update(|_, cx| ui::enable_surface_motion(true, cx));
+    window.cx.update(|_, cx| {
+        ui::enable_surface_motion(true, cx);
+        // The smooth caret runs on the real clock and would ask for frames after typing.
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .editor
+                    .cursor_animation
+                    .get_or_insert_default()
+                    .enabled = Some(false);
+            });
+        });
+    });
 
     window.press("cmd-shift-h");
     let focused = window.cx.update(|_, cx| cx.theme().colors().border_focused);
