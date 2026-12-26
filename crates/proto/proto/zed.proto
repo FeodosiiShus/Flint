@@ -410,6 +410,7 @@ message Envelope {
     GetTerminalShell get_terminal_shell = 494;
     GetTerminalShellResponse get_terminal_shell_response = 495; // current max
     GitConsoleLines git_console_lines = 496;
+    GitResetConfirmed git_reset_confirmed = 497;
   }
 
   reserved 87 to 88;
