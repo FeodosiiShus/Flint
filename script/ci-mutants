@@ -13,8 +13,9 @@
       Print the summary of all shards as Markdown.
 
   script/ci-mutants gate --event FILE
-      Start the workflow on the branch of a pull request whose checks just passed. FILE is the
-      "workflow_run" event of GitHub Actions. Needs `gh` and a checkout of the default branch.
+      Start the workflow on the branches of pull requests whose checks passed, unless the runners
+      are busy, and cancel its runs for replaced commits. FILE is the "workflow_run" event of
+      GitHub Actions. Needs `gh` and a checkout of the default branch.
 
   script/ci-mutants local CRATE [--base REVISION] [--file GLOB] [--limit COUNT]
       Test mutants of one crate in a copy of this checkout: those of the lines changed since
@@ -90,6 +91,10 @@ def cost_of(compile_seconds: float) -> "Cost":
 TRIGGERING_FILES = ("script/ci-mutants", ".github/workflows/mutants.yml")
 # The job of checks.yml that only a full run has.
 FULL_RESULT_JOB = "Checks result"
+# Mutation testing waits while this many runs of the checks are queued or running, and starts at
+# most as many runs as are missing to this number.
+MAXIMUM_CHECKED_PULL_REQUESTS = 2
+UNFINISHED = ("queued", "in_progress", "pending")
 TESTED = {"CaughtMutant": "caught", "MissedMutant": "missed", "Timeout": "timeout", "Unviable": "unviable"}
 # cargo-mutants reports with these that it did its work: nothing survived, something did, or a
 # mutant ran into the time limit.
@@ -868,20 +873,46 @@ def github(path: str):
     return json.loads(ci_plan.command_output("gh", "api", path))
 
 
-def gate(event: Path) -> None:
-    content = json.loads(event.read_text(encoding="utf-8"))
-    # "workflow_run.repository" doesn't name the default branch, the repository of the event does.
-    run = {**content["workflow_run"], "repository": content["repository"]}
-    repository = run["repository"]["full_name"]
-    branch, commit = run["head_branch"], run["head_sha"]
+def branch_head(repository: str, branch: str) -> str | None:
     # Unlike "git/ref", this answers with an empty list when the branch is gone.
     references = github(f"repos/{repository}/git/matching-refs/heads/{branch}")
-    head = next(
+    return next(
         (ref["object"]["sha"] for ref in references if ref["ref"] == f"refs/heads/{branch}"), None
     )
+
+
+def workflow_runs(repository: str, workflow: str, query: str) -> list[dict]:
+    path = f"repos/{repository}/actions/workflows/{workflow}/runs?{query}"
+    return github(path)["workflow_runs"]
+
+
+def unfinished_runs(repository: str, workflow: str, query: str = "") -> list[dict]:
+    return [
+        run
+        for status in UNFINISHED
+        for run in workflow_runs(repository, workflow, f"status={status}&per_page=100{query}")
+    ]
+
+
+def post(path: str, *fields: str) -> None:
+    arguments = [argument for field in fields for argument in ("--raw-field", field)]
+    ci_plan.command_output("gh", "api", "--method", "POST", path, *arguments)
+
+
+def cancel_replaced(repository: str) -> None:
+    for run in unfinished_runs(repository, "mutants.yml", "&event=workflow_dispatch"):
+        if branch_head(repository, run["head_branch"]) != run["head_sha"]:
+            post(f"repos/{repository}/actions/runs/{run['id']}/cancel")
+            report(f"Cancelled mutation testing of the replaced commit {run['head_sha']}.")
+
+
+def start(repository: str, default: str, run: dict) -> bool:
+    """Starts mutation testing for the commit of this run of the checks, if it should have it."""
+    run = {**run, "repository": {"full_name": repository, "default_branch": default}}
+    branch, commit = run["head_branch"], run["head_sha"]
+    head = branch_head(repository, branch)
     # A merged pull request still knows the commit of the base branch that it was compared with.
     pulls = github(f"repos/{repository}/commits/{commit}/pulls")
-    default = run["repository"]["default_branch"]
     pull = next(
         (p for p in pulls if p["head"]["sha"] == commit and p["base"]["ref"] == default), None
     )
@@ -890,22 +921,54 @@ def gate(event: Path) -> None:
     attempt = f"runs/{run['id']}/attempts/{run['run_attempt']}"
     jobs = github(f"repos/{repository}/actions/{attempt}/jobs?per_page=100")["jobs"]
     # Read last, as close as possible to the start.
-    newest = github(
-        f"repos/{repository}/actions/workflows/checks.yml/runs"
-        f"?head_sha={commit}&event=pull_request&per_page=1"
-    )["workflow_runs"]
+    newest = workflow_runs(
+        repository, "checks.yml", f"head_sha={commit}&event=pull_request&per_page=1"
+    )
     reason = skip_reason(run, head, files, jobs, newest[0] if newest else None, pull)
     if reason:
         report(f"No mutation testing for {commit}: {reason}.")
-        return
-    ci_plan.command_output(
-        "gh", "api", "--method", "POST",
+        return False
+    post(
         f"repos/{repository}/actions/workflows/mutants.yml/dispatches",
-        "--raw-field", f"ref={branch}",
-        "--raw-field", f"inputs[commit]={commit}",
-        "--raw-field", f"inputs[base]={comparison['merge_base_commit']['sha']}",
-    )  # fmt: skip
+        f"ref={branch}",
+        f"inputs[commit]={commit}",
+        f"inputs[base]={comparison['merge_base_commit']['sha']}",
+    )
     report(f"Started mutation testing for {commit}.")
+    return True
+
+
+def waiting_runs(repository: str, default: str, finished: dict) -> list[dict]:
+    """The runs of the checks whose commits may still need mutation testing: that of the event, which
+    may be merged by now, and the newest one of every open pull request."""
+    runs = [finished] if finished["status"] == "completed" else []
+    pulls = github(f"repos/{repository}/pulls?state=open&base={default}&sort=updated&per_page=100")
+    for pull in pulls:
+        source = pull["head"]["repo"]
+        if pull["draft"] or not source or source["full_name"] != repository:
+            continue
+        query = f"head_sha={pull['head']['sha']}&event=pull_request&per_page=1"
+        runs += workflow_runs(repository, "checks.yml", query)
+    return runs
+
+
+def gate(event: Path) -> None:
+    """Runs after every run of the checks begins or ends. Nothing is kept between two of these: what
+    waits is read from the open pull requests, so a commit that had to wait is found again."""
+    content = json.loads(event.read_text(encoding="utf-8"))
+    repository = content["repository"]["full_name"]
+    default = content["repository"]["default_branch"]
+    cancel_replaced(repository)
+    free = MAXIMUM_CHECKED_PULL_REQUESTS - len(unfinished_runs(repository, "checks.yml"))
+    if free <= 0:
+        report("Mutation testing waits: the runners are needed for the checks.")
+        return
+    earlier = workflow_runs(repository, "mutants.yml", "event=workflow_dispatch&per_page=100")
+    done = {run["head_sha"] for run in earlier if run["conclusion"] != "cancelled"}
+    for run in waiting_runs(repository, default, content["workflow_run"]):
+        if free and run["head_sha"] not in done and start(repository, default, run):
+            done.add(run["head_sha"])
+            free -= 1
 
 
 def local(package: str, base: str, file: str | None, limit: int) -> None:

@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -367,47 +368,107 @@ class GateTest(unittest.TestCase):
         self.assertIsNone(self.reason(files=("script/ci-mutants",)))
 
 
-class GateEventTest(unittest.TestCase):
-    def test_the_event_as_github_sends_it_starts_the_workflow(self):
-        # "workflow_run.repository" is a short form, which doesn't name the default branch.
-        short = {"full_name": "owner/name"}
-        run = {
-            "id": 7,
-            "run_attempt": 1,
-            "conclusion": "success",
-            "event": "pull_request",
-            "head_sha": "abc",
-            "head_branch": "feature",
-            "head_repository": short,
-            "repository": short,
-        }
-        event = {"workflow_run": run, "repository": {**short, "default_branch": "main"}}
-        pull = {
-            "state": "open",
-            "draft": False,
-            "merged_at": None,
-            "head": {"sha": "abc"},
-            "base": {"sha": "base", "ref": "main"},
-        }
-        answers = {
-            "matching-refs": [{"ref": "refs/heads/feature", "object": {"sha": "abc"}}],
-            "/commits/": [pull],
-            "/compare/": {"files": [{"filename": "a.rs"}], "merge_base_commit": {"sha": "base"}},
-            "/jobs": {"jobs": [{"name": "Checks result", "conclusion": "success"}]},
-            "checks.yml/runs": {"workflow_runs": [run]},
-        }
+def checks_run(sha="abc", branch="feature", run_id=7, **changes):
+    short = {"full_name": "owner/name"}
+    run = {
+        "id": run_id,
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "success",
+        "event": "pull_request",
+        "head_sha": sha,
+        "head_branch": branch,
+        "head_repository": short,
+        "repository": short,
+    }
+    return {**run, **changes}
 
-        def answer(path):
-            return next(value for part, value in answers.items() if part in path)
 
+def pull_request(sha="abc", branch="feature"):
+    return {
+        "state": "open",
+        "draft": False,
+        "merged_at": None,
+        "head": {"sha": sha, "ref": branch, "repo": {"full_name": "owner/name"}},
+        "base": {"sha": "base", "ref": "main"},
+    }
+
+
+class SweepTest(unittest.TestCase):
+    """What the job that follows a run of the checks starts and cancels."""
+
+    def setUp(self):
+        self.heads = {"feature": "abc"}
+        self.pulls = [pull_request()]
+        self.checks = [checks_run()]
+        self.mutants = []
+
+    def answer(self, path):
+        query = dict(re.findall(r"[?&](\w+)=([^&]+)", path))
+        if "matching-refs" in path:
+            branch = path.split("heads/")[1]
+            head = self.heads.get(branch)
+            return [{"ref": f"refs/heads/{branch}", "object": {"sha": head}}] if head else []
+        if "/commits/" in path:
+            return [pull for pull in self.pulls if pull["head"]["sha"] == path.split("/")[-2]]
+        if "/compare/" in path:
+            return {"files": [{"filename": "a.rs"}], "merge_base_commit": {"sha": "base"}}
+        if "/jobs" in path:
+            return {"jobs": [{"name": "Checks result", "conclusion": "success"}]}
+        if "/pulls?" in path:
+            return self.pulls
+        runs = self.mutants if "mutants.yml" in path else self.checks
+        for key in ("status", "head_sha"):
+            if key in query:
+                runs = [run for run in runs if run[key] == query[key]]
+        return {"workflow_runs": runs}
+
+    def sweep(self, run):
+        """What was posted to GitHub after `run`, as the event sends it."""
+        event = {
+            "workflow_run": run,
+            # "workflow_run.repository" is a short form, which doesn't name the default branch.
+            "repository": {"full_name": "owner/name", "default_branch": "main"},
+        }
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "event.json"
             path.write_text(json.dumps(event))
-            with mock.patch.object(ci_mutants, "github", answer):
+            with mock.patch.object(ci_mutants, "github", self.answer):
                 with mock.patch.object(ci_mutants.ci_plan, "command_output") as command:
                     with contextlib.redirect_stderr(io.StringIO()):
                         ci_mutants.gate(path)
-        self.assertIn("inputs[commit]=abc", command.call_args.args)
+        return [" ".join(call.args) for call in command.call_args_list]
+
+    def failed_elsewhere(self):
+        return checks_run("zzz", "other", 9, conclusion="failure")
+
+    def test_the_commit_of_the_event_is_started_once(self):
+        posted = self.sweep(self.checks[0])
+        self.assertEqual(len(posted), 1)
+        self.assertIn("inputs[commit]=abc", posted[0])
+
+    def test_a_commit_that_waited_starts_after_another_run_ends(self):
+        self.assertIn("inputs[commit]=abc", self.sweep(self.failed_elsewhere())[0])
+
+    def test_nothing_starts_while_two_pull_requests_are_checked(self):
+        self.checks += [
+            checks_run("d", "d", 10, status="queued", conclusion=None),
+            checks_run("e", "e", 11, status="in_progress", conclusion=None),
+        ]
+        self.assertEqual(self.sweep(self.checks[0]), [])
+
+    def test_a_commit_is_not_started_again(self):
+        self.mutants = [checks_run(event="workflow_dispatch", conclusion="failure")]
+        self.assertEqual(self.sweep(self.checks[0]), [])
+
+    def test_the_run_of_a_replaced_commit_is_cancelled(self):
+        self.mutants = [
+            checks_run("old", run_id=20, status="in_progress", conclusion=None),
+            checks_run("abc", run_id=21, status="queued", conclusion=None),
+        ]
+        posted = self.sweep(checks_run(status="requested", conclusion=None))
+        self.assertEqual(len(posted), 1)
+        self.assertIn("actions/runs/20/cancel", posted[0])
 
 
 if __name__ == "__main__":
