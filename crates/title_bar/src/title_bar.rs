@@ -2202,7 +2202,11 @@ mod tests {
         let flint_tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
         let flint_label = project_tab_bounds(cx, "PROJECT_TAB_LABEL-flint");
         assert_eq!(flint_label.left() - flint_tab.left(), PILL_TAB_PADDING);
-        assert_eq!(flint_tab.right() - flint_label.right(), PILL_TAB_PADDING);
+        // The padding, the 10 px of the cross's place and the 8 px before it.
+        assert_eq!(
+            flint_tab.right() - flint_label.right(),
+            PILL_TAB_PADDING + px(18.)
+        );
 
         for root in [
             "/a-project-with-a-really-long-folder-name-number-one",

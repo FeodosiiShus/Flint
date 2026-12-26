@@ -90,7 +90,13 @@ async fn the_cross_of_a_project_tab_never_covers_its_name(cx: &mut TestAppContex
 #[gpui::test]
 async fn a_squeezed_project_tab_cuts_its_name_before_the_cross(cx: &mut TestAppContext) {
     let (_workspace, cx) = open_tabs(cx).await;
-    cx.simulate_resize(size(px(560.), px(600.)));
+    cx.simulate_resize(size(px(900.), px(600.)));
     cx.run_until_parked();
+    let long_tab = drawn(cx, format!("PROJECT_TAB-{OTHER_LONG_NAME}")).expect("the last tab");
+    let tabs = drawn(cx, PROJECT_TABS_DEBUG_SELECTOR.to_string()).expect("the tabs");
+    assert!(
+        long_tab.size.width < PROJECT_TAB_MAX_WIDTH && long_tab.right() <= tabs.right(),
+        "the long tabs are squeezed and in view: {long_tab:?} in {tabs:?}"
+    );
     assert_crosses_stand_beside_the_names(cx);
 }
