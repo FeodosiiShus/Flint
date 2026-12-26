@@ -322,10 +322,7 @@ fn guide_is_centered_on_the_icon_after_the_row_inset() {
         UiDensity::Comfortable,
     ] {
         let metrics = TreeRowMetrics::for_density(density);
-        assert_eq!(
-            metrics.guide_left(),
-            TREE_INSET_LEFT + TREE_ICON_SIZE / 2.
-        );
+        assert_eq!(metrics.guide_left(), TREE_INSET_LEFT + TREE_ICON_SIZE / 2.);
     }
 }
 

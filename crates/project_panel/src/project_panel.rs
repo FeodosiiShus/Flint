@@ -784,8 +784,12 @@ struct TreeRowMetrics {
 impl TreeRowMetrics {
     fn for_density(density: UiDensity) -> Self {
         match density {
-            UiDensity::Compact => Self { row_height: px(22.) },
-            UiDensity::Default | UiDensity::Comfortable => Self { row_height: px(24.) },
+            UiDensity::Compact => Self {
+                row_height: px(22.),
+            },
+            UiDensity::Default | UiDensity::Comfortable => Self {
+                row_height: px(24.),
+            },
         }
     }
 
@@ -6782,8 +6786,12 @@ impl ProjectPanel {
                     .bottom_0()
                     .left(ui::SIDEBAR_INSET)
                     .right(ui::SIDEBAR_INSET)
-                    .when(!marked_above, |this| this.rounded_t(ui::SELECTED_ROW_RADIUS))
-                    .when(!marked_below, |this| this.rounded_b(ui::SELECTED_ROW_RADIUS))
+                    .when(!marked_above, |this| {
+                        this.rounded_t(ui::SELECTED_ROW_RADIUS)
+                    })
+                    .when(!marked_below, |this| {
+                        this.rounded_b(ui::SELECTED_ROW_RADIUS)
+                    })
                     .border_1()
                     .border_color(selection_pill.border)
                     .bg(selection_pill.background)
@@ -7283,8 +7291,7 @@ impl ProjectPanel {
     }
 
     fn has_root_header(&self, worktree_id: WorktreeId, cx: &App) -> bool {
-        self
-            .project
+        self.project
             .read(cx)
             .worktree_for_id(worktree_id, cx)
             .is_some_and(|worktree| {
@@ -8129,8 +8136,7 @@ impl Render for ProjectPanel {
                                                         layout.offset.x >= header_levels
                                                     })
                                                     .map(|layout| {
-                                                        let level =
-                                                            layout.offset.x - header_levels;
+                                                        let level = layout.offset.x - header_levels;
                                                         let bounds = Bounds::new(
                                                             point(
                                                                 level * indent_size + guide_left,

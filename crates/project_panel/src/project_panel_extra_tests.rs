@@ -220,28 +220,19 @@ fn guide_left_comfortable_is_twenty() {
 #[test]
 fn guide_left_matches_half_icon_past_inset_for_compact() {
     let metrics = metrics_compact();
-    assert_eq!(
-        metrics.guide_left(),
-        TREE_INSET_LEFT + TREE_ICON_SIZE / 2.
-    );
+    assert_eq!(metrics.guide_left(), TREE_INSET_LEFT + TREE_ICON_SIZE / 2.);
 }
 
 #[test]
 fn guide_left_matches_half_icon_past_inset_for_default() {
     let metrics = metrics_default();
-    assert_eq!(
-        metrics.guide_left(),
-        TREE_INSET_LEFT + TREE_ICON_SIZE / 2.
-    );
+    assert_eq!(metrics.guide_left(), TREE_INSET_LEFT + TREE_ICON_SIZE / 2.);
 }
 
 #[test]
 fn guide_left_matches_half_icon_past_inset_for_comfortable() {
     let metrics = metrics_comfortable();
-    assert_eq!(
-        metrics.guide_left(),
-        TREE_INSET_LEFT + TREE_ICON_SIZE / 2.
-    );
+    assert_eq!(metrics.guide_left(), TREE_INSET_LEFT + TREE_ICON_SIZE / 2.);
 }
 
 #[test]

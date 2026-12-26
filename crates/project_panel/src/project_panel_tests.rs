@@ -13829,7 +13829,8 @@ async fn rounded_selection_paints_inset_pill_behind_selected_entry(cx: &mut gpui
         "the pill spans the whole height of the row: {pill_bounds:?} in {row_bounds:?}"
     );
     assert!(
-        (pill.corner_radii.top_left.as_f32() / scale_factor - ui::SELECTED_ROW_RADIUS.as_f32()).abs()
+        (pill.corner_radii.top_left.as_f32() / scale_factor - ui::SELECTED_ROW_RADIUS.as_f32())
+            .abs()
             <= 0.5,
         "the fill has a 6px radius: {pill:?}"
     );
@@ -13842,9 +13843,7 @@ async fn rounded_selection_paints_inset_pill_behind_selected_entry(cx: &mut gpui
 }
 
 #[gpui::test]
-async fn rounded_selection_keeps_its_fill_when_panel_loses_focus(
-    cx: &mut gpui::TestAppContext,
-) {
+async fn rounded_selection_keeps_its_fill_when_panel_loses_focus(cx: &mut gpui::TestAppContext) {
     init_test(cx);
     let (panel, mut cx) = open_panel_with_files(3, DockSide::Left, cx).await;
     let cx = &mut cx;
@@ -13938,7 +13937,9 @@ async fn rounded_selection_rows_are_22px_high_in_compact_density(cx: &mut gpui::
 }
 
 #[gpui::test]
-async fn rounded_selection_fill_starts_at_the_same_place_at_every_depth(cx: &mut gpui::TestAppContext) {
+async fn rounded_selection_fill_starts_at_the_same_place_at_every_depth(
+    cx: &mut gpui::TestAppContext,
+) {
     init_test(cx);
     set_ui_density(settings::UiDensity::Compact, cx);
     let (panel, mut cx) = open_panel_with_files(3, DockSide::Left, cx).await;

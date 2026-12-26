@@ -3,7 +3,8 @@ use std::ops::Range;
 use git::{repository::RepoPath, status::FileStatus};
 use gpui::{
     Action, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    Pixels, Render, SharedString, Subscription, WeakEntity, Window, actions, px, rems, uniform_list,
+    Pixels, Render, SharedString, Subscription, WeakEntity, Window, actions, px, rems,
+    uniform_list,
 };
 use project::{
     Project, ProjectPath,
@@ -45,7 +46,9 @@ fn folder_label(parent: &str) -> &str {
     let Some(last) = separators.next() else {
         return parent;
     };
-    let two = separators.next().map_or(parent, |index| &parent[index + 1..]);
+    let two = separators
+        .next()
+        .map_or(parent, |index| &parent[index + 1..]);
     if two.len() <= MAX_FOLDER_LENGTH {
         two
     } else {
@@ -293,15 +296,11 @@ impl ChangesPanel {
                     .log_err();
             }))
             .child(
-                h_flex()
-                    .flex_none()
-                    .w(STATUS_WIDTH)
-                    .justify_center()
-                    .child(
-                        Label::new(status_letter(entry.status))
-                            .size(detail_size())
-                            .color(status_color(entry.status)),
-                    ),
+                h_flex().flex_none().w(STATUS_WIDTH).justify_center().child(
+                    Label::new(status_letter(entry.status))
+                        .size(detail_size())
+                        .color(status_color(entry.status)),
+                ),
             )
             .child(
                 h_flex()
@@ -397,11 +396,7 @@ impl Render for ChangesPanel {
             .track_focus(&self.focus_handle)
             .size_full()
             .when(
-                !ui::has_background_image(
-                    ui::BackgroundImageTarget::EditorAndTools,
-                    window,
-                    cx,
-                ),
+                !ui::has_background_image(ui::BackgroundImageTarget::EditorAndTools, window, cx),
                 |this| this.bg(cx.theme().colors().panel_background),
             )
             .child(body)
