@@ -5,7 +5,7 @@ use crate::{MultiWorkspace, Workspace};
 use fs::FakeFs;
 use gpui::{
     Context, EventEmitter, FocusHandle, Focusable, Modifiers, MouseDownEvent, MouseUpEvent, Pixels,
-    Render, TestAppContext, VisualTestContext, actions, point, size,
+    Render, TestAppContext, UpdateGlobal as _, VisualTestContext, actions, point, size,
 };
 use project::Project;
 use settings::SettingsStore;
@@ -510,11 +510,8 @@ async fn the_more_button_shows_while_the_tabs_do_not_fit(cx: &mut TestAppContext
 async fn the_options_button_opens_the_menu_of_the_shown_window(cx: &mut TestAppContext) {
     let (setup, cx) = setup(&DESIGN_PANELS, cx).await;
     open(&setup, DockPosition::Left, cx);
-    cx.simulate_mouse_move(
-        bounds(cx, "tool_window_content_left").center(),
-        None,
-        Modifiers::none(),
-    );
+    let content = bounds(cx, "tool_window_content_left").center();
+    cx.simulate_mouse_move(content, None, Modifiers::none());
 
     click(cx, "tool_window_options_left");
     bounds(cx, "MENU_ITEM-Run Header Action");
