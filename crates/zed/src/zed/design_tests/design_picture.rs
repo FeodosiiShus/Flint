@@ -274,7 +274,11 @@ async fn insert_web_app(cx: &mut TestAppContext, fs: &Arc<FakeFs>) {
     }
     fs.insert_branches(
         &dot_git,
-        &["main", "refs/heads/feature/css-modules", "origin/feature/css-modules"],
+        &[
+            "main",
+            "refs/heads/feature/css-modules",
+            "origin/feature/css-modules",
+        ],
     );
     fs.set_branch_name(&dot_git, Some(branch));
     fs.set_remote_for_repo(&dot_git, "origin", "https://example.com/web-app.git");

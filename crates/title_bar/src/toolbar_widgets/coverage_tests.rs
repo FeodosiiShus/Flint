@@ -84,4 +84,3 @@ fn toolbar_widget_cursor_style_sets_style() {
     let widget = widget().cursor_style(CursorStyle::Arrow);
     assert_eq!(widget.cursor_style, CursorStyle::Arrow);
 }
-

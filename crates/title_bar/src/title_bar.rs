@@ -34,10 +34,7 @@ use std::collections::HashMap;
 
 use std::path::Path;
 use title_bar_settings::TitleBarSettings;
-use toolbar_widgets::{
-    ToolbarWidget, toolbar_widget_icon_color,
-    upstream_tracking,
-};
+use toolbar_widgets::{ToolbarWidget, toolbar_widget_icon_color, upstream_tracking};
 use ui::{
     ActivityIndicator, ActivityIndicatorKind, ChromeRegion, CloseButton, CloseButtonSize,
     ContextMenu, ContextMenuEntry, LoadingGate, PILL_TAB_GAP, PILL_TAB_HEIGHT, PILL_TAB_PADDING,
@@ -421,8 +418,8 @@ impl Render for TitleBar {
                 // Hide the project/branch items to make room when the menu bar is expanded --
                 // except in accessible mode, where the menu bar is always expanded but those
                 // controls must still remain reachable.
-                render_project_items = !menu.update(cx, |menu, cx| menu.all_menus_shown(cx))
-                    || cx.accessible_mode();
+                render_project_items =
+                    !menu.update(cx, |menu, cx| menu.all_menus_shown(cx)) || cx.accessible_mode();
             });
         let start_group = h_flex()
             .flex_none()
@@ -459,16 +456,13 @@ impl Render for TitleBar {
                         .pl(PROJECT_TABS_START_GAP)
                         .pr(TITLE_ROW_END_PADDING)
                         .children(self.render_restricted_mode(cx))
-                        .when_some(
-                            repository.filter(|_| is_git_enabled),
-                            |end, repository| {
-                                end.children(self.render_worktree_and_branch(
-                                    repository,
-                                    linked_worktree_name,
-                                    cx,
-                                ))
-                            },
-                        )
+                        .when_some(repository.filter(|_| is_git_enabled), |end, repository| {
+                            end.children(self.render_worktree_and_branch(
+                                repository,
+                                linked_worktree_name,
+                                cx,
+                            ))
+                        })
                         .when(show_version_control_setup, |end| {
                             end.child(Self::render_version_control_setup())
                         }),
@@ -899,29 +893,33 @@ impl TitleBar {
                                 )
                                 .scale(icon_scale)
                                 .tooltip(Tooltip::text(PROJECT_TAB_CLOSE_TOOLTIP))
-                                .on_click(move |event: &ClickEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    let workspace = workspace.clone();
-                                    if event.modifiers().alt {
-                                        update_multi_workspace_later(
-                                            multi_workspace.clone(),
-                                            window,
-                                            cx,
-                                            move |multi_workspace, window, cx| {
-                                                multi_workspace
-                                                    .close_other_workspaces(&workspace, window, cx)
-                                                    .detach_and_log_err(cx);
-                                            },
-                                        );
-                                    } else {
-                                        close_project_tab(
-                                            multi_workspace.clone(),
-                                            workspace,
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                }),
+                                .on_click(
+                                    move |event: &ClickEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        let workspace = workspace.clone();
+                                        if event.modifiers().alt {
+                                            update_multi_workspace_later(
+                                                multi_workspace.clone(),
+                                                window,
+                                                cx,
+                                                move |multi_workspace, window, cx| {
+                                                    multi_workspace
+                                                        .close_other_workspaces(
+                                                            &workspace, window, cx,
+                                                        )
+                                                        .detach_and_log_err(cx);
+                                                },
+                                            );
+                                        } else {
+                                            close_project_tab(
+                                                multi_workspace.clone(),
+                                                workspace,
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    },
+                                ),
                             ),
                     )
             });
@@ -2186,7 +2184,9 @@ mod tests {
         assert_eq!(tab.center().y, row.center().y);
         let outlines = quads_inside(cx, row)
             .into_iter()
-            .filter(|quad| quad.border_widths != Default::default() && !quad.border_color.is_transparent())
+            .filter(|quad| {
+                quad.border_widths != Default::default() && !quad.border_color.is_transparent()
+            })
             .filter(|quad| quad.bounds.size.height > ScaledPixels::from(1.))
             .collect::<Vec<_>>();
         assert!(
@@ -2216,7 +2216,10 @@ mod tests {
             "the tabs start at the left edge of the editor"
         );
         assert!(cx.debug_bounds(SEARCH_BUTTON_DEBUG_SELECTOR).is_none());
-        assert!(cx.debug_bounds(TOOL_WINDOWS_BUTTON_DEBUG_SELECTOR).is_none());
+        assert!(
+            cx.debug_bounds(TOOL_WINDOWS_BUTTON_DEBUG_SELECTOR)
+                .is_none()
+        );
 
         let button = project_tab_bounds(cx, SIDEBAR_BUTTON_DEBUG_SELECTOR);
         cx.simulate_click(button.center(), Modifiers::none());
@@ -3021,9 +3024,7 @@ mod tests {
                     px(configured_height as f32).max(widget_height),
                     "a title_bar.height below the controls is raised to them"
                 );
-                for selector in [
-                    WORKTREE_AND_BRANCH_DEBUG_SELECTOR,
-                ] {
+                for selector in [WORKTREE_AND_BRANCH_DEBUG_SELECTOR] {
                     let widget = cx
                         .debug_bounds(selector)
                         .unwrap_or_else(|| panic!("{selector} is rendered in the title bar"));
@@ -3069,12 +3070,8 @@ mod tests {
                 .expect("the worktree and branch widgets are rendered in the title bar");
             cx.simulate_mouse_move(branch_widgets.center(), None, Modifiers::none());
             cx.run_until_parked();
-            let (hover, scale_factor) = cx.update(|window, cx| {
-                (
-                    ui::window_fills(cx).hover,
-                    window.scale_factor(),
-                )
-            });
+            let (hover, scale_factor) =
+                cx.update(|window, cx| (ui::window_fills(cx).hover, window.scale_factor()));
             let hovered_control = quads_inside(cx, branch_widgets)
                 .into_iter()
                 .find(|quad| quad.background == Background::from(hover))

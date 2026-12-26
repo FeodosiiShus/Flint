@@ -134,8 +134,7 @@ impl RenderOnce for ToolbarWidget {
         let icon_scale = ui::chrome_icon_scale(ChromeRegion::TitleBar, cx).unwrap_or(1.);
         let icon_size = ui::exact_icon_size(TOOLBAR_WIDGET_ICON_SIDE * icon_scale, rem_size);
         let arrow_size = ui::exact_icon_size(TOOLBAR_WIDGET_ARROW_SIDE * icon_scale, rem_size);
-        let chevron_size =
-            ui::exact_icon_size(TOOLBAR_WIDGET_CHEVRON_SIDE * icon_scale, rem_size);
+        let chevron_size = ui::exact_icon_size(TOOLBAR_WIDGET_CHEVRON_SIDE * icon_scale, rem_size);
         let leading_icon = if self.loading {
             Some(
                 Icon::new(IconName::LoadCircle)
@@ -227,26 +226,24 @@ impl RenderOnce for ToolbarWidget {
 
 /// An arrow and a count for every direction that has commits, incoming first.
 fn upstream_tracking_counts(upstream: UpstreamTracking, arrow_size: IconSize) -> impl IntoElement {
-    let direction = |icon: IconName,
-                     count: u32,
-                     selector: &'static str,
-                     arrow_selector: &'static str| {
-        (count > 0).then(|| {
-            h_flex()
-                .debug_selector(|| selector.into())
-                .gap(TOOLBAR_WIDGET_COUNT_GAP)
-                .child(
-                    div()
-                        .debug_selector(|| arrow_selector.into())
-                        .child(Icon::new(icon).size(arrow_size).color(Color::Placeholder)),
-                )
-                .child(
-                    Label::new(count.to_string())
-                        .size(LabelSize::Small)
-                        .color(Color::Placeholder),
-                )
-        })
-    };
+    let direction =
+        |icon: IconName, count: u32, selector: &'static str, arrow_selector: &'static str| {
+            (count > 0).then(|| {
+                h_flex()
+                    .debug_selector(|| selector.into())
+                    .gap(TOOLBAR_WIDGET_COUNT_GAP)
+                    .child(
+                        div()
+                            .debug_selector(|| arrow_selector.into())
+                            .child(Icon::new(icon).size(arrow_size).color(Color::Placeholder)),
+                    )
+                    .child(
+                        Label::new(count.to_string())
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder),
+                    )
+            })
+        };
     h_flex()
         .flex_none()
         .gap(TOOLBAR_WIDGET_CHEVRON_GAP)

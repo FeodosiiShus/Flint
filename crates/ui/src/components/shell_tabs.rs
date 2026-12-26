@@ -258,7 +258,11 @@ impl RenderOnce for PillTab {
             .group(PILL_TAB_GROUP)
             .flex()
             .map(|this| match self.shrinkable {
-                true => this.flex_grow_1().flex_shrink_1().min_w_0().justify_center(),
+                true => this
+                    .flex_grow_1()
+                    .flex_shrink_1()
+                    .min_w_0()
+                    .justify_center(),
                 false => this.flex_none(),
             })
             .items_center()

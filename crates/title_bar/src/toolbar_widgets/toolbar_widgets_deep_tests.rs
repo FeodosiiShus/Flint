@@ -200,9 +200,24 @@ tracking_case!(tracking_outgoing_ten, 10, 0, Some((0, 10)));
 tracking_case!(tracking_both_hundred, 100, 100, Some((100, 100)));
 tracking_case!(tracking_ahead_max, u32::MAX, 0, Some((0, u32::MAX)));
 tracking_case!(tracking_behind_max, 0, u32::MAX, Some((u32::MAX, 0)));
-tracking_case!(tracking_both_max, u32::MAX, u32::MAX, Some((u32::MAX, u32::MAX)));
-tracking_case!(tracking_ahead_one_behind_max, 1, u32::MAX, Some((u32::MAX, 1)));
-tracking_case!(tracking_ahead_max_behind_one, u32::MAX, 1, Some((1, u32::MAX)));
+tracking_case!(
+    tracking_both_max,
+    u32::MAX,
+    u32::MAX,
+    Some((u32::MAX, u32::MAX))
+);
+tracking_case!(
+    tracking_ahead_one_behind_max,
+    1,
+    u32::MAX,
+    Some((u32::MAX, 1))
+);
+tracking_case!(
+    tracking_ahead_max_behind_one,
+    u32::MAX,
+    1,
+    Some((1, u32::MAX))
+);
 
 #[test]
 fn upstream_tracking_is_only_none_when_both_counts_are_zero() {

@@ -13,8 +13,8 @@ use crate::{
     HeadTagLookup, MAX_SHORT_SHA_LENGTH, REBASE_IN_PROGRESS_TOOLTIP, RepositoryWidgetState,
     branch_status_icon, branch_widget_presentation, branch_widget_tooltip_meta,
     branch_widget_tooltip_text, branch_widget_tooltip_title, incoming_outgoing_tooltip,
-    linked_worktree_name_anchor, project_widget_tooltip, reusable_head_tag,
-    short_sha, worktree_display_label,
+    linked_worktree_name_anchor, project_widget_tooltip, reusable_head_tag, short_sha,
+    worktree_display_label,
 };
 
 fn shared(text: &str) -> SharedString {
@@ -88,7 +88,6 @@ const SHORT_SHA_LENGTH: usize = 8;
 fn short_sha_constant_is_eight() {
     assert_eq!(MAX_SHORT_SHA_LENGTH, SHORT_SHA_LENGTH);
 }
-
 
 macro_rules! branch_icon_case {
     ($name:ident, $status:expr, $expected_icon:expr, $expected_color:expr) => {
