@@ -6,7 +6,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, Weak},
+    sync::Arc,
     time::Instant,
 };
 
@@ -33,8 +33,8 @@ pub(super) struct CommandChanges {
     /// The folders of subagents that were already asked to be read.
     subagent_folders: HashSet<PathBuf>,
     pub files: Vec<CommandChange>,
-    /// The edits that committed changes of commands contain. The changes themselves are gone.
-    pub(super) covered: Vec<Weak<FileDiff>>,
+    /// The changes that are committed, kept because a commit can be taken back.
+    pub(super) committed: Vec<CommandChange>,
 }
 
 #[derive(Clone)]
@@ -519,6 +519,19 @@ impl AgentThread {
         })
     }
 
+    /// Puts back the retired changes that are no longer committed, before the newer ones.
+    pub(super) fn restore_command_changes(&mut self) {
+        let committed = self.committed_edit_pointers();
+        let changes = &mut self.command_changes;
+        let (still_committed, mut restored): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut changes.committed)
+                .into_iter()
+                .partition(|change| committed.contains(&Arc::as_ptr(&change.diff.file)));
+        changes.committed = still_committed;
+        restored.append(&mut changes.files);
+        changes.files = restored;
+    }
+
     pub(crate) fn note_command_changes(&mut self, found: FoundChanges, cx: &mut Context<Self>) {
         let is_current = self
             .command_changes
@@ -539,11 +552,11 @@ impl AgentThread {
             let is_committed = committed.contains(&Arc::as_ptr(&change.diff.file));
             let keep = change.turn != found.start.started && !is_committed;
             if !keep && is_committed {
-                retired.extend(change.covers.iter().map(Arc::downgrade));
+                retired.push(change.clone());
             }
             keep
         });
-        self.command_changes.covered.extend(retired);
+        self.command_changes.committed.extend(retired);
         let is_as_before = self.command_changes.files.len() == known && found.files.is_empty();
         self.command_changes.files.extend(found.files);
         if !is_as_before {

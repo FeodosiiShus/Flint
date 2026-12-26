@@ -3,6 +3,7 @@ mod adapter_install;
 mod harness;
 mod history;
 mod inspector;
+mod notifications;
 mod open_in_editor;
 mod open_timer;
 mod opening;
@@ -18,7 +19,7 @@ mod worktree;
 
 use std::{
     cell::Cell,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -189,6 +190,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(agent_processes);
     // Reads what the window shows ahead of it.
     opening::prepare(cx);
+    notifications::init(cx);
     // Deferred because an action dispatched in the agents window runs while
     // that window is taken out for the update, so it could not be reused.
     cx.on_action(|_: &OpenAgentsWindow, cx| {
@@ -821,6 +823,7 @@ struct OpenSessionSwitcher {
 }
 
 pub struct AgentsWindow {
+    notifications: notifications::SessionNotifications,
     app_state: Arc<AppState>,
     services: AgentsServices,
     usage: Entity<UsageMonitor>,
@@ -1093,6 +1096,7 @@ impl AgentsWindow {
         let remembered = load_remembered_choices(cx);
         let remembered_sidebar = load_remembered_sidebar(cx);
         let mut this = Self {
+            notifications: Default::default(),
             app_state,
             services,
             usage,
@@ -3264,6 +3268,7 @@ impl AgentsWindow {
         self.show_session(id, true, window, cx);
         let focus_handle = self.focus_handle(cx);
         window.focus(&focus_handle, cx);
+        self.dismiss_seen_notification(window, cx);
     }
 
     /// Shows the session without taking the focus there or counting it as visited, so what it
@@ -4021,10 +4026,11 @@ impl AgentsWindow {
         .detach_and_log_err(cx);
     }
 
-    fn visit_watched_session(&self, window: &Window, cx: &mut Context<Self>) {
+    fn visit_watched_session(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !window.is_window_active() || !window.is_visible() {
             return;
         }
+        self.dismiss_seen_notification(window, cx);
         let Some(activity_id) = self
             .active_session
             .and_then(|id| self.session(id))
@@ -4538,6 +4544,7 @@ impl AgentsWindow {
     }
 
     fn clear_session_activity(&self, cx: &mut App) {
+        self.notifications.dismiss_all(cx);
         cx.update_default_global::<AgentActivity, _>(|activity, _| {
             for session in &self.sessions {
                 activity.remove_session(session.activity_id);
@@ -4632,6 +4639,8 @@ impl AgentsWindow {
             None => self.session_after_removal(id, cx),
         };
         let session = self.stop_agent(id, cx);
+        // Only here: a session that merely starts again keeps what it told.
+        self.notifications.forget(id, cx);
         self.recent_sessions.retain(|recent| *recent != id);
         if let Some(open) = &mut self.session_switcher
             && open.previous_session == Some(id)
@@ -5177,6 +5186,7 @@ impl AgentsWindow {
                     return;
                 };
                 this.note_session_worked(id, cx);
+                this.notify_user(id, event, window, cx);
                 if thread.read(cx).status == ThreadStatus::Idle {
                     this.schedule_hibernation(cx);
                 }
@@ -5351,6 +5361,7 @@ impl AgentsWindow {
         let worktree = new_session
             .is_linked_worktree
             .then(|| session_worktree(&new_session.directory, new_session.branch.as_ref()));
+        self.notifications.track(id, thread.read(cx));
         self.sessions.insert(
             0,
             AgentSession {
@@ -5484,9 +5495,15 @@ impl AgentsWindow {
             let Ok(files) = thread.read_with(cx, |thread, _| thread.uncommitted_files()) else {
                 return;
             };
+            let Ok(hidden) = thread.read_with(cx, |thread, _| thread.hidden_files()) else {
+                return;
+            };
             let paths = files
                 .iter()
                 .map(|file| file.path.clone())
+                .chain(hidden.iter().map(|file| file.path().to_path_buf()))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
                 .collect::<Vec<_>>();
             let (mut committed_texts, seen_repositories, branch) = cx
                 .background_spawn({
@@ -5514,19 +5531,43 @@ impl AgentsWindow {
                 }
             })
             .ok();
-            let committed = cx
-                .background_spawn(async move {
-                    files
-                        .into_iter()
-                        .filter_map(|file| match committed_texts.remove(&file.path)? {
-                            worktree::Committed::Whole(text) => {
-                                Some(file.as_committed(text.as_deref()))
+            let (uncommitted, committed) = cx
+                .background_spawn({
+                    let fs = fs.clone();
+                    async move {
+                        let mut uncommitted = Vec::new();
+                        for file in hidden {
+                            let Some(head) = committed_texts
+                                .get(file.path())
+                                .and_then(worktree::Committed::uncommitted_text)
+                            else {
+                                continue;
+                            };
+                            match worktree::text_on_disk(fs.as_ref(), file.path()).await {
+                                Ok(disk) => uncommitted
+                                    .extend(file.uncommitted_again(head, disk.as_deref())),
+                                Err(error) => log::debug!("{error:#}"),
                             }
-                            worktree::Committed::Text(text) => file.committed_in(&text),
-                        })
-                        .collect::<Vec<_>>()
+                        }
+                        let committed = files
+                            .into_iter()
+                            .filter_map(|file| match committed_texts.remove(&file.path)? {
+                                worktree::Committed::Whole(text) => {
+                                    Some(file.as_committed(text.as_deref()))
+                                }
+                                worktree::Committed::Text(text) => file.committed_in(&text),
+                                worktree::Committed::Unlike(_) => None,
+                            })
+                            .collect::<Vec<_>>();
+                        (uncommitted, committed)
+                    }
                 })
                 .await;
+            if !uncommitted.is_empty() {
+                thread
+                    .update(cx, |thread, cx| thread.note_uncommitted(uncommitted, cx))
+                    .ok();
+            }
             if !committed.is_empty() {
                 thread
                     .update(cx, |thread, cx| thread.note_committed(committed, cx))
