@@ -876,6 +876,7 @@ impl AgentThread {
         self.flush_streamed_text(cx);
         self.end_thoughts();
         std::mem::take(&mut turn.generation).finish(None, &mut self.entries);
+        self.last_turn_stopped = turn.is_stopping();
         if turn.is_stopping() {
             let children = self.children.cancel_running(cx.background_executor().now());
             self.note_child_updates(children);
@@ -1356,6 +1357,11 @@ impl AgentThread {
         self._quota_timer = Task::ready(());
         self.hibernated = false;
         self.close(ThreadStatus::Closed(STOPPED.into()), cx);
+    }
+
+    /// Whether the user ended the agent.
+    pub fn was_stopped(&self) -> bool {
+        matches!(&self.status, ThreadStatus::Closed(reason) if reason.as_ref() == STOPPED)
     }
 
     /// Ends everything that waited on the agent.

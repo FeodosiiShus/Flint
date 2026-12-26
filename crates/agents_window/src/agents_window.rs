@@ -3,6 +3,7 @@ mod adapter_install;
 mod harness;
 mod history;
 mod inspector;
+mod notifications;
 mod open_in_editor;
 mod open_timer;
 mod opening;
@@ -188,6 +189,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(agent_processes);
     // Reads what the window shows ahead of it.
     opening::prepare(cx);
+    notifications::init(cx);
     // Deferred because an action dispatched in the agents window runs while
     // that window is taken out for the update, so it could not be reused.
     cx.on_action(|_: &OpenAgentsWindow, cx| {
@@ -817,6 +819,7 @@ struct OpenSessionSwitcher {
 }
 
 pub struct AgentsWindow {
+    notifications: notifications::SessionNotifications,
     app_state: Arc<AppState>,
     services: AgentsServices,
     usage: Entity<UsageMonitor>,
@@ -1089,6 +1092,7 @@ impl AgentsWindow {
         let remembered = load_remembered_choices(cx);
         let remembered_sidebar = load_remembered_sidebar(cx);
         let mut this = Self {
+            notifications: Default::default(),
             app_state,
             services,
             usage,
@@ -3242,6 +3246,7 @@ impl AgentsWindow {
         self.show_session(id, true, window, cx);
         let focus_handle = self.focus_handle(cx);
         window.focus(&focus_handle, cx);
+        self.dismiss_seen_notification(window, cx);
     }
 
     /// Shows the session without taking the focus there or counting it as visited, so what it
@@ -3999,10 +4004,11 @@ impl AgentsWindow {
         .detach_and_log_err(cx);
     }
 
-    fn visit_watched_session(&self, window: &Window, cx: &mut Context<Self>) {
+    fn visit_watched_session(&mut self, window: &Window, cx: &mut Context<Self>) {
         if !window.is_window_active() || !window.is_visible() {
             return;
         }
+        self.dismiss_seen_notification(window, cx);
         let Some(activity_id) = self
             .active_session
             .and_then(|id| self.session(id))
@@ -4503,6 +4509,7 @@ impl AgentsWindow {
     }
 
     fn clear_session_activity(&self, cx: &mut App) {
+        self.notifications.dismiss_all(cx);
         cx.update_default_global::<AgentActivity, _>(|activity, _| {
             for session in &self.sessions {
                 activity.remove_session(session.activity_id);
@@ -4564,6 +4571,7 @@ impl AgentsWindow {
     fn stop_agent(&mut self, id: ThreadId, cx: &mut Context<Self>) -> Option<AgentSession> {
         let index = self.sessions.iter().position(|session| session.id == id)?;
         let session = self.sessions.remove(index);
+        self.notifications.forget(id, cx);
         let activity_id = session.activity_id;
         cx.update_default_global::<AgentActivity, _>(|activity, _| {
             activity.remove_session(activity_id)
@@ -5142,6 +5150,7 @@ impl AgentsWindow {
                     return;
                 };
                 this.note_session_worked(id, cx);
+                this.notify_user(id, event, window, cx);
                 if thread.read(cx).status == ThreadStatus::Idle {
                     this.schedule_hibernation(cx);
                 }
@@ -5310,6 +5319,7 @@ impl AgentsWindow {
         let worktree = new_session
             .is_linked_worktree
             .then(|| session_worktree(&new_session.directory, new_session.branch.as_ref()));
+        self.notifications.track(id, thread.read(cx));
         self.sessions.insert(
             0,
             AgentSession {
