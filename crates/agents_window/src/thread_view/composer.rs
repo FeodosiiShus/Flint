@@ -831,7 +831,7 @@ impl ComposerArea {
                     });
                 // The title is often the command, and the output beside it need not repeat it.
                 let title = (!shows_call).then(|| {
-                    command_box(permission.title.clone().into(), cx)
+                    command_box(permission.title.clone(), cx)
                         .debug_selector(move || format!("permission-title-{index}"))
                 });
                 design::question_card(cx)
