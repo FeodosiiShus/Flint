@@ -823,6 +823,7 @@ mod tests {
                 "embedded: file:///code/app/src/lib.rs pub fn lib() {}".to_string(),
                 "link: logo.png file:///code/app/logo.png Some(\"logo.png\")".to_string(),
                 "link: big.log file:///code/app/big.log Some(\"big.log\")".to_string(),
+                "link: src file:///code/app/src Some(\"src\")".to_string(),
             ]
         );
 
