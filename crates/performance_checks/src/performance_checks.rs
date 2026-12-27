@@ -112,6 +112,28 @@ impl ClosedEditor {
         }
     }
 
+    pub fn arm_timer(&mut self, seconds: u64, again: Arc<std::sync::atomic::AtomicBool>) {
+        self.app.update(|cx| {
+            cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_secs(seconds))
+                        .await;
+                    if !again.load(std::sync::atomic::Ordering::SeqCst) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        });
+    }
+
+    pub fn hold_an_editor(self) -> (Self, Entity<Editor>) {
+        let open = self.open();
+        let editor = open.editor.clone();
+        (open.close(), editor)
+    }
+
     /// Waits until the timers of the closed editors are over, which keep memory until then, and
     /// makes sure that nothing keeps one of the editors.
     pub fn wait_for_timers(&mut self) {

@@ -12,7 +12,77 @@ const STEPS_OF_AGENT: usize = 20;
 /// two minutes after the session is gone, which is longer than this check runs.
 const TIMERS_OF_SESSION_BYTES: i64 = 512;
 
+fn has_to_fail(name: &str, expected: &str, check: impl FnOnce()) {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(check));
+    let message = match result {
+        Ok(()) => panic!("{name}: the check let it pass"),
+        Err(payload) => payload
+            .downcast::<String>()
+            .map(|message| *message)
+            .unwrap_or_default(),
+    };
+    assert!(
+        message.contains(expected),
+        "{name}: failed with {message:?}"
+    );
+    println!("== {name}: red, {message:?}");
+}
+
+fn control(name: &str) {
+    let mut editor = open_and_close(ClosedEditor::with_file(100));
+    editor.wait_for_timers();
+    println!("== {name}, an editor that is closed normally: green");
+}
+
+/// The dispatcher and its timers are the same for the whole process, so every case has to leave
+/// it empty, and the agent sessions with their long timers come last.
 fn main() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::{thread::sleep, time::Duration};
+
+    control("before");
+    has_to_fail(
+        "a closed editor that is still held",
+        "closed editors are still there after their timers",
+        || {
+            let (mut editor, held) = ClosedEditor::with_file(100).hold_an_editor();
+            editor.wait_for_timers();
+            drop(held);
+        },
+    );
+    control("after the held editor");
+    has_to_fail(
+        "a timer of 5 seconds",
+        "a closed editor keeps timers for more than",
+        || {
+            let mut editor = ClosedEditor::with_file(100);
+            editor.arm_timer(5, Arc::new(AtomicBool::new(false)));
+            editor.wait_for_timers();
+        },
+    );
+    sleep(Duration::from_secs(6));
+    control("after the long timer");
+    let again = Arc::new(AtomicBool::new(true));
+    has_to_fail(
+        "a timer of 1 second that is armed again and again",
+        "a closed editor keeps timers for more than",
+        || {
+            let mut editor = ClosedEditor::with_file(100);
+            editor.arm_timer(1, again.clone());
+            editor.wait_for_timers();
+        },
+    );
+    again.store(false, Ordering::SeqCst);
+    sleep(Duration::from_secs(2));
+    control("after the endless timer");
+    measured();
+    println!("== the normal check with the code of #336: green");
+}
+
+fn measured() {
     let growth = [
         (
             "file",
