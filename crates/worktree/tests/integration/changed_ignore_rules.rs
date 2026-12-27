@@ -186,3 +186,18 @@ async fn test_dirs_no_longer_ignored(cx: &mut TestAppContext) {
     let read_dir_count_3 = fs.read_dir_call_count();
     assert_eq!(read_dir_count_3 - read_dir_count_2, 2);
 }
+
+#[gpui::test]
+fn extra_for_local_worktree_without_global_exclusions(cx: &mut TestAppContext) {
+    init_test(cx);
+    let root = path!("/root");
+    cx.update(|cx| {
+        let location = settings::SettingsLocation {
+            worktree_id: WorktreeId::from_proto(1),
+            path: RelPath::empty(),
+        };
+        let settings =
+            worktree::WorktreeSettings::for_local_worktree(location, Path::new(root), cx);
+        assert!(!settings.is_directory_excluded(rel_path("generated")));
+    });
+}

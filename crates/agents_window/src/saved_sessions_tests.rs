@@ -555,7 +555,7 @@ async fn a_session_whose_harness_is_gone_says_so(cx: &mut TestAppContext) {
     assert!(matches!(status(&window), Some(ThreadStatus::Failed(reason))
             if reason.contains("Codex was not found")));
 
-    window.click("CLOSE_BUTTON-close-session");
+    window.click("close-session");
     assert_eq!(
         window.rows(),
         Vec::<String>::new(),

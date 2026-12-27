@@ -4,6 +4,7 @@
 )]
 mod bracket_ranges;
 mod decode;
+mod language_choice;
 pub mod row_chunk;
 
 pub use bracket_ranges::BracketMatch;
@@ -141,6 +142,7 @@ pub struct Buffer {
     unchanged_file_task: Option<Task<()>>,
     language: Option<Arc<Language>>,
     content_language_detection_enabled: bool,
+    is_language_chosen_by_user: bool,
     autoindent_requests: Vec<Arc<AutoindentRequest>>,
     wait_for_autoindent_txs: Vec<oneshot::Sender<()>>,
     pending_autoindent: Option<Task<()>>,
@@ -1226,6 +1228,7 @@ impl Buffer {
             pending_autoindent: Default::default(),
             language: None,
             content_language_detection_enabled: false,
+            is_language_chosen_by_user: false,
             remote_selections: Default::default(),
             diagnostics: Default::default(),
             diagnostics_timestamp: Lamport::MIN,
@@ -1595,14 +1598,6 @@ impl Buffer {
     /// Sets whether the buffer has a Byte Order Mark.
     pub fn set_has_bom(&mut self, has_bom: bool) {
         self.has_bom = has_bom;
-    }
-
-    pub fn set_content_language_detection_enabled(&mut self, enabled: bool) {
-        self.content_language_detection_enabled = enabled;
-    }
-
-    pub fn content_language_detection_enabled(&self) -> bool {
-        self.content_language_detection_enabled
     }
 
     /// Assign a language to the buffer.
