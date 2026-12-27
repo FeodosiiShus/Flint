@@ -911,7 +911,6 @@ async fn execute_step(
                 repository.rebase(RebaseAction::Start {
                     upstream: upstream.clone(),
                     branch: Some(branch.clone()),
-                    fork_point: false,
                 })
             });
             let outcome = receive(receiver).await?;
