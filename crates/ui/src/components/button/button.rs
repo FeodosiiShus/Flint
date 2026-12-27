@@ -2,11 +2,10 @@ use crate::component_prelude::*;
 use gpui::{AnyElement, AnyView, DefiniteLength};
 use ui_macros::RegisterComponent;
 
-use crate::traits::animation_ext::CommonAnimationExt;
 use crate::{ButtonCommon, ButtonLike, ButtonSize, ButtonStyle, Icon, Label};
 use crate::{
     ButtonMetrics, Color, DynamicSpacing, ElevationIndex, KeyBinding, KeybindingPosition,
-    prelude::*, ui_density,
+    SPINNER_SIZE, Spinner, prelude::*, ui_density,
 };
 
 /// An element that creates a button with a label and optional icons.
@@ -90,12 +89,21 @@ pub struct Button {
     key_binding_position: KeybindingPosition,
     alpha: Option<f32>,
     truncate: bool,
+    natural_width: bool,
     loading: bool,
     spread_content: bool,
     leading: Option<AnyElement>,
+    icon_gap: Option<Pixels>,
 }
 
 impl Button {
+    /// Between the label and the icons beside it, where the design leaves more room than the
+    /// size of the button gives.
+    pub fn icon_gap(mut self, gap: Pixels) -> Self {
+        self.icon_gap = Some(gap);
+        self
+    }
+
     /// Creates a new [`Button`] with a specified identifier and label.
     ///
     /// This is the primary constructor for a [`Button`] component. It initializes
@@ -116,9 +124,11 @@ impl Button {
             key_binding_position: KeybindingPosition::default(),
             alpha: None,
             truncate: false,
+            natural_width: false,
             loading: false,
             spread_content: false,
             leading: None,
+            icon_gap: None,
         }
     }
 
@@ -239,10 +249,15 @@ impl Button {
         self
     }
 
-    /// Displays a rotating loading spinner in place of the `start_icon`.
-    ///
-    /// When `loading` is `true`, any `start_icon` is ignored. and a rotating
-    /// loading spinner is shown instead.
+    /// As wide as its text and padding, without the least width of a form button: for a plain
+    /// word beside other buttons, which that width would set apart from them.
+    pub fn natural_width(mut self) -> Self {
+        self.natural_width = true;
+        self
+    }
+
+    /// Shows a [`Spinner`] in place of the `start_icon`, or of the label if there is no icon. The
+    /// button keeps its width, and its label stays its name for screen readers.
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
         self
@@ -499,48 +514,61 @@ impl RenderOnce for Button {
         let loading_icon_id = (self.base.id().clone(), "loading");
         let chrome_region = self.base.chrome_region;
         let loading_icon_size = match chrome_region {
-            Some(region) => crate::chrome_icon_size(region, IconSize::Small, cx),
-            None => IconSize::Small,
+            Some(region) => crate::chrome_icon_size(region, SPINNER_SIZE, cx),
+            None => SPINNER_SIZE,
         };
         if let Some(region) = chrome_region {
             self.start_icon = scale_icon(self.start_icon, region, cx);
             self.end_icon = scale_icon(self.end_icon, region, cx);
         }
 
+        let replaced_icon_width = self.start_icon.as_ref().map(Icon::size_rems);
+
         let metrics = ButtonMetrics::for_size(self.base.size, ui_density(cx));
-        let icon_gap = match metrics.icon_gap {
+        let icon_gap = match self.icon_gap.or(metrics.icon_gap) {
             Some(gap) => DefiniteLength::from(gap),
             None => DefiniteLength::from(DynamicSpacing::Base04.rems(cx)),
         };
-        if let Some(minimum_width) = metrics.minimum_width {
+        if let Some(minimum_width) = metrics.minimum_width.filter(|_| !self.natural_width) {
             self.base.base = self.base.base.min_w(minimum_width).justify_center();
         }
+
+        let spinner = self.loading.then(|| {
+            Spinner::new(loading_icon_id)
+                .size(loading_icon_size)
+                .color(label_color)
+        });
+        let (spinner_as_icon, spinner_as_label) = match replaced_icon_width {
+            Some(width) => (spinner.map(|spinner| (width, spinner)), None),
+            None => (None, spinner),
+        };
+        let label = Label::new(label)
+            .color(label_color)
+            .size(self.label_size.unwrap_or_default())
+            .when_some(self.alpha, |this, alpha| this.alpha(alpha))
+            .when(self.truncate, |this| this.truncate());
 
         self.base.child(
             h_flex()
                 .when(self.truncate, |this| this.min_w_0().overflow_hidden())
                 .gap(icon_gap)
                 .when(self.spread_content, |this| this.w_full().justify_between())
-                .when_else(
-                    self.loading,
-                    |this| {
-                        this.child(
-                            Icon::new(IconName::LoadCircle)
-                                .size(loading_icon_size)
-                                .color(label_color)
-                                .with_keyed_rotate_animation(loading_icon_id, 2),
-                        )
-                    },
-                    |this| {
-                        this.when_some(self.start_icon, |this, icon| {
-                            this.child(if is_disabled {
-                                icon.color(Color::Disabled)
-                            } else {
-                                icon
-                            })
-                        })
-                    },
-                )
+                .map(|this| match spinner_as_icon {
+                    Some((width, spinner)) => this.child(
+                        h_flex()
+                            .flex_none()
+                            .justify_center()
+                            .w(width)
+                            .child(spinner),
+                    ),
+                    None => this.children(self.start_icon.map(|icon| {
+                        if is_disabled {
+                            icon.color(Color::Disabled)
+                        } else {
+                            icon
+                        }
+                    })),
+                })
                 .children(self.leading)
                 .child(
                     h_flex()
@@ -551,13 +579,10 @@ impl RenderOnce for Button {
                         )
                         .gap(DynamicSpacing::Base06.rems(cx))
                         .justify_between()
-                        .child(
-                            Label::new(label)
-                                .color(label_color)
-                                .size(self.label_size.unwrap_or_default())
-                                .when_some(self.alpha, |this, alpha| this.alpha(alpha))
-                                .when(self.truncate, |this| this.truncate()),
-                        )
+                        .child(match spinner_as_label {
+                            Some(spinner) => spinner_over_label(spinner, label),
+                            None => label.into_any_element(),
+                        })
                         .children(self.key_binding),
                 )
                 .when_some(self.end_icon, |this, icon| {
@@ -569,6 +594,22 @@ impl RenderOnce for Button {
                 }),
         )
     }
+}
+
+/// The label isn't painted but keeps its room, so the button keeps its width.
+fn spinner_over_label(spinner: Spinner, label: Label) -> AnyElement {
+    div()
+        .relative()
+        .min_w_0()
+        .child(div().min_w_0().invisible().child(label))
+        .child(
+            h_flex()
+                .absolute()
+                .inset_0()
+                .justify_center()
+                .child(spinner),
+        )
+        .into_any_element()
 }
 
 fn scale_icon(icon: Option<Icon>, region: crate::ChromeRegion, cx: &App) -> Option<Icon> {
@@ -686,7 +727,16 @@ impl Component for Button {
                             .into_any_element(),
                     ),
                     single_example(
-                        "Works",
+                        "Works, with an icon",
+                        Button::new("loading-icon", "Pull")
+                            .style(ButtonStyle::Secondary)
+                            .size(ButtonSize::Medium)
+                            .start_icon(Icon::new(IconName::ArrowDown))
+                            .loading(true)
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "Works, without an icon",
                         Button::new("loading", "Pushing")
                             .style(ButtonStyle::Primary)
                             .size(ButtonSize::Medium)

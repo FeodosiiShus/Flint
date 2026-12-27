@@ -67,9 +67,24 @@ impl ThreadView {
             if let Some(inspector) = &self.inspector {
                 inspector.update(cx, |inspector, _| inspector.forget_tree_request());
             }
+            self.sync_panel_on_screen(cx);
             self.read_review_again(window, cx);
         }
         cx.notify();
+    }
+
+    pub(crate) fn set_on_screen(&mut self, on_screen: bool, cx: &mut Context<Self>) {
+        self.thread
+            .update(cx, |thread, cx| thread.set_on_screen(on_screen, cx));
+        self.sync_panel_on_screen(cx);
+    }
+
+    /// The panel follows the disk only while someone can see it.
+    pub(super) fn sync_panel_on_screen(&self, cx: &mut Context<Self>) {
+        if let Some(inspector) = &self.inspector {
+            let on_screen = self.review_open && self.thread.read(cx).is_on_screen();
+            inspector.update(cx, |inspector, cx| inspector.set_on_screen(on_screen, cx));
+        }
     }
 }
 

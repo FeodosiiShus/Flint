@@ -121,11 +121,24 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 - Paste a screenshot or a copied picture to attach it. If the agent takes no pictures, the picture stays in the message field with a note, and the message is not sent until you remove it.
 - A message you send while the agent is working joins its current turn if the agent supports that. Otherwise it waits above the message field until the turn ends. An image always goes with the message you attached it to. You can edit, move or remove a waiting message there, and right-click it to send it at once. Click the conversation and press `Tab` to reach the buttons that move it. While you edit a message, you can paste more pictures into it or remove those it has. An agent's command, such as `/compact`, always waits for the end of the turn, and so does a message with a keyword such as `ultrathink` or `orchestrate`, because the agent acts on keywords only at the start of a turn. If you stop the agent, waiting messages stay there until you send them with the button in their row, also when the agent is started again. A message you type after that goes out before them.
 - If an agent no longer has the session, for example because Claude Code's process ended, Flint loads it again and sends your message once more. If that fails, the session says why and offers Retry.
-- A message you send while the agent waits for an approval refuses that request and tells it what you wrote instead; while it waits for a question that takes a typed answer, your message is the answer. In a question with several fields, Enter goes to the next unanswered one, a single choice takes either an option or your own answer, and the Submit button says how many questions are still unanswered. A typed answer takes files and pictures like the message field: use the button beside it, paste, or drop them on the card. The agent gets their paths in the answer. Pasted pictures are saved by Flint until you delete the session. Numbers, yes-or-no and fixed choices take no files.
+- A message you send while the agent waits for an approval refuses that request and tells it what you wrote instead; while it waits for a question that takes a typed answer, your message is the answer. In a question with several fields, Enter goes to the next unanswered one, a single choice takes either an option or your own answer, and the Submit button says how many questions are still unanswered. A typed answer takes files and pictures: use the button beside it, paste, or drop them on the card. A file shows as a chip you can remove, a picture as a thumbnail, and the agent gets their absolute paths, one a line, below what you typed. Pasted pictures are saved in `agent-answer-pictures` in Flint's data folder (`~/Library/Application Support/Flint` on a Mac) when you send the answer, and deleted with the session. Dismissing or stopping a question saves nothing. Numbers, yes-or-no and fixed choices take no files.
 - A command that a panel puts in the message field puts your draft back when you send it or clear the field.
 - A page request shows its address, opens only web pages, and leaves the address in the conversation to open it again.
 
 The files and pictures also work on the page where you start a session. `@` works there too, and `/` (and `$` for Codex) lists the commands that agent last reported for the chosen folder. Until a session of it has run in that folder since you started Flint, there is no list. `^` needs a running agent.
+
+## Goals
+
+A goal is a condition the agent keeps working towards across turns. The agent itself checks it and decides when it is met; Flint sends your command to the agent as you typed it and shows what the agent prints. Flint doesn't show the state of a goal: there is no indicator above the message field.
+
+| Agent       | Commands                                                                  |
+| ----------- | ------------------------------------------------------------------------- |
+| Claude Code | `/goal <condition>` sets a goal, `/goal` shows it, `/goal clear` ends it  |
+| Codex       | `/goal <objective>` sets a goal, `/goal pause`, `/goal resume` and `/goal clear` control it, `/goal` alone says how to use it |
+| omp         | Its `/goal` works only in omp's terminal                                   |
+| Kiro CLI    | Has a `/goal` command of its own, described in Kiro's documentation |
+
+Like every command of an agent, `/goal clear` waits for the running turn to end. To stop an agent that works on a goal at once, stop it first. If Codex doesn't offer `/goal`, turn it on with `codex features enable goals`.
 
 ## Choose a model with `/model`
 
@@ -200,10 +213,10 @@ Limits: videos don't play in the conversation itself, and pictures larger than 3
 
 ### Review the changes
 
-`⇧⌘R` opens a panel with the changed files, whole diffs included, and the files of the session's folder. **Browse Files** in the session's header opens the panel with the folder's tree, and closes the panel when the tree is already on screen. `A` stands for an added file, `M` for a changed one and `D` for a deleted one. Open files and folders are read again after each command of the agent, and when you come back to the window, the session or the panel.
+`⇧⌘R` opens a panel with the changed files, whole diffs included, and the files of the session's folder. **Browse Files** in the session's header opens the panel with the folder's tree, and closes the panel when the tree is already on screen. `A` stands for an added file, `M` for a changed one and `D` for a deleted one. While the panel is on screen, its open files and folders follow the disk, whichever program changes them. A file with unsaved changes in the editor shows the text that the editor has. A file that was renamed or moved within the session's folder stays open under its new name, unless it went deep into a folder of more than 20,000 files. The name of a deleted one is crossed out.
 
 - Drag the edge between the conversation and the panel to resize it, and double-click the edge to get the usual width back. The panel keeps its share of the window, also when you hide the sidebar. **Expand Panel** beside the tabs gives it the place of the conversation until you click **Restore Panel**. A question from the agent brings the conversation back until you answer it. In a narrow window the panel covers the conversation anyway.
-- To find a file, click the plus sign beside the tabs and type a part of its name or path. `↑` and `↓` choose a file, `Enter` opens it and `Esc` clears the field. Clicking a row chooses it too, and an open search finds files that came or went when the folder is read again. The panel tells you when a search leaves files out: it shows the best 200 matches and stops after 20,000 files and folders.
+- To find a file, click the plus sign beside the tabs and type a part of its name or path. `↑` and `↓` choose a file, `Enter` opens it and `Esc` clears the field. Clicking a row chooses it too, and an open search looks for files that came or went after each command of the agent and when you come back to the window. The panel tells you when a search leaves files out: it shows the best 200 matches and stops after 20,000 files and folders.
 - Right-click a changed file, a row of the Files Changed list or a row of the tree to reveal it in Finder or to copy its path. Files can also be opened there, in the panel or in Flint.
 
 ## Keys

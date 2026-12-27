@@ -3,6 +3,7 @@
     expect(file_too_long, reason = "at most 2378 lines")
 )]
 mod model;
+mod row_icon;
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -27,6 +28,7 @@ use util::ResultExt as _;
 use workspace::Workspace;
 
 use self::model::{ModelInput, Node, NodeKind, RefInfo, TreeRow};
+use self::row_icon::render_row_icon;
 use super::properties::BranchesSingleClickAction;
 use crate::branch_operations::compare_view::{CompareRefs, CompareView};
 use crate::branch_operations::{BranchContext, BranchNotice, checkout, compare, integrate, manage};
@@ -1759,8 +1761,7 @@ impl BranchesPane {
                     }),
                 )
         });
-        let icon = row_icon(&row.kind)
-            .map(|(icon, color)| Icon::new(icon).size(IconSize::Medium).color(color));
+        let icon = render_row_icon(&row.kind);
         let highlights = matcher
             .zip(row.match_text.as_ref())
             .and_then(|(matcher, text)| {
@@ -1953,24 +1954,6 @@ fn update_description(branches: &[RefInfo], fetching: bool) -> Option<SharedStri
         )
     } else {
         Some(format!("Tracked branch is not configured for selected {noun}").into())
-    }
-}
-
-fn row_icon(kind: &NodeKind) -> Option<(IconName, Color)> {
-    match kind {
-        NodeKind::Ref(info) => Some(match (info.is_current, info.is_favorite) {
-            (true, true) => (IconName::CurrentBranchFavoriteLabel, Color::Warning),
-            (true, false) => (IconName::CurrentBranchLabel, Color::Warning),
-            (false, true) => (IconName::NodesStar, Color::Warning),
-            (false, false) if info.target.kind == RefKind::Tag => {
-                (IconName::TagLabel, Color::Muted)
-            }
-            (false, false) => (IconName::BranchNode, Color::Muted),
-        }),
-        NodeKind::Group { .. } | NodeKind::RemoteGroup => {
-            Some((IconName::NodesFolder, Color::Muted))
-        }
-        NodeKind::Head | NodeKind::TopLevel(_) => None,
     }
 }
 

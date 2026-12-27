@@ -177,7 +177,7 @@ impl AgentsWindow {
                         option_trigger_colored(
                             "start-page-mode-picker-trigger",
                             label,
-                            Color::Default,
+                            crate::design::option_color(Color::Default, cx),
                         )
                         .tab_index(3isize),
                         Tooltip::text(tooltip),

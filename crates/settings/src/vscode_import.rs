@@ -242,6 +242,7 @@ impl VsCodeSettings {
             which_key: None,
             modeline_lines: None,
             feature_flags: None,
+            keep_file_history: None,
         }
     }
 
@@ -1148,7 +1149,6 @@ mod tests {
             serde_json::to_value(&imported.project.worktree.file_scan_exclusions)?,
             serde_json::json!(["**/build/**", "**/target/**", "..."])
         );
-
         let mut inherited = WorktreeSettingsContent {
             file_scan_exclusions: Some(SplicingVec::from(vec!["**/inherited/**".to_string()])),
             ..Default::default()

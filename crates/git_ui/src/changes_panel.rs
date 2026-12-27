@@ -249,7 +249,13 @@ impl ChangesPanel {
         self.entries.len()
     }
 
-    fn render_summary(&self) -> impl IntoElement {
+    fn render_summary(&self, cx: &App) -> impl IntoElement {
+        // Quieter than the rows below it in dark themes.
+        let count_color = if cx.theme().appearance().is_light() {
+            Color::Muted
+        } else {
+            Color::Placeholder
+        };
         let count = self.change_count();
         let files = if count == 1 { "file" } else { "files" };
         h_flex()
@@ -264,7 +270,7 @@ impl ChangesPanel {
             .child(
                 Label::new(format!("{count} {files}"))
                     .size(detail_size())
-                    .color(Color::Muted),
+                    .color(count_color),
             )
             .child(added_label(self.added))
             .child(deleted_label(self.deleted))
@@ -399,7 +405,7 @@ impl Render for ChangesPanel {
             v_flex()
                 .flex_1()
                 .min_h_0()
-                .child(self.render_summary())
+                .child(self.render_summary(cx))
                 .child(
                     uniform_list(
                         "git-changes-body",

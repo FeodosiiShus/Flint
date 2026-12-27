@@ -15,6 +15,11 @@ pub const SEARCH_FIELD_HEIGHT: Pixels = px(30.);
 pub const SIDEBAR_BUTTON_HEIGHT: Pixels = px(32.);
 pub const SIDEBAR_BUTTON_RADIUS: Pixels = GLASS_RADIUS_MEDIUM;
 pub const SELECTED_ROW_RADIUS: Pixels = GLASS_RADIUS_SMALL;
+/// The rows of lists and trees, drawn by [`crate::ListItem`].
+pub const LIST_ROW_HEIGHT: Pixels = px(28.);
+/// The rows of a sidebar and of lists beside the text being written.
+pub const DENSE_ROW_HEIGHT: Pixels = px(24.);
+pub const TREE_INDENT: Pixels = px(16.);
 /// The round button that sends a message or stops the answer.
 pub const ROUND_BUTTON_SIDE: Pixels = px(28.);
 /// The row of the file tabs and the row of the tabs of the bottom side.
@@ -29,10 +34,17 @@ pub const PILL_TAB_GAP: Pixels = px(2.);
 /// The title and the group of actions in the title row, 4 px from its edges.
 pub const TITLE_ROW_ITEM_HEIGHT: Pixels = px(32.);
 pub const TITLE_ROW_ITEM_RADIUS: Pixels = GLASS_RADIUS_MEDIUM;
-/// The icons of the title and of its actions, larger than the 16 px of a toolbar.
+/// The icons of the title and of its actions in light themes, larger than the 16 px of a toolbar.
 pub const TITLE_ROW_ICON_SIDE: Pixels = px(18.);
-/// From the edge of an [`crate::ActionGroup`] to its buttons.
+/// And in dark themes, where the actions are plain icons.
+pub const TITLE_ROW_PLAIN_ICON_SIDE: Pixels = px(16.);
+/// From the edge of an [`crate::ActionGroup`] to its buttons in light themes.
 pub const ACTION_GROUP_INSET: Pixels = px(2.);
+/// The icon buttons at both ends of the title row, of both windows.
+pub const TITLE_ROW_BUTTON_SIDE: Pixels = px(28.);
+pub const TITLE_ROW_BUTTON_GAP: Pixels = px(4.);
+/// From the edge of the window to the first and the last of these buttons.
+pub const TITLE_ROW_EDGE_PADDING: Pixels = px(12.);
 /// The least room between the title and the actions, which also moves the window.
 pub const TITLE_ROW_MIN_GAP: Pixels = px(24.);
 /// Between the text tabs of a side, drawn by [`crate::SideTab`].
@@ -121,12 +133,26 @@ pub fn field(cx: &App) -> Div {
         .gap_1p5()
 }
 
+/// The same in every theme: themes paint warnings from yellow to nearly red.
+pub fn amber() -> Hsla {
+    gpui::rgb(0xd99a3d).into()
+}
+
+/// The sign and words of what waits for the user. Light themes keep their own warning colour.
+pub fn waiting_color(cx: &App) -> Color {
+    if cx.theme().appearance().is_light() {
+        Color::Warning
+    } else {
+        Color::Custom(amber())
+    }
+}
+
 /// The colour of "failed" and of what deletes something, softer than the theme's error red.
 pub fn danger_color(cx: &App) -> Hsla {
     if cx.theme().appearance().is_light() {
         gpui::rgb(0xc0453a).into()
     } else {
-        gpui::rgb(0xe5756a).into()
+        gpui::rgb(0xf1655c).into()
     }
 }
 

@@ -17,15 +17,18 @@ enum DividerDirection {
 /// The color of a [`Divider`].
 #[derive(Default)]
 pub enum DividerColor {
+    /// Shows on every surface, also on the frame of a light theme.
+    #[default]
+    Separator,
     Border,
     BorderFaded,
-    #[default]
     BorderVariant,
 }
 
 impl DividerColor {
     pub fn hsla(self, cx: &mut App) -> Hsla {
         match self {
+            DividerColor::Separator => crate::separator_color(cx),
             DividerColor::Border => cx.theme().colors().border,
             DividerColor::BorderFaded => cx.theme().colors().border.opacity(0.6),
             DividerColor::BorderVariant => cx.theme().colors().border_variant,
@@ -39,7 +42,6 @@ pub struct Divider {
     direction: DividerDirection,
     color: DividerColor,
     style: StyleRefinement,
-    inset: bool,
 }
 
 impl Divider {
@@ -49,7 +51,6 @@ impl Divider {
             direction: DividerDirection::Horizontal,
             color: DividerColor::default(),
             style: StyleRefinement::default(),
-            inset: false,
         }
     }
 
@@ -59,7 +60,6 @@ impl Divider {
             direction: DividerDirection::Vertical,
             color: DividerColor::default(),
             style: StyleRefinement::default(),
-            inset: false,
         }
     }
 
@@ -69,7 +69,6 @@ impl Divider {
             direction: DividerDirection::Horizontal,
             color: DividerColor::default(),
             style: StyleRefinement::default(),
-            inset: false,
         }
     }
 
@@ -79,13 +78,7 @@ impl Divider {
             direction: DividerDirection::Vertical,
             color: DividerColor::default(),
             style: StyleRefinement::default(),
-            inset: false,
         }
-    }
-
-    pub fn inset(mut self) -> Self {
-        self.inset = true;
-        self
     }
 
     pub fn color(mut self, color: DividerColor) -> Self {
@@ -137,17 +130,8 @@ impl Styled for Divider {
 impl RenderOnce for Divider {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut base = match self.direction {
-            DividerDirection::Horizontal => div()
-                .min_w_0()
-                .h_px()
-                .max_h_px()
-                .w_full()
-                .when(self.inset, |this| this.mx_1p5()),
-            DividerDirection::Vertical => div()
-                .min_w_0()
-                .w_px()
-                .h_4()
-                .when(self.inset, |this| this.my_1p5()),
+            DividerDirection::Horizontal => div().min_w_0().h_px().max_h_px().w_full(),
+            DividerDirection::Vertical => div().min_w_0().w_px().h_4(),
         };
 
         base.style().refine(&self.style);
@@ -170,68 +154,39 @@ impl Component for Divider {
     }
 
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
+        let beside = |divider: Divider| {
+            h_flex()
+                .gap_2()
+                .child(Label::new("Left"))
+                .child(divider)
+                .child(Label::new("Right"))
+                .into_any_element()
+        };
+        let between = |divider: Divider| {
+            v_flex()
+                .w_full()
+                .gap_2()
+                .child(Label::new("Above"))
+                .child(divider)
+                .child(Label::new("Below"))
+                .into_any_element()
+        };
+        let example = |name: &'static str, element| single_example(name, element).width(px(160.));
         v_flex()
-            .gap_6()
-            .children(vec![
+            .children([
                 example_group_with_title(
-                    "Horizontal Dividers",
+                    "Horizontal",
                     vec![
-                        single_example("Default", Divider::horizontal().into_any_element()),
-                        single_example(
-                            "Border Color",
-                            Divider::horizontal()
-                                .color(DividerColor::Border)
-                                .into_any_element(),
-                        ),
-                        single_example("Inset", Divider::horizontal().inset().into_any_element()),
-                        single_example("Dashed", Divider::horizontal_dashed().into_any_element()),
+                        example("Line", between(Divider::horizontal())),
+                        example("Dashed", between(Divider::horizontal_dashed())),
                     ],
                 ),
                 example_group_with_title(
-                    "Vertical Dividers",
+                    "Vertical",
                     vec![
-                        single_example(
-                            "Default",
-                            div().h_16().child(Divider::vertical()).into_any_element(),
-                        ),
-                        single_example(
-                            "Border Color",
-                            div()
-                                .h_16()
-                                .child(Divider::vertical().color(DividerColor::Border))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Inset",
-                            div()
-                                .h_16()
-                                .child(Divider::vertical().inset())
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Dashed",
-                            div()
-                                .h_16()
-                                .child(Divider::vertical_dashed())
-                                .into_any_element(),
-                        ),
+                        example("Line", beside(Divider::vertical())),
+                        example("Dashed", beside(Divider::vertical_dashed())),
                     ],
-                ),
-                example_group_with_title(
-                    "Example Usage",
-                    vec![single_example(
-                        "Between Content",
-                        v_flex()
-                            .w_full()
-                            .gap_4()
-                            .px_4()
-                            .child(Label::new("Section One"))
-                            .child(Divider::horizontal())
-                            .child(Label::new("Section Two"))
-                            .child(Divider::horizontal_dashed())
-                            .child(Label::new("Section Three"))
-                            .into_any_element(),
-                    )],
                 ),
             ])
             .into_any_element()

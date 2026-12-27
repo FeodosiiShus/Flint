@@ -27,6 +27,10 @@ If another program rewrites an open file in another encoding, Flint reads it in 
 }
 ```
 
+When another program, such as a coding agent, writes a file and removes something you typed and saved there, Flint says so and offers **Restore my edits**. This holds for 10 minutes after your last save. Restoring puts your edits back next to the newer changes. If both changed the same or neighbouring lines, or you have closed the file since, the file is left as it is and your version of it opens in a new, unsaved tab to copy from.
+
+Flint says nothing after its own git commands, after a checkpoint restore in the Agents window, and for edits that are already committed. The limits: files over 1 MB, edits of whitespace only, and a file written while its tab is closed, or one reopened after a restart are not covered, and a git command in a terminal can't be told apart from an agent. A git command from Flint that writes files ends this for all open files until you save again.
+
 Change `milliseconds` for a shorter or longer pause. `autosave` can also be:
 
 - `"on_window_change"`: save only when you switch to another app or to the terminal.
@@ -34,6 +38,20 @@ Change `milliseconds` for a shorter or longer pause. `autosave` can also be:
 - `"off"`: don't save after edits or when you switch.
 
 Formatting follows `format_on_save`. The idle save is separate and takes 1 to 300 seconds.
+
+## Copies of what you save {#file-history}
+
+Flint keeps a copy of each file you save, as it was before your edit and after it, compressed, in `~/Library/Application Support/Flint/edit-history`. Only you can read the folder. There is no way yet to browse or restore these copies from Flint.
+
+Copies are kept for 5 days, up to 200 MB in all. The oldest go first, and copies that another program wrote over go after the others. The newest copy of every file is never removed, also after 5 days, so the folder can grow past 200 MB.
+
+Files that match `private_files` are never copied; copies made before a file matched stay until they expire, and the newest one stays. In the Settings window this is **Editor → Auto Save → Keep File History**. To keep no copies at all, which also removes the existing ones:
+
+```json [settings]
+{
+  "keep_file_history": false
+}
+```
 
 ## Quitting and restarting
 
@@ -106,6 +124,18 @@ The top right corner of the editor counts errors, warnings and weak warnings, or
 A Markdown file opens with its preview beside the text. Three buttons at the right end of the tab bar switch between the editor, both, and the preview. Click the middle one again to put the preview below the text. Flint uses your last choice for the next file.
 
 The preview follows the editor as you type and scroll. Links, images and task list checkboxes work in it. Scrolling the preview doesn't move the editor.
+
+## Links
+
+What a link does, whether in a Markdown preview, the terminal, an agent's answer, a commit
+message, a diagnostic or a file you edit, depends on the kind of address:
+
+| Address | What happens |
+| --- | --- |
+| `http`, `https`, `mailto`, `tel` | Opens at once. In an agent's answer you are first asked to open or copy it. |
+| `file` and paths | Opens the file. A program, script or installer is shown in its folder instead. |
+| `smb`, `afp`, `ftp`, `ssh`, `nfs`, `shortcuts`, `applescript`, `vscode`, `zed`, `flint` and others that connect somewhere or run something | Can only be copied. |
+| Any other kind | Flint shows the address and asks before it opens it. |
 
 ## Images and videos
 
