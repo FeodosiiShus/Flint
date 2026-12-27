@@ -47,13 +47,14 @@ pub struct ClosedEditor {
     app: AppContext,
     window: WindowContext,
     content: Entity<MultiBuffer>,
-    closed: Option<WeakEntity<Editor>>,
+    closed_editors: Vec<WeakEntity<Editor>>,
 }
 
 pub struct OpenEditor {
     app: AppContext,
     window: WindowContext,
     editor: Entity<Editor>,
+    closed_editors: Vec<WeakEntity<Editor>>,
 }
 
 impl ClosedEditor {
@@ -107,12 +108,12 @@ impl ClosedEditor {
             app,
             window,
             content,
-            closed: None,
+            closed_editors: Vec::new(),
         }
     }
 
     /// Waits until the timers of the closed editors are over, which keep memory until then, and
-    /// makes sure that nothing keeps the last editor itself.
+    /// makes sure that nothing keeps one of the editors.
     pub fn wait_for_timers(&mut self) {
         let deadline = Instant::now() + TIMERS_OF_EDITOR_TIMEOUT;
         loop {
@@ -133,11 +134,12 @@ impl ClosedEditor {
             );
             thread::sleep(due.saturating_duration_since(Instant::now()));
         }
-        let closed = self.closed.as_ref();
-        assert!(
-            closed.is_none_or(|editor| editor.upgrade().is_none()),
-            "a closed editor is still there after its timers"
-        );
+        let kept = self
+            .closed_editors
+            .drain(..)
+            .filter(|editor| editor.upgrade().is_some())
+            .count();
+        assert_eq!(kept, 0, "closed editors are still there after their timers");
     }
 
     pub fn open(mut self) -> OpenEditor {
@@ -154,6 +156,7 @@ impl ClosedEditor {
             app: self.app,
             window: self.window,
             editor,
+            closed_editors: self.closed_editors,
         }
     }
 }
@@ -208,7 +211,7 @@ impl OpenEditor {
         let content = self
             .editor
             .read_with(&self.app, |editor, _| editor.buffer().clone());
-        let closed = self.editor.downgrade();
+        self.closed_editors.push(self.editor.downgrade());
         drop(self.editor);
         self.window
             .update(|window, cx| window.replace_root(cx, |_, _| gpui::Empty));
@@ -217,7 +220,7 @@ impl OpenEditor {
             app: self.app,
             window: self.window,
             content,
-            closed: Some(closed),
+            closed_editors: self.closed_editors,
         }
     }
 
