@@ -24,7 +24,7 @@ use buffer_diff::BufferDiff;
 use editor::Editor;
 use gpui::{
     AppContext as _, BenchAppContext, BenchWindowContext, Entity, Focusable as _, Task,
-    UpdateGlobal as _, point,
+    UpdateGlobal as _, WeakEntity, point,
 };
 use language::{Buffer, Capability, Language, ToPoint as _};
 use multi_buffer::{MultiBuffer, PathKey};
@@ -37,7 +37,8 @@ const LINES_PER_FUNCTION: usize = 8;
 const LINES_PER_CHANGE: usize = 40;
 const CONTEXT_LINE_COUNT: u32 = 3;
 const MAXIMUM_FRAMES_PER_ACTION: usize = 10;
-const TIMERS_OF_EDITOR_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest timer of an editor takes two seconds.
+const TIMERS_OF_EDITOR_TIMEOUT: Duration = Duration::from_secs(3);
 
 type AppContext = BenchAppContext<'static, 'static>;
 type WindowContext = BenchWindowContext<'static, 'static>;
@@ -46,6 +47,7 @@ pub struct ClosedEditor {
     app: AppContext,
     window: WindowContext,
     content: Entity<MultiBuffer>,
+    closed: Option<WeakEntity<Editor>>,
 }
 
 pub struct OpenEditor {
@@ -105,10 +107,12 @@ impl ClosedEditor {
             app,
             window,
             content,
+            closed: None,
         }
     }
 
-    /// Waits until the timers of the closed editors are over, which keep memory until then.
+    /// Waits until the timers of the closed editors are over, which keep memory until then, and
+    /// makes sure that nothing keeps the last editor itself.
     pub fn wait_for_timers(&mut self) {
         let deadline = Instant::now() + TIMERS_OF_EDITOR_TIMEOUT;
         loop {
@@ -121,7 +125,7 @@ impl ClosedEditor {
                 .expect("benchmarks run on the threaded dispatcher")
                 .last_timer_due();
             let Some(due) = last_timer_due else {
-                return;
+                break;
             };
             assert!(
                 due <= deadline,
@@ -129,6 +133,11 @@ impl ClosedEditor {
             );
             thread::sleep(due.saturating_duration_since(Instant::now()));
         }
+        let closed = self.closed.as_ref();
+        assert!(
+            closed.is_none_or(|editor| editor.upgrade().is_none()),
+            "a closed editor is still there after its timers"
+        );
     }
 
     pub fn open(mut self) -> OpenEditor {
@@ -199,6 +208,7 @@ impl OpenEditor {
         let content = self
             .editor
             .read_with(&self.app, |editor, _| editor.buffer().clone());
+        let closed = self.editor.downgrade();
         drop(self.editor);
         self.window
             .update(|window, cx| window.replace_root(cx, |_, _| gpui::Empty));
@@ -207,6 +217,7 @@ impl OpenEditor {
             app: self.app,
             window: self.window,
             content,
+            closed: Some(closed),
         }
     }
 
