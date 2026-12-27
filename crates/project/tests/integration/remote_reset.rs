@@ -1,6 +1,7 @@
 #![allow(clippy::disallowed_methods)]
 
 mod loopback;
+mod tracked_commit;
 
 use std::{
     path::{Path, PathBuf},
