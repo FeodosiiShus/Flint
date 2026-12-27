@@ -1,7 +1,7 @@
 use gpui::{AnyElement, AnyView, ElementId, IntoElement, Styled, Window, prelude::*};
 use std::{rc::Rc, sync::Arc};
 
-use crate::{Color, Switch, SwitchColor, ToggleState, Tooltip, prelude::*};
+use crate::{Color, Switch, ToggleState, Tooltip, prelude::*};
 
 /// # SwitchField
 ///
@@ -31,7 +31,6 @@ pub struct SwitchField {
     toggle_state: ToggleState,
     on_click: Arc<dyn Fn(&ToggleState, &mut Window, &mut App) + 'static>,
     disabled: bool,
-    color: SwitchColor,
     tooltip: Option<Rc<dyn Fn(&mut Window, &mut App) -> AnyView>>,
     tab_index: Option<isize>,
 }
@@ -51,7 +50,6 @@ impl SwitchField {
             toggle_state: toggle_state.into(),
             on_click: Arc::new(on_click),
             disabled: false,
-            color: SwitchColor::Accent,
             tooltip: None,
             tab_index: None,
         }
@@ -64,13 +62,6 @@ impl SwitchField {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-        self
-    }
-
-    /// Sets the color of the switch using the specified [`SwitchColor`].
-    /// This changes the color scheme of the switch when it's in the "on" state.
-    pub fn color(mut self, color: SwitchColor) -> Self {
-        self.color = color;
         self
     }
 
@@ -138,7 +129,6 @@ impl RenderOnce for SwitchField {
             })
             .child(
                 Switch::new((self.id.clone(), "switch"), self.toggle_state)
-                    .color(self.color)
                     .disabled(self.disabled)
                     .when_some(
                         self.tab_index.filter(|_| !self.disabled),
@@ -203,38 +193,6 @@ impl Component for SwitchField {
                                 ToggleState::Selected,
                                 |_, _, _| {},
                             )
-                            .into_any_element(),
-                        ),
-                    ],
-                ),
-                example_group_with_title(
-                    "Colors",
-                    vec![
-                        single_example(
-                            "Default",
-                            SwitchField::new(
-                                "switch_field_default",
-                                Some("Default color"),
-                                Some(SharedString::new_static(
-                                    "This uses the default switch color.",
-                                )),
-                                ToggleState::Selected,
-                                |_, _, _| {},
-                            )
-                            .into_any_element(),
-                        ),
-                        single_example(
-                            "Accent",
-                            SwitchField::new(
-                                "switch_field_accent",
-                                Some("Accent color"),
-                                Some(SharedString::new_static(
-                                    "This uses the accent color scheme.",
-                                )),
-                                ToggleState::Selected,
-                                |_, _, _| {},
-                            )
-                            .color(SwitchColor::Accent)
                             .into_any_element(),
                         ),
                     ],

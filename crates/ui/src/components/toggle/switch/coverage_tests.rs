@@ -1,6 +1,6 @@
-use super::{Switch, SwitchColor, SwitchLabelPosition};
+use super::{Switch, SwitchLabelPosition};
 use crate::{Color, LabelSize, ToggleState};
-use gpui::{ElementId, SharedString, hsla};
+use gpui::{ElementId, SharedString};
 
 #[test]
 fn switch_new_initializes_defaults() {
@@ -11,11 +11,10 @@ fn switch_new_initializes_defaults() {
     assert!(switch.on_click.is_none());
     assert_eq!(switch.label, None);
     assert_eq!(switch.label_position, None);
-    assert_eq!(switch.label_size, LabelSize::Small);
+    assert_eq!(switch.label_size, LabelSize::Default);
     assert_eq!(switch.label_color, Color::Default);
     assert!(!switch.full_width);
     assert!(switch.key_binding.is_none());
-    assert_eq!(switch.color, SwitchColor::Accent);
     assert_eq!(switch.tab_index, None);
     assert_eq!(switch.aria_label, None);
     assert_eq!(switch.aria_description, None);
@@ -23,23 +22,20 @@ fn switch_new_initializes_defaults() {
 
 #[test]
 fn switch_builder_sets_fields() {
-    let color = hsla(0.5, 0.5, 0.5, 1.);
     let switch = Switch::new("sw", ToggleState::Unselected)
-        .color(SwitchColor::Custom(color))
         .disabled(true)
         .label("Dark mode")
         .label_position(SwitchLabelPosition::Start)
-        .label_size(LabelSize::Default)
+        .label_size(LabelSize::Small)
         .label_color(Color::Accent)
         .full_width(true)
         .tab_index(2isize)
         .aria_label("Toggle dark mode")
         .aria_description("Switches the appearance");
-    assert_eq!(switch.color, SwitchColor::Custom(color));
     assert!(switch.disabled);
     assert_eq!(switch.label, Some(SharedString::new_static("Dark mode")));
     assert_eq!(switch.label_position, Some(SwitchLabelPosition::Start));
-    assert_eq!(switch.label_size, LabelSize::Default);
+    assert_eq!(switch.label_size, LabelSize::Small);
     assert_eq!(switch.label_color, Color::Accent);
     assert!(switch.full_width);
     assert_eq!(switch.tab_index, Some(2));
@@ -60,17 +56,7 @@ fn switch_on_click_stores_handler() {
 }
 
 #[test]
-fn switch_color_converts_to_color() {
-    assert_eq!(Color::from(SwitchColor::Accent), Color::Accent);
-    assert_eq!(
-        Color::from(SwitchColor::Custom(hsla(0.1, 0.2, 0.3, 1.))),
-        Color::Default
-    );
-}
-
-#[test]
 fn switch_defaults_for_style_enums() {
-    assert_eq!(SwitchColor::default(), SwitchColor::Accent);
     assert_eq!(SwitchLabelPosition::default(), SwitchLabelPosition::End);
 }
 

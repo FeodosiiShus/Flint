@@ -1,16 +1,14 @@
-use super::{Checkbox, ToggleStyle};
-use crate::{Color, ElevationIndex, LabelSize, ToggleState};
-use gpui::{ElementId, SharedString, hsla, px};
+use super::Checkbox;
+use crate::{Color, LabelSize, ToggleState};
+use gpui::{ElementId, SharedString, px};
 
 #[test]
 fn checkbox_new_initializes_defaults() {
     let checkbox = Checkbox::new("check", ToggleState::Selected);
     assert_eq!(checkbox.id, ElementId::from("check"));
     assert_eq!(checkbox.toggle_state, ToggleState::Selected);
-    assert_eq!(checkbox.style, ToggleStyle::Ghost);
     assert!(!checkbox.disabled);
     assert!(!checkbox.placeholder);
-    assert!(!checkbox.filled);
     assert!(!checkbox.visualization);
     assert_eq!(checkbox.label, None);
     assert_eq!(checkbox.label_size, LabelSize::Default);
@@ -25,7 +23,6 @@ fn checkbox_builder_sets_simple_fields() {
     let checkbox = Checkbox::new("check", ToggleState::Unselected)
         .disabled(true)
         .placeholder(true)
-        .fill()
         .visualization_only(true)
         .label("Enable feature")
         .label_size(LabelSize::Small)
@@ -33,7 +30,6 @@ fn checkbox_builder_sets_simple_fields() {
         .tab_index(4isize);
     assert!(checkbox.disabled);
     assert!(checkbox.placeholder);
-    assert!(checkbox.filled);
     assert!(checkbox.visualization);
     assert_eq!(
         checkbox.label,
@@ -42,24 +38,6 @@ fn checkbox_builder_sets_simple_fields() {
     assert_eq!(checkbox.label_size, LabelSize::Small);
     assert_eq!(checkbox.label_color, Color::Accent);
     assert_eq!(checkbox.tab_index, Some(4));
-}
-
-#[test]
-fn checkbox_style_sets_toggle_style() {
-    let custom = hsla(0.2, 0.4, 0.6, 1.);
-    let checkbox =
-        Checkbox::new("check", ToggleState::Unselected).style(ToggleStyle::Custom(custom));
-    assert_eq!(checkbox.style, ToggleStyle::Custom(custom));
-}
-
-#[test]
-fn checkbox_elevation_sets_elevation_based_style() {
-    let checkbox =
-        Checkbox::new("check", ToggleState::Unselected).elevation(ElevationIndex::ElevatedSurface);
-    assert_eq!(
-        checkbox.style,
-        ToggleStyle::ElevationBased(ElevationIndex::ElevatedSurface)
-    );
 }
 
 #[test]
@@ -113,12 +91,4 @@ fn checkbox_unselected_placeholder_is_not_checked() {
 #[test]
 fn checkbox_container_size_is_twenty_pixels() {
     assert_eq!(Checkbox::container_size(), px(20.));
-}
-
-#[test]
-fn toggle_style_custom_keeps_color() {
-    let color = hsla(0.3, 0.6, 0.4, 1.);
-    let style = ToggleStyle::Custom(color);
-    assert_eq!(style, ToggleStyle::Custom(color));
-    assert_ne!(style, ToggleStyle::Ghost);
 }

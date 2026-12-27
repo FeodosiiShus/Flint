@@ -1,60 +1,26 @@
 use gpui::{
-    AnyElement, ElementId, Hsla, IntoElement, KeybindingKeystroke, Keystroke, Role, Styled,
-    Toggled, Window, black, div, hsla, prelude::*, transparent_black, white,
+    AnyElement, ElementId, Hsla, IntoElement, KeybindingKeystroke, Keystroke, Role, Stateful,
+    Styled, Toggled, Window, div, prelude::*, white,
 };
 use std::rc::Rc;
 
-use super::mix;
-use crate::utils::is_light;
-use crate::{Color, KeyBinding, ToggleState, prelude::*, toggle_motion};
+use super::mark::{TOGGLE_GROUP, ToggleFills, toggle_focus_color};
+use crate::{
+    Color, ExampleState, HOVER_FILL_OPACITY, KeyBinding, PRESSED_FILL_OPACITY, SWITCH_HEIGHT,
+    SWITCH_OFF_KNOB_INSET, SWITCH_OFF_KNOB_SIDE, SWITCH_ON_KNOB_INSET, SWITCH_ON_KNOB_SIDE,
+    SWITCH_SLOT_HEIGHT, SWITCH_SLOT_WIDTH, SWITCH_WIDTH, ToggleState, keyboard_focus_ring,
+    light_fill, prelude::*, toggle_motion,
+};
 
-const SWITCH_WIDTH: Pixels = px(32.);
-const SWITCH_HEIGHT: Pixels = px(22.);
-const SWITCH_FOCUS_RING_WIDTH: Pixels = px(2.);
-const SWITCH_TRACK_INSET: Pixels = px(3.);
-const SWITCH_TRACK_WIDTH: Pixels = px(26.);
-const SWITCH_TRACK_HEIGHT: Pixels = px(16.);
-const SWITCH_ON_NOTCH_DIAMETER: Pixels = px(10.);
-const SWITCH_ON_NOTCH_LEFT: Pixels = px(16.);
-const SWITCH_ON_NOTCH_TOP: Pixels = px(6.);
-const SWITCH_OFF_NOTCH_DIAMETER: Pixels = px(8.);
-const SWITCH_OFF_NOTCH_LEFT: Pixels = px(7.);
-const SWITCH_OFF_NOTCH_TOP: Pixels = px(7.);
-const SWITCH_OFF_TRACK_ALPHA_DARK: f32 = 59. / 255.;
-const SWITCH_OFF_TRACK_ALPHA_LIGHT: f32 = 48. / 255.;
+const OFF_OPACITY_DARK: f32 = 59. / 255.;
+const OFF_OPACITY_LIGHT: f32 = 48. / 255.;
 
 /// Creates a new switch.
 pub fn switch(id: impl Into<ElementId>, toggle_state: ToggleState) -> Switch {
     Switch::new(id, toggle_state)
 }
 
-/// Defines the color for a switch component.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy, Default)]
-pub enum SwitchColor {
-    #[default]
-    Accent,
-    Custom(Hsla),
-}
-
-impl SwitchColor {
-    fn track_color(&self, cx: &App) -> Hsla {
-        match self {
-            SwitchColor::Accent => cx.theme().colors().text_accent,
-            SwitchColor::Custom(color) => *color,
-        }
-    }
-}
-
-impl From<SwitchColor> for Color {
-    fn from(color: SwitchColor) -> Self {
-        match color {
-            SwitchColor::Accent => Color::Accent,
-            SwitchColor::Custom(_) => Color::Default,
-        }
-    }
-}
-
-/// Defines the color for a switch component.
+/// The side of a switch that its label is on.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy, Default)]
 pub enum SwitchLabelPosition {
     Start,
@@ -77,7 +43,6 @@ pub struct Switch {
     label_color: Color,
     full_width: bool,
     key_binding: Option<KeyBinding>,
-    color: SwitchColor,
     tab_index: Option<isize>,
     aria_label: Option<SharedString>,
     aria_description: Option<SharedString>,
@@ -93,21 +58,14 @@ impl Switch {
             on_click: None,
             label: None,
             label_position: None,
-            label_size: LabelSize::Small,
+            label_size: LabelSize::Default,
             label_color: Color::Default,
             full_width: false,
             key_binding: None,
-            color: SwitchColor::default(),
             tab_index: None,
             aria_label: None,
             aria_description: None,
         }
-    }
-
-    /// Sets the color of the switch using the specified [`SwitchColor`].
-    pub fn color(mut self, color: SwitchColor) -> Self {
-        self.color = color;
-        self
     }
 
     /// Sets the disabled state of the [`Switch`].
@@ -180,126 +138,65 @@ impl Switch {
     }
 }
 
-impl RenderOnce for Switch {
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let is_on = self.toggle_state == ToggleState::Selected;
-        let is_light_theme = is_light(cx);
-        let theme_colors = cx.theme().colors();
+fn off_fills(cx: &App) -> ToggleFills {
+    let opacity = if cx.theme().appearance().is_light() {
+        OFF_OPACITY_LIGHT
+    } else {
+        OFF_OPACITY_DARK
+    };
+    ToggleFills {
+        rest: light_fill(opacity, cx),
+        hover: light_fill(opacity + HOVER_FILL_OPACITY, cx),
+        pressed: light_fill(opacity + PRESSED_FILL_OPACITY, cx),
+    }
+}
 
-        let (track_background, track_border, notch_color) = if self.disabled {
-            (
-                transparent_black(),
-                theme_colors.border_disabled,
-                theme_colors.icon_disabled,
-            )
-        } else if is_on {
-            let on_color = self.color.track_color(cx);
-            (on_color, on_color, white())
-        } else if is_light_theme {
-            (
-                black().opacity(SWITCH_OFF_TRACK_ALPHA_LIGHT),
-                transparent_black(),
-                white(),
-            )
-        } else {
-            (
-                white().opacity(SWITCH_OFF_TRACK_ALPHA_DARK),
-                transparent_black(),
-                theme_colors.text,
-            )
-        };
-        let focus_ring_color = theme_colors.border_focused;
+/// The knob, which is a ring while the switch is off. In between one fades into the other.
+fn knobs(position: f32, off_color: Hsla, on_color: Hsla) -> [Option<Div>; 2] {
+    let on_left = SWITCH_WIDTH - SWITCH_ON_KNOB_INSET - SWITCH_ON_KNOB_SIDE;
+    let travel = on_left - SWITCH_OFF_KNOB_INSET;
+    let on = (position > 0.).then(|| {
+        div()
+            .absolute()
+            .left(on_left - travel * (1. - position))
+            .top(SWITCH_ON_KNOB_INSET)
+            .size(SWITCH_ON_KNOB_SIDE)
+            .rounded_full()
+            .bg(on_color)
+            .opacity(position)
+    });
+    let off = (position < 1.).then(|| {
+        div()
+            .absolute()
+            .left(SWITCH_OFF_KNOB_INSET + travel * position)
+            .top(SWITCH_OFF_KNOB_INSET)
+            .size(SWITCH_OFF_KNOB_SIDE)
+            .rounded_full()
+            .border_2()
+            .border_color(off_color)
+            .opacity(1. - position)
+    });
+    [on, off]
+}
 
-        let label = self.label;
-        let aria_label = self.aria_label.or_else(|| label.clone());
-        let aria_description = self.aria_description;
+impl Switch {
+    fn track(&self, window: &Window, cx: &App) -> Stateful<Div> {
+        let aria_label = self.aria_label.clone().or_else(|| self.label.clone());
         let aria_keyshortcuts = self
             .key_binding
             .as_ref()
             .and_then(|key_binding| key_binding.keyboard_shortcut_text(window, cx));
-
-        let (off_background, off_border, off_notch) = if is_light_theme {
-            (
-                black().opacity(SWITCH_OFF_TRACK_ALPHA_LIGHT),
-                transparent_black(),
-                white(),
-            )
-        } else {
-            (
-                white().opacity(SWITCH_OFF_TRACK_ALPHA_DARK),
-                transparent_black(),
-                theme_colors.text,
-            )
-        };
-        let on_color = self.color.track_color(cx);
-        let disabled = self.disabled;
-        let parts = move |container: Div, position: f32| {
-            let between = |off: Hsla, on: Hsla| {
-                if disabled {
-                    track_background
-                } else {
-                    mix(off, on, position)
-                }
-            };
-            let track = div()
-                .absolute()
-                .left(SWITCH_TRACK_INSET - SWITCH_FOCUS_RING_WIDTH)
-                .top(SWITCH_TRACK_INSET - SWITCH_FOCUS_RING_WIDTH)
-                .w(SWITCH_TRACK_WIDTH)
-                .h(SWITCH_TRACK_HEIGHT)
-                .rounded_full()
-                .bg(between(off_background, on_color))
-                .border_1()
-                .border_color(if disabled {
-                    track_border
-                } else {
-                    between(off_border, on_color)
-                });
-            // How far the notch of one state still is from its place.
-            let travel = SWITCH_ON_NOTCH_LEFT - SWITCH_OFF_NOTCH_LEFT;
-            let on_notch = (position > 0.).then(|| {
-                div()
-                    .absolute()
-                    .left(SWITCH_ON_NOTCH_LEFT - SWITCH_FOCUS_RING_WIDTH - travel * (1. - position))
-                    .top(SWITCH_ON_NOTCH_TOP - SWITCH_FOCUS_RING_WIDTH)
-                    .size(SWITCH_ON_NOTCH_DIAMETER)
-                    .rounded_full()
-                    .bg(if disabled { notch_color } else { white() })
-                    .opacity(position)
-            });
-            let off_notch = (position < 1.).then(|| {
-                div()
-                    .absolute()
-                    .left(SWITCH_OFF_NOTCH_LEFT - SWITCH_FOCUS_RING_WIDTH + travel * position)
-                    .top(SWITCH_OFF_NOTCH_TOP - SWITCH_FOCUS_RING_WIDTH)
-                    .size(SWITCH_OFF_NOTCH_DIAMETER)
-                    .rounded_full()
-                    .border_2()
-                    .border_color(if disabled { notch_color } else { off_notch })
-                    .opacity(1. - position)
-            });
-            container
-                .child(track)
-                .children(on_notch)
-                .children(off_notch)
-        };
-        let parts = toggle_motion(
-            (self.id.clone(), "switch-motion"),
-            is_on,
-            div().relative().size_full(),
-            parts,
-            cx,
-        );
-
-        let switch = div()
+        let is_on = self.toggle_state == ToggleState::Selected;
+        let next_state = self.toggle_state.inverse();
+        let focus_ring = keyboard_focus_ring(toggle_focus_color(is_on, cx));
+        div()
             .id((self.id.clone(), "switch"))
             .role(Role::Switch)
             .when_some(aria_label, |this, label| this.aria_label(label))
             .when_some(aria_keyshortcuts, |this, keyshortcuts| {
                 this.aria_keyshortcuts(keyshortcuts)
             })
-            .when_some(aria_description, |this, description| {
+            .when_some(self.aria_description.clone(), |this, description| {
                 this.aria_description(description)
             })
             .aria_toggled(match self.toggle_state {
@@ -307,68 +204,101 @@ impl RenderOnce for Switch {
                 ToggleState::Indeterminate => Toggled::Mixed,
                 ToggleState::Unselected => Toggled::False,
             })
+            .relative()
             .flex_none()
             .w(SWITCH_WIDTH)
             .h(SWITCH_HEIGHT)
-            .border(SWITCH_FOCUS_RING_WIDTH)
-            .border_color(transparent_black())
-            .rounded(SWITCH_HEIGHT * 0.5)
+            .rounded_full()
             .when_some(
                 self.tab_index.filter(|_| !self.disabled),
                 |this, tab_index| {
                     this.tab_index(tab_index)
-                        .focus_visible(move |mut style| {
-                            style.border_color = Some(focus_ring_color);
-                            style
-                        })
+                        .focus_visible(move |style| style.shadow(vec![focus_ring]))
                         .when_some(self.on_click.clone(), |this, on_click| {
                             this.on_click(move |_, window, cx| {
-                                on_click(&self.toggle_state.inverse(), window, cx)
+                                cx.stop_propagation();
+                                on_click(&next_state, window, cx)
                             })
                         })
                 },
             )
-            .child(parts);
+    }
+}
+
+impl RenderOnce for Switch {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let disabled = self.disabled;
+        let theme_colors = cx.theme().colors();
+        let (off, on, off_knob, on_knob) = if disabled {
+            let fills = ToggleFills::disabled(cx);
+            let knob = theme_colors.text_disabled;
+            (fills, fills, knob, knob)
+        } else {
+            let off_knob = if cx.theme().appearance().is_light() {
+                white()
+            } else {
+                theme_colors.text
+            };
+            (off_fills(cx), ToggleFills::on(cx), off_knob, white())
+        };
+        let track = toggle_motion(
+            (self.id.clone(), "switch-motion"),
+            self.toggle_state == ToggleState::Selected,
+            self.track(window, cx),
+            move |this, position| {
+                let fills = ToggleFills::between(off, on, position);
+                let [on, off] = knobs(position, off_knob, on_knob);
+                this.bg(fills.rest)
+                    .when(!disabled, |this| {
+                        this.group_hover(TOGGLE_GROUP, move |style| style.bg(fills.hover))
+                            .group_active(TOGGLE_GROUP, move |style| style.bg(fills.pressed))
+                    })
+                    .children(on)
+                    .children(off)
+            },
+            cx,
+        );
+        let switch = h_flex()
+            .flex_none()
+            .justify_center()
+            .w(SWITCH_SLOT_WIDTH)
+            .h(SWITCH_SLOT_HEIGHT)
+            .child(track);
+
+        let label_color = if disabled {
+            Color::Disabled
+        } else {
+            self.label_color
+        };
+        let label = self
+            .label
+            .map(|label| Label::new(label).size(self.label_size).color(label_color));
+        let (start_label, end_label) = match self.label_position {
+            Some(SwitchLabelPosition::Start) => (label, None),
+            Some(SwitchLabelPosition::End) => (None, label),
+            None => (None, None),
+        };
+        let next_state = self.toggle_state.inverse();
 
         h_flex()
             .id(self.id)
-            .cursor_pointer()
+            .group(TOGGLE_GROUP)
+            .map(|this| {
+                if disabled {
+                    this.cursor_not_allowed()
+                } else {
+                    this.cursor_pointer()
+                }
+            })
             .gap(DynamicSpacing::Base06.rems(cx))
             .when(self.full_width, |this| this.w_full().justify_between())
-            .when(
-                self.label_position == Some(SwitchLabelPosition::Start),
-                |this| {
-                    this.when_some(label.clone(), |this, label| {
-                        this.child(
-                            Label::new(label)
-                                .size(self.label_size)
-                                .color(self.label_color),
-                        )
-                    })
-                },
-            )
+            .children(start_label)
             .child(switch)
-            .when(
-                self.label_position == Some(SwitchLabelPosition::End),
-                |this| {
-                    this.when_some(label, |this, label| {
-                        this.child(
-                            Label::new(label)
-                                .size(self.label_size)
-                                .color(self.label_color),
-                        )
-                    })
-                },
-            )
+            .children(end_label)
             .children(self.key_binding)
-            .when_some(
-                self.on_click.filter(|_| !self.disabled),
-                |this, on_click| {
-                    this.on_click(move |_, window, cx| {
-                        on_click(&self.toggle_state.inverse(), window, cx)
-                    })
-                },
-            )
+            .when_some(self.on_click.filter(|_| !disabled), |this, on_click| {
+                this.on_click(move |_, window, cx| on_click(&next_state, window, cx))
+            })
     }
 }
 
@@ -378,113 +308,92 @@ impl Component for Switch {
     }
 
     fn description() -> &'static str {
-        "A switch component that represents binary states like on/off"
+        "Yes or no that takes effect at once."
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
+        let example = |id: &'static str, state: ToggleState| {
+            Switch::new(id, state)
+                .tab_index(0isize)
+                .on_click(|_, _, _| {})
+        };
+        let (off, on) = (ToggleState::Unselected, ToggleState::Selected);
+        let states = |title: &'static str, ids: [&'static str; 5], state: ToggleState| {
+            let [rest, hovered, pressed, focused, disabled] = ids;
+            example_group_with_title(
+                title,
+                vec![
+                    single_example("Rest", example(rest, state).into_any_element()),
+                    single_example("Mouse over it", example(hovered, state).into_any_element())
+                        .state(ExampleState::Hovered),
+                    single_example("Pressed", example(pressed, state).into_any_element())
+                        .state(ExampleState::Pressed),
+                    single_example("Keyboard focus", example(focused, state).into_any_element())
+                        .state(ExampleState::Focused),
+                    single_example(
+                        "Disabled",
+                        example(disabled, state).disabled(true).into_any_element(),
+                    ),
+                ],
+            )
+        };
+        let save_keys = Keystroke::parse("cmd-s")
+            .map(|keystroke| {
+                let keystrokes = vec![KeybindingKeystroke::from_keystroke(keystroke)];
+                KeyBinding::from_keystrokes(keystrokes.into(), false)
+            })
+            .ok();
         v_flex()
             .gap_6()
             .children(vec![
-                example_group_with_title(
-                    "States",
-                    vec![
-                        single_example(
-                            "Off",
-                            Switch::new("switch_off", ToggleState::Unselected)
-                                .on_click(|_, _, _cx| {})
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "On",
-                            Switch::new("switch_on", ToggleState::Selected)
-                                .on_click(|_, _, _cx| {})
-                                .into_any_element(),
-                        ),
+                states(
+                    "Off",
+                    [
+                        "off",
+                        "off-hover",
+                        "off-pressed",
+                        "off-focus",
+                        "off-disabled",
                     ],
+                    off,
+                ),
+                states(
+                    "On",
+                    ["on", "on-hover", "on-pressed", "on-focus", "on-disabled"],
+                    on,
                 ),
                 example_group_with_title(
-                    "Colors",
+                    "With a label",
                     vec![
                         single_example(
-                            "Accent (Default)",
-                            Switch::new("switch_accent_style", ToggleState::Selected)
-                                .on_click(|_, _, _cx| {})
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Custom",
-                            Switch::new("switch_custom_style", ToggleState::Selected)
-                                .color(SwitchColor::Custom(hsla(300.0 / 360.0, 0.6, 0.6, 1.0)))
-                                .on_click(|_, _, _cx| {})
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-                example_group_with_title(
-                    "Disabled",
-                    vec![
-                        single_example(
-                            "Off",
-                            Switch::new("switch_disabled_off", ToggleState::Unselected)
-                                .disabled(true)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "On",
-                            Switch::new("switch_disabled_on", ToggleState::Selected)
-                                .disabled(true)
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-                example_group_with_title(
-                    "With Label",
-                    vec![
-                        single_example(
-                            "Start Label",
-                            Switch::new("switch_with_label_start", ToggleState::Selected)
+                            "Before it",
+                            example("label-start", on)
                                 .label("Always save on quit")
                                 .label_position(SwitchLabelPosition::Start)
                                 .into_any_element(),
                         ),
                         single_example(
-                            "End Label",
-                            Switch::new("switch_with_label_end", ToggleState::Selected)
+                            "After it",
+                            example("label-end", on)
                                 .label("Always save on quit")
                                 .label_position(SwitchLabelPosition::End)
                                 .into_any_element(),
                         ),
                         single_example(
-                            "Default Size Label",
-                            Switch::new("switch_with_label_default_size", ToggleState::Selected)
+                            "Disabled",
+                            example("label-disabled", off)
                                 .label("Always save on quit")
-                                .label_size(LabelSize::Default)
+                                .label_position(SwitchLabelPosition::End)
+                                .disabled(true)
                                 .into_any_element(),
                         ),
                         single_example(
-                            "Small Size Label",
-                            Switch::new("switch_with_label_small_size", ToggleState::Selected)
-                                .label("Always save on quit")
-                                .label_size(LabelSize::Small)
+                            "With its keys",
+                            example("keys", on)
+                                .key_binding(save_keys)
                                 .into_any_element(),
                         ),
                     ],
-                ),
-                example_group_with_title(
-                    "With Keybinding",
-                    vec![single_example(
-                        "Keybinding",
-                        Switch::new("switch_with_keybinding", ToggleState::Selected)
-                            .key_binding(Some(KeyBinding::from_keystrokes(
-                                vec![KeybindingKeystroke::from_keystroke(
-                                    Keystroke::parse("cmd-s").unwrap(),
-                                )]
-                                .into(),
-                                false,
-                            )))
-                            .into_any_element(),
-                    )],
                 ),
             ])
             .into_any_element()

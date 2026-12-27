@@ -2599,8 +2599,7 @@ impl Element for MarkdownElement {
                                 let checkbox = Checkbox::new(
                                     ElementId::Name(source.to_string().into()),
                                     ToggleState::from(checked),
-                                )
-                                .fill();
+                                );
 
                                 if let Some(on_toggle) = self.on_checkbox_toggle.clone() {
                                     let task_source_range = task_range;
@@ -3897,8 +3896,7 @@ impl MarkdownElementBuilder {
                 .into(),
             ),
             toggle_state,
-        )
-        .fill();
+        );
 
         let checkbox = if let Some(on_toggle) = on_toggle {
             checkbox
