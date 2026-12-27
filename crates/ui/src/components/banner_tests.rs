@@ -92,8 +92,8 @@ fn a_banner_is_filled_with_10_percent_of_the_colour_of_its_severity(cx: &mut Tes
 }
 
 #[gpui::test]
-fn the_action_stands_at_the_right(cx: &mut TestAppContext) {
+fn the_action_is_as_far_from_the_right_edge_as_the_icon_from_the_left(cx: &mut TestAppContext) {
     let cx = draw(Severity::Warning, UiDensity::Default, cx);
     let action = cx.debug_bounds("ACTION").expect("the action is drawn");
-    assert_eq!(bounds(cx).right() - action.right(), px(8.));
+    assert_eq!(bounds(cx).right() - action.right(), BANNER_PADDING_X);
 }

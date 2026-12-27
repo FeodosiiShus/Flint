@@ -82,12 +82,7 @@ impl RenderOnce for Banner {
 
         h_flex()
             .min_w_0()
-            .pl(BANNER_PADDING_X)
-            .pr(if self.action_slot.is_some() {
-                BANNER_PADDING_Y
-            } else {
-                BANNER_PADDING_X
-            })
+            .px(BANNER_PADDING_X)
             .py(BANNER_PADDING_Y)
             .gap(BANNER_ACTION_GAP)
             .when(self.wrap_content, |this| this.flex_wrap())
@@ -166,7 +161,9 @@ impl Component for Banner {
                             Banner::new()
                                 .severity(Severity::Warning)
                                 .child(Label::new("Your settings are out of date"))
-                                .action_slot(Button::new("update", "Update"))
+                                .action_slot(
+                                    Button::new("update", "Update").size(ButtonSize::Medium),
+                                )
                                 .into_any_element(),
                         ),
                         single_example(
@@ -181,7 +178,8 @@ impl Component for Banner {
                                 )
                                 .action_slot(
                                     Button::new("open", "Open settings.json")
-                                        .style(ButtonStyle::Secondary),
+                                        .style(ButtonStyle::Secondary)
+                                        .size(ButtonSize::Medium),
                                 )
                                 .into_any_element(),
                         ),
