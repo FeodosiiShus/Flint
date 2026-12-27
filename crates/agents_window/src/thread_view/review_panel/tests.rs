@@ -16,7 +16,9 @@ fn with_review(cx: &mut TestAppContext) -> TestWindow {
     let mut window = TestWindow::new(cx);
     // Without it no panel opens.
     let app_state = window.app_state.clone();
-    window.cx.update(|_, cx| AppState::set_global(app_state, cx));
+    window
+        .cx
+        .update(|_, cx| AppState::set_global(app_state, cx));
     window.cx.simulate_resize(size(px(1900.), px(900.)));
     let session = window.add("/code/app", "one");
     window.click(&format!("agent-session-row-{session}"));
