@@ -184,6 +184,58 @@ async fn a_failed_command_reports_one_failure(cx: &mut TestAppContext) {
     assert_eq!(&line.text[failed], "1 failed");
 }
 
+fn denied(entry: ThreadEntry) -> ThreadEntry {
+    let ThreadEntry::Tool(mut tool) = entry else {
+        return entry;
+    };
+    tool.status = ToolCallStatus::Failed;
+    tool.failure = Some(crate::thread::ToolFailure::Denied);
+    ThreadEntry::Tool(tool)
+}
+
+#[gpui::test]
+async fn a_denied_command_is_not_said_to_have_run(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(
+        &view,
+        cx,
+        vec![
+            spoken_thought("A thought", 2),
+            denied(command_tool("no", ToolCallStatus::Failed)),
+            command_tool("yes", ToolCallStatus::Completed),
+        ],
+    );
+    draw(cx);
+
+    assert_eq!(
+        run_words(&view, 0..2, cx).text.as_ref(),
+        "Requested 1 command, 1 denied"
+    );
+    assert_eq!(
+        run_words(&view, 0..3, cx).text.as_ref(),
+        "Requested 1 command, ran 1 command, 1 denied"
+    );
+}
+
+#[gpui::test]
+async fn a_denied_edit_is_not_said_to_be_edited(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(
+        &view,
+        cx,
+        vec![denied(edit_tool("edit", "/code/app/Cargo.toml", 2))],
+    );
+    draw(cx);
+
+    let line = run_words(&view, 0..1, cx);
+    assert_eq!(line.text.as_ref(), "Requested edit of Cargo.toml");
+    assert_eq!(line.counts, None);
+}
+
 #[gpui::test]
 async fn the_running_step_shows_its_words(cx: &mut TestAppContext) {
     let app_state = init(cx);

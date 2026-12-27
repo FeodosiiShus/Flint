@@ -23,9 +23,11 @@ use gpui::{Context, SharedString, Task};
 use serde_json::{Map, Value, json};
 use util::ResultExt as _;
 
+use edit_diffs::{kiro_call_content, kiro_edit_tool_update, sent_diff};
+
 use super::{
-    AgentThread, ComputedDiff, OptionCategory, OptionChoice, SessionChange, SlashCommand,
-    ThreadEntry, ThreadEvent, ThreadOption, ToolEntry, ToolFailure,
+    AgentThread, OptionCategory, OptionChoice, SessionChange, SlashCommand, ThreadEntry,
+    ThreadEvent, ThreadOption, ToolEntry, ToolFailure,
     activity::{Loading, LoadingEnd, SentMessage},
     elicitation::ElicitationResponse,
     message_queue::UserMessage,
@@ -42,7 +44,6 @@ const STEERING_MARKER_START: &str = "[STEERING ";
 const LONGEST_STEERING_MARKER: usize = 4096;
 const OPEN_URL_METHOD: &str = "_kiro/openExternalUrl";
 const FORK_METHOD: &str = "session/fork";
-const WRITE_FILE_TITLE: &str = "Write File";
 const TURN_APPROVAL: &str = "turn_approval";
 const REVIEW_TITLE: &str = "Review changes";
 /// The sign-in Kiro lists when no one is logged in.
@@ -3564,110 +3565,6 @@ fn is_kiro_review(tool: &ToolEntry) -> bool {
         == Some(TURN_APPROVAL)
 }
 
-fn kiro_edit_diff(title: Option<&str>, raw_input: Option<&Value>) -> Option<schema::Diff> {
-    let input = raw_input?;
-    let path = input
-        .get("path")
-        .and_then(Value::as_str)
-        .filter(|path| !path.is_empty())?;
-    if let Some(new_text) = input.get("newStr").and_then(Value::as_str) {
-        // Without an old text this would be a whole file, but it is put into one.
-        let old_text = input
-            .get("oldStr")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        return Some(
-            schema::Diff::new(path.to_string(), new_text.to_string())
-                .old_text(old_text.to_string()),
-        );
-    }
-    let written = input
-        .get("text")
-        .and_then(Value::as_str)
-        .filter(|_| title == Some(WRITE_FILE_TITLE))?;
-    Some(schema::Diff::new(path.to_string(), written.to_string()))
-}
-
-fn is_placeholder_diff(content: &schema::ToolCallContent) -> bool {
-    matches!(
-        content,
-        schema::ToolCallContent::Diff(diff)
-            if diff.path.as_os_str().is_empty()
-                || diff.new_text.is_empty()
-                    && diff.old_text.as_ref().is_none_or(|old| old.is_empty())
-    )
-}
-
-fn sent_diff(diff: &ComputedDiff) -> schema::Diff {
-    schema::Diff::new(diff.file.path.clone(), diff.file.new_text.clone())
-        .old_text(diff.file.old_text.clone())
-}
-
-fn kiro_edit_content(
-    content: Option<&[schema::ToolCallContent]>,
-    title: Option<&str>,
-    raw_input: Option<&Value>,
-    previous: Option<&ToolEntry>,
-) -> Option<Vec<schema::ToolCallContent>> {
-    let given = content.unwrap_or_default();
-    let has_placeholder = given.iter().any(is_placeholder_diff);
-    let has_diff = given.iter().any(|content| {
-        matches!(content, schema::ToolCallContent::Diff(_)) && !is_placeholder_diff(content)
-    });
-    let title = title.or_else(|| previous.map(|tool| tool.title.as_ref()));
-    let restored = if has_diff {
-        Vec::new()
-    } else if let Some(diff) = kiro_edit_diff(title, raw_input) {
-        vec![diff]
-    } else {
-        match previous.filter(|_| content.is_some()) {
-            Some(tool) if !tool.diffs.is_empty() => tool.diffs.iter().map(sent_diff).collect(),
-            Some(tool) => kiro_edit_diff(title, tool.raw_input.as_ref())
-                .into_iter()
-                .collect(),
-            None => Vec::new(),
-        }
-    };
-    if restored.is_empty() && !has_placeholder {
-        return None;
-    }
-    Some(
-        given
-            .iter()
-            .filter(|content| !is_placeholder_diff(content))
-            .cloned()
-            .chain(restored.into_iter().map(schema::ToolCallContent::Diff))
-            .collect(),
-    )
-}
-
-fn kiro_call_content(
-    tool_call: &schema::ToolCall,
-    previous: Option<&ToolEntry>,
-) -> Option<Vec<schema::ToolCallContent>> {
-    kiro_edit_content(
-        Some(&tool_call.content),
-        Some(&tool_call.title),
-        tool_call.raw_input.as_ref(),
-        previous,
-    )
-}
-
-fn kiro_edit_tool_update(
-    update: &schema::ToolCallUpdate,
-    previous: Option<&ToolEntry>,
-) -> Option<schema::ToolCallUpdate> {
-    let content = kiro_edit_content(
-        update.fields.content.as_deref(),
-        update.fields.title.as_deref(),
-        update.fields.raw_input.as_ref(),
-        previous,
-    )?;
-    let mut update = update.clone();
-    update.fields.content = Some(content);
-    Some(update)
-}
-
 fn steering_marker_close(text: &str, start: usize, sent: &[SentMessage]) -> Option<usize> {
     if let Some(colon) = text[start..].find(": ") {
         let content = start + colon + 2;
@@ -3728,6 +3625,7 @@ fn strip_final_steering_markers(text: &str, sent: &[SentMessage]) -> String {
 
 pub mod checkpoints;
 pub mod commands;
+mod edit_diffs;
 #[cfg(test)]
 pub(crate) mod fixtures;
 #[cfg(test)]

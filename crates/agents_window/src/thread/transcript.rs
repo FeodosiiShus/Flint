@@ -321,6 +321,19 @@ impl Transcript {
         }
     }
 
+    /// Takes an entry and the pictures of its message behind all others.
+    pub fn move_to_end(&mut self, index: usize) {
+        let Some(entry) = self.entries.get(index).cloned() else {
+            return;
+        };
+        let images = self.user_images.remove(&index);
+        self.remove(index);
+        self.push(entry);
+        if let Some(images) = images {
+            self.set_user_images(self.entries.len() - 1, images);
+        }
+    }
+
     /// Empties the transcript, returning what it held.
     pub fn take(&mut self) -> Vec<ThreadEntry> {
         self.replace(Vec::new())

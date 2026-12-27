@@ -78,7 +78,7 @@ impl Listener {
     }
 }
 
-fn steering_agent(outcome: &'static str) -> Arc<FakeLauncher> {
+pub(super) fn steering_agent(outcome: &'static str) -> Arc<FakeLauncher> {
     agent(move |message, agent| match method(message) {
         Some("initialize") => {
             agent.respond(
@@ -100,17 +100,17 @@ fn say(launcher: &FakeLauncher, text: &str, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-fn chunk(text: &str) -> Value {
+pub(super) fn chunk(text: &str) -> Value {
     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
 }
 
-fn edit(id: &str, status: &str, new_text: &str) -> Value {
+pub(super) fn edit(id: &str, status: &str, new_text: &str) -> Value {
     json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "Edit", "kind": "edit",
         "status": status, "content": [{"type": "diff", "path": format!("/code/app/{id}.rs"),
             "oldText": "a\n", "newText": new_text}]})
 }
 
-fn update(launcher: &FakeLauncher, update: Value, cx: &mut TestAppContext) {
+pub(super) fn update(launcher: &FakeLauncher, update: Value, cx: &mut TestAppContext) {
     launcher.agent().update("session-1", update);
     cx.run_until_parked();
 }
