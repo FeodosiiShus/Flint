@@ -1,7 +1,7 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 20904 lines")
+    expect(file_too_long, reason = "at most 20903 lines")
 )]
 mod agent_activity;
 mod autosave;
@@ -5054,8 +5054,7 @@ impl Workspace {
             match url.scheme() {
                 "http" | "https" => cx.open_url(url_or_path),
                 "file" => self.open_abs_path_or_url(
-                    url.to_file_path()
-                        .unwrap_or_else(|()| PathBuf::from(url.path())),
+                    system_open::path_of_file_url(&url),
                     url_or_path.to_owned(),
                     window,
                     cx,

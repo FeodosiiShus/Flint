@@ -114,6 +114,11 @@ pub fn open_link(url: &str, cx: &mut App) {
     );
 }
 
+pub(crate) fn path_of_file_url(url: &Url) -> PathBuf {
+    url.to_file_path()
+        .unwrap_or_else(|()| PathBuf::from(url.path()))
+}
+
 /// What becomes of a link to `path` that Flint could not show itself. A `file:` link is not
 /// handed to the system as it is, since that would skip looking at the file.
 pub(crate) fn open_unshown(url_or_path: &str, path: &Path, cx: &mut App) {

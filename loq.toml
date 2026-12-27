@@ -1340,7 +1340,7 @@ max_lines = 1312
 
 [[rules]]
 path = "crates/workspace/src/workspace.rs"
-max_lines = 20904
+max_lines = 20903
 
 [[rules]]
 path = "crates/worktree/src/worktree.rs"
