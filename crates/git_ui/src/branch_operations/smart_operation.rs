@@ -21,7 +21,7 @@ use ui::{DIALOG_METRICS, DialogButton, DialogWidth, Modal, ModalFooter, ModalHea
 use util::ResultExt as _;
 use workspace::ModalView;
 
-use crate::branch_operations::{BranchContext, BranchNotice, NoticeAction, integrate};
+use crate::branch_operations::{BranchContext, BranchNotice, NoticeAction};
 use crate::merge_tool::conflict_resolution::{ConflictParams, ResolveMode, ResolverBehavior};
 
 const VIEW_SAVED_CHANGES_LABEL: &str = "View saved changes…";
@@ -373,17 +373,6 @@ pub(super) fn local_changes_not_restored_notice(operation: &str) -> BranchNotice
     .title(LOCAL_CHANGES_NOT_RESTORED_TITLE);
     notice.actions.push(view_saved_changes_action());
     notice
-}
-
-pub(super) fn report_failed_restore(
-    context: &BranchContext,
-    error: &anyhow::Error,
-    cx: &mut AsyncWindowContext,
-) {
-    if let Some(mut notice) = integrate::failure_notice("Could Not Restore Local Changes", error) {
-        notice.actions.push(view_saved_changes_action());
-        integrate::notify(context, notice, cx);
-    }
 }
 
 fn staged_changes_not_restored_notice() -> BranchNotice {

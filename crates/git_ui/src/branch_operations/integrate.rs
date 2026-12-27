@@ -23,8 +23,8 @@ use super::ongoing::{
 use super::push_dialog::RejectedPushOutcome;
 use super::smart_operation::{
     RestoreLabels, SmartChoice, SmartOperation, UPDATE_OPERATION_TITLE, confirm_smart_operation,
-    forget_operation_stash, local_changes_not_restored_notice, report_failed_restore,
-    restore_local_changes, stash_local_changes, stash_message_now,
+    forget_operation_stash, local_changes_not_restored_notice, restore_local_changes,
+    stash_local_changes, stash_message_now,
 };
 use super::update_dialog::{
     FixTrackedBranchDialog, ResetTarget, TrackedBranchChoice, UpdateOptionsDialog,
@@ -822,7 +822,7 @@ pub(super) async fn restore_stash(
     match restoring {
         Ok(task) => {
             if let Err(error) = task.await {
-                report_failed_restore(context, &error, cx);
+                notify_failure(context, "Could Not Restore Local Changes", &error, cx);
             }
         }
         Err(error) => {

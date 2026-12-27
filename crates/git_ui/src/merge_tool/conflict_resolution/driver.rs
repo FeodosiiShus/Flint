@@ -110,19 +110,16 @@ pub(crate) struct ConflictParams {
     pub(crate) error_notification_additional_description: SharedString,
     pub(crate) customizer: CustomizerKind,
     pub(crate) unresolved_notice: UnresolvedNotice,
-    /// What "Resolve…" in a notification does, if more than opening the dialog again.
-    pub(crate) resolve_again: Option<ResolveAgain>,
 }
 
 impl ConflictParams {
-    pub(crate) fn forward(customizer: CustomizerKind) -> Self {
+    fn forward(customizer: CustomizerKind) -> Self {
         Self {
             reverse: false,
             error_notification_title: SharedString::default(),
             error_notification_additional_description: SharedString::default(),
             customizer,
             unresolved_notice: UnresolvedNotice::Warning,
-            resolve_again: None,
         }
     }
 
@@ -277,7 +274,7 @@ fn stash_restore_notice(leading_actions: Vec<NoticeAction>) -> UnresolvedNotice 
 
 pub(super) type OpenDialog = Rc<dyn Fn(ConflictsDialogRequest, &mut App)>;
 pub(super) type NotifyHandler = Rc<dyn Fn(BranchNotice, &mut App)>;
-pub(crate) type ResolveAgain = Rc<dyn Fn(&mut Window, &mut App)>;
+type ResolveAgain = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Clone)]
 pub(super) struct DriverEffects {
@@ -818,9 +815,6 @@ impl Resolver {
     }
 
     fn resolve_again(&self) -> ResolveAgain {
-        if let Some(resolve_again) = &self.params.resolve_again {
-            return resolve_again.clone();
-        }
         let effects = self.effects.clone();
         let context = self.context.clone();
         let params = self.params.clone();
