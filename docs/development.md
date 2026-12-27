@@ -186,18 +186,20 @@ GPUI_LEAK_DETECTION=1 LEAK_BACKTRACE=1 bash script/local-ci-tests -p <crate> <te
 
 ### Find weak tests
 
-"Mutants" breaks the lines that a pull request changes in small ways, one at a time: it turns `<` into `<=`, removes a `!`, or lets a function return an empty value. Then it runs the tests. If they still pass, nothing checks that line, and the change "survived". The work is done by [cargo-mutants](https://mutants.rs).
+"Mutants" breaks the lines that a pull request changes in small ways, one at a time: it turns `<` into `<=`, removes a `!`, or lets a function return an empty value. Then it runs the tests that are closest to the change: those of the same module, and those that name the function or its type. If they still pass, the change "survived". The work is done by [cargo-mutants](https://mutants.rs).
 
-It is a report, not a requirement. A survivor doesn't fail the pull request, and merging doesn't have to wait for it. A red job means that the tool itself didn't work or that the tests fail without any change; the annotation of the job says which of the two. The tests have the same time limits as in the checks.
+It is a report, not a requirement. A survivor doesn't fail the pull request, and merging doesn't have to wait for it. A red job means that the tool itself didn't work or that the tests fail without any change; the annotation of the job says which of the two. Without a mutation, the tests have the same time limits as in the checks. With one, a test that took longer than 20 seconds gets three times its time, and every other test 60 seconds.
 
-It starts when the checks of the latest commit of a pull request have passed, and its runs are listed under Actions → Mutants for the branch of the pull request, not among the checks of the pull request. A commit that was replaced in the meantime is skipped. Pull requests from forks are not tested.
+It starts when the checks of the latest commit of a pull request have passed, and its runs are listed under Actions → Mutants for the branch of the pull request. A commit that was replaced in the meantime is skipped. Pull requests from forks are not tested.
 
 The report is in the summary of the run, under "Mutants report":
 
-- Each row has the place, the change that survived, and the kind of check that is missing. Add a test that fails with that change.
+- Each row has the place, the change that survived, the result, and the kind of check that is missing. Add a test that fails with that change.
+- "Missed by every test of" a crate is certain for that crate. "Not noticed by the closest tests" is a hint: another test might notice the change, but there was no time to run them all.
 - Some survivors make no real difference, for example in code that only draws or logs. Ignore those.
 - "Also used in …" means that crates which use the function, and might test it, were too expensive to run.
-- The list at the end says what was not tested. The run takes about 15 minutes, on three machines or on one while other pull requests are being checked, so a large change only gets a sample. Small crates go first, and of a large one, such as `editor`, often only a few changes are tried or none.
+- The list at the end says what was not tested. The run takes about 15 minutes, on up to four machines, or two while other pull requests are being checked, so a large change only gets a sample. Small crates go first. The tests of `zed` alone take about five minutes, so only a few changes to it are tried.
+- "Mutants tried" in the list of checks says how many changes were tried and how many survived. It is grey and says "not checked" when none was tried.
 
 After another push, results of crates that are still the same are kept and the time goes to changes that were not tried yet.
 
