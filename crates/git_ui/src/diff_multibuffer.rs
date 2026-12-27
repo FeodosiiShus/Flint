@@ -2,6 +2,8 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1076 lines")
 )]
+mod empty_state;
+
 use crate::{
     commit_modal::ForceMode, conflict_view, git_panel::GitPanel,
     git_panel_settings::GitPanelSettings,
@@ -32,10 +34,10 @@ use project::{
 use settings::{GitPanelGroupBy, GitPanelSortBy, Settings, SettingsStore};
 use std::{collections::BTreeMap, sync::Arc};
 use theme::ActiveTheme;
-use ui::{CommonAnimationExt as _, KeyBinding, prelude::*};
+use ui::{CommonAnimationExt as _, prelude::*};
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{
-    CloseActiveItem, ItemNavHistory, Workspace,
+    ItemNavHistory, Workspace,
     item::{Item, SaveOptions},
 };
 use ztracing::instrument;
@@ -61,6 +63,8 @@ pub struct DiffMultibuffer {
     focus_handle: FocusHandle,
     pending_scroll: Option<PathKey>,
     empty_label: SharedString,
+    /// Changed files that couldn't be opened as text.
+    not_shown: Vec<RepoPath>,
     _task: Task<Result<()>>,
     _subscription: Subscription,
 }
@@ -160,6 +164,7 @@ impl DiffMultibuffer {
             buffer_subscriptions: Default::default(),
             pending_scroll: None,
             empty_label: empty_label.into(),
+            not_shown: Vec::new(),
             _task: task,
             _subscription: Subscription::join(branch_diff_subscription, editor_subscription),
         }
@@ -676,6 +681,7 @@ impl DiffMultibuffer {
         })?;
 
         let mut buffers_to_fold = Vec::new();
+        let mut not_shown = Vec::new();
 
         // Ordered, so excerpts don't shift under the reader as later files arrive.
         let mut loads = stream::iter(entries.into_iter().map(|(path_key, entry)| {
@@ -692,26 +698,28 @@ impl DiffMultibuffer {
             // Buffered loads can already be complete when we poll them, in which
             // case this loop never awaits and starves the foreground thread.
             yield_now().await;
-            if let Some(loaded_buffer) = loaded.log_err() {
-                cx.update(|window, cx| {
-                    this.update(cx, |this, cx| {
-                        if let Some(buffer_id) = this.register_buffer(
-                            repo_path,
-                            path_key,
-                            file_status,
-                            loaded_buffer.display_buffer,
-                            loaded_buffer.main_buffer,
-                            loaded_buffer.diff,
-                            loaded_buffer.conflict_set,
-                            window,
-                            cx,
-                        ) {
-                            buffers_to_fold.push(buffer_id);
-                        }
-                    })
-                    .ok();
-                })?;
-            }
+            let Some(loaded_buffer) = loaded.log_err() else {
+                not_shown.push(repo_path);
+                continue;
+            };
+            cx.update(|window, cx| {
+                this.update(cx, |this, cx| {
+                    if let Some(buffer_id) = this.register_buffer(
+                        repo_path,
+                        path_key,
+                        file_status,
+                        loaded_buffer.display_buffer,
+                        loaded_buffer.main_buffer,
+                        loaded_buffer.diff,
+                        loaded_buffer.conflict_set,
+                        window,
+                        cx,
+                    ) {
+                        buffers_to_fold.push(buffer_id);
+                    }
+                })
+                .ok();
+            })?;
         }
         this.update(cx, |this, cx| {
             if !buffers_to_fold.is_empty() {
@@ -722,6 +730,7 @@ impl DiffMultibuffer {
                 });
             }
             this.pending_scroll.take();
+            this.not_shown = not_shown;
             cx.notify();
         })?;
 
@@ -951,36 +960,13 @@ impl Render for DiffMultibuffer {
                     None
                 };
                 let keybinding_focus_handle = self.focus_handle(cx);
-                el.child(
-                    v_flex()
-                        .gap_1()
-                        .child(h_flex().justify_around().child(Label::new(empty_label)))
-                        .map(|el| match remote_button {
-                            Some(button) => el.child(h_flex().justify_around().child(button)),
-                            None => el.child(
-                                h_flex()
-                                    .justify_around()
-                                    .child(Label::new("Remote up to date")),
-                            ),
-                        })
-                        .child(
-                            h_flex().justify_around().mt_1().child(
-                                Button::new("project-diff-close-button", "Close")
-                                    .key_binding(KeyBinding::for_action_in(
-                                        &CloseActiveItem::default(),
-                                        &keybinding_focus_handle,
-                                        cx,
-                                    ))
-                                    .on_click(move |_, window, cx| {
-                                        window.focus(&keybinding_focus_handle, cx);
-                                        window.dispatch_action(
-                                            Box::new(CloseActiveItem::default()),
-                                            cx,
-                                        );
-                                    }),
-                            ),
-                        ),
-                )
+                el.child(empty_state::empty_state(
+                    empty_label,
+                    &self.not_shown,
+                    remote_button,
+                    keybinding_focus_handle,
+                    cx,
+                ))
             })
             .when(!is_empty, |el| el.child(self.editor.clone()))
     }
