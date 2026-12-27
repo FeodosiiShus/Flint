@@ -4,6 +4,7 @@
 )]
 mod bracket_ranges;
 mod decode;
+mod language_choice;
 pub mod row_chunk;
 
 pub use bracket_ranges::BracketMatch;
@@ -1597,23 +1598,6 @@ impl Buffer {
     /// Sets whether the buffer has a Byte Order Mark.
     pub fn set_has_bom(&mut self, has_bom: bool) {
         self.has_bom = has_bom;
-    }
-
-    pub fn set_content_language_detection_enabled(&mut self, enabled: bool) {
-        self.content_language_detection_enabled = enabled;
-    }
-
-    pub fn content_language_detection_enabled(&self) -> bool {
-        self.content_language_detection_enabled
-    }
-
-    /// Records that the user chose the language, so that new content of the file doesn't change it.
-    pub fn set_language_chosen_by_user(&mut self, is_chosen: bool) {
-        self.is_language_chosen_by_user = is_chosen;
-    }
-
-    pub fn is_language_chosen_by_user(&self) -> bool {
-        self.is_language_chosen_by_user
     }
 
     /// Assign a language to the buffer.

@@ -11,47 +11,9 @@ use sum_tree::Bias;
 use text::{Point, Rope};
 use unicase::UniCase;
 
-#[derive(Clone)]
-pub struct AvailableLanguage {
-    pub(super) id: LanguageId,
-    pub(super) name: LanguageName,
-    pub(super) grammar: Option<Arc<str>>,
-    pub(super) matcher: Arc<LanguageMatcher>,
-    pub(super) hidden: bool,
-    pub(super) load: LanguageLoader,
-    pub(super) loaded: bool,
-    pub(super) manifest_name: Option<ManifestName>,
-    pub(super) origin: LanguageOrigin,
-    /// The replaceable language an extension took the place of, restored once the extension is
-    /// removed.
-    pub(super) replaced: Option<Box<AvailableLanguage>>,
-}
+mod available_language;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum LanguageOrigin {
-    Native,
-    /// Built in, but an extension providing a language with the same name takes its place.
-    Replaceable,
-    Extension,
-}
-
-impl AvailableLanguage {
-    pub fn id(&self) -> LanguageId {
-        self.id
-    }
-
-    pub fn name(&self) -> LanguageName {
-        self.name.clone()
-    }
-
-    pub fn matcher(&self) -> &LanguageMatcher {
-        &self.matcher
-    }
-
-    pub fn hidden(&self) -> bool {
-        self.hidden
-    }
-}
+pub use available_language::{AvailableLanguage, LanguageOrigin};
 
 #[derive(Default)]
 pub(super) struct AvailableLanguages(Vec<AvailableLanguage>);
