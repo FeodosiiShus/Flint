@@ -572,7 +572,7 @@ max_lines = 2263
 
 [[rules]]
 path = "crates/git_ui/src/git_panel.rs"
-max_lines = 5246
+max_lines = 5244
 
 [[rules]]
 path = "crates/git_ui/src/git_panel/workflow_tests.rs"
@@ -892,7 +892,7 @@ max_lines = 1014
 
 [[rules]]
 path = "crates/markdown/src/markdown.rs"
-max_lines = 8363
+max_lines = 8361
 
 [[rules]]
 path = "crates/markdown/src/parser.rs"
@@ -940,7 +940,7 @@ max_lines = 1407
 
 [[rules]]
 path = "crates/picker/src/picker.rs"
-max_lines = 1768
+max_lines = 1767
 
 [[rules]]
 path = "crates/prettier/src/prettier.rs"
