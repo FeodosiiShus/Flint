@@ -1,6 +1,6 @@
 //! Offers back what the user typed when another program's write of the file took it away.
 
-use gpui::{App, Context, Entity, WeakEntity};
+use gpui::{App, AppContext as _, Context, Entity, WeakEntity};
 use language::Buffer;
 use multi_buffer::MultiBuffer;
 use workspace::{Toast, Workspace, notifications::NotificationId};
@@ -39,28 +39,46 @@ fn offer(editor: &Editor, multibuffer: &Entity<MultiBuffer>, cx: &mut Context<Ed
             .read(cx)
             .diff_for(buffer.read(cx).remote_id())
             .and_then(|diff| diff.read(cx).base_text_string(cx));
-        if committed.is_some_and(|committed| replaced.are_kept_by(&committed)) {
-            continue;
-        }
-        let name = buffer
-            .read(cx)
-            .file()
-            .map_or_else(String::new, |file| file.file_name(cx).to_string());
-        let id = NotificationId::composite::<ReplacedEditsToast>((
-            "buffer",
-            buffer.entity_id().as_u64(),
-        ));
-        let weak_buffer = buffer.downgrade();
         let weak_workspace = workspace.downgrade();
-        let toast = Toast::new(id, format!("Another program removed your edits to {name}"))
-            .on_click("Restore my edits", move |_, cx| {
-                let Some(buffer) = weak_buffer.upgrade() else {
-                    return;
-                };
-                restore(&buffer, &replaced, weak_workspace.clone(), cx);
-            });
-        workspace.update(cx, |workspace, cx| workspace.show_toast(toast, cx));
+        let weak_buffer = buffer.downgrade();
+        let lost = cx.background_spawn(async move {
+            let is_lost = replaced.are_lost()
+                && !committed.is_some_and(|committed| replaced.are_kept_by(&committed));
+            is_lost.then_some(replaced)
+        });
+        cx.spawn(async move |_, cx| {
+            if let Some(replaced) = lost.await {
+                cx.update(|cx| show_offer(weak_buffer, weak_workspace, replaced, cx));
+            }
+        })
+        .detach();
     }
+}
+
+fn show_offer(
+    weak_buffer: WeakEntity<Buffer>,
+    weak_workspace: WeakEntity<Workspace>,
+    replaced: language::ReplacedEdits,
+    cx: &mut App,
+) {
+    let (Some(buffer), Some(workspace)) = (weak_buffer.upgrade(), weak_workspace.upgrade()) else {
+        return;
+    };
+    let name = buffer
+        .read(cx)
+        .file()
+        .map_or_else(String::new, |file| file.file_name(cx).to_string());
+    let id =
+        NotificationId::composite::<ReplacedEditsToast>(("buffer", buffer.entity_id().as_u64()));
+    let toast = Toast::new(id, format!("Another program removed your edits to {name}")).on_click(
+        "Restore my edits",
+        move |_, cx| {
+            if let Some(buffer) = weak_buffer.upgrade() {
+                restore(&buffer, &replaced, weak_workspace.clone(), cx);
+            }
+        },
+    );
+    workspace.update(cx, |workspace, cx| workspace.show_toast(toast, cx));
 }
 
 fn restore(

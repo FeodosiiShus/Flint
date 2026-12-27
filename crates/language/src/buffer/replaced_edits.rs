@@ -16,10 +16,12 @@ pub(super) struct OwnEdits {
     replaced: Option<ReplacedEdits>,
 }
 
-/// The user's text as it was before a reload replaced it.
+/// The user's text as it was before a reload replaced it, and what replaced it. A reload only
+/// shares the ropes: comparing them is left to whoever takes this, off the main thread.
 pub struct ReplacedEdits {
-    base: String,
-    ours: String,
+    base: Rope,
+    ours: Rope,
+    theirs: Rope,
 }
 
 impl ReplacedEdits {
@@ -27,10 +29,11 @@ impl ReplacedEdits {
     /// with both versions between conflict markers.
     pub fn restored_into(&self, current: &str) -> Result<String, String> {
         // Changes of neighbouring lines conflict line by line, and often not word by word.
-        diffy::merge(&self.base, &self.ours, current).or_else(|conflicted| {
+        let (base, ours) = (self.base.to_string(), self.ours.to_string());
+        diffy::merge(&base, &ours, current).or_else(|conflicted| {
             diffy::merge(
-                &one_token_a_line(&self.base),
-                &one_token_a_line(&self.ours),
+                &one_token_a_line(&base),
+                &one_token_a_line(&ours),
                 &one_token_a_line(current),
             )
             .map(|merged| from_token_lines(&merged))
@@ -42,8 +45,8 @@ impl ReplacedEdits {
     /// added is there, and none that they removed came back. A merge would call a line that
     /// another program added next to theirs a conflict.
     pub fn are_kept_by(&self, text: &str) -> bool {
-        let base = line_counts(&self.base);
-        let ours = line_counts(&self.ours);
+        let base = line_counts(&self.base.to_string());
+        let ours = line_counts(&self.ours.to_string());
         let now = line_counts(text);
         let count = |lines: &HashMap<String, usize>, line| lines.get(line).copied().unwrap_or(0);
         ours.iter()
@@ -92,6 +95,13 @@ fn line_counts(text: &str) -> HashMap<String, usize> {
     counts
 }
 
+impl ReplacedEdits {
+    /// Whether the reload took the user's edits away.
+    pub fn are_lost(&self) -> bool {
+        !self.are_kept_by(&self.theirs.to_string())
+    }
+}
+
 impl Buffer {
     pub fn take_replaced_edits(&mut self) -> Option<ReplacedEdits> {
         self.own_edits.replaced.take()
@@ -117,21 +127,21 @@ impl Buffer {
             .loaded
             .as_ref()
             .unwrap_or_else(|| self.text.base_text());
-        let ours = self.as_rope();
         (base.len() <= LARGEST_FILE).then(|| ReplacedEdits {
-            base: base.to_string(),
-            ours: ours.to_string(),
+            base: base.clone(),
+            ours: self.as_rope().clone(),
+            theirs: Rope::new(),
         })
     }
 
     /// Called once a reload has put the text of the disk into the buffer.
     pub(super) fn finish_reload(&mut self, at_risk: Option<ReplacedEdits>) {
         self.own_edits.loaded = Some(self.as_rope().clone());
-        if let Some(edits) = at_risk
-            && edits.ours != edits.base
-            && !edits.are_kept_by(&self.text())
-        {
-            self.own_edits.replaced = Some(edits);
+        if let Some(edits) = at_risk {
+            self.own_edits.replaced = Some(ReplacedEdits {
+                theirs: self.as_rope().clone(),
+                ..edits
+            });
         }
     }
 

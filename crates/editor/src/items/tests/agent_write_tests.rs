@@ -127,6 +127,11 @@ async fn restoring_keeps_both_versions_of_a_line_that_both_changed(cx: &mut gpui
     cx.executor().advance_clock(Duration::from_secs(5));
     cx.run_until_parked();
     assert_eq!(fs.load(PATH.as_ref()).await.unwrap(), "agent original\n");
+    let workspace = editor
+        .read_with(cx, |editor, _| editor.workspace())
+        .expect("the editor is in a workspace");
+    let shown = workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
+    assert_eq!(shown, 1, "the conflict is reported");
 }
 
 /// Clicks the offer, and says whether it is still shown.
@@ -267,4 +272,54 @@ async fn a_commit_without_the_edit_does_not_settle_it(cx: &mut gpui::TestAppCont
     cx.run_until_parked();
 
     assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+}
+
+#[gpui::test]
+async fn a_file_in_two_panes_gets_one_offer_that_restores_once(cx: &mut gpui::TestAppContext) {
+    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+    fs.unpause_events_and_flush();
+    let workspace = editor
+        .read_with(cx, |editor, _| editor.workspace())
+        .expect("the editor is in a workspace");
+    cx.dispatch_action(workspace::SplitRight::default());
+    cx.run_until_parked();
+    assert_eq!(
+        workspace.read_with(cx, |workspace, cx| workspace
+            .items_of_type::<Editor>(cx)
+            .count()),
+        2
+    );
+    type_and_save(&fs, cx).await;
+
+    agent_writes(&fs, "original\nagent\n").await;
+    cx.run_until_parked();
+    let shown = workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
+    assert_eq!(shown, 1);
+    assert!(!restore_edits(cx));
+
+    editor.read_with(cx, |editor, cx| {
+        assert_eq!(editor.text(cx), "mine original\nagent\n");
+    });
+}
+
+#[gpui::test]
+async fn a_file_over_the_limit_reloads_without_an_offer(cx: &mut gpui::TestAppContext) {
+    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+    fs.unpause_events_and_flush();
+    let large = "original line\n".repeat(80_000);
+    agent_writes(&fs, &large).await;
+    cx.run_until_parked();
+    cx.simulate_input("mine ");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert!(fs.load(PATH.as_ref()).await.unwrap().starts_with("mine "));
+
+    agent_writes(&fs, &large).await;
+    cx.run_until_parked();
+    cx.simulate_input("typed after ");
+
+    editor.read_with(cx, |editor, cx| {
+        assert!(editor.text(cx).contains("typed after "))
+    });
+    assert_eq!(cx.debug_bounds("BALLOON_ACTION_0"), None);
 }
