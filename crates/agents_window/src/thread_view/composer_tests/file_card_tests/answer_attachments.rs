@@ -409,8 +409,9 @@ async fn the_answer_waits_until_the_files_are_read(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     draw(cx);
+    // Sent at once, the answer would have left without the file.
     assert!(answers(&launcher).is_empty());
-    assert_bounds(cx, "elicitation-error");
+    assert_bounds(cx, "attached-file-0-0");
 
     click_at(cx, "elicitation-submit");
     assert_eq!(answers(&launcher), [json!({"note": "/outside/notes.txt"})]);
