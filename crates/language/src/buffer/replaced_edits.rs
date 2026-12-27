@@ -3,10 +3,8 @@
 
 use super::*;
 
-/// Edits older than this count as settled: a later write of the file may change them freely.
-const RECENT: Duration = Duration::from_secs(10 * 60);
 /// Merging runs on the main thread.
-const LARGEST_FILE: usize = 1024 * 1024;
+const LARGEST_MERGE: usize = 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct OwnEdits {
@@ -27,9 +25,6 @@ struct Saved {
     text: Rope,
     at: Instant,
 }
-
-/// Comparing more of them would cost more than the oldest is worth.
-const MOST_PAIRS: usize = 8;
 
 /// The user's text as it was before a reload replaced it, and what replaced it. A reload only
 /// shares the ropes: comparing them is left to whoever takes this, off the main thread.
@@ -72,9 +67,13 @@ impl ReplacedEdits {
     /// overlap: then the user's version of the whole file is the `Err`, and nothing is mixed.
     pub fn restored_into(&self, current: &str) -> Result<String, String> {
         let latest = self.users_version();
+        // Merging runs on the main thread.
+        if current.len() > LARGEST_MERGE || latest.len() > LARGEST_MERGE {
+            return Err(latest);
+        }
         let mut restored = current.to_string();
-        for (base, ours) in self.still_wanted(&latest) {
-            if !has_edits(&restored, &base, &ours) {
+        for (base, ours) in self.pairs() {
+            if !has_edits(&restored, &base, &ours, &latest) {
                 restored = diffy::merge(&base, &ours, &restored).map_err(|_| latest.clone())?;
             }
         }
@@ -88,14 +87,10 @@ impl ReplacedEdits {
             .map_or_else(String::new, |saved| saved.text.to_string())
     }
 
-    /// The pairs whose edits the user's last version still has: what they took back themselves
-    /// is not missed.
-    fn still_wanted<'a>(&'a self, latest: &'a str) -> impl Iterator<Item = (String, String)> + 'a {
-        self.saved.iter().filter_map(move |saved| {
-            let base = saved.before_edits.to_string();
-            let ours = saved.text.to_string();
-            has_edits(latest, &base, &ours).then_some((base, ours))
-        })
+    fn pairs(&self) -> impl Iterator<Item = (String, String)> + '_ {
+        self.saved
+            .iter()
+            .map(|saved| (saved.before_edits.to_string(), saved.text.to_string()))
     }
 
     /// The line breaks that the user's version is saved with.
@@ -105,25 +100,29 @@ impl ReplacedEdits {
 
     /// Whether `text` has the user's edits, apart from how it is laid out.
     pub fn are_kept_by(&self, text: &str) -> bool {
-        self.still_wanted(&self.users_version())
-            .all(|(base, ours)| has_edits(text, &base, &ours))
+        let latest = self.users_version();
+        self.pairs()
+            .all(|(base, ours)| has_edits(text, &base, &ours, &latest))
     }
 }
 
 /// Every line that the edits from `base` to `ours` added is in `text`, and none that they
-/// removed came back. A merge would call a line that another program added next to theirs a
-/// conflict.
-fn has_edits(text: &str, base: &str, ours: &str) -> bool {
+/// removed came back, as far as the user's `latest` version still says so: what they changed
+/// back themselves is not missed. A merge would call a line that another program added next
+/// to theirs a conflict.
+fn has_edits(text: &str, base: &str, ours: &str, latest: &str) -> bool {
     let base = line_counts(base);
     let ours = line_counts(ours);
+    let latest = line_counts(latest);
     let now = line_counts(text);
     let count = |lines: &HashMap<String, usize>, line| lines.get(line).copied().unwrap_or(0);
-    ours.iter()
-        .all(|(line, &added)| added <= count(&base, line) || count(&now, line) >= added)
-        && base.iter().all(|(line, &before)| {
-            let kept = count(&ours, line);
-            kept >= before || count(&now, line) <= kept
-        })
+    ours.iter().all(|(line, &added)| {
+        let still = added.min(count(&latest, line));
+        still <= count(&base, line) || count(&now, line) >= still
+    }) && base.iter().all(|(line, &before)| {
+        let kept = count(&ours, line).max(count(&latest, line));
+        kept >= before || count(&now, line) <= kept
+    })
 }
 
 fn line_counts(text: &str) -> HashMap<String, usize> {
@@ -164,7 +163,6 @@ impl Buffer {
             .unwrap_or_else(|| self.text.base_text())
             .clone();
         let own = &mut self.own_edits;
-        own.saved.retain(|saved| now - saved.at < RECENT);
         let reloaded = std::mem::take(&mut own.reloaded_since_save);
         match own.saved.last_mut() {
             Some(saved) if !reloaded => {
@@ -177,23 +175,14 @@ impl Buffer {
                 at: now,
             }),
         }
-        if own.saved.len() > MOST_PAIRS {
-            own.saved.remove(0);
-        }
     }
 
     pub(super) fn edits_at_risk(&self, cx: &App) -> Option<ReplacedEdits> {
-        let now = cx.background_executor().now();
         let saved = self
             .own_edits
             .saved
             .iter()
-            .filter(|saved| {
-                now - saved.at < RECENT
-                    && saved.before_edits.len() <= LARGEST_FILE
-                    && saved.text.len() <= LARGEST_FILE
-                    && !self.was_restored_since(saved.at, cx)
-            })
+            .filter(|saved| !self.was_restored_since(saved.at, cx))
             .cloned()
             .collect::<Vec<_>>();
         (!saved.is_empty()).then(|| ReplacedEdits {

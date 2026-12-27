@@ -304,33 +304,6 @@ async fn a_file_in_two_panes_gets_one_offer_that_restores_once(cx: &mut gpui::Te
 }
 
 #[gpui::test]
-async fn a_file_over_the_limit_reloads_without_an_offer(cx: &mut gpui::TestAppContext) {
-    init_test(cx, |_| {});
-    let fs = FakeFs::new(cx.executor());
-    let large = format!("{}\n", "original ".repeat(120)).repeat(1000);
-    fs.insert_tree(path!("/dir"), json!({ "file.txt": large.clone() }))
-        .await;
-    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
-    let buffer = project
-        .update(cx, |project, cx| project.open_local_buffer(PATH, cx))
-        .await
-        .expect("the file opens");
-    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "mine ")], None, cx));
-    project
-        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
-        .await
-        .expect("the file is saved");
-
-    agent_writes(&fs, &large).await;
-    cx.run_until_parked();
-
-    buffer.update(cx, |buffer, _| {
-        assert_eq!(buffer.text(), large);
-        assert!(buffer.take_replaced_edits().is_none());
-    });
-}
-
-#[gpui::test]
 async fn an_older_write_after_one_that_kept_the_edit_is_still_offered_back(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -745,6 +718,8 @@ async fn an_edit_of_a_large_file_is_offered_back(cx: &mut gpui::TestAppContext) 
 
     agent_writes(&fs, &large).await;
     cx.run_until_parked();
+    assert!(!restore_edits(cx));
 
-    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+    // Too large to merge: the file stays, and the user's version opens beside it.
+    assert_eq!(fs.load(PATH.as_ref()).await.unwrap(), large);
 }
