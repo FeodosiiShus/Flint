@@ -1973,6 +1973,8 @@ pub struct AgentThread {
     joining_messages: Vec<JoiningMessage>,
     next_joining_message: usize,
     send_now_joining: bool,
+    /// The message omp got while it answered without it, see [`Self::start_answer`].
+    unread_message: Option<usize>,
     /// Images pasted for the next message, sent after its text.
     pending_images: Vec<Arc<Image>>,
     /// Subagents that run as child sessions, of this session or of each
@@ -2229,6 +2231,7 @@ impl AgentThread {
             joining_messages: Vec::new(),
             next_joining_message: 0,
             send_now_joining: false,
+            unread_message: None,
             pending_images: Vec::new(),
             children: ChildSessions::default(),
             features: AgentFeatures::default(),
@@ -2652,6 +2655,10 @@ impl AgentThread {
     fn remove_entry(&mut self, index: usize) {
         self.entries.remove(index);
         let shifted = |entry: usize| if entry > index { entry - 1 } else { entry };
+        self.unread_message = self
+            .unread_message
+            .filter(|entry| *entry != index)
+            .map(shifted);
         for joining in &mut self.joining_messages {
             joining.entry = shifted(joining.entry);
         }
@@ -2697,6 +2704,7 @@ impl AgentThread {
             return;
         };
         self.cut_off_at = None;
+        self.unread_message = None;
         self.last_turn_failed = false;
         let mut turn = RunningTurn::new(self.cost.as_ref(), MidTurnMessages::Join);
         turn.message = Some(message.clone());
@@ -3978,7 +3986,7 @@ impl AgentThread {
                             message_id.is_some() && message_id != self.assistant_message_id;
                         if starts_message {
                             self.assistant_message_id = message_id;
-                            self.push_assistant_text(&text, cx);
+                            self.start_answer(&text, cx);
                         } else if message_id.is_none()
                             || !self.continue_interrupted_message(&text, cx)
                         {
