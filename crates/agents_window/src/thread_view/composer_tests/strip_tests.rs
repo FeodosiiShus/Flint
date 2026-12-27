@@ -1,3 +1,5 @@
+mod goal_tests;
+
 use gpui::Modifiers;
 use serde_json::from_value;
 

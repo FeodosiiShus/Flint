@@ -127,6 +127,19 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 
 The files and pictures also work on the page where you start a session. `@` works there too, and `/` (and `$` for Codex) lists the commands that agent last reported for the chosen folder. Until a session of it has run in that folder since you started Flint, there is no list. `^` needs a running agent.
 
+## Goals
+
+A goal is a condition the agent keeps working towards across turns. The agent itself checks it and decides when it is met; Flint sends your command to the agent as you typed it and shows what the agent prints. There is no goal indicator above the message field: the agents don't report the state of a goal to Flint.
+
+| Agent       | Commands                                                                  |
+| ----------- | ------------------------------------------------------------------------- |
+| Claude Code | `/goal <condition>` sets a goal, `/goal` shows it, `/goal clear` ends it  |
+| Codex       | `/goal <objective>` sets a goal, `/goal pause`, `/goal resume` and `/goal clear` control it |
+| omp         | Its `/goal` works only in omp's terminal                                   |
+| Kiro CLI    | `/goal`, as Kiro describes it |
+
+Like every command of an agent, `/goal clear` waits for the running turn to end. To stop an agent that works on a goal at once, stop it first. If Codex doesn't offer `/goal`, turn it on with `codex features enable goals`.
+
 ## Choose a model with `/model`
 
 In an omp session, `/model` or `/models`, or Models… in the menu of the plus button, opens a card above the message field. It has two tabs:
