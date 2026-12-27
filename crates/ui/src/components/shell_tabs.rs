@@ -22,9 +22,9 @@ const PILL_TAB_GROUP: &str = "pill-tab";
 const CLOSE_SLOT_OVERHANG: Pixels = px(3.);
 /// Over how far the name fades out before the cross that lies on it.
 const CLOSE_FADE_WIDTH: Pixels = px(12.);
-/// The least width of a tab whose cross lies over its name: in a narrower one the cross would
-/// reach past the middle, where a click is meant to open the tab.
-const MIN_WIDTH_UNDER_CROSS: Pixels = px(54.);
+/// How far past the middle of a tab the cross that lies over its name starts at the least, so
+/// that a click in the middle opens the tab.
+const CROSS_CLEARANCE: Pixels = px(4.);
 
 /// A tool window of a side as a bare word: the open one in the strong text colour, the others in
 /// the placeholder colour, none with a fill. Place them [`crate::SIDE_TAB_GAP`] apart.
@@ -193,6 +193,11 @@ impl TabCloseSlot {
                     .justify_center()
                     .children(self.content),
             )
+    }
+
+    /// The least width of a tab whose cross lies over its name. It grows with the cross.
+    fn min_tab_width(&self) -> Pixels {
+        (PILL_TAB_PADDING - CLOSE_SLOT_OVERHANG + self.side() + CROSS_CLEARANCE) * 2.
     }
 
     /// The content over the end of the name, as far from the edge as in a slot with room of its
@@ -370,7 +375,7 @@ impl RenderOnce for PillTab {
             .backdrop
             .unwrap_or(cx.theme().colors().tab_bar_background);
         let under_cross = hovered.map_or(backdrop, |fill| layered(backdrop, fill));
-        let has_slot_under_mouse = slot_under_mouse.is_some();
+        let min_width = slot_under_mouse.as_ref().map(TabCloseSlot::min_tab_width);
         let overlay = slot_under_mouse.and_then(|slot| slot.into_overlay(under_cross));
 
         self.base
@@ -384,9 +389,7 @@ impl RenderOnce for PillTab {
                     .justify_center(),
                 false => this.flex_none(),
             })
-            .when(has_slot_under_mouse, |this| {
-                this.min_w(MIN_WIDTH_UNDER_CROSS).justify_center()
-            })
+            .when_some(min_width, |this, width| this.min_w(width).justify_center())
             .items_center()
             .h(PILL_TAB_HEIGHT)
             .px(PILL_TAB_PADDING - TAB_FOCUS_BORDER)
@@ -604,6 +607,49 @@ mod tests {
         cx.simulate_click(close.center(), Modifiers::none());
         assert_eq!(probe.read_with(cx, |probe, _| probe.closed), 1);
         assert_eq!(probe.read_with(cx, |probe, _| probe.open), 0);
+    }
+
+    struct ShortTab {
+        at_start: bool,
+    }
+
+    impl Render for ShortTab {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let side = CloseButtonSize::Inline.metrics().box_side * 2.;
+            let cross = div().debug_selector(|| "SHORT_TAB_CLOSE".into()).size(side);
+            div().flex().child(
+                PillTab::new("short")
+                    .debug_selector(|| "SHORT_TAB".into())
+                    .close_slot(
+                        TabCloseSlot::over_name(2.)
+                            .at_start(self.at_start)
+                            .content(Some(cross)),
+                    )
+                    .child(Label::new("a")),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_larger_cross_stays_clear_of_the_middle_of_a_short_tab(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        for at_start in [false, true] {
+            let (_, cx) = cx.add_window_view(|_, _| ShortTab { at_start });
+            cx.run_until_parked();
+            let tab = bounds(cx, "SHORT_TAB");
+            cx.simulate_mouse_move(tab.center(), None, Modifiers::none());
+            cx.run_until_parked();
+
+            let close = bounds(cx, "SHORT_TAB_CLOSE");
+            assert!(
+                close.right() < tab.center().x || close.left() > tab.center().x,
+                "{close:?} in {tab:?}, at the start: {at_start}"
+            );
+        }
     }
 
     #[gpui::test]

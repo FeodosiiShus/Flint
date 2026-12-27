@@ -3031,13 +3031,12 @@ mod tests {
                 close_button.left() >= tab.left() && close_button.right() <= tab.right(),
                 "close button stays inside the tab at {description}: tab={tab:?}, close={close_button:?}"
             );
-            // The name and the place of the cross are centred together. The cross reaches 3 px
-            // beyond its place.
+            // The cross lies over the name and takes no room, so the name alone is centred.
             let before_name = label.left() - tab.left();
-            let after_slot = tab.right() - close_button.right() + px(3.);
+            let after_name = tab.right() - label.right();
             assert!(
-                (before_name - after_slot).abs() <= px(2.),
-                "project tab content stays centered at {description}: tab={tab:?}, label={label:?}, close={close_button:?}"
+                (before_name - after_name).abs() <= px(2.),
+                "project tab name stays centered at {description}: tab={tab:?}, label={label:?}"
             );
         }
     }
