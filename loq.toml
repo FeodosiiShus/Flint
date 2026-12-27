@@ -28,7 +28,7 @@ max_lines = 1868
 
 [[rules]]
 path = "crates/agents_window/src/inspector.rs"
-max_lines = 2242
+max_lines = 2146
 
 [[rules]]
 path = "crates/agents_window/src/inspector/tests.rs"
@@ -140,7 +140,7 @@ max_lines = 5787
 
 [[rules]]
 path = "crates/agents_window/src/thread_view.rs"
-max_lines = 1192
+max_lines = 1113
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/activity_bar.rs"

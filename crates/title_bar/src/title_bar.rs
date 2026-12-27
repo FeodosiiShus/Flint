@@ -3244,7 +3244,6 @@ mod tests {
         cx.simulate_mouse_move(button.center(), None, Modifiers::none());
         cx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::none());
-        // A drag left armed by the press would move the window here.
         cx.simulate_mouse_move(empty_title_bar, None, Modifiers::none());
         cx.run_until_parked();
         let window = cx.window_handle();
