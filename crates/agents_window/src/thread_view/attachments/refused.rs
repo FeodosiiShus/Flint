@@ -127,14 +127,15 @@ impl ComposerArea {
             .pasted_images
             .iter()
             .any(|pasted| text.contains(&image_marker(pasted.number)));
-        if !has_pictures {
-            return None;
-        }
         let card = self
             .elicitation_cards
             .iter()
             .find(|card| card.read(cx).request_id() == request_id)?
             .clone();
+        // Files that wait in the card go with an answer from the message field too.
+        if !has_pictures && !card.read(cx).has_files() {
+            return None;
+        }
         let images = self.pasted_images.clone();
         card.update(cx, |card, cx| card.answer_from_message(text, images, cx))
     }

@@ -411,11 +411,14 @@ impl ElicitationCard {
             return true;
         };
         match &field.input {
-            FieldInput::Text { .. } | FieldInput::Number { .. } => self
-                .text_editors
-                .get(field_index)
-                .and_then(Option::as_ref)
-                .is_some_and(|editor| !editor.read(cx).text(cx).trim().is_empty()),
+            FieldInput::Text { .. } | FieldInput::Number { .. } => {
+                self.has_files_in(field_index)
+                    || self
+                        .text_editors
+                        .get(field_index)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|editor| !editor.read(cx).text(cx).trim().is_empty())
+            }
             FieldInput::Choice { .. } | FieldInput::MultiChoice { .. } => {
                 let picked = match self.values.get(field_index) {
                     Some(FieldValue::Choice(choice)) => choice.is_some(),
@@ -423,6 +426,7 @@ impl ElicitationCard {
                     _ => false,
                 };
                 picked
+                    || self.has_files_in(field_index)
                     || (field.other_key.is_some()
                         && self
                             .other_editors
@@ -649,6 +653,9 @@ impl ElicitationCard {
                 *answer = (*answer != Some(picked)).then_some(picked);
             }
             FieldValue::Text(_) => {}
+        }
+        if clear_other {
+            self.drop_files(field_index);
         }
         if clear_other
             && let Some(window) = window

@@ -8,18 +8,22 @@ use std::{
 };
 
 use gpui::{ExternalPaths, Image, Task};
+use ui::Chip;
 use workspace::AppState;
 
 use super::*;
+use crate::thread::elicitation::with_paths;
 use crate::thread_view::attachments::{
     Attachment, Incoming, PastedImage, accept_file_drops, attach, attach_button,
     attached_images_strip, hide_image_markers, image_marker, insert_written, pick_files,
-    written_attachments,
+    without_markers, written_attachments,
 };
 
 pub(super) struct Attached {
     /// The pasted pictures of each field.
     images: Vec<Vec<PastedImage>>,
+    /// The files of each field, shown as chips.
+    files: Vec<Vec<PathBuf>>,
     /// How many files are still being read.
     reading: usize,
     saving: Option<Task<()>>,
@@ -33,6 +37,7 @@ impl Attached {
     pub(super) fn new(fields: usize) -> Self {
         Self {
             images: vec![Vec::new(); fields],
+            files: vec![Vec::new(); fields],
             reading: 0,
             saving: None,
             from_message: None,
@@ -82,10 +87,14 @@ impl ElicitationCard {
                 let Some(thread) = this.thread.upgrade() else {
                     return;
                 };
+                let directory = thread.read(cx).directory.clone();
+                let (files, attachments) = attachments
+                    .into_iter()
+                    .partition::<Vec<_>, _>(|attachment| matches!(attachment, Attachment::File(_)));
+                this.add_files(field_index, files);
                 let Some(images) = this.attached.images.get_mut(field_index) else {
                     return;
                 };
-                let directory = thread.read(cx).directory.clone();
                 let written = written_attachments(attachments, images, Some(&directory));
                 insert_written(&editor, written, window, cx);
                 hide_image_markers(&editor, images, window, cx);
@@ -94,6 +103,91 @@ impl ElicitationCard {
                 cx.notify();
             },
         );
+    }
+
+    fn add_files(&mut self, field_index: usize, files: Vec<Attachment>) {
+        let Some(chips) = self.attached.files.get_mut(field_index) else {
+            return;
+        };
+        for file in files {
+            if let Attachment::File(path) = file
+                && !chips.contains(&path)
+            {
+                chips.push(path);
+            }
+        }
+        // Like typing an own answer, this takes the place of a picked option.
+        if !chips.is_empty()
+            && let Some(FieldValue::Choice(choice)) = self.values.get_mut(field_index)
+        {
+            *choice = None;
+        }
+    }
+
+    pub(super) fn has_files_in(&self, field_index: usize) -> bool {
+        self.attached
+            .files
+            .get(field_index)
+            .is_some_and(|files| !files.is_empty())
+    }
+
+    pub(in crate::thread_view) fn has_files(&self) -> bool {
+        self.attached.files.iter().any(|files| !files.is_empty())
+    }
+
+    /// Takes the files of a field away, as a picked option takes the place of an own answer.
+    pub(super) fn drop_files(&mut self, field_index: usize) {
+        if let Some(files) = self.attached.files.get_mut(field_index) {
+            files.clear();
+        }
+    }
+
+    fn render_chips(&self, field_index: usize, cx: &mut Context<Self>) -> Option<Div> {
+        let files = self.attached.files.get(field_index)?;
+        let chips = files.iter().enumerate().map(|(index, path)| {
+            let name: SharedString = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+                .into();
+            let full = path.to_string_lossy().into_owned();
+            h_flex()
+                .debug_selector(move || format!("attached-file-{field_index}-{index}"))
+                .gap_0p5()
+                .child(
+                    Chip::new(name.clone())
+                        .icon(IconName::File)
+                        .label_size(LabelSize::Small)
+                        .tooltip(Tooltip::text(full)),
+                )
+                .child(
+                    div()
+                        .debug_selector(move || {
+                            format!("remove-attached-file-{field_index}-{index}")
+                        })
+                        .child(
+                            CloseButton::new(
+                                ("remove-attached-file", index),
+                                CloseButtonSize::Inline,
+                            )
+                            .aria_label(format!("Remove {name}"))
+                            .tooltip(Tooltip::text("Remove File"))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(files) = this.attached.files.get_mut(field_index)
+                                        && index < files.len()
+                                    {
+                                        files.remove(index);
+                                        this.error = None;
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        ),
+                )
+        });
+        (!files.is_empty()).then(|| h_flex().w_full().flex_wrap().gap_2().children(chips))
     }
 
     fn paste_into(
@@ -151,6 +245,7 @@ impl ElicitationCard {
                 .min_w_0()
                 .gap_1p5()
                 .children(strip)
+                .children(self.render_chips(field_index, cx))
                 .child(row),
             cx.listener(move |this, paths: &ExternalPaths, window, cx| {
                 this.attach_to(
@@ -255,7 +350,7 @@ impl ElicitationCard {
         mut others: Vec<String>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let pictures = self.place_pictures(&mut values, &mut others, cx);
+        let pictures = self.place_attachments(&mut values, &mut others, cx);
         let content = match self.elicitation.content(&values, &others) {
             Ok(content) => content,
             Err(error) => {
@@ -298,8 +393,9 @@ impl ElicitationCard {
         true
     }
 
-    /// Puts the path of each picture where its marker stands, and says which files to write.
-    fn place_pictures(
+    /// Names the files and pictures of each field below what was typed there, and says which
+    /// pictures to write.
+    fn place_attachments(
         &self,
         values: &mut [FieldValue],
         others: &mut [String],
@@ -309,9 +405,14 @@ impl ElicitationCard {
         let Some(thread) = self.thread.upgrade() else {
             return pictures;
         };
-        let thread = thread.read(cx);
-        let folder = answer_pictures_folder(thread.session_id().unwrap_or_default());
-        for (field_index, images) in self.attached.images.iter().enumerate() {
+        let folder = answer_pictures_folder(thread.read(cx).session_id().unwrap_or_default());
+        for (field_index, (images, files)) in self
+            .attached
+            .images
+            .iter()
+            .zip(&self.attached.files)
+            .enumerate()
+        {
             let text = match values.get_mut(field_index) {
                 Some(FieldValue::Text(text)) => Some(text),
                 _ => others.get_mut(field_index),
@@ -319,25 +420,20 @@ impl ElicitationCard {
             let Some(text) = text else {
                 continue;
             };
-            for pasted in images {
-                let marker = image_marker(pasted.number);
-                if !text.contains(&marker) {
-                    continue;
-                }
+            let mut paths = files.clone();
+            let marked = images
+                .iter()
+                .filter(|pasted| text.contains(&image_marker(pasted.number)));
+            for pasted in marked {
                 let path = picture_path(&folder, &pasted.image);
-                let written = written_attachments(
-                    vec![Attachment::File(path.clone())],
-                    &mut Vec::new(),
-                    Some(&thread.directory),
-                );
-                *text = text
-                    .replace(&format!("{marker} "), &written)
-                    .replace(&marker, &written);
+                paths.push(path.clone());
                 pictures.push(PictureFile {
                     path,
                     image: pasted.image.clone(),
                 });
             }
+            let typed = without_markers(text, images);
+            *text = with_paths(&typed, &paths);
         }
         pictures
     }
