@@ -293,7 +293,7 @@ impl ComposerArea {
             .child(
                 Label::new(format!("{done} of {} done", thread.plan.len()))
                     .size(LabelSize::Small)
-                    .color(Color::Placeholder),
+                    .color(design::plan_count_color(cx)),
             )
             .into_any_element();
         let header = SectionHeader {

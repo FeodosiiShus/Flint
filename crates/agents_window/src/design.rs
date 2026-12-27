@@ -61,8 +61,29 @@ pub(crate) fn question_card(cx: &App) -> Div {
         .bg(amber().opacity(0.06))
 }
 
+/// The warning sign of a question. Light themes keep their own warning colour.
+pub(crate) fn question_icon_color(cx: &App) -> Color {
+    if cx.theme().appearance().is_light() {
+        Color::Warning
+    } else {
+        Color::Custom(amber())
+    }
+}
+
+/// "1 of 3 done" steps back further on a dark theme.
+pub(crate) fn plan_count_color(cx: &App) -> Color {
+    if cx.theme().appearance().is_light() {
+        Color::Muted
+    } else {
+        Color::Placeholder
+    }
+}
+
 /// The command or request a question is about: opaque, so that the warmth of the card stays out.
 pub(crate) fn question_code_fill(cx: &App) -> Hsla {
+    if cx.theme().appearance().is_light() {
+        return ui::flat_card_fill(cx);
+    }
     cx.theme()
         .colors()
         .editor_background
@@ -74,7 +95,7 @@ pub(crate) fn question_border() -> Hsla {
 }
 
 /// The same in every theme: themes paint warnings from yellow to nearly red.
-pub(crate) fn amber() -> Hsla {
+fn amber() -> Hsla {
     gpui::rgb(0xd99a3d).into()
 }
 

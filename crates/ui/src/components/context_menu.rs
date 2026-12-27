@@ -1836,9 +1836,11 @@ impl ContextMenu {
         let menu = cx.entity().downgrade();
 
         let icon_color = if *disabled {
-            Color::Disabled
-        } else {
+            Color::Muted
+        } else if toggle.is_some() || !cx.theme().appearance().is_light() {
             icon_color.unwrap_or(Color::Muted)
+        } else {
+            icon_color.unwrap_or(Color::Default)
         };
 
         let label_color = if *disabled {

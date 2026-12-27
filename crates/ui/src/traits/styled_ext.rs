@@ -25,8 +25,11 @@ pub fn bar_is_glass(cx: &App) -> bool {
 /// Popups, dialogs and balloons all take it through [`glass_surface`], so their glass looks the
 /// same.
 fn glass_material<E: Styled>(this: E, fill: Hsla) -> E {
-    this.bg(fill.opacity(GLASS_TINT))
-        .backdrop_blur(GLASS_BLUR_RADIUS)
+    tinted_material(this, fill.opacity(GLASS_TINT))
+}
+
+fn tinted_material<E: Styled>(this: E, fill: Hsla) -> E {
+    this.bg(fill).backdrop_blur(GLASS_BLUR_RADIUS)
 }
 
 /// The colours content fills its areas with: a component is written to paint its panel, its
@@ -54,7 +57,8 @@ fn surface_fills(cx: &App) -> Arc<[Hsla]> {
 /// The glass every glass surface shares: [`glass_material`] with the shadows of the surface and
 /// the specular rim along the top edge of Liquid Glass.
 ///
-/// On a dark theme the surface is solid, without a blur: text behind it showed through the tint.
+/// On a dark theme the surface is solid: text behind it showed through the tint. It keeps the blur,
+/// which is what shows while the surface fades in.
 ///
 /// Everything painted inside leaves the theme's surface colours transparent
 /// ([`Styled::glass_fills`]), so no panel, placeholder or editor has to know it lies on glass; a
@@ -64,7 +68,7 @@ fn glass_surface<E: Styled>(this: E, fill: Hsla, mut shadows: Vec<BoxShadow>, cx
     let this = if cx.theme().appearance().is_light() {
         glass_material(this, fill)
     } else {
-        this.bg(fill)
+        tinted_material(this, fill)
     };
     this.shadow(shadows).glass_fills(surface_fills(cx))
 }

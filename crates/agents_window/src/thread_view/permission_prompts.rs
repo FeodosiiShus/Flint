@@ -480,7 +480,7 @@ pub(super) fn question_title(thread: &AgentThread, permission: &PendingPermissio
 }
 
 /// The first line of a question: the warning sign and what is asked.
-pub(super) fn question_header(title: SharedString, trailing: Option<AnyElement>) -> Div {
+pub(super) fn question_header(title: SharedString, trailing: Option<AnyElement>, cx: &App) -> Div {
     h_flex()
         .w_full()
         .min_w_0()
@@ -488,7 +488,7 @@ pub(super) fn question_header(title: SharedString, trailing: Option<AnyElement>)
         .child(
             Icon::new(IconName::Warning)
                 .size(IconSize::Small)
-                .color(Color::Custom(design::amber())),
+                .color(design::question_icon_color(cx)),
         )
         .child(
             div()

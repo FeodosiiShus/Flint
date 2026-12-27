@@ -1141,7 +1141,7 @@ impl Render for ElicitationCard {
                     Some(kind) => wants_to(asker, Some(kind)),
                     None => approval.title.clone(),
                 };
-                let header = question_header(title, Some(decline))
+                let header = question_header(title, Some(decline), cx)
                     .debug_selector(|| "elicitation-title".into());
                 let details = approval
                     .details

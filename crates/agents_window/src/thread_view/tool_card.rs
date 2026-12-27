@@ -131,7 +131,7 @@ impl Timeline {
                 );
                 design::question_card(cx)
                     .child(
-                        question_header(title, None)
+                        question_header(title, None, cx)
                             .debug_selector(move || format!("thread-tool-header-{index}")),
                     )
                     .children(context)
