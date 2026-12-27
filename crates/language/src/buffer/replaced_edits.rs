@@ -12,28 +12,34 @@ const LARGEST_FILE: usize = 1024 * 1024;
 pub(super) struct OwnEdits {
     /// The text of the last reload. Until the first one it is the text the buffer began with.
     loaded: Option<Rope>,
-    saved: Option<Saved>,
+    saved: Vec<Saved>,
+    /// Whether the file was read again since the last save, which starts a new pair.
+    reloaded_since_save: bool,
     replaced: Option<ReplacedEdits>,
 }
 
-/// What the user last saved. It outlives a reload that keeps their edits, so that a later write
-/// of an older version is still noticed.
+/// What the user typed between a read of the file and their last save before the next one. Each
+/// outlives the reloads that keep its edits, so that a later write of an older version is
+/// noticed.
+#[derive(Clone)]
 struct Saved {
     before_edits: Rope,
     text: Rope,
     at: Instant,
 }
 
+/// Comparing more of them would cost more than the oldest is worth.
+const MOST_PAIRS: usize = 8;
+
 /// The user's text as it was before a reload replaced it, and what replaced it. A reload only
 /// shares the ropes: comparing them is left to whoever takes this, off the main thread.
 pub struct ReplacedEdits {
-    base: Rope,
-    ours: Rope,
+    /// Oldest first, never empty.
+    saved: Vec<Saved>,
     theirs: Rope,
     line_ending: LineEnding,
 }
 
-/// The folders whose files the user just had put back, outside of any buffer.
 /// The folders noted by [`note_user_restore`].
 #[cfg(any(test, feature = "test-support"))]
 pub fn noted_user_restores(cx: &App) -> Vec<PathBuf> {
@@ -48,6 +54,7 @@ pub fn noted_user_restores(cx: &App) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// The folders whose files the user just had put back, outside of any buffer.
 #[derive(Default)]
 struct UserRestores(Vec<(PathBuf, Instant)>);
 
@@ -64,13 +71,31 @@ impl ReplacedEdits {
     /// `current` with the edits that it lost. Changes of the same or of neighbouring lines
     /// overlap: then the user's version of the whole file is the `Err`, and nothing is mixed.
     pub fn restored_into(&self, current: &str) -> Result<String, String> {
-        let ours = self.ours.to_string();
-        diffy::merge(&self.base.to_string(), &ours, current).map_err(|_| ours)
+        let latest = self.users_version();
+        let mut restored = current.to_string();
+        for (base, ours) in self.still_wanted(&latest) {
+            if !has_edits(&restored, &base, &ours) {
+                restored = diffy::merge(&base, &ours, &restored).map_err(|_| latest.clone())?;
+            }
+        }
+        Ok(restored)
     }
 
-    /// The whole file as the user saved it.
+    /// The whole file as the user saved it last.
     pub fn users_version(&self) -> String {
-        self.ours.to_string()
+        self.saved
+            .last()
+            .map_or_else(String::new, |saved| saved.text.to_string())
+    }
+
+    /// The pairs whose edits the user's last version still has: what they took back themselves
+    /// is not missed.
+    fn still_wanted<'a>(&'a self, latest: &'a str) -> impl Iterator<Item = (String, String)> + 'a {
+        self.saved.iter().filter_map(move |saved| {
+            let base = saved.before_edits.to_string();
+            let ours = saved.text.to_string();
+            has_edits(latest, &base, &ours).then_some((base, ours))
+        })
     }
 
     /// The line breaks that the user's version is saved with.
@@ -78,21 +103,27 @@ impl ReplacedEdits {
         self.line_ending
     }
 
-    /// Whether `text` has the user's edits, apart from how it is laid out: every line that they
-    /// added is there, and none that they removed came back. A merge would call a line that
-    /// another program added next to theirs a conflict.
+    /// Whether `text` has the user's edits, apart from how it is laid out.
     pub fn are_kept_by(&self, text: &str) -> bool {
-        let base = line_counts(&self.base.to_string());
-        let ours = line_counts(&self.ours.to_string());
-        let now = line_counts(text);
-        let count = |lines: &HashMap<String, usize>, line| lines.get(line).copied().unwrap_or(0);
-        ours.iter()
-            .all(|(line, &added)| added <= count(&base, line) || count(&now, line) >= added)
-            && base.iter().all(|(line, &before)| {
-                let kept = count(&ours, line);
-                kept >= before || count(&now, line) <= kept
-            })
+        self.still_wanted(&self.users_version())
+            .all(|(base, ours)| has_edits(text, &base, &ours))
     }
+}
+
+/// Every line that the edits from `base` to `ours` added is in `text`, and none that they
+/// removed came back. A merge would call a line that another program added next to theirs a
+/// conflict.
+fn has_edits(text: &str, base: &str, ours: &str) -> bool {
+    let base = line_counts(base);
+    let ours = line_counts(ours);
+    let now = line_counts(text);
+    let count = |lines: &HashMap<String, usize>, line| lines.get(line).copied().unwrap_or(0);
+    ours.iter()
+        .all(|(line, &added)| added <= count(&base, line) || count(&now, line) >= added)
+        && base.iter().all(|(line, &before)| {
+            let kept = count(&ours, line);
+            kept >= before || count(&now, line) <= kept
+        })
 }
 
 fn line_counts(text: &str) -> HashMap<String, usize> {
@@ -120,32 +151,55 @@ impl Buffer {
 
     /// For a change of the file that the user asked for, such as a checkout.
     pub fn forget_recent_edits(&mut self) {
-        self.own_edits.saved = None;
+        self.own_edits.saved.clear();
     }
 
     pub(super) fn note_save(&mut self, cx: &App) {
+        let now = cx.background_executor().now();
+        let text = self.as_rope().clone();
         let before_edits = self
             .own_edits
             .loaded
             .as_ref()
             .unwrap_or_else(|| self.text.base_text())
             .clone();
-        self.own_edits.saved = Some(Saved {
-            before_edits,
-            text: self.as_rope().clone(),
-            at: cx.background_executor().now(),
-        });
+        let own = &mut self.own_edits;
+        own.saved.retain(|saved| now - saved.at < RECENT);
+        let reloaded = std::mem::take(&mut own.reloaded_since_save);
+        match own.saved.last_mut() {
+            Some(saved) if !reloaded => {
+                saved.text = text;
+                saved.at = now;
+            }
+            _ => own.saved.push(Saved {
+                before_edits,
+                text,
+                at: now,
+            }),
+        }
+        if own.saved.len() > MOST_PAIRS {
+            own.saved.remove(0);
+        }
     }
 
     pub(super) fn edits_at_risk(&self, cx: &App) -> Option<ReplacedEdits> {
-        let saved = self.own_edits.saved.as_ref()?;
-        let is_recent = cx.background_executor().now() - saved.at < RECENT;
-        let is_small = saved.before_edits.len() <= LARGEST_FILE && saved.text.len() <= LARGEST_FILE;
-        (is_recent && is_small && !self.was_restored_since(saved.at, cx)).then(|| ReplacedEdits {
-            line_ending: self.line_ending(),
-            base: saved.before_edits.clone(),
-            ours: saved.text.clone(),
+        let now = cx.background_executor().now();
+        let saved = self
+            .own_edits
+            .saved
+            .iter()
+            .filter(|saved| {
+                now - saved.at < RECENT
+                    && saved.before_edits.len() <= LARGEST_FILE
+                    && saved.text.len() <= LARGEST_FILE
+                    && !self.was_restored_since(saved.at, cx)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        (!saved.is_empty()).then(|| ReplacedEdits {
+            saved,
             theirs: Rope::new(),
+            line_ending: self.line_ending(),
         })
     }
 
@@ -165,9 +219,13 @@ impl Buffer {
         })
     }
 
-    /// Called once a reload has put the text of the disk into the buffer.
-    pub(super) fn finish_reload(&mut self, at_risk: Option<ReplacedEdits>) {
-        self.own_edits.loaded = Some(self.as_rope().clone());
+    /// Called once a reload has put the text of the disk into the buffer. With
+    /// `has_typed_text` the buffer also has what was typed meanwhile, which is not on the disk.
+    pub(super) fn finish_reload(&mut self, at_risk: Option<ReplacedEdits>, has_typed_text: bool) {
+        if !has_typed_text {
+            self.own_edits.loaded = Some(self.as_rope().clone());
+        }
+        self.own_edits.reloaded_since_save = true;
         if let Some(edits) = at_risk {
             self.own_edits.replaced = Some(ReplacedEdits {
                 theirs: self.as_rope().clone(),
