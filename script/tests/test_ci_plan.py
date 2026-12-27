@@ -559,6 +559,25 @@ class LintTest(PlanTest):
         self.append("tooling/lints/src/lib.rs")
         self.assertEqual(self.changed_lint_jobs(), {"dylint", "lint-tests"})
 
+    def test_a_changed_script_repeats_only_the_jobs_that_run_it(self):
+        for path, jobs in (
+            ("script/clippy-for-macos", {"clippy-macos"}),
+            ("script/lint-own-rules", {"dylint"}),
+            ("script/install-dylint", {"dylint", "lint-tests"}),
+        ):
+            with self.subTest(path):
+                self.write(path, "changed")
+                pending = ci_plan.pending_checks(self.snapshot(), self.base, frozenset())
+                self.assertEqual(pending.jobs.keys(), jobs)
+                self.assertEqual(pending.tests, {})
+                self.base = self.snapshot()
+
+    def test_every_script_that_only_one_check_runs_is_part_of_its_key(self):
+        repository = ci_plan.REPOSITORY_ROOT
+        for paths in ci_plan.JOB_SCRIPTS.values():
+            for path in paths:
+                self.assertTrue((repository / path).is_file(), path)
+
 
 class MeasuredCodeTest(PlanTest):
     def setUp(self):

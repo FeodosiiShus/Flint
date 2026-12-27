@@ -76,6 +76,11 @@ JOBS = (
     "lint-tests",
 )
 MEASUREMENTS = ("memory", "performance")
+JOB_SCRIPTS = {
+    "clippy-macos": ("script/clippy-for-macos",),
+    "dylint": ("script/install-dylint", "script/lint-own-rules"),
+    "lint-tests": ("script/install-dylint",),
+}
 DRAFT_JOBS = ("format", "audit")
 # The jobs of run-checks.yml in which another job is only some steps.
 SHARED_JOBS = {
@@ -334,11 +339,11 @@ class Snapshot:
             case "check-app":
                 names = [name for name in APP_PACKAGES if name in self.packages]
                 inputs = [self.inputs(name, with_tests=False) for name in names]
-            case "clippy" | "clippy-macos":
-                inputs = [self.inputs(name, with_tests=True) for name in sorted(self.packages)]
-            case "dylint":
-                names = sorted(self.packages)
-                inputs = [[self.inputs(name, with_tests=True) for name in names], self.lint_files]
+            case "clippy" | "clippy-macos" | "dylint":
+                inputs = [
+                    [self.inputs(name, with_tests=True) for name in sorted(self.packages)],
+                    self.lint_files if job == "dylint" else {},
+                ]
             case "lint-tests":
                 if not self.lint_files:
                     return None
@@ -349,7 +354,8 @@ class Snapshot:
                     return None
             case _:
                 raise ValueError(f"unknown job {job}")
-        return digest([job, inputs])
+        scripts = [self.source_digests.get(path) for path in JOB_SCRIPTS.get(job, ())]
+        return digest([job, inputs, scripts])
 
 
 @dataclass(frozen=True)

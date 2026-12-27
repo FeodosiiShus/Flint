@@ -307,10 +307,13 @@ class MergeTest(unittest.TestCase):
                 return json.dumps(pull)
             if "/jobs?" in path:
                 self.assertIn("filter=latest", path)
-                return json.dumps({"jobs": list(jobs)})
+                measured = "/runs/2/" in path
+                return json.dumps({"jobs": main["performance_jobs"] if measured else list(jobs)})
             self.assertIn(f"head_sha={NEW}", path)
             self.assertIn("event=pull_request", path)
             if "performance.yml" in path:
+                if merges and main.get("performance_is_unreachable"):
+                    raise RuntimeError("no answer")
                 performance = main.get("performance")
                 found = [performance] if performance else []
             else:
@@ -407,15 +410,41 @@ class MergeTest(unittest.TestCase):
             ("cancelled", run("completed", "cancelled", commit=NEW, id=2)),
             ("missing", None),
         )
+        unfinished = [job("Memory and redraws"), job("Performance (editor)", status="in_progress")]
         for name, performance in cases:
             with self.subTest(name):
-                merged, merges, output = self.merge(green, performance=performance)
+                merged, merges, output = self.merge(
+                    green, performance=performance, performance_jobs=unfinished
+                )
                 self.assertTrue(merged)
                 self.assertEqual(len(merges), 1)
                 self.assertIn("Performance is not known yet", output)
                 self.assertIn("afterwards", output)
                 if performance:
                     self.assertIn(performance["html_url"], output)
+
+    def test_refuses_to_merge_when_one_measurement_failed_and_another_still_runs(self):
+        green = run("completed", "success", commit=NEW)
+        performance = run("in_progress", commit=NEW, id=2)
+        merged, merges, output = self.merge(
+            green,
+            performance=performance,
+            performance_jobs=[
+                job("Memory and redraws", conclusion="failure"),
+                job("Performance (editor)", status="in_progress"),
+            ],
+        )
+        self.assertFalse(merged)
+        self.assertEqual(merges, [])
+        self.assertIn(performance["html_url"], output)
+
+    def test_an_unknown_performance_after_the_merge_hides_no_other_main(self):
+        green = run("completed", "success", commit=NEW)
+        merged, _, output = self.merge(green, onto="d" * 40, performance_is_unreachable=True)
+        self.assertTrue(merged)
+        self.assertIn("WARNING", output)
+        self.assertIn("Performance is not known yet", output)
+        self.assertEqual(self.result, ci_watch.Merge.INTO_ANOTHER_MAIN)
 
     def test_merges_without_a_performance_warning_when_performance_passed(self):
         green = run("completed", "success", commit=NEW)

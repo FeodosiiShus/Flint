@@ -348,15 +348,29 @@ class Repository:
             say(self.performance_state(run["head_sha"]))
         return state
 
+    def performance_failed(self, run):
+        if run["status"] == "completed":
+            return run["conclusion"] in FAILED_CONCLUSIONS
+        return bool(failed_jobs(self.jobs(run["id"])))
+
     def performance_state(self, commit):
-        run = self.latest_performance(commit)
+        try:
+            run = self.latest_performance(commit)
+        except (RuntimeError, ValueError) as error:
+            return f"Performance: unknown, GitHub did not answer: {error}"
         if not run:
             return f"Performance: no run for commit {commit[:7]}"
         state = run["conclusion"] if run["status"] == "completed" else run["status"]
         return f"Performance: {state}, {run['html_url']}"
 
     def performance_notice(self, commit):
-        run = self.latest_performance(commit)
+        try:
+            run = self.latest_performance(commit)
+        except (RuntimeError, ValueError) as error:
+            return (
+                f"Performance is not known yet, GitHub did not answer: {error}. "
+                f"Look at the run of commit {commit[:7]} afterwards."
+            )
         if run and run["status"] == "completed" and run["conclusion"] == "success":
             return None
         if not run:
@@ -482,11 +496,7 @@ class Repository:
         if obstacle:
             return obstacle, None
         performance = self.latest_performance(commit)
-        if (
-            performance
-            and performance["status"] == "completed"
-            and performance["conclusion"] == "failure"
-        ):
+        if performance and self.performance_failed(performance):
             return (
                 f"the performance check of its latest commit {commit[:7]} failed: "
                 f"{performance['html_url']}. Fix the slowdown, or say in the pull request why it "
@@ -547,11 +557,10 @@ class Repository:
             )
         )  # fmt: skip
         say(f"Result: merged #{number}, commit {commit[:7]}, into main as {merged['sha'][:7]}")
+        into_another_main = self.warn_about_another_main(merged["sha"], main)
         if notice := self.performance_notice(commit):
             say(notice)
-        if self.warn_about_another_main(merged["sha"], main):
-            return Merge.INTO_ANOTHER_MAIN
-        return Merge.DONE
+        return Merge.INTO_ANOTHER_MAIN if into_another_main else Merge.DONE
 
 
 def git(*arguments):

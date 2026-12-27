@@ -336,7 +336,7 @@ async fn the_focus_ring_of_a_search_field_fades_in_and_typing_does_not_wait(
 
     window.press("cmd-shift-h");
     let focused = window.cx.update(|_, cx| cx.theme().colors().border_focused);
-    ui::assert_outline_fades_in(&mut window.cx, focused);
+    ui::assert_outline_fades_in_among_real_time_animations(&mut window.cx, focused);
     window.type_text("one");
     window.draw();
     ui::assert_stands_still(&mut window.cx);

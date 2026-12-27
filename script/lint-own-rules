@@ -22,4 +22,4 @@ echo "${rules}" >"${used_rules}"
 if [[ $# -eq 0 ]]; then
   set -- --workspace --all-targets
 fi
-cargo dylint --all -- --locked "$@"
+cargo dylint --all -- --locked --keep-going "$@"
