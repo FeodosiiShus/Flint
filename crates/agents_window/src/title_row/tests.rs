@@ -57,7 +57,7 @@ fn is_filled(window: &mut TestWindow, selector: &str) -> bool {
     window.draw();
     let bounds = window.expect_bounds(selector);
     window.cx.update(|window, cx| {
-        let fill = Some(ui::light_fill(ui::PRESSED_FILL_OPACITY, cx));
+        let fill = Some(ui::window_fills(cx).open);
         let scale = window.scale_factor();
         window
             .painted_quads()
@@ -88,7 +88,7 @@ async fn every_button_is_hit_at_the_corners_of_its_box(cx: &mut TestAppContext) 
 
     for selector in BUTTONS {
         let bounds = window.expect_bounds(selector);
-        assert_eq!(bounds.size, size(px(32.), px(28.)), "{selector}");
+        assert_eq!(bounds.size, size(px(28.), px(28.)), "{selector}");
     }
     for corner in corners(window.expect_bounds("toggle-review")) {
         let was_open = review_open(&window);
@@ -198,7 +198,7 @@ async fn a_long_title_ends_before_the_actions_in_a_narrow_window(cx: &mut TestAp
     let title = window.expect_bounds("agents-session-header");
     let actions = window.expect_bounds("agents-session-actions");
     assert!(actions.left() - title.right() >= ui::TITLE_ROW_MIN_GAP);
-    assert_eq!(actions.right(), px(720.) - ui::SIDEBAR_INSET);
+    assert_eq!(actions.right(), px(720.) - ui::TITLE_ROW_EDGE_PADDING);
 }
 
 #[gpui::test]
@@ -226,23 +226,43 @@ async fn nothing_in_the_title_row_moves_under_the_mouse(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-async fn without_a_session_everything_keeps_its_place_and_does_nothing(cx: &mut TestAppContext) {
+async fn without_a_session_the_row_has_no_title_and_no_actions(cx: &mut TestAppContext) {
     let mut window = active_window(cx);
-    let parts = BUTTONS;
-    let without = parts.map(|part| window.expect_bounds(part));
-    for part in ["agents-session-header", "toggle-review", "close-session"] {
-        window.click(part);
-        assert!(!window.cx.has_pending_prompt(), "{part}");
-        assert!(
-            window
-                .view
-                .read_with(&window.cx, |this, _| this.session_switcher.is_none()),
-            "{part}"
-        );
+    let parts = [
+        "agents-session-header",
+        "agents-session-actions",
+        "toggle-review",
+        "browse-session-files",
+        "open-session-folder",
+        "close-session",
+    ];
+    for part in parts {
+        assert!(window.cx.debug_bounds(part).is_none(), "{part}");
     }
     window.add("/code/app", "first");
     window.draw();
-    assert_eq!(parts.map(|part| window.expect_bounds(part)), without);
+    for part in parts {
+        assert!(window.cx.debug_bounds(part).is_some(), "{part}");
+    }
+}
+
+#[gpui::test]
+async fn the_buttons_stand_as_far_in_as_those_of_the_code_window(cx: &mut TestAppContext) {
+    let mut window = active_window(cx);
+    window.add("/code/app", "first");
+    window.draw();
+    let sidebar = window.expect_bounds("hide-agents-sidebar");
+    let new_session = window.expect_bounds("new-agent-session");
+    assert_eq!(sidebar.size.width, ui::TITLE_ROW_BUTTON_SIDE);
+    assert_eq!(new_session.left() - sidebar.right(), ui::TITLE_ROW_BUTTON_GAP);
+    if !cfg!(target_os = "macos") {
+        assert_eq!(sidebar.left(), ui::TITLE_ROW_EDGE_PADDING);
+    }
+    let width = window.cx.update(|window, _| window.viewport_size().width);
+    assert_eq!(
+        window.expect_bounds("close-session").right(),
+        width - ui::TITLE_ROW_EDGE_PADDING
+    );
 }
 
 #[gpui::test]

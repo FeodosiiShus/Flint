@@ -2,7 +2,6 @@ use super::*;
 use crate::dock::test::TestPanel;
 use gpui::{Bounds, EventEmitter, FocusHandle, Focusable, Pixels, Render, SharedString};
 
-const CLOSE_GAP: Pixels = px(4.);
 const LONG_NAME: &str = "a_very_long_file_name_that_needs_all_of_its_tab.rs";
 
 /// `TestItem` draws no name on its tab, and the name is what the cross must not cover.
@@ -85,7 +84,7 @@ fn cross(cx: &mut VisualTestContext) -> Bounds<Pixels> {
 }
 
 /// Hovers the last of three tabs, which isn't open, and closes it by its cross.
-fn assert_cross_beside_the_name(
+fn assert_cross_over_the_tab(
     pane: &Entity<Pane>,
     name: &str,
     close_position: ClosePosition,
@@ -113,20 +112,21 @@ fn assert_cross_beside_the_name(
         content.size.width > px(0.),
         "the name is drawn: {content:?}"
     );
+    assert_eq!(
+        content.left() - tab.left(),
+        tab.right() - content.right(),
+        "a tab that isn't open keeps no room for its cross: {tab:?}, {content:?}"
+    );
 
     cx.simulate_mouse_move(content.center(), None, Modifiers::none());
     cx.run_until_parked();
     assert_eq!(drawn_row(cx), at_rest, "hovering moves nothing");
     let close = cross(cx);
-    let gap = match close_position {
-        ClosePosition::Left => content.left() - close.right(),
-        ClosePosition::Right => close.left() - content.right(),
+    let from_edge = match close_position {
+        ClosePosition::Left => close.left() - tab.left(),
+        ClosePosition::Right => tab.right() - close.right(),
     };
-    assert!(
-        gap >= CLOSE_GAP,
-        "the cross leaves a gap beside the name: {content:?}, {close:?}"
-    );
-    assert!(tab.contains(&close.center()), "{close:?} in {tab:?}");
+    assert_eq!(from_edge, px(7.), "{close:?} in {tab:?}");
 
     cx.simulate_click(close.center(), Modifiers::none());
     cx.run_until_parked();
@@ -134,26 +134,26 @@ fn assert_cross_beside_the_name(
 }
 
 #[gpui::test]
-async fn the_cross_never_covers_a_short_file_name(cx: &mut TestAppContext) {
+async fn the_cross_lies_over_the_end_of_a_short_file_name(cx: &mut TestAppContext) {
     let (pane, cx) = open_pane(cx).await;
-    assert_cross_beside_the_name(&pane, "a.rs", ClosePosition::Right, cx);
+    assert_cross_over_the_tab(&pane, "a.rs", ClosePosition::Right, cx);
 }
 
 #[gpui::test]
-async fn the_cross_never_covers_a_long_file_name(cx: &mut TestAppContext) {
+async fn the_cross_lies_over_the_end_of_a_long_file_name(cx: &mut TestAppContext) {
     let (pane, cx) = open_pane(cx).await;
-    assert_cross_beside_the_name(&pane, LONG_NAME, ClosePosition::Right, cx);
+    assert_cross_over_the_tab(&pane, LONG_NAME, ClosePosition::Right, cx);
 }
 
 #[gpui::test]
-async fn a_cross_at_the_left_never_covers_the_name(cx: &mut TestAppContext) {
+async fn a_cross_at_the_left_lies_over_the_start_of_the_tab(cx: &mut TestAppContext) {
     let (pane, cx) = open_pane(cx).await;
     cx.update_global::<SettingsStore, _>(|store, cx| {
         store.update_user_settings(cx, |settings| {
             settings.tabs.get_or_insert_default().close_position = Some(ClosePosition::Left);
         });
     });
-    assert_cross_beside_the_name(&pane, "a.rs", ClosePosition::Left, cx);
+    assert_cross_over_the_tab(&pane, "a.rs", ClosePosition::Left, cx);
 }
 
 #[gpui::test]
@@ -170,26 +170,27 @@ async fn the_dot_and_the_cross_share_one_place(cx: &mut TestAppContext) {
 
     let unsaved = drawn(cx, "TAB-0".to_string());
     let saved = drawn(cx, "TAB-1".to_string());
-    assert_eq!(
-        unsaved.size.width, saved.size.width,
-        "a saved tab keeps the room that the dot of an unsaved one takes"
+    assert!(
+        unsaved.size.width > saved.size.width,
+        "only the unsaved tab keeps room, for its dot: {unsaved:?}, {saved:?}"
     );
     let dot = drawn(cx, "TAB_DIRTY_DOT-0".to_string());
-    cx.simulate_mouse_move(saved.center(), None, Modifiers::none());
-    cx.run_until_parked();
     pane.update_in(cx, |pane, window, cx| {
         pane.activate_item(1, false, false, window, cx)
     });
     cx.run_until_parked();
+    let open = drawn(cx, "TAB-1".to_string());
     let close = cross(cx);
+    let unsaved_now = drawn(cx, "TAB-0".to_string());
+    assert_eq!(open.size.width, unsaved_now.size.width);
     assert_eq!(
-        close.center().x - saved.left(),
+        close.center().x - open.left(),
         dot.center().x - unsaved.left()
     );
 }
 
 #[gpui::test]
-async fn tool_window_tabs_keep_room_for_their_cross(cx: &mut TestAppContext) {
+async fn tool_window_tabs_show_their_cross_over_the_name(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.executor());
     let project = Project::test(fs, None, cx).await;
@@ -220,5 +221,5 @@ async fn tool_window_tabs_keep_room_for_their_cross(cx: &mut TestAppContext) {
         workspace.toggle_dock(crate::dock::DockPosition::Bottom, window, cx);
         pane
     });
-    assert_cross_beside_the_name(&pane, "a.rs", ClosePosition::Right, cx);
+    assert_cross_over_the_tab(&pane, "a.rs", ClosePosition::Right, cx);
 }
