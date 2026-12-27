@@ -4,6 +4,7 @@ use gpui::{
     Bounds, Modifiers, Pixels, ScrollDelta, ScrollWheelEvent, TestAppContext, point, px, size,
 };
 use serde_json::{Value, json};
+use workspace::AppState;
 
 use crate::sidebar::tests::TestWindow;
 
@@ -17,6 +18,11 @@ const NARROW: f32 = 720.;
 
 async fn open_session(width: f32, tree: Value, cx: &mut TestAppContext) -> TestWindow {
     let mut window = TestWindow::new(cx);
+    // The panel reads the folder through the app's state.
+    let app_state = window.app_state.clone();
+    window
+        .cx
+        .update(|_, cx| AppState::set_global(app_state, cx));
     window
         .app_state
         .fs

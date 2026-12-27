@@ -6411,7 +6411,10 @@ mod keyboard {
                     .view
                     .clone();
                 view.update(cx, |view, cx| {
-                    view.browse_files(window, cx);
+                    // A second Browse Files would close the panel again.
+                    if view.review_panel().is_none() {
+                        view.browse_files(window, cx);
+                    }
                     view.review_panel()
                         .expect("browsing files opens the inspector")
                         .clone()
