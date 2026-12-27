@@ -32,3 +32,45 @@ async fn fetching_from_the_branches_pane_shows_the_new_remote_commits(cx: &mut T
         published
     );
 }
+
+/// The branches whose rows have the icon of the current branch.
+fn marked_as_current(scenario: &mut Scenario) -> Vec<String> {
+    let icons = scenario
+        .cx
+        .debug_bounds_with_prefix("BRANCH_ICON-CurrentBranch");
+    scenario
+        .cx
+        .debug_bounds_with_prefix("BRANCH_ROW-refs/")
+        .into_iter()
+        .filter(|(_, row)| icons.iter().any(|(_, icon)| row.contains(&icon.center())))
+        .filter_map(|(name, _)| name.strip_prefix("BRANCH_ROW-").map(ToOwned::to_owned))
+        .collect()
+}
+
+#[gpui::test]
+async fn external_git_checkout_moves_the_mark_of_the_current_branch(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new(cx);
+    let history = branched_history(&sandbox);
+    let repository = history.repository.clone();
+    let mut scenario = Scenario::open(cx, sandbox, &[&repository]).await;
+    scenario.center_of("BRANCH_ROW-refs/heads/feature").await;
+    scenario
+        .wait_for("the mark of main", |scenario| {
+            marked_as_current(scenario) == ["refs/heads/main"]
+        })
+        .await;
+
+    git(&repository, &["checkout", "-q", "feature"]);
+    scenario
+        .wait_for("the mark of feature", |scenario| {
+            marked_as_current(scenario) == ["refs/heads/feature"]
+        })
+        .await;
+
+    git(&repository, &["checkout", "-q", "-b", "made-outside"]);
+    scenario
+        .wait_for("the mark of the new branch", |scenario| {
+            marked_as_current(scenario) == ["refs/heads/made-outside"]
+        })
+        .await;
+}

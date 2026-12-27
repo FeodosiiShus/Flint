@@ -532,7 +532,7 @@ max_lines = 7852
 
 [[rules]]
 path = "crates/git_ui/src/git_log/branches_pane.rs"
-max_lines = 2378
+max_lines = 2361
 
 [[rules]]
 path = "crates/git_ui/src/git_log/changes_browser.rs"
