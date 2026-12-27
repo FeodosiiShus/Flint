@@ -24,8 +24,11 @@ pub(crate) const CHEVRON_GAP: Pixels = px(6.);
 pub(crate) const RING_GAP: Pixels = px(4.);
 /// Between an icon and its name in the line under the message field.
 pub(crate) const LOCATION_ICON_GAP: Pixels = px(5.);
-/// How far the line under the message field of a conversation reaches up towards the card.
-pub(crate) const FOOTER_RAISE: Pixels = px(7.);
+/// The room the line under the message field of a conversation takes, less than the line is high,
+/// and the room below it. Together they put the line as close to the card and as far from the
+/// window's edge as the design has it.
+pub(crate) const FOOTER_ROOM: Pixels = px(18.);
+pub(crate) const FOOTER_BOTTOM: Pixels = px(15.);
 
 const DARK_LINK_LIGHTENING: f32 = 0.25;
 const DARK_COMPOSER_BORDER: f32 = 0.12;

@@ -6,6 +6,7 @@
     expect(file_too_long, reason = "at most 2505 lines")
 )]
 
+mod column_edges;
 mod keyword_paint;
 mod option_triggers;
 #[cfg(test)]
@@ -13,6 +14,7 @@ use keyword_paint::keyword_highlight_key;
 pub(crate) use keyword_paint::paint_keywords;
 mod usage_table;
 
+use column_edges::{footer_room, transcript_edge};
 pub(crate) use option_triggers::option_trigger_colored;
 use option_triggers::{model_trigger, option_trigger};
 use std::{
@@ -2109,7 +2111,7 @@ impl Render for ComposerArea {
                         .relative()
                         .min_h_0()
                         .pt(TRANSCRIPT_FADE_HEIGHT)
-                        .pb_2()
+                        .pb(design::FOOTER_BOTTOM)
                         .gap_2()
                         .debug_selector(|| "thread-composer-column".into())
                         .when(!cards.is_empty() || shown_panel.is_some(), |this| {
@@ -2168,40 +2170,10 @@ impl Render for ComposerArea {
                                 }))
                                 .children(model_hub),
                         )
-                        .child(div().flex_none().mt(-design::FOOTER_RAISE).child(footer)),
+                        .child(footer_room(footer)),
                 ),
             )
     }
-}
-
-/// The fade behind the composer: the timeline's last lines dissolve into the island as they
-/// scroll under it, so the cards, the gaps between them and the footer stay readable, as
-/// macOS 26 fades content under a bottom bar.
-fn transcript_edge() -> impl IntoElement {
-    let step_height = TRANSCRIPT_FADE_HEIGHT / TRANSCRIPT_FADE_STEPS as f32;
-    div()
-        .absolute()
-        .inset_0()
-        .children((0..TRANSCRIPT_FADE_STEPS).map(move |step| {
-            div()
-                .absolute()
-                .left_0()
-                .w_full()
-                .top(step_height * step as f32)
-                .h(step_height)
-                .child(ui::fading_island_cover_layer(
-                    (step + 1) as f32 / (TRANSCRIPT_FADE_STEPS + 1) as f32,
-                ))
-        }))
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .w_full()
-                .top(TRANSCRIPT_FADE_HEIGHT)
-                .bottom_0()
-                .child(ui::island_cover_layer()),
-        )
 }
 
 fn find_option<'a>(thread: &'a AgentThread, id: &str) -> Option<&'a ThreadOption> {
