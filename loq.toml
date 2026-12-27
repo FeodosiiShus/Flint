@@ -84,7 +84,7 @@ max_lines = 1311
 
 [[rules]]
 path = "crates/agents_window/src/thread/kiro.rs"
-max_lines = 3736
+max_lines = 3634
 
 [[rules]]
 path = "crates/agents_window/src/thread/kiro/checkpoints.rs"
