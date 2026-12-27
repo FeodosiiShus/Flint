@@ -1,9 +1,11 @@
-//! The colours of the change marks in the gutter and on the scrollbar. Dark themes draw them
-//! quieter than the colours of changed file names, so that they don't compete with the code.
+//! Where the editor follows the design more closely than a plain editor would: the change marks
+//! in the gutter and on the scrollbar, and where the placeholder of an empty editor starts.
 
 use buffer_diff::DiffHunkStatusKind;
-use gpui::{Hsla, PaintQuad};
+use gpui::{Hsla, PaintQuad, Pixels, Point, point, px};
 use theme::{Appearance, Theme};
+
+use super::{EditorElement, EditorLayout};
 
 const ADDED_OPACITY: f32 = 0.6;
 const MODIFIED_LIGHTENING: f32 = 0.25;
@@ -31,6 +33,18 @@ pub(super) fn mute_scrollbar_markers(markers: &mut [PaintQuad], theme: &Theme) {
     if theme.appearance() == Appearance::Dark {
         for marker in markers {
             marker.background = marker.background.opacity(SCROLLBAR_MARKER_OPACITY);
+        }
+    }
+}
+
+impl EditorElement {
+    /// Where the lines are drawn from: the placeholder of an empty editor may start further in
+    /// than the text, see [`crate::EditorStyle::placeholder_inset`].
+    pub(super) fn lines_origin(&self, layout: &EditorLayout) -> Point<Pixels> {
+        if layout.position_map.snapshot.is_empty() {
+            layout.content_origin + point(self.style.placeholder_inset, px(0.))
+        } else {
+            layout.content_origin
         }
     }
 }

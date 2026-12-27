@@ -156,7 +156,7 @@ max_lines = 1773
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/composer.rs"
-max_lines = 2413
+max_lines = 2385
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/composer_tests.rs"
@@ -192,7 +192,7 @@ max_lines = 1021
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/timeline.rs"
-max_lines = 2387
+max_lines = 2386
 
 [[rules]]
 path = "crates/agents_window/src/usage.rs"
@@ -308,7 +308,7 @@ max_lines = 1516
 
 [[rules]]
 path = "crates/editor/src/editor.rs"
-max_lines = 12854
+max_lines = 12816
 
 [[rules]]
 path = "crates/editor/src/editor_tests.rs"

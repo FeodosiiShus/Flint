@@ -3,14 +3,15 @@
     expect(file_too_long, reason = "at most 14052 lines")
 )]
 mod accessibility;
+mod design_details;
 pub(crate) mod gutter_geometry;
 mod header;
 pub(crate) mod inlay_hint_pill;
 mod inspection_widget;
 mod mouse;
 mod redactions;
-mod vcs_marker_colors;
 
+use design_details::{gutter_marker_color, mute_scrollbar_markers};
 use gutter_geometry::{
     VcsMarkerPlacement, crease_toggle_x, gutter_button_x, left_edge_strip_width,
     line_number_button_x, line_number_font_size,
@@ -19,7 +20,6 @@ use gutter_geometry::{
 pub(crate) use header::StickyHeader;
 pub use header::file_status_label_color;
 pub(crate) use header::{header_jump_data, render_buffer_header};
-use vcs_marker_colors::{gutter_marker_color, mute_scrollbar_markers};
 
 use crate::{
     BUFFER_HEADER_PADDING, BlockId, ChunkRendererContext, ChunkReplacement, CodeActionSource,
@@ -5678,7 +5678,7 @@ impl EditorElement {
             line_with_invisibles.draw(
                 layout,
                 row,
-                layout.content_origin,
+                self.lines_origin(layout),
                 whitespace_setting,
                 invisible_display_ranges,
                 window,

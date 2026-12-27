@@ -88,6 +88,25 @@ pub(crate) fn strip_border(cx: &App) -> Hsla {
     }
 }
 
+/// What people read and write in a conversation, brighter than the text around it in dark themes.
+pub(crate) fn message_color(cx: &App) -> Hsla {
+    if cx.theme().appearance().is_light() {
+        cx.theme().colors().text
+    } else {
+        ui::strong_text(cx)
+    }
+}
+
+/// Past the caret, which dark themes would otherwise draw over the first letter of the
+/// placeholder.
+pub(crate) fn placeholder_inset(cx: &App) -> Pixels {
+    if cx.theme().appearance().is_light() {
+        px(0.)
+    } else {
+        px(2.)
+    }
+}
+
 pub(crate) fn column() -> Div {
     div().mx_auto().w_full().min_w_0().max_w(COLUMN_WIDTH)
 }
