@@ -12,8 +12,8 @@ use smallvec::SmallVec;
 
 use crate::{
     DENSE_ROW_HEIGHT, Disclosure, LIST_ROW_HEIGHT, PRESSED_FILL_OPACITY, PopupRowMetrics,
-    PopupRowStyle, SELECTED_ROW_RADIUS, SelectedRowContent, TREE_INDENT, keyboard_focus_ring,
-    light_fill, prelude::*, window_fills,
+    PopupRowStyle, SELECTED_ROW_RADIUS, TREE_INDENT, keyboard_focus_ring, light_fill, prelude::*,
+    row_content, window_fills,
 };
 
 const CHEVRON_WIDTH: Pixels = px(16.);
@@ -569,23 +569,15 @@ impl RenderOnce for ListItem {
                         .children(
                             self.children
                                 .into_iter()
-                                .map(|child| on_row(self.selected, child)),
+                                .map(|child| row_content(self.selected, child)),
                         ),
                 )
                 .when(self.end_slot.is_some(), |this| this.justify_between())
                 .children(render_end_slot(
-                    self.end_slot.map(|slot| on_row(self.selected, slot)),
+                    self.end_slot.map(|slot| row_content(self.selected, slot)),
                     self.end_slot_visibility,
                 )),
         )
-    }
-}
-
-fn on_row(selected: bool, content: AnyElement) -> AnyElement {
-    if selected {
-        SelectedRowContent::new(content).into_any_element()
-    } else {
-        content
     }
 }
 

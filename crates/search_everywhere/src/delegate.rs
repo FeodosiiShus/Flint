@@ -1504,7 +1504,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                         .px(ROW_PADDING)
                         .rounded(SELECTED_ROW_RADIUS)
                         .when(selected, |this| this.bg(window_fills(cx).open))
-                        .child(content),
+                        .child(ui::row_content(selected, content)),
                 ),
         )
     }

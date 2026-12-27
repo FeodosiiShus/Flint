@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use crate::PlatformStyle;
 use crate::utils::capitalize;
-use crate::{GLASS_RADIUS_XSMALL, Icon, IconName, IconSize, h_flex, in_selected_row, prelude::*};
+use crate::{GLASS_RADIUS_XSMALL, Icon, IconName, IconSize, h_flex, keys_color, prelude::*};
 use gpui::{
     Action, AnyElement, App, FocusHandle, Global, IntoElement, KeybindingKeystroke, Keystroke,
     Modifiers, Window, relative,
@@ -280,8 +280,7 @@ impl RenderOnce for KeyBinding {
                 Color::Disabled
             } else {
                 self.color.unwrap_or(match self.style {
-                    KeyBindingStyle::Default if in_selected_row(cx) => Color::Muted,
-                    KeyBindingStyle::Default => Color::Placeholder,
+                    KeyBindingStyle::Default => keys_color(cx),
                     KeyBindingStyle::Label => Color::Default,
                 })
             };

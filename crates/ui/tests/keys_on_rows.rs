@@ -58,7 +58,7 @@ impl Render for Rows {
     }
 }
 
-fn draw(theme: &str) -> RgbaImage {
+fn draw(theme: &str, reduce_transparency: bool) -> RgbaImage {
     let dispatcher = TestDispatcher::new(0);
     let mut cx = TestAppContext::build_with_headless_renderer(
         dispatcher.clone(),
@@ -67,6 +67,7 @@ fn draw(theme: &str) -> RgbaImage {
         Arc::new(assets::Assets),
         gpui_platform::current_headless_renderer,
     );
+    cx.set_reduce_transparency(reduce_transparency);
     cx.update(|cx| {
         assets::Assets.load_fonts(cx).expect("the fonts load");
         let settings = SettingsStore::new(cx, &settings::default_settings());
@@ -142,7 +143,15 @@ fn drawn_contrast(picture: &RgbaImage, row: u32) -> f32 {
 #[test]
 fn keys_on_the_selected_row_of_a_menu_can_be_read() {
     for theme in THEMES {
-        let contrast = drawn_contrast(&draw(theme), SELECTED);
+        let contrast = drawn_contrast(&draw(theme, false), SELECTED);
+        assert!(contrast >= READABLE, "{theme}: {contrast}");
+    }
+}
+
+#[test]
+fn keys_on_the_selected_row_can_be_read_with_reduce_transparency() {
+    for theme in THEMES {
+        let contrast = drawn_contrast(&draw(theme, true), SELECTED);
         assert!(contrast >= READABLE, "{theme}: {contrast}");
     }
 }
@@ -150,7 +159,7 @@ fn keys_on_the_selected_row_of_a_menu_can_be_read() {
 #[test]
 fn keys_on_the_other_rows_stay_quiet() {
     for theme in THEMES {
-        let picture = draw(theme);
+        let picture = draw(theme, false);
         let (other, selected) = (
             drawn_contrast(&picture, OTHER),
             drawn_contrast(&picture, SELECTED),

@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 use gpui::{Bounds, GlobalElementId, InspectorElementId, LayoutId};
 
-use crate::prelude::*;
+use crate::{bar_is_glass, prelude::*};
 
 /// Read instead of observed, so that a row that is drawn notifies nobody.
 #[derive(Default)]
@@ -10,20 +10,36 @@ struct InSelectedRow(Cell<bool>);
 
 impl gpui::Global for InSelectedRow {}
 
-/// Whether what is being laid out stands on the fill of a selected row.
-pub(crate) fn in_selected_row(cx: &App) -> bool {
-    cx.try_global::<InSelectedRow>()
-        .is_some_and(|in_selected_row| in_selected_row.0.get())
+/// The colour of keys where they are being laid out. The placeholder colour is too faint to read
+/// on the fill of a selected row, and without glass that fill is stronger still.
+pub(crate) fn keys_color(cx: &App) -> Color {
+    let in_selected_row = cx
+        .try_global::<InSelectedRow>()
+        .is_some_and(|in_selected_row| in_selected_row.0.get());
+    match (in_selected_row, bar_is_glass(cx)) {
+        (false, _) => Color::Placeholder,
+        (true, true) => Color::Muted,
+        (true, false) => Color::Default,
+    }
 }
 
-/// Tells the keys inside `content` that they stand on the fill of a selected row, where the
-/// placeholder colour is too faint to read. It takes no part in the layout.
-pub struct SelectedRowContent {
+/// The content of a row, whose keys can be read also while the row is selected. `ListItem` does
+/// this itself; a row that is drawn by hand has to.
+pub fn row_content(selected: bool, content: impl IntoElement) -> AnyElement {
+    if selected {
+        SelectedRowContent::new(content).into_any_element()
+    } else {
+        content.into_any_element()
+    }
+}
+
+/// Takes no part in the layout.
+struct SelectedRowContent {
     content: AnyElement,
 }
 
 impl SelectedRowContent {
-    pub fn new(content: impl IntoElement) -> Self {
+    fn new(content: impl IntoElement) -> Self {
         Self {
             content: content.into_any_element(),
         }
