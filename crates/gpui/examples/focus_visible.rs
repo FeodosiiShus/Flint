@@ -35,7 +35,7 @@ impl Example {
         Self {
             focus_handle,
             items,
-            message: SharedString::from(
+            message: SharedString::new_static(
                 "Try clicking vs tabbing! Click shows no border, Tab shows border.",
             ),
         }
@@ -184,9 +184,9 @@ impl Render for Example {
                                         style.border_4().border_color(gpui::rgb(0x10b981))
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.message =
-                                            "Clicked button 3 - yellow border. Tab shows green!"
-                                                .into();
+                                        this.message = SharedString::new_static(
+                                            "Clicked button 3 - yellow border. Tab shows green!",
+                                        );
                                         cx.notify();
                                     })),
                             ),
