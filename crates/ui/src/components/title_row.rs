@@ -2,8 +2,8 @@ use gpui::{AnyView, ClickEvent, FontWeight};
 
 use crate::{
     ActionGroup, ActionGroupButton, ButtonLike, IslandMetrics, SIDEBAR_INSET, TITLE_ROW_ICON_SIDE,
-    TITLE_ROW_ITEM_HEIGHT, TITLE_ROW_ITEM_RADIUS, TITLE_ROW_MIN_GAP, exact_icon_size, prelude::*,
-    strong_text,
+    TITLE_ROW_ITEM_HEIGHT, TITLE_ROW_ITEM_RADIUS, TITLE_ROW_MIN_GAP, TITLE_ROW_PLAIN_ICON_SIDE,
+    exact_icon_size, prelude::*, strong_text,
 };
 
 /// What a window or a panel shows, at the left of its title row: larger and stronger than the
@@ -75,6 +75,21 @@ impl RenderOnce for RowTitle {
         } else {
             (Color::Default, Color::Custom(strong_text(cx)))
         };
+        // Dark themes have the title in the size and weight of the text around it.
+        let is_light = cx.theme().appearance().is_light();
+        let icon_side = if is_light {
+            TITLE_ROW_ICON_SIDE
+        } else {
+            TITLE_ROW_PLAIN_ICON_SIDE
+        };
+        let title = Label::new(self.title).color(title_color).truncate();
+        let title = if is_light {
+            title
+                .size(LabelSize::Custom(rems(1.)))
+                .weight(FontWeight::SEMIBOLD)
+        } else {
+            title
+        };
         self.base.child(
             h_flex()
                 .min_w_0()
@@ -82,19 +97,11 @@ impl RenderOnce for RowTitle {
                 .child(
                     div().flex_none().child(
                         Icon::new(self.icon)
-                            .size(exact_icon_size(TITLE_ROW_ICON_SIDE, window.rem_size()))
+                            .size(exact_icon_size(icon_side, window.rem_size()))
                             .color(icon_color),
                     ),
                 )
-                .child(
-                    div().min_w_0().child(
-                        Label::new(self.title)
-                            .size(LabelSize::Custom(rems(1.)))
-                            .weight(FontWeight::SEMIBOLD)
-                            .color(title_color)
-                            .truncate(),
-                    ),
-                ),
+                .child(div().min_w_0().child(title)),
         )
     }
 }

@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use settings::KeymapFileLoadResult;
 use workspace::{AppState, CloseWindow, MultiWorkspace, NewFile, NewWindow, Workspace};
 
+mod editor_text_tests;
 mod opening_tests;
 mod restore_tests;
 

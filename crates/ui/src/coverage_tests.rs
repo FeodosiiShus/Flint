@@ -1688,11 +1688,11 @@ fn popup_row_metrics_list_and_menu() {
     assert_eq!(list.row_height(), px(28.));
 
     let menu = PopupRowMetrics::for_style(PopupRowStyle::Menu);
-    assert_eq!(menu.pill_height, px(28.));
+    assert_eq!(menu.pill_height, px(26.));
     assert_eq!(menu.pill_inset_x, px(6.));
-    assert_eq!(menu.pill_inset_y, px(0.));
+    assert_eq!(menu.pill_inset_y, px(1.));
     assert_eq!(menu.pill_radius, px(6.));
-    assert_eq!(menu.content_padding_x, px(6.));
+    assert_eq!(menu.content_padding_x, px(8.));
     assert_eq!(menu.row_height(), px(28.));
 }
 

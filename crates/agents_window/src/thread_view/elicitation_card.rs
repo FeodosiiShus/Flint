@@ -122,10 +122,11 @@ pub(super) fn request_inset(
         .id(id)
         .w_full()
         .min_w_0()
-        .p_2p5()
+        .px_3()
+        .py(px(9.))
         .gap_2()
         .rounded(GLASS_RADIUS_MEDIUM)
-        .bg(ui::flat_card_fill(cx))
+        .bg(design::question_code_fill(cx))
         .agent_text(AgentText::Code, cx);
     scrolls_inside(inset, scroll)
 }
@@ -301,7 +302,7 @@ impl ElicitationCard {
             Some(asked) => ElicitationSubject::Approval(Approval::new(asked)),
             None => {
                 let question = elicitation.question();
-                ElicitationSubject::Question(cx.new(|cx| Markdown::new(question, None, None, cx)))
+                ElicitationSubject::Question(AgentThread::asked_markdown(question, &thread, cx))
             }
         };
         let mut subscriptions = Vec::new();
@@ -952,8 +953,7 @@ impl ElicitationCard {
             );
             let button = named(format!("elicitation-pick-{index}"), button).max_w_full();
             if is_refusing {
-                let is_first_refusal = refusing.is_empty();
-                refusing.push(button.when(is_first_refusal, |button| button.ml_1()));
+                refusing.push(button);
             } else if is_primary {
                 accepting.insert(0, button);
             } else {
@@ -1141,7 +1141,7 @@ impl Render for ElicitationCard {
                     Some(kind) => wants_to(asker, Some(kind)),
                     None => approval.title.clone(),
                 };
-                let header = question_header(title, Some(decline))
+                let header = question_header(title, Some(decline), cx)
                     .debug_selector(|| "elicitation-title".into());
                 let details = approval
                     .details
@@ -1189,8 +1189,6 @@ impl Render for ElicitationCard {
             .when(is_approval, |card| {
                 card.border_color(design::question_border())
             })
-            .gap_3()
-            .p_3()
             .child(header)
             .children(details)
             .children(address)

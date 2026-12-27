@@ -1,3 +1,5 @@
+mod goal_tests;
+
 use gpui::Modifiers;
 use serde_json::from_value;
 
@@ -337,4 +339,54 @@ async fn a_waiting_message_is_one_row_that_is_sent_at_once_from_its_menu(cx: &mu
     click_at(cx, "MENU_ITEM-Send Now");
     assert_eq!(requests(&launcher, "session/cancel").len(), 1);
     assert_eq!(queued_messages(&view, cx), ["second"]);
+}
+
+#[gpui::test]
+async fn the_message_field_and_the_line_under_it_stay_inside_the_window(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = working_agent();
+    let (_, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    for height in [px(900.), px(440.)] {
+        cx.simulate_resize(gpui::size(px(1200.), height));
+        draw(cx);
+        draw(cx);
+        for selector in ["thread-composer", "session-footer"] {
+            let bounds = assert_bounds(cx, selector);
+            assert!(
+                bounds.bottom() <= height,
+                "{selector} at {bounds:?} leaves a window {height} high"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+async fn a_closed_plan_stands_in_the_middle_of_its_card_and_an_open_one_has_even_rows(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    let step = |content: &str| PlanItem {
+        content: content.into(),
+        status: PlanEntryStatus::InProgress,
+    };
+    set_plan(&view, cx, vec![step("First"), step("Second")]);
+    draw(cx);
+
+    let first = assert_bounds(cx, "thread-plan-item-0");
+    let second = assert_bounds(cx, "thread-plan-item-1");
+    assert_eq!(second.top() - first.top(), px(28.), "{first:?} {second:?}");
+
+    click_at(cx, "thread-plan-header");
+    draw(cx);
+    let card = assert_bounds(cx, "thread-plan-header");
+    let title = assert_bounds(cx, "thread-plan-header-title");
+    assert!(
+        (title.center().y - card.center().y).abs() <= px(1.),
+        "{title:?} {card:?}"
+    );
 }

@@ -1,5 +1,6 @@
 #![allow(clippy::disallowed_methods)]
 
+mod external_git;
 mod loopback;
 
 use std::{

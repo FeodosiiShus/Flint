@@ -109,6 +109,7 @@ impl RenderOnce for SwitchField {
 
         h_flex()
             .id((self.id.clone(), "container"))
+            .group(super::TOGGLE_GROUP)
             .when(!self.disabled, |this| {
                 this.hover(|this| this.cursor_pointer())
             })
