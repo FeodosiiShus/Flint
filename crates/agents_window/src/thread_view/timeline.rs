@@ -167,7 +167,7 @@ pub(crate) struct Timeline {
     disclosed: HashMap<EntryKey, bool>,
     /// The finished thoughts that are or were open, as Markdown.
     pub(super) thoughts: HashMap<EntryKey, Entity<Markdown>>,
-    card_texts: HashMap<CardKey, Entity<Markdown>>,
+    pub(super) card_texts: HashMap<CardKey, Entity<Markdown>>,
     pub(super) permission_prompts: Entity<PermissionPrompts>,
     pub(super) tools: ToolCache,
     pub(super) pulses: Pulses,
