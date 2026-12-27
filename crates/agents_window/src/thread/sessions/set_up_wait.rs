@@ -1,5 +1,35 @@
 //! How long setting a session's options may hold up its first prompt.
 
+use std::time::Duration;
+
+use futures::{FutureExt as _, channel::oneshot, future::Either};
+use gpui::AsyncApp;
+
+/// Runs `set_up` to its end and says whether `finished` was still not told after `time`.
+///
+/// The timer is armed only when there is something to wait for: a dropped one stays with the
+/// scheduler until it is due.
+pub(super) async fn outlasts(
+    set_up: impl Future<Output = ()> + 'static,
+    mut finished: oneshot::Receiver<()>,
+    time: Duration,
+    cx: &mut AsyncApp,
+) -> bool {
+    let mut set_up = Box::pin(set_up);
+    if (&mut set_up).now_or_never().is_some() {
+        return false;
+    }
+    cx.foreground_executor().spawn(set_up).detach();
+    if (&mut finished).now_or_never().is_some() {
+        return false;
+    }
+    let timer = cx.background_executor().timer(time);
+    matches!(
+        futures::future::select(finished, timer).await,
+        Either::Right(_)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;

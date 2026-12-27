@@ -17,11 +17,7 @@ use std::{
 
 use agent_client_protocol_schema::v1::{self as schema, AGENT_METHOD_NAMES};
 use anyhow::{Context as _, Result, anyhow};
-use futures::{
-    FutureExt as _,
-    channel::oneshot,
-    future::{Either, LocalBoxFuture},
-};
+use futures::{FutureExt as _, channel::oneshot, future::LocalBoxFuture};
 use gpui::{App, AsyncApp, Context, SharedString, Subscription, Task, TaskExt as _, WeakEntity};
 use serde_json::{Value, json};
 use util::ResultExt as _;
@@ -1007,7 +1003,9 @@ impl AgentThread {
             let options_when_released = Rc::new(RefCell::new(options_at_start));
             let set_up_this = this.clone();
             let shown_options = options_when_released.clone();
-            let set_up = cx.spawn(async move |cx| {
+            let mut set_up_cx = cx.clone();
+            let set_up = async move {
+                let cx = &mut set_up_cx;
                 let mut done = Some(done);
                 let is_late = arrival.is_some();
                 if let Some(change) = early_change {
@@ -1134,11 +1132,8 @@ impl AgentThread {
                 {
                     change.await;
                 }
-            });
-            set_up.detach();
-            let timer = cx.background_executor().timer(SET_UP_TIME);
-            let ended = futures::future::select(finished, timer).await;
-            if matches!(ended, Either::Right(_)) {
+            };
+            if set_up_wait::outlasts(set_up, finished, SET_UP_TIME, cx).await {
                 this.update(cx, |this, cx| {
                     if holds_for_mode.get() {
                         this.fail(MODE_NOT_SET.into(), cx);
