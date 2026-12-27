@@ -92,6 +92,10 @@ fn rows_are_28_px_high_and_24_px_in_a_sidebar(cx: &mut TestAppContext) {
                 "SIDEBAR",
                 row("sidebar").spacing(ListItemSpacing::ExtraDense),
             ))
+            .child(tagged(
+                "COMPLETION",
+                ListItem::dense("completion").child(Label::new("main")),
+            ))
             .child(tagged("GIVEN", row("given").height(px(20.))))
             .into_any_element()
     });
@@ -99,6 +103,7 @@ fn rows_are_28_px_high_and_24_px_in_a_sidebar(cx: &mut TestAppContext) {
         ("LIST", 28.),
         ("PICKER", 28.),
         ("SIDEBAR", 24.),
+        ("COMPLETION", 24.),
         ("GIVEN", 20.),
     ] {
         assert_eq!(

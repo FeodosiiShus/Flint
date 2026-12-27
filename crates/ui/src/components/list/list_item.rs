@@ -11,9 +11,9 @@ use gpui::{
 use smallvec::SmallVec;
 
 use crate::{
-    Disclosure, LIST_ROW_HEIGHT, PRESSED_FILL_OPACITY, PopupRowMetrics, PopupRowStyle,
-    SELECTED_ROW_RADIUS, SIDEBAR_ROW_HEIGHT, TREE_INDENT, keyboard_focus_ring, light_fill,
-    prelude::*, window_fills,
+    DENSE_ROW_HEIGHT, Disclosure, LIST_ROW_HEIGHT, PRESSED_FILL_OPACITY, PopupRowMetrics,
+    PopupRowStyle, SELECTED_ROW_RADIUS, TREE_INDENT, keyboard_focus_ring, light_fill, prelude::*,
+    window_fills,
 };
 
 const CHEVRON_WIDTH: Pixels = px(16.);
@@ -25,7 +25,7 @@ pub enum ListItemSpacing {
     /// 28 px.
     #[default]
     Dense,
-    /// 24 px, for the rows of a sidebar.
+    /// 24 px, for sidebars and for lists beside the text being written, such as completions.
     ExtraDense,
     /// 28 px, with room above and below content of several lines.
     Sparse,
@@ -124,6 +124,13 @@ impl ListItem {
             aria_checked: None,
             aria_active_descendant: false,
         }
+    }
+
+    /// A row of 24 px for lists beside the text being written, such as completions.
+    pub fn dense(id: impl Into<ElementId>) -> Self {
+        Self::new(id)
+            .inset(true)
+            .spacing(ListItemSpacing::ExtraDense)
     }
 
     /// Sets the accessible role reported to assistive technology (e.g.
@@ -358,7 +365,7 @@ impl ListItem {
         } else {
             Some(match self.spacing {
                 ListItemSpacing::Dense | ListItemSpacing::Sparse => LIST_ROW_HEIGHT,
-                ListItemSpacing::ExtraDense => SIDEBAR_ROW_HEIGHT,
+                ListItemSpacing::ExtraDense => DENSE_ROW_HEIGHT,
             })
         }
     }
@@ -404,22 +411,13 @@ impl ListItem {
         if !self.is_interactive() {
             return row;
         }
-        let (hover, pressed, open) = if self.is_menu_row() {
-            let selected = cx.theme().colors().ghost_element_selected;
-            (selected, selected, selected)
-        } else {
-            let fills = window_fills(cx);
-            (
-                fills.hover,
-                light_fill(PRESSED_FILL_OPACITY, cx),
-                fills.open,
-            )
-        };
-        row.when(self.selected, |this| this.bg(open))
-            .when(!self.selected || self.is_menu_row(), |this| {
-                this.hover(|style| style.bg(hover))
-            })
-            .active(|style| style.bg(pressed))
+        let fills = window_fills(cx);
+        let pressed = light_fill(PRESSED_FILL_OPACITY, cx);
+        row.map(|this| match self.selected {
+            true => this.bg(fills.open),
+            false => this.hover(|style| style.bg(fills.hover)),
+        })
+        .active(|style| style.bg(pressed))
     }
 
     fn with_focus(&self, row: Stateful<Div>, cx: &App) -> Stateful<Div> {

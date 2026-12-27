@@ -17,7 +17,8 @@ pub const SIDEBAR_BUTTON_RADIUS: Pixels = GLASS_RADIUS_MEDIUM;
 pub const SELECTED_ROW_RADIUS: Pixels = GLASS_RADIUS_SMALL;
 /// The rows of lists and trees, drawn by [`crate::ListItem`].
 pub const LIST_ROW_HEIGHT: Pixels = px(28.);
-pub const SIDEBAR_ROW_HEIGHT: Pixels = px(24.);
+/// The rows of a sidebar and of lists beside the text being written.
+pub const DENSE_ROW_HEIGHT: Pixels = px(24.);
 pub const TREE_INDENT: Pixels = px(16.);
 /// The round button that sends a message or stops the answer.
 pub const ROUND_BUTTON_SIDE: Pixels = px(28.);
