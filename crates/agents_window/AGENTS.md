@@ -34,7 +34,7 @@ Sizes and radii are in `src/design.rs`, what the editor window shares with this 
 
 - The sidebar lies on the window's frame. The conversation is the only island.
 - A session is one line, 32 px high: the agent's icon, the title, then its state or the time. The action shows on hover. Changed lines, worktree and branch are in the tooltip.
-- The title stands at the left edge of the conversation. The buttons in the title row share one light fill at its right end, a line before the one that closes: `RowTitle` and `ActionGroup` from `ui`, drawn in `crates/ui/design/elements/dark/RowTitle.webp`. Until the window is built from them, its buttons are bare icons.
+- The title stands at the left edge of the conversation. The buttons in the title row share one light fill at its right end, a line before the one that closes: `RowTitle` and `ActionGroup` from `ui`, drawn in `crates/ui/design/elements/dark/RowTitle.webp`.
 - Sessions are named in English, 2 to 5 words, soon after the first message (`src/session_titles.rs`). A name the user gave is never replaced.
 
 ## Tests that hold this

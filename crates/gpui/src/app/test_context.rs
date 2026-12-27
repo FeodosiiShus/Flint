@@ -547,6 +547,12 @@ impl TestAppContext {
         window.simulate_resize(bounds.size);
     }
 
+    /// How often the window was asked to move with the mouse, and to take a double click on its
+    /// title bar.
+    pub fn window_drag_requests(&self, window_handle: AnyWindowHandle) -> (usize, usize) {
+        self.test_window(window_handle).drag_requests()
+    }
+
     /// Whether the window is minimized. Activating the window restores it.
     pub fn is_window_minimized(&self, window_handle: AnyWindowHandle) -> bool {
         self.test_window(window_handle).is_minimized()

@@ -64,6 +64,8 @@ pub(crate) struct TestWindowState {
     start_external_drag_result: bool,
     composites_orbits: bool,
     composited_orbit_calls: Vec<(Vec<CompositedOrbit>, Duration)>,
+    window_moves: usize,
+    titlebar_double_clicks: usize,
 }
 
 #[derive(Clone)]
@@ -71,6 +73,13 @@ pub struct TestWindow(pub(crate) Rc<Mutex<TestWindowState>>);
 
 // Test windows are not backed by a real platform window, so there is no raw
 // handle to report; `NotSupported` is `raw_window_handle`'s variant for exactly this.
+impl TestWindow {
+    pub(crate) fn drag_requests(&self) -> (usize, usize) {
+        let state = self.0.lock();
+        (state.window_moves, state.titlebar_double_clicks)
+    }
+}
+
 impl HasWindowHandle for TestWindow {
     fn window_handle(
         &self,
@@ -144,6 +153,8 @@ impl TestWindow {
             start_external_drag_result: false,
             composites_orbits: false,
             composited_orbit_calls: Vec::new(),
+            window_moves: 0,
+            titlebar_double_clicks: 0,
         })))
     }
     /// Whether the platform lists the window in its window stack, which on macOS holds normal
@@ -675,7 +686,11 @@ impl PlatformWindow for TestWindow {
     }
 
     fn start_window_move(&self) {
-        unimplemented!()
+        self.0.lock().window_moves += 1;
+    }
+
+    fn titlebar_double_click(&self, _is_resizable: bool, _is_minimizable: bool) {
+        self.0.lock().titlebar_double_clicks += 1;
     }
 
     fn can_start_external_drag(&self) -> bool {
