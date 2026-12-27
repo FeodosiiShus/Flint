@@ -10,6 +10,8 @@ pub mod job_debug_queue;
 pub mod pending_op;
 mod recent_edits;
 mod remote_reset;
+use remote_reset::{ensure_head_is_still_confirmed, send_remote_reset};
+
 use crate::{
     Project, ProjectEnvironment, ProjectItem, ProjectPath,
     buffer_store::{BufferStore, BufferStoreEvent},
@@ -75,7 +77,6 @@ use parking_lot::Mutex;
 use paths::{config_dir, home_dir};
 use pending_op::{PendingOp, PendingOpId, PendingOps, PendingOpsSummary};
 use postage::stream::Stream as _;
-use remote_reset::{ensure_head_is_still_confirmed, send_remote_reset};
 use rpc::{
     AnyProtoClient, TypedEnvelope,
     proto::{self, git_reset, split_repository_update},
@@ -7717,7 +7718,6 @@ impl Repository {
                                 job_debug_queue::CompletedJobStatus::Finished,
                             );
                             this.active_jobs.remove(&job_id);
-                            this.forget_removed_after(description, cx);
                             if reload_state_after {
                                 this.rescan(cx);
                             }

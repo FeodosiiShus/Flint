@@ -1845,7 +1845,7 @@ impl Buffer {
                     let old_has_bom = this.has_bom;
                     let at_risk = this.edits_at_risk(cx);
                     this.apply_diff(diff, cx);
-                    this.finish_reload(at_risk, typed_since.is_some());
+                    this.finish_reload(at_risk, typed_since.is_some(), cx);
                     this.encoding = encoding_used;
                     this.has_bom = has_bom;
                     let transaction = this.finalize_last_transaction().cloned();

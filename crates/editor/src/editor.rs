@@ -92,20 +92,6 @@ mod signature_help;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
 
-use crate::{
-    bookmarks::BookmarksTabState,
-    code_context_menus::CompletionsMenuSource,
-    editor_settings::MultiCursorModifier,
-    hover_links::{find_url, find_url_from_range},
-    inlays::{
-        InlineValueCache,
-        inlay_hints::{LspInlayHintData, inlay_hint_settings},
-    },
-    scroll::ScrollOffset,
-    selections_collection::resolve_selections_wrapping_blocks,
-    semantic_tokens::SemanticTokenState,
-    signature_help::{SignatureHelpHiddenBy, SignatureHelpState},
-};
 use ::git::{Blame, status::FileStatus};
 pub(crate) use actions::*;
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, BuildError};
@@ -291,6 +277,20 @@ use workspace::{
 };
 pub use zed_actions::editor::RevealInFileManager;
 use zed_actions::editor::{MoveDown, MoveUp};
+use crate::{
+    bookmarks::BookmarksTabState,
+    code_context_menus::CompletionsMenuSource,
+    editor_settings::MultiCursorModifier,
+    hover_links::{find_url, find_url_from_range},
+    inlays::{
+        InlineValueCache,
+        inlay_hints::{LspInlayHintData, inlay_hint_settings},
+    },
+    scroll::ScrollOffset,
+    selections_collection::resolve_selections_wrapping_blocks,
+    semantic_tokens::SemanticTokenState,
+    signature_help::{SignatureHelpHiddenBy, SignatureHelpState},
+};
 
 pub const FILE_HEADER_HEIGHT: u32 = 2;
 pub const BUFFER_HEADER_PADDING: Rems = rems(0.25);
@@ -337,10 +337,10 @@ impl Navigated {
 }
 
 pub fn init(cx: &mut App) {
+    replaced_edits::init(cx);
     cx.set_global(GlobalBlameRenderer(Arc::new(())));
     cx.set_global(breadcrumbs::RenderBreadcrumbText(render_breadcrumb_text));
 
-    replaced_edits::init(cx);
     workspace::register_project_item::<Editor>(cx);
     workspace::FollowableViewRegistry::register::<Editor>(cx);
     workspace::register_serializable_item::<Editor>(cx);

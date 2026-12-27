@@ -37,20 +37,6 @@ const WRITES_FILES: &[&str] = &[
 ];
 
 impl Repository {
-    pub(super) fn forget_removed_after(&self, job: &str, cx: &mut Context<Self>) {
-        if !WRITES_FILES.contains(&job) {
-            return;
-        }
-        let Some(history) = language::edit_history(cx) else {
-            return;
-        };
-        let folder = self.work_directory_abs_path.clone();
-        cx.background_spawn(async move {
-            language::forget_removed_versions(&history, &folder).log_err();
-        })
-        .detach();
-    }
-
     /// What such a job takes out of a file is not lost by surprise, so nothing is offered back.
     pub(super) fn forget_recent_edits_before(&self, job: &str, cx: &mut Context<Self>) {
         if !WRITES_FILES.contains(&job) {

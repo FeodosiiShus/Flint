@@ -91,7 +91,7 @@ async fn an_agent_write_that_keeps_the_edit_says_nothing(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
-async fn a_write_long_after_the_edit_is_still_offered_back(cx: &mut gpui::TestAppContext) {
+async fn a_write_long_after_the_edit_says_nothing(cx: &mut gpui::TestAppContext) {
     let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
     fs.unpause_events_and_flush();
     type_and_save(&fs, cx).await;
@@ -100,7 +100,7 @@ async fn a_write_long_after_the_edit_is_still_offered_back(cx: &mut gpui::TestAp
     agent_writes(&fs, "original\n").await;
     cx.run_until_parked();
 
-    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+    assert_eq!(cx.debug_bounds("BALLOON_ACTION_0"), None);
 }
 
 #[gpui::test]
@@ -301,6 +301,33 @@ async fn a_file_in_two_panes_gets_one_offer_that_restores_once(cx: &mut gpui::Te
 
     editor.read_with(cx, |editor, cx| {
         assert_eq!(editor.text(cx), "mine original\n\nend\nagent\n");
+    });
+}
+
+#[gpui::test]
+async fn a_file_over_the_limit_reloads_without_an_offer(cx: &mut gpui::TestAppContext) {
+    init_test(cx, |_| {});
+    let fs = FakeFs::new(cx.executor());
+    let large = format!("{}\n", "original ".repeat(120)).repeat(1000);
+    fs.insert_tree(path!("/dir"), json!({ "file.txt": large.clone() }))
+        .await;
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| project.open_local_buffer(PATH, cx))
+        .await
+        .expect("the file opens");
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "mine ")], None, cx));
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .expect("the file is saved");
+
+    agent_writes(&fs, &large).await;
+    cx.run_until_parked();
+
+    buffer.update(cx, |buffer, _| {
+        assert_eq!(buffer.text(), large);
+        assert!(buffer.take_replaced_edits().is_none());
     });
 }
 
@@ -627,112 +654,6 @@ async fn a_clean_restore_keeps_blank_lines_at_the_start_and_the_end(cx: &mut gpu
     editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), saved));
 }
 
-#[gpui::test]
-async fn the_first_edit_is_offered_back_after_many_saves_and_writes(cx: &mut gpui::TestAppContext) {
-    let (fs, _editor, cx) = open_with_room(cx).await;
-    type_and_save_at_the_top(&fs, cx).await;
-    let mut content = "mine original\n\nend\n".to_string();
-    for round in 0..10 {
-        content.push_str(&format!("agent {round}\n"));
-        agent_writes(&fs, &content).await;
-        cx.run_until_parked();
-        cx.dispatch_action(crate::actions::MoveToEnd);
-        cx.simulate_input(&format!("user {round}\n"));
-        cx.executor().advance_clock(Duration::from_millis(500));
-        cx.run_until_parked();
-        content = fs.load(PATH.as_ref()).await.unwrap();
-    }
-
-    agent_writes(&fs, &content.replacen("mine original", "original", 1)).await;
-    cx.run_until_parked();
-
-    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
-}
-
-#[gpui::test]
-async fn a_removed_line_is_offered_back_after_the_user_changed_its_neighbour(
-    cx: &mut gpui::TestAppContext,
-) {
-    let (fs, _editor, cx) = open_with_room(cx).await;
-    cx.dispatch_action(crate::actions::MoveToBeginning);
-    cx.simulate_input("first\nsecond\n");
-    cx.executor().advance_clock(Duration::from_millis(500));
-    cx.run_until_parked();
-    let mine = fs.load(PATH.as_ref()).await.unwrap();
-    agent_writes(&fs, &format!("{mine}agent\n")).await;
-    cx.run_until_parked();
-    cx.dispatch_action(crate::actions::MoveToBeginning);
-    cx.simulate_input("my ");
-    cx.executor().advance_clock(Duration::from_millis(500));
-    cx.run_until_parked();
-    let changed = fs.load(PATH.as_ref()).await.unwrap();
-
-    agent_writes(&fs, &changed.replace("second\n", "")).await;
-    cx.run_until_parked();
-
-    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
-}
-
-#[gpui::test]
-async fn a_write_of_a_closed_file_is_offered_back(cx: &mut gpui::TestAppContext) {
-    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
-    fs.unpause_events_and_flush();
-    type_and_save(&fs, cx).await;
-    drop(editor);
-    cx.dispatch_action(workspace::CloseActiveItem::default());
-    cx.run_until_parked();
-
-    agent_writes(&fs, "original\n").await;
-    cx.run_until_parked();
-
-    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
-}
-
-#[gpui::test]
-async fn a_write_made_while_flint_was_closed_is_offered_back(cx: &mut gpui::TestAppContext) {
-    // The history writes real files in the background.
-    cx.executor().allow_parking();
-    let history = tempfile::tempdir().expect("a directory");
-    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
-    cx.update(|_, cx| {
-        let directory = history.path().to_path_buf();
-        let history = edit_history::History::new(directory, edit_history::SIZE_LIMIT);
-        language::set_edit_history(std::sync::Arc::new(history), cx);
-    });
-    fs.unpause_events_and_flush();
-    type_and_save(&fs, cx).await;
-    drop(editor);
-    cx.update(|window, _| window.remove_window());
-    cx.run_until_parked();
-    agent_writes(&fs, "original\n").await;
-
-    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
-    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-    cx.run_until_parked();
-    let cx = VisualTestContext::from_window(*window, cx).into_mut();
-
-    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
-}
-
-#[gpui::test]
-async fn an_edit_of_a_large_file_is_offered_back(cx: &mut gpui::TestAppContext) {
-    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
-    fs.unpause_events_and_flush();
-    let large = format!("{}\n", "original ".repeat(120)).repeat(1000);
-    agent_writes(&fs, &large).await;
-    cx.run_until_parked();
-    cx.simulate_input("mine ");
-    cx.executor().advance_clock(Duration::from_millis(500));
-    cx.run_until_parked();
-
-    agent_writes(&fs, &large).await;
-    cx.run_until_parked();
-    assert!(!restore_edits(cx));
-
-    // Too large to merge: the file stays, and the user's version opens beside it.
-    assert_eq!(fs.load(PATH.as_ref()).await.unwrap(), large);
-}
-
 /// Real files for the history, in a directory of its own.
 fn keep_history(cx: &mut VisualTestContext) -> (tempfile::TempDir, Arc<edit_history::History>) {
     cx.executor().allow_parking();
@@ -745,50 +666,53 @@ fn keep_history(cx: &mut VisualTestContext) -> (tempfile::TempDir, Arc<edit_hist
     (directory, history)
 }
 
-async fn open_project_again(
-    fs: &Arc<FakeFs>,
-    cx: &mut VisualTestContext,
-) -> &'static mut VisualTestContext {
-    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
-    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-    cx.run_until_parked();
-    VisualTestContext::from_window(*window, cx).into_mut()
+/// What another start of Flint would read, and whether it was written over.
+fn kept(directory: &tempfile::TempDir) -> Vec<(edit_history::Texts, bool)> {
+    let history =
+        edit_history::History::new(directory.path().join("history"), edit_history::SIZE_LIMIT);
+    history
+        .versions(PATH.as_ref())
+        .expect("the versions")
+        .iter()
+        .map(|version| (version.texts().expect("the texts"), version.is_overwritten))
+        .collect()
+}
+
+fn mine() -> edit_history::Texts {
+    edit_history::Texts {
+        before: "original\n".into(),
+        saved: "mine original\n".into(),
+    }
 }
 
 #[gpui::test]
-async fn an_edit_is_offered_back_after_flint_was_killed_right_after_the_write(
-    cx: &mut gpui::TestAppContext,
-) {
+async fn an_edit_is_on_disk_when_another_program_writes_over_it(cx: &mut gpui::TestAppContext) {
     let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
-    let _history = keep_history(cx);
+    let (directory, _history) = keep_history(cx);
     fs.pause_events();
     type_and_save(&fs, cx).await;
     agent_writes(&fs, "original\n").await;
 
-    // Nothing is closed or noticed: another start finds the edit.
-    let cx = open_project_again(&fs, cx).await;
+    // Flint has noticed nothing yet, so a kill here leaves this.
+    assert_eq!(kept(&directory), [(mine(), false)]);
 
-    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+    fs.unpause_events_and_flush();
+    cx.run_until_parked();
+
+    assert_eq!(kept(&directory), [(mine(), true)]);
 }
 
 #[gpui::test]
-async fn a_write_of_a_file_that_was_never_opened_again_is_offered_back(
-    cx: &mut gpui::TestAppContext,
-) {
-    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
-    let _history = keep_history(cx);
+async fn a_write_that_keeps_the_edit_marks_nothing(cx: &mut gpui::TestAppContext) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (directory, _history) = keep_history(cx);
     fs.unpause_events_and_flush();
     type_and_save(&fs, cx).await;
-    drop(editor);
-    cx.update(|window, _| window.remove_window());
-    cx.run_until_parked();
-    let cx = open_project_again(&fs, cx).await;
-    assert_eq!(cx.debug_bounds("BALLOON_ACTION_0"), None);
 
-    agent_writes(&fs, "original\n").await;
+    agent_writes(&fs, "mine original\nagent\n").await;
     cx.run_until_parked();
 
-    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+    assert_eq!(kept(&directory), [(mine(), false)]);
 }
 
 #[gpui::test]
@@ -843,10 +767,10 @@ async fn a_history_that_cannot_be_written_is_reported_and_the_file_is_saved(
     assert_eq!(shown, 1);
 }
 
-#[gpui::test]
-async fn a_save_right_before_quitting_is_in_the_history(cx: &mut gpui::TestAppContext) {
-    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
-    let (_directory, history) = keep_history(cx);
+async fn save_an_edit(
+    fs: &Arc<FakeFs>,
+    cx: &mut VisualTestContext,
+) -> (Entity<Project>, Entity<language::Buffer>) {
     let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
     let buffer = project
         .update(cx, |project, cx| project.open_local_buffer(PATH, cx))
@@ -857,9 +781,45 @@ async fn a_save_right_before_quitting_is_in_the_history(cx: &mut gpui::TestAppCo
         .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
         .await
         .expect("the file is saved");
+    (project, buffer)
+}
+
+#[gpui::test]
+async fn a_save_right_before_quitting_is_in_the_history(cx: &mut gpui::TestAppContext) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (directory, _history) = keep_history(cx);
+    let _open = save_an_edit(&fs, cx).await;
 
     // The app as a whole, since quitting closes the window.
     gpui::TestAppContext::update(cx, |cx| cx.shutdown());
 
-    assert_eq!(history.paths().expect("the paths").len(), 1);
+    assert_eq!(kept(&directory), [(mine(), false)]);
+}
+
+#[gpui::test(iterations = 20)]
+async fn the_saved_version_is_in_the_history_before_the_file_is_read_again(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (directory, _history) = keep_history(cx);
+    fs.unpause_events_and_flush();
+    let (_project, buffer) = save_an_edit(&fs, cx).await;
+    let kept_at_reload = Arc::new(std::sync::Mutex::new(None));
+    cx.update(|_, cx| {
+        let kept_at_reload = kept_at_reload.clone();
+        let path = directory.path().join("history");
+        cx.subscribe(&buffer, move |_, event, _| {
+            if matches!(event, language::BufferEvent::Reloaded) {
+                let history = edit_history::History::new(path.clone(), edit_history::SIZE_LIMIT);
+                let count = history.paths().expect("the paths").len();
+                *kept_at_reload.lock().expect("not poisoned") = Some(count);
+            }
+        })
+        .detach();
+    });
+
+    agent_writes(&fs, "original\n").await;
+    cx.run_until_parked();
+
+    assert_eq!(*kept_at_reload.lock().expect("not poisoned"), Some(1));
 }

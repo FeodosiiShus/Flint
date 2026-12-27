@@ -27,11 +27,11 @@ If another program rewrites an open file in another encoding, Flint reads it in 
 }
 ```
 
-When another program, such as a coding agent, writes a file and removes something you typed and saved there, Flint says so and offers **Restore my edits**. Restoring puts your edits back next to the newer changes. If both changed the same or neighbouring lines, or you have closed the file since, the file is left as it is and your version of it opens in a new, unsaved tab to copy from.
+When another program, such as a coding agent, writes a file and removes something you typed and saved there, Flint says so and offers **Restore my edits**. This holds for 10 minutes after your last save. Restoring puts your edits back next to the newer changes. If both changed the same or neighbouring lines, or you have closed the file since, the file is left as it is and your version of it opens in a new, unsaved tab to copy from.
 
-To find your edits also after a restart, Flint keeps what you saved for 5 days, up to 200 MB, in its own data folder, readable only by you. Files that match `private_files` are not written there and are covered only until you close Flint.
+Flint says nothing after its own git commands, after a checkpoint restore in the Agents window, and for edits that are already committed. The limits: files over 1 MB, edits of whitespace only, and a file written while its tab is closed, or one reopened after a restart are not covered, and a git command in a terminal can't be told apart from an agent. A git command from Flint that writes files ends this for all open files until you save again.
 
-Flint says nothing after its own git commands, after a checkpoint restore in the Agents window, and for edits that are already committed. A file over 1 MB is not merged: your version opens in a new tab. The limits: edits of whitespace only, and a file written while its tab is closed, or one reopened after a restart are not covered, and a git command in a terminal can't be told apart from an agent. A git command from Flint that writes files ends this for all open files until you save again.
+Flint also keeps what you save for 5 days, up to 200 MB, in its own data folder, readable only by you. Files that match `private_files` are not written there. There is no way yet to browse or restore these versions from Flint.
 
 Change `milliseconds` for a shorter or longer pause. `autosave` can also be:
 

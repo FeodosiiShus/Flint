@@ -6,8 +6,10 @@ use edit_history::History;
 use gpui::{AsyncApp, WeakEntity};
 use std::{path::Path, sync::Arc, time::SystemTime};
 
+/// Edits older than this count as settled: a later write of the file may change them freely.
+const RECENT: Duration = Duration::from_secs(10 * 60);
 /// Merging runs on the main thread.
-const LARGEST_MERGE: usize = 1024 * 1024;
+const LARGEST_FILE: usize = 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct OwnEdits {
@@ -16,7 +18,7 @@ pub(super) struct OwnEdits {
     saved: Vec<Saved>,
     /// Whether the file was read again since the last save, which starts a new pair.
     reloaded_since_save: bool,
-    /// The write of the newest save to the history.
+    /// The newest write of the history.
     writing: Option<Write>,
     replaced: Option<ReplacedEdits>,
 }
@@ -30,6 +32,9 @@ struct Saved {
     text: Rope,
     at: Instant,
 }
+
+/// Comparing more of them would cost more than the oldest is worth.
+const MOST_PAIRS: usize = 8;
 
 /// The user's text as it was before a reload replaced it, and what replaced it. A reload only
 /// shares the ropes: comparing them is left to whoever takes this, off the main thread.
@@ -72,13 +77,9 @@ impl ReplacedEdits {
     /// overlap: then the user's version of the whole file is the `Err`, and nothing is mixed.
     pub fn restored_into(&self, current: &str) -> Result<String, String> {
         let latest = self.users_version();
-        // Merging runs on the main thread.
-        if current.len() > LARGEST_MERGE || latest.len() > LARGEST_MERGE {
-            return Err(latest);
-        }
         let mut restored = current.to_string();
-        for (base, ours) in self.pairs() {
-            if !has_edits(&restored, &base, &ours, &latest) {
+        for (base, ours) in self.still_wanted(&latest) {
+            if !has_edits(&restored, &base, &ours) {
                 restored = diffy::merge(&base, &ours, &restored).map_err(|_| latest.clone())?;
             }
         }
@@ -92,10 +93,14 @@ impl ReplacedEdits {
             .map_or_else(String::new, |saved| saved.text.to_string())
     }
 
-    fn pairs(&self) -> impl Iterator<Item = (String, String)> + '_ {
-        self.saved
-            .iter()
-            .map(|saved| (saved.before_edits.to_string(), saved.text.to_string()))
+    /// The pairs whose edits the user's last version still has: what they took back themselves
+    /// is not missed.
+    fn still_wanted<'a>(&'a self, latest: &'a str) -> impl Iterator<Item = (String, String)> + 'a {
+        self.saved.iter().filter_map(move |saved| {
+            let base = saved.before_edits.to_string();
+            let ours = saved.text.to_string();
+            has_edits(latest, &base, &ours).then_some((base, ours))
+        })
     }
 
     /// The line breaks that the user's version is saved with.
@@ -105,29 +110,25 @@ impl ReplacedEdits {
 
     /// Whether `text` has the user's edits, apart from how it is laid out.
     pub fn are_kept_by(&self, text: &str) -> bool {
-        let latest = self.users_version();
-        self.pairs()
-            .all(|(base, ours)| has_edits(text, &base, &ours, &latest))
+        self.still_wanted(&self.users_version())
+            .all(|(base, ours)| has_edits(text, &base, &ours))
     }
 }
 
 /// Every line that the edits from `base` to `ours` added is in `text`, and none that they
-/// removed came back, as far as the user's `latest` version still says so: what they changed
-/// back themselves is not missed. A merge would call a line that another program added next
-/// to theirs a conflict.
-fn has_edits(text: &str, base: &str, ours: &str, latest: &str) -> bool {
+/// removed came back. A merge would call a line that another program added next to theirs a
+/// conflict.
+fn has_edits(text: &str, base: &str, ours: &str) -> bool {
     let base = line_counts(base);
     let ours = line_counts(ours);
-    let latest = line_counts(latest);
     let now = line_counts(text);
     let count = |lines: &HashMap<String, usize>, line| lines.get(line).copied().unwrap_or(0);
-    ours.iter().all(|(line, &added)| {
-        let still = added.min(count(&latest, line));
-        still <= count(&base, line) || count(&now, line) >= still
-    }) && base.iter().all(|(line, &before)| {
-        let kept = count(&ours, line).max(count(&latest, line));
-        kept >= before || count(&now, line) <= kept
-    })
+    ours.iter()
+        .all(|(line, &added)| added <= count(&base, line) || count(&now, line) >= added)
+        && base.iter().all(|(line, &before)| {
+            let kept = count(&ours, line);
+            kept >= before || count(&now, line) <= kept
+        })
 }
 
 fn line_counts(text: &str) -> HashMap<String, usize> {
@@ -158,12 +159,13 @@ pub fn set_edit_history(history: Arc<History>, cx: &mut App) {
     cx.set_global(Recorded(history));
 }
 
-pub fn edit_history(cx: &App) -> Option<Arc<History>> {
+fn edit_history(cx: &App) -> Option<Arc<History>> {
     cx.try_global::<Recorded>()
         .map(|recorded| recorded.0.clone())
 }
 
-type Write = Shared<Task<Result<(), String>>>;
+/// Ends with why it failed, if it did.
+type Write = Shared<Task<Option<String>>>;
 
 /// The writes of the history that may still be running, of closed buffers too.
 #[derive(Default)]
@@ -182,68 +184,60 @@ pub fn edit_history_written(cx: &App) -> impl Future<Output = ()> + use<> {
     }
 }
 
-/// Why the last save could not be written to the history.
+/// Why the history could not be written.
 pub struct EditHistoryFailure(pub String);
 
 impl gpui::Global for EditHistoryFailure {}
 
-/// After a command of Flint's own that writes files: what it took out of a file under `folder`
-/// is not offered back, also after a restart. Blocks.
-pub fn forget_removed_versions(history: &History, folder: &Path) -> Result<()> {
-    for path in history.paths()? {
-        if !path.starts_with(folder) {
-            continue;
-        }
-        let Ok(current) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let versions = history.versions(&path)?;
-        let texts = versions
-            .iter()
-            .map(|version| version.texts())
-            .collect::<Result<Vec<_>>>()?;
-        if ReplacedEdits::from_versions(&texts, &current).is_some() {
-            for version in versions {
-                version.remove()?;
-            }
-        }
-    }
-    Ok(())
-}
-
-impl ReplacedEdits {
-    /// What `current`, the file as it is on disk, lost of the versions that were saved.
-    pub fn from_versions(versions: &[edit_history::Texts], current: &str) -> Option<Self> {
-        let now = Instant::now();
-        let mut current = current.to_string();
-        let line_ending = LineEnding::detect(&current);
-        LineEnding::normalize(&mut current);
-        let replaced = Self {
-            saved: versions
-                .iter()
-                .map(|texts| Saved {
-                    before_edits: Rope::from(texts.before.as_str()),
-                    text: Rope::from(texts.saved.as_str()),
-                    at: now,
-                })
-                .collect(),
-            theirs: Rope::from(current.as_str()),
-            line_ending,
-        };
-        (!replaced.saved.is_empty() && replaced.are_lost()).then_some(replaced)
-    }
-}
-
 impl Buffer {
-    /// Writes the newest pair to the history, off the main thread. A private file stays in memory.
+    /// Writes the newest pair to the history. A private file stays in memory.
     fn record_newest_save(&mut self, cx: &mut App) {
+        let Some(saved) = self.own_edits.saved.last().cloned() else {
+            return;
+        };
+        self.write_history(cx, move |history, path| {
+            let texts = edit_history::Texts {
+                before: saved.before_edits.to_string(),
+                saved: saved.text.to_string(),
+            };
+            if texts.before == texts.saved {
+                return Ok(());
+            }
+            history.record(path, &texts, SystemTime::now())
+        });
+    }
+
+    /// What another program wrote over stays in the history when it runs out of room.
+    fn keep_overwritten_version(&mut self, cx: &mut App) {
+        let Some(saved_at) = self.own_edits.saved.last().map(|saved| saved.at) else {
+            return;
+        };
+        if self.was_restored_since(saved_at, cx) {
+            return;
+        }
+        let now = self.as_rope().clone();
+        self.write_history(cx, move |history, path| {
+            let Some(mut newest) = history.versions(path)?.pop() else {
+                return Ok(());
+            };
+            let texts = newest.texts()?;
+            if newest.is_overwritten || has_edits(&now.to_string(), &texts.before, &texts.saved) {
+                return Ok(());
+            }
+            newest.mark_overwritten()
+        });
+    }
+
+    /// Runs `write` off the main thread, after the writes that were started before it.
+    fn write_history(
+        &mut self,
+        cx: &mut App,
+        write: impl FnOnce(&History, &Path) -> Result<()> + Send + 'static,
+    ) {
         let Some(history) = edit_history(cx) else {
             return;
         };
         let Some(file) = self.file().and_then(|file| file.as_local()) else {
-            return;
-        };
-        let Some(saved) = self.own_edits.saved.last().cloned() else {
             return;
         };
         if file.is_private() {
@@ -256,18 +250,11 @@ impl Buffer {
             .spawn(async move {
                 // In order, so that an older save never ends up as the newest version.
                 if let Some(previous) = previous {
-                    let _finished: Result<(), String> = previous.await;
+                    previous.await;
                 }
-                let texts = edit_history::Texts {
-                    before: saved.before_edits.to_string(),
-                    saved: saved.text.to_string(),
-                };
-                if texts.before == texts.saved {
-                    return Ok(());
-                }
-                history
-                    .record(&path, &texts, SystemTime::now())
-                    .map_err(|error| format!("{error:#}"))
+                write(&history, &path)
+                    .err()
+                    .map(|error| format!("{error:#}"))
             })
             .shared();
         self.own_edits.writing = Some(written.clone());
@@ -275,7 +262,7 @@ impl Buffer {
         pending.retain(|write| write.peek().is_none());
         pending.push(written.clone());
         cx.spawn(async move |cx| {
-            if let Err(error) = written.await {
+            if let Some(error) = written.await {
                 log::error!("writing the edit history: {error}");
                 cx.update(|cx| cx.set_global(EditHistoryFailure(error)));
             }
@@ -291,7 +278,7 @@ impl Buffer {
             .ok()
             .flatten();
         if let Some(writing) = writing {
-            let _reported_by_the_writer = writing.await;
+            writing.await;
         }
     }
 
@@ -314,6 +301,7 @@ impl Buffer {
             .unwrap_or_else(|| self.text.base_text())
             .clone();
         let own = &mut self.own_edits;
+        own.saved.retain(|saved| now - saved.at < RECENT);
         let reloaded = std::mem::take(&mut own.reloaded_since_save);
         match own.saved.last_mut() {
             Some(saved) if !reloaded => {
@@ -326,15 +314,24 @@ impl Buffer {
                 at: now,
             }),
         }
+        if own.saved.len() > MOST_PAIRS {
+            own.saved.remove(0);
+        }
         self.record_newest_save(cx);
     }
 
     pub(super) fn edits_at_risk(&self, cx: &App) -> Option<ReplacedEdits> {
+        let now = cx.background_executor().now();
         let saved = self
             .own_edits
             .saved
             .iter()
-            .filter(|saved| !self.was_restored_since(saved.at, cx))
+            .filter(|saved| {
+                now - saved.at < RECENT
+                    && saved.before_edits.len() <= LARGEST_FILE
+                    && saved.text.len() <= LARGEST_FILE
+                    && !self.was_restored_since(saved.at, cx)
+            })
             .cloned()
             .collect::<Vec<_>>();
         (!saved.is_empty()).then(|| ReplacedEdits {
@@ -362,7 +359,13 @@ impl Buffer {
 
     /// Called once a reload has put the text of the disk into the buffer. With
     /// `has_typed_text` the buffer also has what was typed meanwhile, which is not on the disk.
-    pub(super) fn finish_reload(&mut self, at_risk: Option<ReplacedEdits>, has_typed_text: bool) {
+    pub(super) fn finish_reload(
+        &mut self,
+        at_risk: Option<ReplacedEdits>,
+        has_typed_text: bool,
+        cx: &mut App,
+    ) {
+        self.keep_overwritten_version(cx);
         if !has_typed_text {
             self.own_edits.loaded = Some(self.as_rope().clone());
         }
