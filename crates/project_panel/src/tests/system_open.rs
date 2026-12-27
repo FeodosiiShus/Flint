@@ -2,7 +2,8 @@ use fs::FakeFs;
 use gpui::{TestAppContext, VisualTestContext};
 use project::Project;
 use serde_json::json;
-use workspace::{MultiWorkspace, OpenWithSystem};
+use workspace::MultiWorkspace;
+use zed_actions::workspace::OpenWithSystem;
 
 use crate::{
     ProjectPanel,
