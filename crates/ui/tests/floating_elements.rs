@@ -104,6 +104,11 @@ fn rows_of_a_menu_are_28_px_high_and_6_px_from_its_edges(cx: &mut TestAppContext
     );
 
     let fill = hovered_fill(cx, first);
+    assert_eq!(
+        bounds_of(cx, SurfaceKind::Popup.debug_selector()),
+        menu,
+        "the mouse changes a colour, never a size"
+    );
     let scale = cx.update(|window, _| window.scale_factor());
     let expected = Bounds::new(
         menu.origin + gpui::point(ROW_TO_EDGE + BORDER, ROW_TO_EDGE + BORDER),

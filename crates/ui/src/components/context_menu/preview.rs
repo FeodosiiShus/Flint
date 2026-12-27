@@ -35,17 +35,17 @@ fn all_parts(menu: ContextMenu) -> ContextMenu {
         .item(
             ContextMenuEntry::new("Open")
                 .icon(IconName::File)
-                .action(Box::new(menu::Confirm)),
+                .action(Box::new(menu::SelectFirst)),
         )
         .item(
             ContextMenuEntry::new("Close")
                 .icon(IconName::Close)
-                .action(Box::new(menu::Cancel)),
+                .action(Box::new(menu::SelectLast)),
         )
         .item(
             ContextMenuEntry::new("Restore")
                 .icon(IconName::Undo)
-                .action(Box::new(menu::Restart))
+                .action(Box::new(menu::SecondaryConfirm))
                 .disabled(true),
         )
         .separator()

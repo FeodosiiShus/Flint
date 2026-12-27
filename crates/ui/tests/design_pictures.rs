@@ -48,9 +48,9 @@ fn compare(theme: &str, folder: &str) {
         theme_settings::reload_theme(cx);
         // The keys that menus show are looked up by the action of a row.
         cx.bind_keys([
-            KeyBinding::new("enter", menu::Confirm, None),
-            KeyBinding::new("ctrl-w", menu::Cancel, None),
-            KeyBinding::new("ctrl-shift-t", menu::Restart, None),
+            KeyBinding::new("enter", menu::SelectFirst, None),
+            KeyBinding::new("ctrl-w", menu::SelectLast, None),
+            KeyBinding::new("ctrl-shift-t", menu::SecondaryConfirm, None),
         ]);
         component::init();
     });
