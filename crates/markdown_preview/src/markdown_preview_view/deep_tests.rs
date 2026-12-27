@@ -991,3 +991,41 @@ async fn handle_url_click_relative_path_with_invalid_preview_is_safe(cx: &mut Te
     cx.run_until_parked();
     assert_eq!(cx.opened_url(), None);
 }
+
+/// Draws the preview of a short document in a tab `width` wide, and returns where its page and
+/// the text on it are.
+fn draw_page(width: f32, cx: &mut TestAppContext) -> (gpui::Bounds<Pixels>, gpui::Bounds<Pixels>) {
+    let (editor, cx) = checkbox_editor("# Title\n\nSome text.\n", cx);
+    let preview = cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| MarkdownPreview::new(editor, window, cx))
+    });
+    cx.run_until_parked();
+    cx.draw(
+        gpui::point(px(0.), px(0.)),
+        gpui::size(px(width), px(600.)),
+        |_, _| preview.clone().into_any_element(),
+    );
+    (
+        cx.debug_bounds("markdown-preview-page")
+            .expect("the page is drawn"),
+        cx.debug_bounds("markdown-preview-text")
+            .expect("the text is drawn"),
+    )
+}
+
+#[gpui::test]
+async fn a_wide_tab_reads_in_a_centred_column(cx: &mut TestAppContext) {
+    let (page, text) = draw_page(1200., cx);
+    assert_eq!(page.size.width, px(784.));
+    assert_eq!(page.left(), px(208.), "as much room on each side");
+    assert_eq!(text.left() - page.left(), px(32.));
+    assert_eq!(text.size.width, px(720.));
+}
+
+#[gpui::test]
+async fn a_narrow_tab_keeps_small_margins(cx: &mut TestAppContext) {
+    let (page, text) = draw_page(400., cx);
+    assert_eq!(page.size.width, px(400.));
+    assert_eq!(text.left() - page.left(), px(16.));
+    assert_eq!(text.size.width, px(368.));
+}
