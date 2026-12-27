@@ -447,3 +447,59 @@ async fn a_dismissed_question_writes_nothing(cx: &mut TestAppContext) {
         assert!(!app_state.fs.is_dir(&folder).await);
     }
 }
+
+/// Pastes a picture and attaches a file to the only field of the card, then answers the
+/// question from the message field.
+async fn answer_from_the_message_field(
+    note: Value,
+    app_state: &Arc<AppState>,
+    cx: &mut TestAppContext,
+) -> (Vec<Value>, bool, String) {
+    outside(app_state).await;
+    let launcher = asking_agent(json!({ "note": note }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    click_at(cx, "elicitation-text-0");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+        gpui::ImageFormat::Png,
+        png(),
+    )));
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+    pick(0, &["/outside/notes.txt"], cx);
+    click_at(cx, "thread-composer");
+    cx.simulate_input("see");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    let kept = has_bounds(cx, "attached-image-1") && has_bounds(cx, "attached-file-0-0");
+    (answers(&launcher), kept, composer_text(&view, cx))
+}
+
+#[gpui::test]
+async fn what_waits_in_the_card_goes_with_an_answer_from_the_message_field(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let (answers, _, _) =
+        answer_from_the_message_field(json!({"type": "string"}), &app_state, cx).await;
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    let note = answers[0]["note"].as_str().expect("a text answer");
+    let lines = note.lines().collect::<Vec<_>>();
+    assert_eq!(&lines[..2], ["see", "/outside/notes.txt"], "{note}");
+    let saved = app_state.fs.load_bytes(&saved_path(lines[2])).await;
+    assert_eq!(saved.expect("the picture was written"), png());
+}
+
+#[gpui::test]
+async fn what_waits_in_the_card_stays_when_the_answer_cannot_take_it(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let note = json!({"type": "string", "maxLength": 5});
+    let (answers, kept, typed) = answer_from_the_message_field(note, &app_state, cx).await;
+    assert!(answers.is_empty(), "{answers:?}");
+    assert!(kept, "the picture and the file are still in the card");
+    assert_eq!(typed, "see");
+}
