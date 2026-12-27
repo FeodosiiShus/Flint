@@ -56,6 +56,17 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 [profile.ci.junit]
 path = "junit.xml"
 
+# Hundreds of seeds in one test take longer than a test may take otherwise.
+[profile.seeds]
+inherits = "ci"
+
+[[profile.seeds.overrides]]
+filter = 'all()'
+slow-timeout = { period = "600s", terminate-after = 6 }
+
+[profile.seeds.junit]
+path = "junit.xml"
+
 [profile.macos]
 inherits = "ci"
 default-filter = '''
