@@ -5,6 +5,7 @@
 )]
 
 mod review_focus;
+mod search_sources;
 use std::collections::HashMap;
 
 use agent_client_protocol_schema::v1::PermissionOptionId;
@@ -6065,38 +6066,6 @@ async fn omps_menu_runs_its_commands(cx: &mut TestAppContext) {
     }
     press_composer_menu(cx, "Fork into a copy");
     assert_eq!(requests(&launcher, "session/fork").len(), 1);
-}
-
-#[gpui::test]
-async fn the_sources_of_a_web_search_open_in_the_browser(cx: &mut TestAppContext) {
-    let app_state = init(cx);
-    let (_launcher, _cli, view, cx) = open_omp(&app_state, cx);
-    let search = tool_entry(
-        "search",
-        "Search",
-        ToolKind::Fetch,
-        ToolCallStatus::Completed,
-        Some("web_search"),
-        Some(json!({"query": "gpui"})),
-        Some(
-            json!({"details": {"response": {"answer": "It draws.", "sources": [
-            {"title": "GPUI", "url": "https://gpui.rs"}]}}}),
-        ),
-    );
-    push_entries(&view, cx, vec![ThreadEntry::Tool(search)]);
-    click_at(cx, "thread-tool-header-0");
-    draw(cx);
-    let source = cx
-        .debug_bounds_with_prefix("")
-        .into_iter()
-        .find(|(name, _)| name.ends_with("-source-0"))
-        .map(|(name, _)| name)
-        .expect("the source is listed");
-    click_at(cx, &source);
-    draw(cx);
-    assert_eq!(cx.opened_url(), None);
-    click_at(cx, "MENU_ITEM-Open in Browser");
-    assert_eq!(cx.opened_url().as_deref(), Some("https://gpui.rs"));
 }
 
 #[gpui::test]

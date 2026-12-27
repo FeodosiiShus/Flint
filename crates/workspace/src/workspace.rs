@@ -55,6 +55,7 @@ pub use multi_workspace::{
     SidebarSide, ToggleWorkspaceSidebar,
 };
 pub use path_list::{PathList, SerializedPathList};
+pub use system_open::{follow_link, open_link};
 pub use toast_layer::{ToastAction, ToastLayer, ToastView};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -986,7 +987,7 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
     toast_layer::init(cx);
     welcome::init(cx);
     history_manager::init(app_state.fs.clone(), cx);
-
+    cx.set_global(markdown::link_opener::LinkOpener(follow_link));
     cx.on_app_quit(flush_windows_serialization_on_quit).detach();
 
     cx.on_action(|_: &CloseWindow, cx| Workspace::close_global(cx))
@@ -5050,16 +5051,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Ok(url) = Url::parse(url_or_path) {
-            match url.scheme() {
-                "http" | "https" => cx.open_url(url_or_path),
-                "file" => self.open_abs_path_or_url(
-                    PathBuf::from(url.path()),
+        if let Some(scheme) = system_open::scheme_of(url_or_path) {
+            match Url::parse(url_or_path) {
+                Ok(url) if scheme == "file" => self.open_abs_path_or_url(
+                    system_open::path_of_file_url(&url),
                     url_or_path.to_owned(),
                     window,
                     cx,
                 ),
-                _ => cx.open_url(url_or_path),
+                _ => system_open::open_link(url_or_path, window, cx),
             }
             return;
         }
@@ -5119,7 +5119,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let task = self.open_abs_path(
-            abs_path,
+            abs_path.clone(),
             OpenOptions {
                 visible: Some(OpenVisible::None),
                 ..Default::default()
@@ -5130,7 +5130,7 @@ impl Workspace {
         (**cx)
             .spawn(async move |cx| {
                 if task.await.is_err() {
-                    cx.update(|cx| cx.open_url(&url_or_path));
+                    cx.update(|cx| system_open::open_unshown(&url_or_path, &abs_path, cx));
                 }
             })
             .detach();
@@ -6756,7 +6756,7 @@ impl Workspace {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_database_id(&mut self, id: WorkspaceId) {
+    pub fn set_database_id(&mut self, id: WorkspaceId) {
         self.database_id = Some(id);
     }
 

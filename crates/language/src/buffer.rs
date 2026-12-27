@@ -5,6 +5,10 @@
 mod bracket_ranges;
 mod decode;
 mod language_choice;
+mod replaced_edits;
+#[cfg(any(test, feature = "test-support"))]
+pub use replaced_edits::noted_user_restores;
+pub use replaced_edits::{ReplacedEdits, note_user_restore};
 pub mod row_chunk;
 
 pub use bracket_ranges::BracketMatch;
@@ -172,6 +176,7 @@ pub struct Buffer {
     encoding: &'static Encoding,
     has_bom: bool,
     reload_with_encoding_txns: HashMap<TransactionId, EncodingChange>,
+    own_edits: replaced_edits::OwnEdits,
 }
 
 /// What undoing a reload that changed the encoding restores.
@@ -1247,6 +1252,7 @@ impl Buffer {
             encoding: encoding_rs::UTF_8,
             has_bom: false,
             reload_with_encoding_txns: HashMap::default(),
+            own_edits: Default::default(),
         };
         this.resolved_settings = this.compute_resolved_settings(cx);
         this
@@ -1719,6 +1725,7 @@ impl Buffer {
         self.has_unsaved_edits.set((version, false));
         self.has_conflict = false;
         self.saved_mtime = mtime;
+        self.note_save(cx);
         self.was_changed();
         cx.emit(BufferEvent::Saved);
         cx.notify();
@@ -1838,7 +1845,9 @@ impl Buffer {
                     this.finalize_last_transaction();
                     let old_encoding = this.encoding;
                     let old_has_bom = this.has_bom;
+                    let at_risk = this.edits_at_risk(cx);
                     this.apply_diff(diff, cx);
+                    this.finish_reload(at_risk, typed_since.is_some());
                     this.encoding = encoding_used;
                     this.has_bom = has_bom;
                     let transaction = this.finalize_last_transaction().cloned();
@@ -1868,23 +1877,6 @@ impl Buffer {
             })
         }));
         rx
-    }
-
-    /// This method is called to signal that the buffer has been reloaded.
-    pub fn did_reload(
-        &mut self,
-        version: clock::Global,
-        line_ending: LineEnding,
-        mtime: Option<MTime>,
-        cx: &mut Context<Self>,
-    ) {
-        self.saved_version = version;
-        self.has_unsaved_edits
-            .set((self.saved_version.clone(), false));
-        self.text.set_line_ending(line_ending);
-        self.saved_mtime = mtime;
-        cx.emit(BufferEvent::Reloaded);
-        cx.notify();
     }
 
     /// Updates the [`File`] backing this buffer. This should be called when

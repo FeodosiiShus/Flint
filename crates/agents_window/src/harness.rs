@@ -59,7 +59,7 @@ impl Harness {
             Harness::ClaudeCode => IconName::AiClaude,
             Harness::Codex => IconName::AiOpenAi,
             Harness::KiroCli => IconName::AiKiro,
-            Harness::Omp => IconName::AiOmp,
+            Harness::Omp => IconName::Terminal,
         }
     }
 
@@ -793,8 +793,7 @@ mod tests {
         assert_eq!(Harness::ClaudeCode.icon(), ui::IconName::AiClaude);
         assert_eq!(Harness::Codex.icon(), ui::IconName::AiOpenAi);
         assert_eq!(Harness::KiroCli.icon(), ui::IconName::AiKiro);
-        let omp: &str = Harness::Omp.icon().into();
-        assert_eq!(omp, "ai_omp");
+        assert_eq!(Harness::Omp.icon(), ui::IconName::Terminal);
     }
 
     #[test]
