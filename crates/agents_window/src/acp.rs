@@ -78,6 +78,28 @@ fn request_timeout(method: &str) -> Option<Duration> {
     Some(Duration::from_secs(seconds))
 }
 
+/// The longest single timer of an [`expiry`].
+const TIMER_STEP: Duration = Duration::from_secs(1);
+
+/// Ends `limit` from now. A dropped timer stays with the scheduler until it is due, so this
+/// waits in short steps and an abandoned one keeps memory only for a moment.
+pub(crate) fn expiry(
+    executor: &BackgroundExecutor,
+    limit: Duration,
+) -> impl Future<Output = ()> + Send + use<> {
+    let executor = executor.clone();
+    let deadline = executor.now() + limit;
+    async move {
+        loop {
+            let left = deadline.saturating_duration_since(executor.now());
+            if left.is_zero() {
+                return;
+            }
+            executor.timer(left.min(TIMER_STEP)).await;
+        }
+    }
+}
+
 /// A message from the agent that the window has to act on.
 #[derive(Debug)]
 pub enum AgentEvent {
@@ -358,7 +380,8 @@ impl AcpConnection {
         if sent.is_err() {
             self.pending.lock().remove(&id);
         }
-        let timeout = request_timeout(method).map(|limit| (limit, self.executor.timer(limit)));
+        let timeout =
+            request_timeout(method).map(|limit| (limit, Box::pin(expiry(&self.executor, limit))));
         let pending = Arc::downgrade(&self.pending);
         let stderr = self.stderr.clone();
         let method = method.to_string();
