@@ -1578,6 +1578,8 @@ impl SplittableEditor {
                     if lhs_hunk.row_range.is_empty() || rhs_hunk.row_range.is_empty() {
                         use multi_buffer::ToPoint as _;
 
+                        // The end of an excerpt is still a row of it. A row behind it belongs to
+                        // the next file, and says nothing about this hunk.
                         let lhs_end = Point::new(lhs_hunk.row_range.end.0, 0);
                         let rhs_end = Point::new(rhs_hunk.row_range.end.0, 0);
 
@@ -1585,12 +1587,12 @@ impl SplittableEditor {
                             .anchor_in_excerpt(lhs_hunk.excerpt_range.context.end)
                             .unwrap()
                             .to_point(&lhs_snapshot);
-                        let lhs_exceeds = lhs_end >= lhs_excerpt_end;
+                        let lhs_exceeds = lhs_end > lhs_excerpt_end;
                         let rhs_excerpt_end = rhs_snapshot
                             .anchor_in_excerpt(rhs_hunk.excerpt_range.context.end)
                             .unwrap()
                             .to_point(&rhs_snapshot);
-                        let rhs_exceeds = rhs_end >= rhs_excerpt_end;
+                        let rhs_exceeds = rhs_end > rhs_excerpt_end;
                         if lhs_exceeds != rhs_exceeds {
                             continue;
                         }
@@ -2329,6 +2331,7 @@ impl Render for SplittableEditor {
 
 #[cfg(test)]
 mod tests {
+    mod alignment;
     use std::{any::TypeId, sync::Arc};
 
     use buffer_diff::BufferDiff;
@@ -2458,7 +2461,7 @@ mod tests {
         assert_eq!(lhs_content, expected_lhs, "lhs");
     }
 
-    #[gpui::test(iterations = 25)]
+    #[gpui::test(iterations = 25, seeds(4014))]
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_random_split_editor(mut rng: StdRng, cx: &mut gpui::TestAppContext) {
         use multi_buffer::ExpandExcerptDirection;
@@ -2754,135 +2757,6 @@ mod tests {
                 cx,
             );
         });
-    }
-
-    #[gpui::test]
-    async fn test_basic_alignment(cx: &mut gpui::TestAppContext) {
-        use rope::Point;
-        use unindent::Unindent as _;
-
-        let (editor, mut cx) = init_test(cx, SoftWrap::EditorWidth, DiffViewStyle::Split).await;
-
-        let base_text = "
-            aaa
-            bbb
-            ccc
-            ddd
-            eee
-            fff
-        "
-        .unindent();
-        let current_text = "
-            aaa
-            ddd
-            eee
-            fff
-        "
-        .unindent();
-
-        let (buffer, diff) = buffer_with_diff(&base_text, &current_text, &mut cx);
-
-        editor.update(cx, |editor, cx| {
-            let path = PathKey::sorted(0);
-            editor.update_excerpts_for_path(
-                path,
-                buffer.clone(),
-                vec![Point::new(0, 0)..buffer.read(cx).max_point()],
-                0,
-                diff.clone(),
-                cx,
-            );
-        });
-
-        cx.run_until_parked();
-
-        assert_split_content(
-            &editor,
-            "
-            § <no file>
-            § -----
-            aaa
-            § spacer
-            § spacer
-            ddd
-            eee
-            fff"
-            .unindent(),
-            "
-            § <no file>
-            § -----
-            aaa
-            bbb
-            ccc
-            ddd
-            eee
-            fff"
-            .unindent(),
-            &mut cx,
-        );
-
-        buffer.update(cx, |buffer, cx| {
-            buffer.edit([(Point::new(3, 0)..Point::new(3, 3), "FFF")], None, cx);
-        });
-
-        cx.run_until_parked();
-
-        assert_split_content(
-            &editor,
-            "
-            § <no file>
-            § -----
-            aaa
-            § spacer
-            § spacer
-            ddd
-            eee
-            FFF"
-            .unindent(),
-            "
-            § <no file>
-            § -----
-            aaa
-            bbb
-            ccc
-            ddd
-            eee
-            fff"
-            .unindent(),
-            &mut cx,
-        );
-
-        let buffer_snapshot = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
-        diff.update(cx, |diff, cx| {
-            diff.recalculate_diff_sync(&buffer_snapshot, cx);
-        });
-
-        cx.run_until_parked();
-
-        assert_split_content(
-            &editor,
-            "
-            § <no file>
-            § -----
-            aaa
-            § spacer
-            § spacer
-            ddd
-            eee
-            FFF"
-            .unindent(),
-            "
-            § <no file>
-            § -----
-            aaa
-            bbb
-            ccc
-            ddd
-            eee
-            fff"
-            .unindent(),
-            &mut cx,
-        );
     }
 
     #[gpui::test]
