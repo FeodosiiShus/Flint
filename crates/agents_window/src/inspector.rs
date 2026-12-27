@@ -45,6 +45,7 @@ use crate::{
 };
 
 mod media;
+mod tab_strip;
 #[cfg(test)]
 mod tests;
 
@@ -82,6 +83,17 @@ pub(crate) fn panel_width(viewport_width: Pixels) -> Pixels {
 pub enum InspectorEvent {
     OpenInFlint(PathBuf),
     Close,
+    ToggleExpanded,
+}
+
+/// How the panel stands in the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanelLayout {
+    Beside,
+    /// The user gave it the place of the conversation.
+    Expanded,
+    /// The window has no room for both.
+    Covering,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -233,7 +245,7 @@ pub struct Inspector {
     /// Whether the user asked for the tree since the panel was opened.
     tree_requested: bool,
     placed_width: Option<Pixels>,
-    covers_conversation: bool,
+    layout: PanelLayout,
     /// The lines of the tree, until something they are made of changes.
     tree_rows: Option<Rc<[TreeRow]>>,
     diff_scrolls: HashMap<PathBuf, ScrollHandle>,
@@ -310,7 +322,7 @@ impl Inspector {
             tree_scroll: UniformListScrollHandle::new(),
             tree_requested: false,
             placed_width: None,
-            covers_conversation: false,
+            layout: PanelLayout::Beside,
             tree_rows: None,
             diff_scrolls: HashMap::default(),
             #[cfg(test)]
@@ -402,17 +414,12 @@ impl Inspector {
         self.tree_requested || width >= px(TREE_VISIBLE_MIN_WIDTH)
     }
 
-    pub(crate) fn place(
-        &mut self,
-        width: Pixels,
-        covers_conversation: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self.placed_width == Some(width) && self.covers_conversation == covers_conversation {
+    pub(crate) fn place(&mut self, width: Pixels, layout: PanelLayout, cx: &mut Context<Self>) {
+        if self.placed_width == Some(width) && self.layout == layout {
             return;
         }
         self.placed_width = Some(width);
-        self.covers_conversation = covers_conversation;
+        self.layout = layout;
         cx.notify();
     }
 
@@ -1062,114 +1069,6 @@ impl Inspector {
 
     fn contains_changes(&self, directory: &Path) -> bool {
         contains_changes(&self.changes, directory)
-    }
-
-    fn render_tab_strip(&self, cx: &mut Context<Self>) -> AnyElement {
-        let changes_tab = tab_pill("inspector-changes-tab", self.active_file.is_none(), cx)
-            .debug_selector(|| "inspector-changes-tab".into())
-            .child(
-                Icon::new(IconName::FileDiff)
-                    .size(IconSize::XSmall)
-                    .color(Color::Muted),
-            )
-            .child(Label::new("Changes").size(LabelSize::Default))
-            .when(!self.changes.is_empty(), |this| {
-                this.child(
-                    Label::new(self.changes.len().to_string())
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-            })
-            .child(named(
-                "inspector-close-changes",
-                CloseButton::new("inspector-close-changes", CloseButtonSize::Inline)
-                    .aria_label("Close tab")
-                    .tooltip(Tooltip::text("Close Tab"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.close_changes(cx);
-                    })),
-            ))
-            .on_click(cx.listener(|this, _, _, cx| this.show_changes(cx)));
-
-        let file_tabs = self.tabs.iter().enumerate().map(|(index, tab)| {
-            let is_active = self.active_file.as_ref() == Some(&tab.path);
-            let name = tab
-                .path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| tab.path.to_string_lossy().into_owned());
-            let open_path = tab.path.clone();
-            let close_path = tab.path.clone();
-            tab_pill(("inspector-file-tab", index), is_active, cx)
-                .debug_selector(move || format!("inspector-file-tab-{index}"))
-                .child(file_icon(&tab.path, cx))
-                .child(
-                    Label::new(name)
-                        .size(LabelSize::Default)
-                        .when_some(self.change_status(&tab.path), |this, color| {
-                            this.color(color)
-                        }),
-                )
-                .child(named(
-                    format!("inspector-close-tab-{index}"),
-                    CloseButton::new(("inspector-close-tab", index), CloseButtonSize::Inline)
-                        .aria_label("Close tab")
-                        .tooltip(Tooltip::text("Close Tab"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close_file(&close_path, window, cx);
-                        })),
-                ))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_file(open_path.clone(), window, cx)
-                }))
-        });
-
-        h_flex()
-            .flex_none()
-            .w_full()
-            .min_w_0()
-            .px_2()
-            .py_1p5()
-            .gap_1()
-            .border_b_1()
-            .border_color(divider_color(cx))
-            .child(
-                h_flex()
-                    .id("inspector-tabs")
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .overflow_x_scroll()
-                    .when(!self.changes_tab_closed, |this| this.child(changes_tab))
-                    .children(file_tabs)
-                    .child(
-                        div()
-                            .flex_none()
-                            .debug_selector(|| "inspector-find-file".into())
-                            .child(
-                                IconButton::new("inspector-find-file", IconName::Plus)
-                                    .shape(IconButtonShape::Square)
-                                    .icon_size(IconSize::Small)
-                                    .icon_color(Color::Muted)
-                                    .tooltip(Tooltip::text("Find a File"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.find_file(window, cx)
-                                    })),
-                            ),
-                    ),
-            )
-            .when(self.covers_conversation, |this| {
-                this.child(named(
-                    "inspector-close",
-                    CloseButton::new("inspector-close", CloseButtonSize::Header)
-                        .aria_label("Close Panel")
-                        .tooltip(Tooltip::for_action_title("Close Panel", &ToggleReview))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(InspectorEvent::Close))),
-                ))
-            })
-            .into_any_element()
     }
 
     fn render_change(

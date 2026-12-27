@@ -3,13 +3,17 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 8036 lines")
 )]
+mod git_dir_watches;
+use git_dir_watches::{watch_dir_tree, watch_git_dir_subdirectories};
 mod child_order;
 mod git_dir_spelling;
 mod ignore;
 mod worktree_settings;
 
 use child_order::swap_to_front;
-use git_dir_spelling::{discover_git_paths, git_dir_as_known, through_root};
+use git_dir_spelling::{
+    add_missing, discover_git_paths, git_dirs_as_known, through_root, watch_linked_git_dir,
+};
 
 use ::ignore::gitignore::{Gitignore, GitignoreBuilder};
 use anyhow::{Context as _, Result, anyhow};
@@ -473,6 +477,21 @@ struct LocalRepositoryEntry {
     /// `common_dir_abs_path`. For a submodule or worktree, this is some subdirectory of the
     /// commondir like `/project/.git/modules/foo`.
     repository_dir_abs_path: Arc<Path>,
+    /// The real path of the Git directory, if `.git` is a symlink.
+    linked_git_dir_abs_path: Option<Arc<Path>>,
+}
+
+impl LocalRepositoryEntry {
+    /// Every path that a change of this repository's state can be reported under.
+    fn git_dirs(&self) -> impl Iterator<Item = &Arc<Path>> {
+        [
+            &self.dot_git_abs_path,
+            &self.common_dir_abs_path,
+            &self.repository_dir_abs_path,
+        ]
+        .into_iter()
+        .chain(&self.linked_git_dir_abs_path)
+    }
 }
 
 impl sum_tree::Item for LocalRepositoryEntry {
@@ -3836,8 +3855,7 @@ impl BackgroundScannerState {
         let mut repository_watches_to_preserve = HashSet::<Arc<Path>>::default();
         if preserve_repository_watches {
             for repository in self.snapshot.git_repositories.values() {
-                repository_watches_to_preserve.insert(repository.common_dir_abs_path.clone());
-                repository_watches_to_preserve.insert(repository.repository_dir_abs_path.clone());
+                repository_watches_to_preserve.extend(repository.git_dirs().cloned());
             }
         }
 
@@ -4017,6 +4035,7 @@ impl BackgroundScannerState {
             watch_git_dir_subdirectories(&repository_dir_abs_path, fs, watcher).await;
         }
 
+        let linked_git_dir_abs_path = watch_linked_git_dir(&dot_git_abs_path, fs, watcher).await;
         let work_directory_id = work_dir_entry.id;
 
         // A repository can be re-inserted when its `.git` entry is re-discovered, e.g.
@@ -4044,6 +4063,7 @@ impl BackgroundScannerState {
             dot_git_abs_path,
             common_dir_abs_path,
             repository_dir_abs_path,
+            linked_git_dir_abs_path,
         };
 
         self.snapshot
@@ -4052,55 +4072,6 @@ impl BackgroundScannerState {
 
         log::trace!("inserting new local git repository");
         Ok(local_repository)
-    }
-}
-
-/// Watches the directories inside a git directory that git writes ref updates to.
-///
-/// On Linux and FreeBSD the native file watcher is non-recursive, so a watch on the git
-/// directory itself does not report changes to files nested below it, such as the loose
-/// refs that git updates on commit, fetch, and branch operations. Watch the `refs` tree
-/// (its directories are watched individually because branch names may contain slashes)
-/// and, for repositories using the reftable backend, the `reftable` directory. On
-/// platforms with recursive watchers these calls are deduplicated against the existing
-/// recursive registration, making them effectively free.
-async fn watch_git_dir_subdirectories(git_dir_abs_path: &Path, fs: &dyn Fs, watcher: &dyn Watcher) {
-    let reftable_dir_abs_path = git_dir_abs_path.join(REFTABLE_DIR);
-    if fs.is_dir(&reftable_dir_abs_path).await {
-        watcher
-            .add(&reftable_dir_abs_path)
-            .context("failed to add reftable directory to watcher")
-            .log_err();
-    }
-
-    watch_dir_tree(git_dir_abs_path.join(REFS_DIR), fs, watcher).await;
-}
-
-/// Watches a directory and all of its descendant directories.
-///
-/// Each directory is watched before its children are enumerated, so that a child
-/// created concurrently is either seen by the enumeration or reported by the watch.
-async fn watch_dir_tree(root_abs_path: PathBuf, fs: &dyn Fs, watcher: &dyn Watcher) {
-    let mut dirs_to_watch = vec![root_abs_path];
-    while let Some(dir_abs_path) = dirs_to_watch.pop() {
-        if !fs.is_dir(&dir_abs_path).await {
-            continue;
-        }
-        watcher
-            .add(&dir_abs_path)
-            .with_context(|| format!("failed to watch directory {dir_abs_path:?}"))
-            .log_err();
-        let Some(mut children) = fs.read_dir(&dir_abs_path).await.log_err() else {
-            continue;
-        };
-        while let Some(child_abs_path) = children.next().await {
-            let Some(child_abs_path) = child_abs_path.log_err() else {
-                continue;
-            };
-            if fs.is_dir(&child_abs_path).await {
-                dirs_to_watch.push(child_abs_path);
-            }
-        }
     }
 }
 
@@ -4946,6 +4917,9 @@ impl BackgroundScanner {
                 {
                     self.watcher.add(&repo.repository_dir_abs_path).log_err();
                 }
+                if let Some(linked_git_dir) = &repo.linked_git_dir_abs_path {
+                    self.watcher.add(linked_git_dir).log_err();
+                }
             }
             drop(state);
         }
@@ -5386,8 +5360,7 @@ impl BackgroundScanner {
                 if let Some((dot_git_abs_path, path_in_git_dir)) = dot_git_paths {
                     let spelled = as_opened(&dot_git_abs_path);
                     let repositories = snapshot.git_repositories.values();
-                    let dot_git_abs_path =
-                        git_dir_as_known(repositories, dot_git_abs_path, spelled);
+                    let git_dirs = git_dirs_as_known(repositories, dot_git_abs_path, spelled);
                     let is_ignored = skipped_file_names_in_dot_git.iter().any(|skipped| {
                         path_in_git_dir
                             .file_name()
@@ -5406,14 +5379,12 @@ impl BackgroundScanner {
                                 .is_some_and(|ext| ext == "new" || ext == "tmp"));
                     let is_dot_git = path_in_git_dir == Path::new("")
                         && matches!(event.kind, Some(PathEventKind::Changed))
-                        && self.fs.is_dir(&dot_git_abs_path).await;
+                        && self.fs.is_dir(&git_dirs[0]).await;
                     if is_ignored {
                         log::debug!(
                             "ignoring event {abs_path:?} as it's in the .git directory among skipped files or directories"
                         );
-                        if !dot_git_dirs_with_ignored_events.contains(&dot_git_abs_path) {
-                            dot_git_dirs_with_ignored_events.push(dot_git_abs_path);
-                        }
+                        add_missing(&mut dot_git_dirs_with_ignored_events, &git_dirs);
                         skip_ix(&mut ranges_to_drop, ix);
                         continue;
                     }
@@ -5423,19 +5394,13 @@ impl BackgroundScanner {
                             "ignoring event {abs_path:?} for .git directory itself (kind: {:?})",
                             event.kind
                         );
-                        if !bare_dot_git_abs_paths.contains(&dot_git_abs_path) {
-                            bare_dot_git_abs_paths.push(dot_git_abs_path);
-                        }
+                        add_missing(&mut bare_dot_git_abs_paths, &git_dirs);
                         skip_ix(&mut ranges_to_drop, ix);
                         continue;
                     }
 
-                    if !dot_git_abs_paths.contains(&dot_git_abs_path) {
-                        log::debug!(
-                            "detected update within git repo at {dot_git_abs_path:?}: {abs_path:?}"
-                        );
-                        dot_git_abs_paths.push(dot_git_abs_path);
-                    }
+                    log::debug!("detected update within git repo at {git_dirs:?}: {abs_path:?}");
+                    add_missing(&mut dot_git_abs_paths, &git_dirs);
 
                     // New directories can appear under the `refs` tree at any time, e.g. when a
                     // remote is added or a branch name contains slashes. On platforms where the
@@ -5466,13 +5431,7 @@ impl BackgroundScanner {
                 if self.track_git_repositories && matches!(event.kind, Some(PathEventKind::Rescan))
                 {
                     for repository in snapshot.git_repositories.values() {
-                        let affected_by_rescan = [
-                            &repository.dot_git_abs_path,
-                            &repository.common_dir_abs_path,
-                            &repository.repository_dir_abs_path,
-                        ]
-                        .iter()
-                        .any(|git_dir_abs_path| {
+                        let affected_by_rescan = repository.git_dirs().any(|git_dir_abs_path| {
                             let under = |path| git_dir_abs_path.starts_with(path);
                             spellings.into_iter().flatten().any(under)
                         });
@@ -6650,9 +6609,9 @@ impl BackgroundScanner {
                 .iter()
                 .filter_map(|(&work_directory_id, repo)| {
                     let dot_git_dir = SanitizedPath::new(&dot_git_dir);
-                    if SanitizedPath::new(repo.common_dir_abs_path.as_ref()) == dot_git_dir
-                        || SanitizedPath::new(repo.repository_dir_abs_path.as_ref()) == dot_git_dir
-                        || SanitizedPath::new(repo.dot_git_abs_path.as_ref()) == dot_git_dir
+                    if repo
+                        .git_dirs()
+                        .any(|git_dir| SanitizedPath::new(git_dir.as_ref()) == dot_git_dir)
                     {
                         Some(work_directory_id)
                     } else {

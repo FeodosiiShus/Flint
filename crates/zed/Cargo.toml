@@ -131,6 +131,7 @@ zlog_settings.workspace = true
 ztracing.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 agents_window = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }

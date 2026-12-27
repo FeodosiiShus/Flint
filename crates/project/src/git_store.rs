@@ -7684,7 +7684,7 @@ impl Repository {
         let job_id = post_inc(&mut self.job_id);
         let this = self.this.clone();
 
-        let key_label = key.as_ref().map(format_job_key);
+        let key_label = key.as_ref().map(job_debug_queue::format_job_key);
         self.job_debug_queue.add(job_id, description, key_label);
 
         self.job_sender
@@ -12872,24 +12872,6 @@ impl Repository {
         self.remote_upstream_url
             .clone()
             .or(self.remote_origin_url.clone())
-    }
-}
-
-fn format_job_key(key: &GitJobKey) -> SharedString {
-    match key {
-        GitJobKey::WriteIndex(paths) => {
-            let paths_str: Vec<_> = paths
-                .iter()
-                .map(|p| {
-                    let rel: &RelPath = p;
-                    rel.display(PathStyle::local())
-                })
-                .collect();
-            format!("WriteIndex({})", paths_str.join(", ")).into()
-        }
-        GitJobKey::ReloadBufferDiffBases => SharedString::new_static("ReloadBufferDiffBases"),
-        GitJobKey::RefreshStatuses => SharedString::new_static("RefreshStatuses"),
-        GitJobKey::ReloadGitState => SharedString::new_static("ReloadGitState"),
     }
 }
 
