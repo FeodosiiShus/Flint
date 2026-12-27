@@ -21,7 +21,6 @@ pub mod blink_manager;
 mod bracket_colorization;
 pub mod code_context_menus;
 mod code_lens;
-pub mod disk_banner;
 pub mod display_map;
 mod document_colors;
 mod document_links;
@@ -45,6 +44,7 @@ mod lsp_ext;
 mod mouse_context_menu;
 pub mod movement;
 mod persistence;
+mod replaced_edits;
 mod rust_analyzer_ext;
 pub mod scroll;
 mod selections_collection;
@@ -344,7 +344,6 @@ pub fn init(cx: &mut App) {
     workspace::register_project_item::<Editor>(cx);
     workspace::FollowableViewRegistry::register::<Editor>(cx);
     workspace::register_serializable_item::<Editor>(cx);
-    disk_banner::init(cx);
 
     cx.observe_new(
         |workspace: &mut Workspace, window: Option<&mut Window>, cx: &mut Context<Workspace>| {
@@ -356,7 +355,17 @@ pub fn init(cx: &mut App) {
             workspace.register_action(Editor::toggle_focus);
             workspace.register_action(Editor::view_bookmarks);
             if let Some(window) = window {
-                lsp_ext::follow_show_document_requests(workspace, window, cx);
+                cx.subscribe_in(
+                    workspace.project(),
+                    window,
+                    |workspace, _, event, window, cx| {
+                        if let project::Event::LanguageServerShowDocument(request) = event {
+                            items::handle_lsp_show_document(workspace, request, window, cx)
+                                .detach();
+                        }
+                    },
+                )
+                .detach();
             }
         },
     )
@@ -9939,7 +9948,7 @@ impl Editor {
                 cx.notify();
             }
             multi_buffer::Event::Reloaded | multi_buffer::Event::BufferDiffChanged => {
-                disk_banner::offer_replaced_edits(self, event, cx);
+                replaced_edits::offer(self, event, cx);
                 cx.emit(EditorEvent::TitleChanged)
             }
             multi_buffer::Event::DiagnosticsUpdated => {

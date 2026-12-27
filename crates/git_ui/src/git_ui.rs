@@ -5,7 +5,7 @@
 )]
 use anyhow::anyhow;
 use commit_modal::CommitModal;
-use editor::Editor;
+use editor::{Editor, actions::DiffClipboardWithSelectionData};
 
 use workspace::{Toast, notifications::NotificationId};
 
@@ -38,6 +38,7 @@ use crate::{
     commit_view::CommitView,
     git_panel::{GitPanel, GitStatusEntry, RemoteOperationKind},
     solo_diff_view::SoloDiffView,
+    text_diff_view::TextDiffView,
 };
 
 const CHEVRON_BUTTON_SIZE: f32 = 20.;
@@ -334,7 +335,13 @@ pub fn init(cx: &mut App) {
             copy_branch_name(workspace, cx);
         });
         workspace.register_action(show_ref_picker);
-        text_diff_view::register(workspace);
+        workspace.register_action(
+            |workspace, action: &DiffClipboardWithSelectionData, window, cx| {
+                if let Some(task) = TextDiffView::open(action, workspace, window, cx) {
+                    task.detach();
+                };
+            },
+        );
     })
     .detach();
 }

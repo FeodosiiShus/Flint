@@ -112,10 +112,6 @@ impl RenderOnce for Banner {
             .items_start()
             .min_w_0()
             .flex_1()
-            // The actions go to a second line before the text is cut off.
-            .when(self.wrap_content, |this| {
-                this.flex_basis(gpui::Length::Auto)
-            })
             .gap_1p5()
             .child(
                 h_flex()
@@ -123,15 +119,7 @@ impl RenderOnce for Banner {
                     .flex_shrink_0()
                     .child(Icon::new(icon).size(IconSize::XSmall).color(icon_color)),
             )
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .when(self.wrap_content, |this| {
-                        this.flex_basis(gpui::Length::Auto)
-                    })
-                    .children(self.children),
-            );
+            .child(div().min_w_0().flex_1().children(self.children));
 
         if let Some(action_slot) = self.action_slot {
             banner = banner

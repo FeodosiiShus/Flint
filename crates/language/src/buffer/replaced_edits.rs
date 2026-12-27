@@ -68,25 +68,6 @@ pub fn note_user_restore(folder: PathBuf, cx: &mut App) {
 }
 
 impl ReplacedEdits {
-    /// All that `buffer` has and the file, as it was read last, does not.
-    pub fn unsaved(buffer: &Buffer, now: Instant) -> Self {
-        let before_edits = buffer
-            .own_edits
-            .loaded
-            .as_ref()
-            .unwrap_or_else(|| buffer.text.base_text())
-            .clone();
-        Self {
-            saved: vec![Saved {
-                before_edits,
-                text: buffer.as_rope().clone(),
-                at: now,
-            }],
-            theirs: Rope::new(),
-            line_ending: buffer.line_ending(),
-        }
-    }
-
     /// `current` with the edits that it lost. Changes of the same or of neighbouring lines
     /// overlap: then the user's version of the whole file is the `Err`, and nothing is mixed.
     pub fn restored_into(&self, current: &str) -> Result<String, String> {

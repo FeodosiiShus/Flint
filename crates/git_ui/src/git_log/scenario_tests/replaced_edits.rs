@@ -45,7 +45,6 @@ impl Scenario {
             tick.await;
         }
         assert_eq!(self.cx.debug_bounds("BALLOON_ACTION_0"), None);
-        assert_eq!(self.cx.debug_bounds("disk-banner"), None);
     }
 }
 
@@ -69,7 +68,7 @@ async fn an_external_write_of_the_old_text_is_offered_back(cx: &mut TestAppConte
 
     scenario
         .wait_for("the offer", |scenario| {
-            scenario.cx.debug_bounds("disk-restore").is_some()
+            scenario.cx.debug_bounds("BALLOON_ACTION_0").is_some()
         })
         .await;
 }
@@ -220,41 +219,4 @@ async fn the_discard_of_a_forced_checkout_offers_nothing(cx: &mut TestAppContext
         .expect("the change is discarded");
 
     scenario.expect_reload_without_an_offer(&editor).await;
-}
-
-#[gpui::test]
-async fn the_strip_shows_how_the_text_differs_from_the_disk(cx: &mut TestAppContext) {
-    let (mut scenario, repository, editor) = edited_file(cx).await;
-    scenario.cx.simulate_input("unsaved ");
-    write(&repository, "file.txt", "agent\n");
-    scenario
-        .wait_for("the strip", |scenario| {
-            scenario.cx.debug_bounds("disk-show-difference").is_some()
-        })
-        .await;
-
-    let button = scenario
-        .cx
-        .debug_bounds("disk-show-difference")
-        .expect("the button is shown");
-    scenario
-        .cx
-        .simulate_click(button.center(), gpui::Modifiers::none());
-    scenario
-        .wait_for("the difference", |scenario| {
-            scenario
-                .workspace
-                .read_with(&scenario.cx, |workspace, cx| {
-                    let item = workspace.active_item(cx)?;
-                    Some(item.tab_content_text(0, cx) == "On disk ↔ file.txt")
-                })
-                .unwrap_or(false)
-        })
-        .await;
-    assert!(scenario.cx.debug_bounds("disk-keep-mine").is_some());
-    assert_eq!(scenario.cx.debug_bounds("disk-show-difference"), None);
-    editor.read_with(&scenario.cx, |editor, cx| {
-        assert_eq!(editor.text(cx), "mine unsaved one\ntwo\n");
-    });
-    assert_eq!(read(&repository, "file.txt"), "agent\n");
 }
