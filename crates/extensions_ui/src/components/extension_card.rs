@@ -266,8 +266,11 @@ impl RenderOnce for ExtensionCard {
         let is_dev = source.is_dev();
         let repository_button_id = SharedString::from(format!("repository-{name}"));
 
+        let card_selector = format!("extension-card-{name}");
+
         div().w_full().child(
             v_flex()
+                .debug_selector(move || card_selector)
                 .mt_4()
                 .w_full()
                 .h(rems_from_px(110_f32))

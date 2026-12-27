@@ -6,6 +6,8 @@
 )]
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 mod components;
+#[cfg(test)]
+mod extensions_page_tests;
 mod project_extensions;
 
 use std::{any::TypeId, ops::Range, sync::Arc};
@@ -487,6 +489,7 @@ impl ExtensionsPage {
         };
 
         h_flex()
+            .debug_selector(|| "extensions-search".into())
             .key_context(key_context)
             .h_8()
             .min_w(rems_from_px(384_f32))
@@ -603,8 +606,15 @@ impl ExtensionsPage {
             .items_center()
             .justify_center()
             .gap_3()
+            .debug_selector(|| "extensions-empty-state".into())
             .child(h_flex().gap_1p5().child(Label::new(message)))
     }
+}
+
+fn category_target(label: &'static str, button: Button) -> Div {
+    div()
+        .debug_selector(move || format!("extensions-category-{label}"))
+        .child(button)
 }
 
 struct DevExtensionRebuildPickerDelegate {
@@ -804,12 +814,24 @@ impl Render for ExtensionsPage {
                             .justify_between()
                             .child(Headline::new("Extensions").size(HeadlineSize::Large))
                             .child(
-                                Button::new("install-dev-extension", "Install Dev Extension")
-                                    .style(ButtonStyle::Outlined)
-                                    .size(ButtonSize::Medium)
-                                    .on_click(|_event, window, cx| {
-                                        window.dispatch_action(Box::new(InstallDevExtension), cx)
-                                    }),
+                                div()
+                                    .debug_selector(|| "extensions-install-dev".into())
+                                    .child(
+                                        Button::new(
+                                            "install-dev-extension",
+                                            "Install Dev Extension",
+                                        )
+                                        .style(ButtonStyle::Outlined)
+                                        .size(ButtonSize::Medium)
+                                        .on_click(
+                                            |_event, window, cx| {
+                                                window.dispatch_action(
+                                                    Box::new(InstallDevExtension),
+                                                    cx,
+                                                )
+                                            },
+                                        ),
+                                    ),
                             ),
                     )
                     .child(
@@ -819,38 +841,40 @@ impl Render for ExtensionsPage {
                             .gap_2()
                             .child(self.render_search(cx))
                             .child(
-                                div().child(
-                                    ToggleButtonGroup::single_row(
-                                        "filter-buttons",
-                                        [
-                                            ToggleButtonSimple::new(
-                                                "All",
-                                                cx.listener(|this, _event, _, cx| {
-                                                    this.filter = ExtensionFilter::All;
-                                                    this.rebuild_displayed_extensions(cx);
-                                                    this.scroll_to_top(cx);
-                                                }),
-                                            ),
-                                            ToggleButtonSimple::new(
-                                                "Installed",
-                                                cx.listener(|this, _event, _, cx| {
-                                                    this.filter = ExtensionFilter::Installed;
-                                                    this.rebuild_displayed_extensions(cx);
-                                                    this.scroll_to_top(cx);
-                                                }),
-                                            ),
-                                        ],
-                                    )
-                                    .style(ToggleButtonGroupStyle::Outlined)
-                                    .size(ToggleButtonGroupSize::Custom(rems_from_px(30_f32))) // Perfectly matches the input
-                                    .label_size(LabelSize::Default)
-                                    .auto_width()
-                                    .selected_index(match self.filter {
-                                        ExtensionFilter::All => 0,
-                                        ExtensionFilter::Installed => 1,
-                                    })
-                                    .into_any_element(),
-                                ),
+                                div()
+                                    .debug_selector(|| "extensions-filter-toggle".into())
+                                    .child(
+                                        ToggleButtonGroup::single_row(
+                                            "filter-buttons",
+                                            [
+                                                ToggleButtonSimple::new(
+                                                    "All",
+                                                    cx.listener(|this, _event, _, cx| {
+                                                        this.filter = ExtensionFilter::All;
+                                                        this.rebuild_displayed_extensions(cx);
+                                                        this.scroll_to_top(cx);
+                                                    }),
+                                                ),
+                                                ToggleButtonSimple::new(
+                                                    "Installed",
+                                                    cx.listener(|this, _event, _, cx| {
+                                                        this.filter = ExtensionFilter::Installed;
+                                                        this.rebuild_displayed_extensions(cx);
+                                                        this.scroll_to_top(cx);
+                                                    }),
+                                                ),
+                                            ],
+                                        )
+                                        .style(ToggleButtonGroupStyle::Outlined)
+                                        .size(ToggleButtonGroupSize::Custom(rems_from_px(30_f32))) // Perfectly matches the input
+                                        .label_size(LabelSize::Default)
+                                        .auto_width()
+                                        .selected_index(match self.filter {
+                                            ExtensionFilter::All => 0,
+                                            ExtensionFilter::Installed => 1,
+                                        })
+                                        .into_any_element(),
+                                    ),
                             ),
                     ),
             )
@@ -863,7 +887,8 @@ impl Render for ExtensionsPage {
                     .border_b_1()
                     .border_color(cx.theme().colors().border_variant)
                     .overflow_x_scroll()
-                    .child(
+                    .child(category_target(
+                        "All",
                         Button::new("filter-all-categories", "All")
                             .when(self.provides_filter.is_none(), |button| {
                                 button.style(ButtonStyle::Filled)
@@ -875,7 +900,7 @@ impl Render for ExtensionsPage {
                             .on_click(cx.listener(|this, _event, _, cx| {
                                 this.change_provides_filter(None, cx);
                             })),
-                    )
+                    ))
                     .children(
                         ExtensionProvides::iter()
                             .filter(|provides| match provides {
@@ -891,7 +916,7 @@ impl Render for ExtensionsPage {
                                 let button_id =
                                     SharedString::from(format!("filter-category-{}", label));
 
-                                Button::new(button_id, label)
+                                let button = Button::new(button_id, label)
                                     .style(if self.provides_filter == Some(provides) {
                                         ButtonStyle::Filled
                                     } else {
@@ -902,7 +927,8 @@ impl Render for ExtensionsPage {
                                         cx.listener(move |this, _event, _, cx| {
                                             this.change_provides_filter(Some(provides), cx);
                                         })
-                                    })
+                                    });
+                                category_target(label, button)
                             }),
                     ),
             )
