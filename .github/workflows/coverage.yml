@@ -56,7 +56,7 @@ jobs:
   measure:
     name: Coverage (${{ matrix.shard.name }})
     needs: plan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -71,7 +71,6 @@ jobs:
           persist-credentials: false
 
       # Only reads the cache of the ordinary tests, so it takes no space from other caches.
-      # Coverage changes just the crates of this workspace, which are never in it.
       - name: Set up Rust
         uses: ./.github/actions/setup-rust
         with:

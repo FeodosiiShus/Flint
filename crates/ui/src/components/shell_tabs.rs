@@ -1,13 +1,10 @@
-use gpui::{
-    AnyElement, Hsla, Interactivity, MouseButton, Rgba, Role, Stateful, linear_color_stop,
-    linear_gradient,
-};
+use gpui::{AnyElement, Hsla, Interactivity, MouseButton, Rgba, Role, Stateful};
 use smallvec::SmallVec;
 
 use crate::prelude::*;
 use crate::{
-    GLASS_RADIUS_XSMALL, IconButton, IconButtonShape, PILL_TAB_HEIGHT, PILL_TAB_PADDING,
-    PILL_TAB_RADIUS, strong_text, window_fills,
+    CloseButtonSize, GLASS_RADIUS_XSMALL, IconButton, IconButtonShape, PILL_TAB_HEIGHT,
+    PILL_TAB_PADDING, PILL_TAB_RADIUS, strong_text, window_fills,
 };
 
 const SIDE_TAB_HEIGHT: Pixels = px(24.);
@@ -17,9 +14,9 @@ const TAB_FOCUS_BORDER: Pixels = px(1.);
 /// How far the focus outline of a text tab stands around its text, without taking room.
 const SIDE_TAB_OUTLINE_PADDING: Pixels = px(3.);
 const PILL_TAB_GROUP: &str = "pill-tab";
-const HOVER_SLOT_INSET: Pixels = px(3.);
-const HOVER_SLOT_FADE_WIDTH: Pixels = px(12.);
-const HOVER_SLOT_FADE_HEIGHT: Pixels = px(16.);
+/// How far a button in the [`TabCloseSlot`] reaches beyond the room it takes, on each side. The
+/// gap to the name and the padding of the tab absorb it, at every icon scale.
+const CLOSE_SLOT_OVERHANG: Pixels = px(3.);
 
 /// A tool window of a side as a bare word: the open one in the strong text colour, the others in
 /// the placeholder colour, none with a fill. Place them [`crate::SIDE_TAB_GAP`] apart.
@@ -122,12 +119,73 @@ pub fn pill_tab_label_color(open: bool, cx: &App) -> Color {
     }
 }
 
+/// The one place of a [`PillTab`] for its close button, for the unsaved dot that the button
+/// replaces and for the pin of a pinned tab. The tab keeps it also while nothing shows there, so
+/// that the button never covers the name and showing it moves nothing.
+pub struct TabCloseSlot {
+    scale: f32,
+    at_start: bool,
+    only_under_mouse: bool,
+    content: Option<AnyElement>,
+}
+
+impl TabCloseSlot {
+    /// `scale` is the icon scale of the region the tab is in.
+    pub fn new(scale: f32) -> Self {
+        Self {
+            scale,
+            at_start: false,
+            only_under_mouse: false,
+            content: None,
+        }
+    }
+
+    pub fn content(mut self, content: Option<impl IntoElement>) -> Self {
+        self.content = content.map(IntoElement::into_any_element);
+        self
+    }
+
+    /// Before the name instead of after it.
+    pub fn at_start(mut self, at_start: bool) -> Self {
+        self.at_start = at_start;
+        self
+    }
+
+    /// Shows the content only while the mouse is over the tab.
+    pub fn only_under_mouse(mut self, only_under_mouse: bool) -> Self {
+        self.only_under_mouse = only_under_mouse;
+        self
+    }
+
+    fn into_element(self) -> Div {
+        let side = CloseButtonSize::Inline.metrics().box_side * self.scale;
+        div()
+            .flex_none()
+            .w(side - CLOSE_SLOT_OVERHANG * 2.)
+            .h(side)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .flex_none()
+                    .size(side)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(self.only_under_mouse, |this| {
+                        this.visible_on_hover(PILL_TAB_GROUP)
+                    })
+                    .children(self.content),
+            )
+    }
+}
+
 /// The tab of a project or of a file: a light fill marks the open one. Place them
 /// [`crate::PILL_TAB_GAP`] apart.
 ///
-/// The start slot takes an icon, the end slot what the tab always shows: a snake, a dot, or the
-/// close button of the open tab. The close button of a tab that isn't open goes into the hover
-/// slot, which takes no room. The tab is an interactive element, so dragging, dropping, hover
+/// The end slot takes what the tab shows beside its name, such as a snake. Whatever can be closed
+/// has a [`TabCloseSlot`]. The tab is an interactive element, so dragging, dropping, hover
 /// listeners and tooltips work on it. It styles its own hover, so don't call `hover` on it.
 #[derive(IntoElement)]
 pub struct PillTab {
@@ -135,9 +193,8 @@ pub struct PillTab {
     selected: bool,
     tint: Option<Hsla>,
     shrinkable: bool,
-    start_slot: Option<AnyElement>,
     end_slot: Option<AnyElement>,
-    hover_slot: Option<AnyElement>,
+    close_slot: Option<TabCloseSlot>,
     children: SmallVec<[AnyElement; 1]>,
 }
 
@@ -148,9 +205,8 @@ impl PillTab {
             selected: false,
             tint: None,
             shrinkable: false,
-            start_slot: None,
             end_slot: None,
-            hover_slot: None,
+            close_slot: None,
             children: SmallVec::new(),
         }
     }
@@ -167,20 +223,13 @@ impl PillTab {
         self
     }
 
-    pub fn start_slot(mut self, element: impl IntoElement) -> Self {
-        self.start_slot = Some(element.into_any_element());
-        self
-    }
-
     pub fn end_slot(mut self, element: impl IntoElement) -> Self {
         self.end_slot = Some(element.into_any_element());
         self
     }
 
-    /// What shows only under the mouse. It lies over the right edge of the tab, so that neither
-    /// the tab nor its neighbours move.
-    pub fn hover_slot(mut self, element: impl IntoElement) -> Self {
-        self.hover_slot = Some(element.into_any_element());
+    pub fn close_slot(mut self, slot: TabCloseSlot) -> Self {
+        self.close_slot = Some(slot);
         self
     }
 
@@ -236,28 +285,10 @@ impl ParentElement for PillTab {
 impl RenderOnce for PillTab {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus_color = cx.theme().colors().border_focused;
-        // The hover slot covers the end of the name, so it needs an opaque fill of its own.
-        let hover_slot = self.hover_slot.map(|element| {
-            let background = cx.theme().colors().editor_background.alpha(1.);
-            let fill = background.blend(window_fills(cx).hover);
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right(HOVER_SLOT_INSET)
-                .flex()
-                .items_center()
-                .visible_on_hover(PILL_TAB_GROUP)
-                // The name fades out under the slot instead of being cut off.
-                .child(div().h(HOVER_SLOT_FADE_HEIGHT).w(HOVER_SLOT_FADE_WIDTH).bg(
-                    linear_gradient(
-                        90.,
-                        linear_color_stop(fill.alpha(0.), 0.),
-                        linear_color_stop(fill, 1.),
-                    ),
-                ))
-                .child(div().rounded(GLASS_RADIUS_XSMALL).bg(fill).child(element))
-        });
+        let (leading_slot, trailing_slot) = match self.close_slot {
+            Some(slot) if slot.at_start => (Some(slot.into_element()), None),
+            slot => (None, slot.map(TabCloseSlot::into_element)),
+        };
         let rest = Self::fill(self.selected, self.tint, cx);
         let hovered = if self.selected {
             rest
@@ -267,7 +298,6 @@ impl RenderOnce for PillTab {
         };
 
         self.base
-            .relative()
             .group(PILL_TAB_GROUP)
             .flex()
             .map(|this| match self.shrinkable {
@@ -295,10 +325,10 @@ impl RenderOnce for PillTab {
             .focus_visible(move |style| style.border_color(focus_color))
             .role(Role::Tab)
             .aria_selected(self.selected)
-            .children(self.start_slot)
+            .children(leading_slot)
             .children(self.children)
             .children(self.end_slot)
-            .children(hover_slot)
+            .children(trailing_slot)
     }
 }
 
@@ -378,16 +408,20 @@ mod tests {
                             this.open = index;
                             cx.notify();
                         }))
-                        .hover_slot(
-                            div()
-                                .id(("close", index))
-                                .debug_selector(move || format!("PILL_TAB_CLOSE-{index}"))
-                                .size(px(14.))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.closed += 1;
-                                })),
-                        )
+                        .when(index == 1, |tab| {
+                            tab.close_slot(
+                                TabCloseSlot::new(1.).only_under_mouse(true).content(Some(
+                                    div()
+                                        .id(("close", index))
+                                        .debug_selector(move || format!("PILL_TAB_CLOSE-{index}"))
+                                        .size(px(16.))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.closed += 1;
+                                        })),
+                                )),
+                            )
+                        })
                         .child(
                             div()
                                 .debug_selector(move || format!("PILL_TAB_NAME-{index}"))
@@ -454,6 +488,9 @@ mod tests {
         assert_eq!(name.left() - first.left(), px(10.));
         assert_eq!(first.right() - name.right(), px(10.));
         assert_eq!(second.left() - first.right(), px(2.));
+        // A tab with a close slot keeps 10 px for it and 8 px before it, also while it is empty.
+        let second_name = bounds(cx, "PILL_TAB_NAME-1");
+        assert_eq!(second.right() - second_name.right(), px(28.));
         assert_eq!(fills_of(cx, "PILL_TAB-0"), 1);
         assert_eq!(fills_of(cx, "PILL_TAB-1"), 0);
 
@@ -466,7 +503,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_hover_slot_takes_no_room_and_works_under_the_mouse(cx: &mut TestAppContext) {
+    fn the_close_slot_keeps_its_room_and_works_under_the_mouse(cx: &mut TestAppContext) {
         let (probe, cx) = open_probe(cx);
         let first = bounds(cx, "PILL_TAB-0");
         let second = bounds(cx, "PILL_TAB-1");
@@ -477,7 +514,9 @@ mod tests {
         assert_eq!(bounds(cx, "PILL_TAB-1"), second);
 
         let close = bounds(cx, "PILL_TAB_CLOSE-1");
-        assert!(close.right() <= second.right() && close.left() >= second.left());
+        let name = bounds(cx, "PILL_TAB_NAME-1");
+        assert_eq!(close.left() - name.right(), px(5.));
+        assert_eq!(second.right() - close.right(), px(7.));
         cx.simulate_click(close.center(), Modifiers::none());
         assert_eq!(probe.read_with(cx, |probe, _| probe.closed), 1);
         assert_eq!(probe.read_with(cx, |probe, _| probe.open), 0);

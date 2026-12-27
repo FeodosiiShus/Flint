@@ -13,6 +13,8 @@ fn copy_extension_api_rust_files() -> Result<(), Box<dyn std::error::Error>> {
     let out_dir = env::var("OUT_DIR")?;
     let input_dir = PathBuf::from("../extension_api/wit");
     let output_dir = PathBuf::from(out_dir);
+    fs::remove_dir_all(&output_dir)?;
+    fs::create_dir_all(&output_dir)?;
 
     println!("cargo:rerun-if-changed={}", input_dir.display());
 

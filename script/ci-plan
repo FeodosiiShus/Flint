@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ElementTree
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache, cached_property
 from pathlib import Path
 
@@ -27,6 +27,7 @@ FULL_RUN_FILES = frozenset(
         "rust-toolchain.toml",
         "script/ci-plan",
         ".github/workflows/checks.yml",
+        ".github/workflows/run-checks.yml",
     }
 )
 FULL_RUN_PREFIXES = (".cargo/", ".github/actions/")
@@ -43,12 +44,15 @@ PACKAGES_READING_PATH_PREFIXES = {
 SCANNED_SOURCE_PREFIX = "crates/"
 SCANNED_SOURCE_SUFFIX = ".rs"
 SOURCE_SCANNING_PACKAGE = "ui"
+FILE_LENGTHS = "loq.toml"
 UNCHECKED_FILES = frozenset(
     {
         ".cargo-crap.toml",
         ".config/typos.toml",
         ".gitignore",
         ".prettierrc",
+        # Only the job "Format and dependencies" reads it.
+        "loq.toml",
         "LICENSE-APACHE",
         "LICENSE-GPL",
     }
@@ -58,9 +62,34 @@ UNCHECKED_SUFFIXES = (".md",)
 
 PERFORMANCE_PACKAGE = "performance_checks"
 PERFORMANCE_SCRIPT = "script/ci-performance"
+PERFORMANCE_WORKFLOW = ".github/workflows/performance.yml"
 APP_PACKAGES = ("zed", "cli")
 TEST_SUPPORT_PACKAGES = ("fs", "project", "worktree")
-JOBS = ("format", "check-app", "clippy", "dylint", "performance")
+JOBS = (
+    "format",
+    "audit",
+    "check-app",
+    "clippy",
+    "clippy-macos",
+    "unused-dependencies",
+    "dylint",
+    "lint-tests",
+)
+PERFORMANCE_PARTS = ("editor", "agents_and_window")
+MEASUREMENTS = ("memory", *PERFORMANCE_PARTS)
+JOB_SCRIPTS = {
+    "clippy-macos": ("script/clippy-for-macos",),
+    "dylint": ("script/install-dylint", "script/lint-own-rules"),
+    "lint-tests": ("script/install-dylint",),
+}
+DRAFT_JOBS = ("format", "audit")
+# The jobs of run-checks.yml in which another job is only some steps.
+SHARED_JOBS = {
+    "audit": "format",
+    "check-app": "clippy",
+    "unused-dependencies": "clippy",
+    "lint-tests": "dylint",
+}
 
 TEST_TARGET_DIRECTORIES = ("tests/", "benches/", "examples/")
 TEST_ATTRIBUTE = "#[cfg(test)]"
@@ -77,12 +106,17 @@ MODULE_PATH = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
 
 NEXTEST_TESTS_FAILED = 100
 
-# Every shard sets up its machine and compiles the crates that most tests share, which takes about
-# four minutes. The costs below are only what a crate adds to that.
+# Every shard sets up its machine and restores the build of main, which takes about a minute. The
+# costs below are only what a crate adds to that.
 SOURCE_BYTES_PER_COMPILE_SECOND = 116_000
 TESTS_AT_ONCE = 4
-MINIMUM_SHARD_BUDGET_SECONDS = 400
-MAXIMUM_SHARDS = 5
+MINIMUM_SHARD_BUDGET_SECONDS = 120
+# How many full runs of checks.yml work at once, and into how many shards each splits its tests when
+# it is alone and when it is not. Next to the tests a full run has four jobs, so one run that began
+# alone and two that came later use (4 + 9) + 2 * (4 + 5) = 31 of 40 runners.
+FULL_RUN_SLOTS, MAXIMUM_SHARDS, MAXIMUM_SHARDS_WHEN_BUSY = 3, 9, 5
+SLOT_ARTIFACT = "full-checks-{}"
+UNFINISHED_STATUSES = ("in_progress", "queued", "pending", "waiting", "requested")
 MAXIMUM_PLAUSIBLE_TEST_SECONDS = 1_000_000_000
 
 
@@ -171,6 +205,13 @@ class Snapshot:
             if path.startswith(SCANNED_SOURCE_PREFIX) and path.endswith(SCANNED_SOURCE_SUFFIX)
         }
 
+    def files_named(self, *endings: str) -> dict[str, str]:
+        return {
+            path: content_digest
+            for path, content_digest in self.source_digests.items()
+            if path.endswith(endings)
+        }
+
     def package_containing(self, path: str) -> str | None:
         for parent in Path(path).parents:
             if name := self.names_by_directory.get(parent.as_posix()):
@@ -249,6 +290,16 @@ class Snapshot:
         files = self.all_files if with_tests else self.shipped_files
         return digest([self.packages[name].declarations_digest(with_tests), files[name]])
 
+    def own_digest(self, name: str) -> str:
+        """Only what belongs to the package itself: not its dependencies, and not the sources of
+        other packages that its tests scan."""
+        files = {
+            path: content_digest
+            for path, content_digest in self.all_files[name].items()
+            if name in self.packages_using(path)
+        }
+        return digest([self.packages[name].declarations_digest(True), files])
+
     def test_key(self, name: str) -> str:
         return digest(["test", name, self.inputs(name, with_tests=True)])
 
@@ -266,6 +317,7 @@ class Snapshot:
                 {name: value for name, value in inputs.items() if name != "global"},
                 measured_by.global_digest,
                 measured_by.source_digests.get(PERFORMANCE_SCRIPT),
+                measured_by.source_digests.get(PERFORMANCE_WORKFLOW),
             ]
         )
 
@@ -273,22 +325,38 @@ class Snapshot:
         """None when the workspace has nothing for the job to check."""
         match job:
             case "format":
-                inputs: object = [self.global_digest, self.rust_files, self.lint_files]
+                # loq reads every Rust file of the repository, also outside the workspace.
+                inputs: object = [
+                    self.global_digest,
+                    self.lint_files,
+                    self.files_named(".rs", FILE_LENGTHS),
+                ]
+            case "unused-dependencies":
+                inputs = [self.global_digest, self.files_named(".rs", "Cargo.toml")]
+            case "audit":
+                # `cargo audit` reads its settings from the second file.
+                files = (LOCKFILE, ".cargo/audit.toml")
+                inputs = [self.source_digests.get(path) for path in files]
             case "check-app":
                 names = [name for name in APP_PACKAGES if name in self.packages]
                 inputs = [self.inputs(name, with_tests=False) for name in names]
-            case "clippy":
-                inputs = [self.inputs(name, with_tests=True) for name in sorted(self.packages)]
-            case "dylint":
-                names = sorted(self.packages)
-                inputs = [[self.inputs(name, with_tests=True) for name in names], self.lint_files]
-            case "performance":
+            case "clippy" | "clippy-macos" | "dylint":
+                inputs = [
+                    [self.inputs(name, with_tests=True) for name in sorted(self.packages)],
+                    self.lint_files if job == "dylint" else {},
+                ]
+            case "lint-tests":
+                if not self.lint_files:
+                    return None
+                inputs = [self.global_digest, self.lint_files]
+            case _ if job in MEASUREMENTS:
                 inputs = self.measured_code(self)
                 if inputs is None:
                     return None
             case _:
                 raise ValueError(f"unknown job {job}")
-        return digest([job, inputs])
+        scripts = [self.source_digests.get(path) for path in JOB_SCRIPTS.get(job, ())]
+        return digest([job, inputs, scripts])
 
 
 @dataclass(frozen=True)
@@ -483,11 +551,20 @@ def snapshot_of(revision: str | None) -> Snapshot | None:
 class PendingChecks:
     tests: dict[str, str]
     jobs: dict[str, str]
+    measurements: dict[str, str] = field(default_factory=dict)
 
 
 def pending_checks(head: Snapshot, base: Snapshot | None, passed: frozenset[str]) -> PendingChecks:
     def is_pending(key: str, base_key: str | None) -> bool:
         return key != base_key and key not in passed
+
+    def pending_jobs(names: Iterable[str]) -> dict[str, str]:
+        return {
+            job: key
+            for job in names
+            if (key := head.job_key(job)) is not None
+            and is_pending(key, base.job_key(job) if base else None)
+        }
 
     tests = {}
     for name in sorted(head.packages):
@@ -495,12 +572,49 @@ def pending_checks(head: Snapshot, base: Snapshot | None, passed: frozenset[str]
         base_key = base.test_key(name) if base and name in base.packages else None
         if is_pending(key, base_key):
             tests[name] = key
-    jobs = {}
-    for job in JOBS:
-        key = head.job_key(job)
-        if key is not None and is_pending(key, base.job_key(job) if base else None):
-            jobs[job] = key
-    return PendingChecks(tests, jobs)
+    return PendingChecks(tests, pending_jobs(JOBS), pending_measurements(head, base, passed))
+
+
+def pending_measurements(
+    head: Snapshot, base: Snapshot | None, passed: frozenset[str]
+) -> dict[str, str]:
+    head_code = head.measured_code(head)
+    if head_code is None:
+        return {}
+    base_method_code = base.measured_code(base) if base else None
+    base_code = base.measured_code(head) if base else None
+    memory_key = digest(["memory", head_code, []])
+    memory_base_key = (
+        digest(["memory", base_method_code, []]) if base_method_code is not None else None
+    )
+    pending = {}
+    if memory_key != memory_base_key and memory_key not in passed:
+        pending["memory"] = memory_key
+    for part in PERFORMANCE_PARTS:
+        key = digest([part, head_code, base_code])
+        base_key = (
+            digest([part, base_method_code, base_method_code])
+            if base_method_code is not None
+            else None
+        )
+        if key != base_key and key not in passed:
+            pending[part] = key
+    return pending
+
+
+def draft_checks(pending: PendingChecks, head: Snapshot, base: Snapshot | None) -> PendingChecks:
+    """The part of the pending checks that a draft gets: the tests of the packages it edits. The
+    rest stays out of the plan, so it can't be recorded as passed."""
+
+    def is_edited(name: str) -> bool:
+        if base is None or name not in base.packages:
+            return True
+        return head.own_digest(name) != base.own_digest(name)
+
+    return PendingChecks(
+        {name: key for name, key in pending.tests.items() if is_edited(name)},
+        {job: key for job, key in pending.jobs.items() if job in DRAFT_JOBS},
+    )
 
 
 def is_valid_seconds(value: object) -> bool:
@@ -552,14 +666,16 @@ def package_costs(
     return costs
 
 
-def partition_counts(costs: list[PackageCost], budget: float) -> dict[str, int]:
+def partition_counts(
+    costs: list[PackageCost], budget: float, maximum_shards: int
+) -> dict[str, int]:
     test_seconds = {cost.name: cost.test_seconds for cost in costs}
     counts = {
         cost.name: math.ceil(cost.test_seconds / budget)
         for cost in costs
         if cost.test_seconds > budget
     }
-    while sum(counts.values()) + (len(counts) < len(costs)) > MAXIMUM_SHARDS:
+    while sum(counts.values()) + (len(counts) < len(costs)) > maximum_shards:
         name = min(counts, key=lambda name: (test_seconds[name] / (counts[name] - 1), name))
         counts[name] -= 1
         if counts[name] == 1:
@@ -601,11 +717,11 @@ def packed_shards(costs: list[PackageCost], budget: float, available: int) -> li
     ]
 
 
-def build_shards(costs: list[PackageCost]) -> list[Shard]:
+def build_shards(costs: list[PackageCost], maximum_shards: int = MAXIMUM_SHARDS) -> list[Shard]:
     ordered = sorted(costs, key=lambda cost: (-cost.total_seconds, cost.name))
     total_seconds = sum(cost.total_seconds for cost in ordered)
-    budget = max(MINIMUM_SHARD_BUDGET_SECONDS, total_seconds / MAXIMUM_SHARDS)
-    counts = partition_counts(ordered, budget)
+    budget = max(MINIMUM_SHARD_BUDGET_SECONDS, total_seconds / maximum_shards)
+    counts = partition_counts(ordered, budget, maximum_shards)
     shards = [
         shard
         for cost in ordered
@@ -613,7 +729,7 @@ def build_shards(costs: list[PackageCost]) -> list[Shard]:
         for shard in partitioned_shards(cost, counts[cost.name])
     ]
     unpartitioned = [cost for cost in ordered if cost.name not in counts]
-    shards += packed_shards(unpartitioned, budget, MAXIMUM_SHARDS - len(shards))
+    shards += packed_shards(unpartitioned, budget, maximum_shards - len(shards))
     return sorted(shards, key=lambda shard: (-shard.seconds, shard.name))
 
 
@@ -635,6 +751,89 @@ def macos_filter_packages(snapshot: Snapshot) -> set[str]:
     return names
 
 
+def merged(base: str, head: str) -> str:
+    """The commit that merges `head` into `base`, made without touching a branch or the checkout."""
+    tree = command_output("git", "merge-tree", "--write-tree", base, head).decode().strip()
+    identity = ("-c", "user.name=ci-plan", "-c", "user.email=ci-plan@localhost")
+    commit = command_output(
+        "git", *identity, "commit-tree", tree, "-p", base, "-p", head, "-m", "Merge for ci-plan"
+    )
+    return commit.decode().strip()
+
+
+def always_run_keys(snapshot: Snapshot) -> dict[str, str]:
+    """The inputs of the checks that checks.yml never skips."""
+    scripts = {
+        path: content_digest
+        for path, content_digest in snapshot.source_digests.items()
+        if path.startswith(("script/", ".github/"))
+    }
+    return {"script tests": digest(["scripts", scripts])}
+
+
+def checks_to_repeat(tested: Snapshot, merge: Snapshot, base: Snapshot) -> list[str]:
+    """The checks of `merge` whose inputs are neither those of `tested`, for which all checks
+    passed, nor those of `base`, the branch it goes into."""
+    passed = frozenset(
+        {
+            *(tested.test_key(name) for name in tested.packages),
+            *(key for job in JOBS if (key := tested.job_key(job)) is not None),
+        }
+    )
+    pending = pending_checks(merge, base, passed)
+    known = {*always_run_keys(tested).values(), *always_run_keys(base).values()}
+    always = [name for name, key in always_run_keys(merge).items() if key not in known]
+    return [*always, *pending.jobs, *(f"tests of {name}" for name in pending.tests)]
+
+
+def list_checks_to_repeat(tested_base: str, head: str, base: str) -> None:
+    snapshots = [
+        snapshot_of(revision) for revision in (merged(tested_base, head), merged(base, head), base)
+    ]
+    print(json.dumps(checks_to_repeat(*snapshots)))
+
+
+def is_heavy(pending: PendingChecks) -> bool:
+    return bool(pending.tests or pending.jobs.keys() - set(DRAFT_JOBS))
+
+
+def github_ids(repository: str, path: str, query: str) -> set[int]:
+    output = subprocess.run(
+        ["gh", "api", f"repos/{repository}/actions/{path}", "--jq", query],
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    ).stdout
+    return {int(line) for line in output.split()}
+
+
+def count_full_runs(repository: str, own_run: int) -> dict[int, int]:
+    """How many other full runs work in each place or wait for it."""
+    unfinished: set[int] = set()
+    for status in UNFINISHED_STATUSES:
+        path = f"workflows/checks.yml/runs?status={status}&per_page=100"
+        unfinished |= github_ids(repository, path, ".workflow_runs[].id")
+    counts = {}
+    for slot in range(1, FULL_RUN_SLOTS + 1):
+        path = f"artifacts?name={SLOT_ARTIFACT.format(slot)}&per_page=100"
+        runs = github_ids(repository, path, ".artifacts[].workflow_run.id")
+        counts[slot] = len((runs & unfinished) - {own_run})
+    return counts
+
+
+def load(repository: str, own_run: int) -> None:
+    try:
+        counts = count_full_runs(repository, own_run)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"::warning::Could not count the other full runs: {error}", file=sys.stderr)
+        slot, is_busy = own_run % FULL_RUN_SLOTS + 1, True
+    else:
+        report(f"other full runs in each place: {counts}")
+        slot, is_busy = min(counts, key=lambda slot: (counts[slot], slot)), any(counts.values())
+    print(f"slot={slot}")
+    print(f"maximum-shards={MAXIMUM_SHARDS_WHEN_BUSY if is_busy else MAXIMUM_SHARDS}")
+
+
 def list_macos_packages(base_revision: str | None) -> None:
     head = take_snapshot(REPOSITORY_ROOT)
     affected = pending_checks(head, snapshot_of(base_revision), frozenset()).tests
@@ -653,12 +852,16 @@ def plan(
     timings_path: Path | None,
     passed_path: Path | None,
     output_path: Path,
+    is_draft: bool = False,
+    maximum_shards: int = MAXIMUM_SHARDS,
 ) -> None:
     head = take_snapshot(REPOSITORY_ROOT)
     base = snapshot_of(base_revision)
     passed = load_passed(passed_path)
-    pending = pending_checks(head, base, passed)
-    shards = build_shards(package_costs(head, pending.tests, load_timings(timings_path)))
+    all_pending = pending_checks(head, base, passed)
+    pending = draft_checks(all_pending, head, base) if is_draft else all_pending
+    costs = package_costs(head, pending.tests, load_timings(timings_path))
+    shards = build_shards(costs, maximum_shards)
     matrix = [shard.matrix_entry() for shard in shards]
 
     if base is None:
@@ -668,18 +871,32 @@ def plan(
         report(f"full run: {' '.join(sorted({path for path, _ in changed}))} changed")
     changed_tests = pending_checks(head, base, frozenset()).tests
     report(f"affected packages: {len(changed_tests)}")
-    report(f"already passed: {len(changed_tests) - len(pending.tests)}")
+    report(f"already passed: {len(changed_tests) - len(all_pending.tests)}")
+    if is_draft:
+        left_tests = sorted(all_pending.tests.keys() - pending.tests.keys())
+        left_jobs = [job for job in all_pending.jobs if job not in pending.jobs]
+        report(f"left for the full checks: {' '.join([*left_jobs, *left_tests]) or 'none'}")
     report(f"packages to test: {' '.join(pending.tests) or 'none'}")
     report(f"jobs to run: {' '.join(pending.jobs) or 'none'}")
     for shard in shards:
         report(f"shard {shard.name} (~{shard.seconds:.0f}s): {' '.join(shard.packages)}")
 
     output_path.write_text(
-        json.dumps({"tests": pending.tests, "jobs": pending.jobs, "shards": matrix}, indent=2),
+        json.dumps(
+            {
+                "tests": pending.tests,
+                "jobs": pending.jobs,
+                "measurements": pending.measurements,
+                "shards": matrix,
+            },
+            indent=2,
+        ),
         encoding="utf-8",
     )
-    for job in JOBS:
-        print(f"{job}={json.dumps(job in pending.jobs)}")
+    planned = pending.jobs.keys() | pending.measurements.keys()
+    for job in (*JOBS, *MEASUREMENTS):
+        print(f"{job}={json.dumps(job in planned)}")
+    print(f"takes-slot={json.dumps(not is_draft and is_heavy(pending))}")
     print(f"measured-code={head.measured_code(head) or ''}")
     print(f"measured-base-code={base and base.measured_code(head) or ''}")
     print(f"shards={json.dumps(matrix, separators=(',', ':'))}")
@@ -709,13 +926,22 @@ def shard_passes(shard: dict[str, str], index: int, reports: Path) -> set[str]:
 
 
 def passed_keys(plan_content: dict, reports: Path, job_results: dict[str, dict]) -> set[str]:
+    tested: set[str] = set()
     failed: set[str] = set()
     for index, shard in enumerate(plan_content["shards"]):
-        failed |= set(shard["packages"].split()) - shard_passes(shard, index, reports)
-    keys = {key for name, key in plan_content["tests"].items() if name not in failed}
+        packages = set(shard["packages"].split())
+        tested |= packages
+        failed |= packages - shard_passes(shard, index, reports)
+    keys = {key for name, key in plan_content["tests"].items() if name in tested - failed}
     keys |= {
         key
         for job, key in plan_content["jobs"].items()
+        if job in JOBS
+        and job_results.get(SHARED_JOBS.get(job, job), {}).get("result") == "success"
+    }
+    keys |= {
+        key
+        for job, key in plan_content.get("measurements", {}).items()
         if job_results.get(job, {}).get("result") == "success"
     }
     return keys
@@ -752,6 +978,14 @@ def parse_arguments() -> argparse.Namespace:
     plan_parser.add_argument("--timings", type=Path)
     plan_parser.add_argument("--passed", type=Path)
     plan_parser.add_argument("--output", type=Path, required=True)
+    plan_parser.add_argument("--draft", action="store_true")
+    plan_parser.add_argument("--maximum-shards", type=int, default=MAXIMUM_SHARDS)
+    repeat_parser = commands.add_parser("repeat")
+    repeat_parser.add_argument("--tested-base", required=True)
+    repeat_parser.add_argument("--head", required=True)
+    repeat_parser.add_argument("--base", required=True)
+    load_parser = commands.add_parser("load")
+    load_parser.add_argument("--run", type=int, required=True)
     macos_parser = commands.add_parser("macos-packages")
     macos_parser.add_argument("--base")
     record_parser = commands.add_parser("record")
@@ -769,7 +1003,18 @@ def parse_arguments() -> argparse.Namespace:
 def main() -> None:
     arguments = parse_arguments()
     if arguments.command == "plan":
-        plan(arguments.base, arguments.timings, arguments.passed, arguments.output)
+        plan(
+            arguments.base,
+            arguments.timings,
+            arguments.passed,
+            arguments.output,
+            arguments.draft,
+            arguments.maximum_shards,
+        )
+    elif arguments.command == "repeat":
+        list_checks_to_repeat(arguments.tested_base, arguments.head, arguments.base)
+    elif arguments.command == "load":
+        load(os.environ["GITHUB_REPOSITORY"], arguments.run)
     elif arguments.command == "macos-packages":
         list_macos_packages(arguments.base)
     elif arguments.command == "record":

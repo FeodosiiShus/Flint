@@ -14,14 +14,16 @@ use std::{
 use anyhow::{Context as _, Result, anyhow};
 use editor::{Editor, EditorElement, EditorStyle};
 use file_icons::FileIcons;
-use fs::Fs;
+use fs::{Fs, MTime};
 use futures::{StreamExt as _, future::Either};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    ListAlignment, ListOffset, ListState, Pixels, ScrollHandle, ScrollStrategy, SharedString,
-    Stateful, Subscription, Task, UniformListScrollHandle, Window, list, px, uniform_list,
+    ImageSource, ListAlignment, ListOffset, ListState, Pixels, ScrollHandle, ScrollStrategy,
+    SharedString, Stateful, Subscription, Task, UniformListScrollHandle, Window, list, px,
+    uniform_list,
 };
 use language::{Buffer, LanguageRegistry, language_settings::SoftWrap};
+use media_viewer::{ImageView, VideoView};
 use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use theme::ActiveTheme as _;
 use ui::{
@@ -35,13 +37,14 @@ use crate::{
     CloseSession, ToggleReview, open_in_editor,
     sidebar::{search_field, splice_changed_items},
     text_style::AgentText,
-    thread::{AgentThread, DiffLine, DiffState, FileDiff, ThreadEntry, ThreadEvent},
+    thread::{AgentThread, DiffLine, DiffState, FileDiff, FileKind, ThreadEntry, ThreadEvent},
     thread_view::{
         KnownCounts, PreparedDiff, TextMetrics, change_name, copyable, files_changed_label,
         line_counts, named, relative_path, render_diff, sum_of_counts,
     },
 };
 
+mod media;
 #[cfg(test)]
 mod tests;
 
@@ -100,12 +103,16 @@ enum FileContent {
         buffer: Entity<Buffer>,
         editor: Entity<Editor>,
     },
+    Image(Entity<ImageView>),
+    Video(Entity<VideoView>),
     Failed(SharedString),
 }
 
 struct FileTab {
     path: PathBuf,
     content: FileContent,
+    /// When the shown picture or video was last written.
+    modified: Option<MTime>,
     _load: Task<()>,
 }
 
@@ -252,6 +259,7 @@ impl Inspector {
             editor
         });
         let subscriptions = vec![
+            cx.observe_self(Self::pause_hidden_videos),
             cx.observe_in(&thread, window, |this, _, window, cx| {
                 this.refresh_changes(window, cx)
             }),
@@ -429,6 +437,8 @@ impl Inspector {
             FileContent::Loaded { editor, .. } => {
                 self.keep_focus_of(&editor.focus_handle(cx), window, cx)
             }
+            FileContent::Image(view) => self.keep_focus_of(&view.focus_handle(cx), window, cx),
+            FileContent::Video(view) => self.keep_focus_of(&view.focus_handle(cx), window, cx),
             FileContent::Loading | FileContent::Failed(_) => {}
         }
     }
@@ -445,6 +455,7 @@ impl Inspector {
             self.tabs.push(FileTab {
                 path: path.clone(),
                 content: FileContent::Loading,
+                modified: None,
                 _load: load,
             });
             if self.shown_before.is_none() {
@@ -644,7 +655,10 @@ impl Inspector {
         let tab = self.tabs.iter().find(|tab| &tab.path == path)?;
         match &tab.content {
             FileContent::Loaded { buffer, .. } => Some(buffer.read(cx).text()),
-            FileContent::Loading | FileContent::Failed(_) => None,
+            FileContent::Loading
+            | FileContent::Image(_)
+            | FileContent::Video(_)
+            | FileContent::Failed(_) => None,
         }
     }
 
@@ -751,89 +765,6 @@ impl Inspector {
             self.rerun_filter(cx);
         }
         cx.notify();
-    }
-
-    fn load_file(&self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
-        let fs = self.fs.clone();
-        let language_registry = self.language_registry.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let text = match load_text(fs.as_ref(), &path).await {
-                Ok(text) => text,
-                Err(error) => {
-                    this.update_in(cx, |this, window, cx| {
-                        if let Some(tab) = this.tabs.iter().find(|tab| tab.path == path) {
-                            this.keep_focus_of_content(&tab.content, window, cx);
-                        }
-                        this.set_content(
-                            &path,
-                            FileContent::Failed(format!("{error:#}").into()),
-                            cx,
-                        )
-                    })
-                    .ok();
-                    return;
-                }
-            };
-            let shown = this
-                .read_with(cx, |this, _| {
-                    let tab = this.tabs.iter().find(|tab| tab.path == path)?;
-                    match &tab.content {
-                        FileContent::Loaded { buffer, .. } => Some(buffer.clone()),
-                        FileContent::Loading | FileContent::Failed(_) => None,
-                    }
-                })
-                .ok()
-                .flatten();
-            if let Some(buffer) = shown {
-                // Only what changed is replaced, so the rest keeps its colors and its place.
-                let diff = buffer.update(cx, |buffer, cx| buffer.diff(text, cx)).await;
-                buffer.update(cx, |buffer, cx| buffer.apply_diff(diff, cx));
-                return;
-            }
-
-            let buffer = cx.new(|cx| Buffer::local(text, cx));
-            let colored = cx.spawn({
-                let (buffer, path) = (buffer.clone(), path.clone());
-                async move |cx| {
-                    // Files of no known language stay plain text.
-                    let Some(language_registry) = language_registry
-                        .filter(|registry| registry.language_for_file_path(&path).is_some())
-                    else {
-                        return;
-                    };
-                    let Some(language) = language_registry
-                        .load_language_for_file_path(&path)
-                        .await
-                        .log_err()
-                    else {
-                        return;
-                    };
-                    buffer
-                        .update(cx, |buffer, cx| {
-                            buffer.set_language_registry(language_registry);
-                            buffer.set_language(Some(language), cx);
-                            buffer.parsing_idle()
-                        })
-                        .await;
-                }
-            });
-            // The colors come with the text unless they take longer than a reader would wait.
-            let deadline = cx.background_executor().timer(COLORS_DEADLINE);
-            let late_colors = match futures::future::select(colored, deadline).await {
-                Either::Left(_) => None,
-                Either::Right((_, colored)) => Some(colored),
-            };
-            this.update_in(cx, |this, window, cx| {
-                let editor = cx.new(|cx| read_only_editor(buffer.clone(), window, cx));
-                let content = FileContent::Loaded { buffer, editor };
-                this.set_content(&path, content, cx);
-            })
-            .ok();
-            // Not a part of this task, which ends early when the file is read again.
-            if let Some(colored) = late_colors {
-                colored.detach();
-            }
-        })
     }
 
     fn set_content(&mut self, path: &Path, content: FileContent, cx: &mut Context<Self>) {
@@ -1503,6 +1434,8 @@ impl Inspector {
                 .size_full()
                 .child(file_editor(editor, cx))
                 .into_any_element(),
+            FileContent::Image(view) => div().size_full().child(view.clone()).into_any_element(),
+            FileContent::Video(view) => div().size_full().child(view.clone()).into_any_element(),
         };
         v_flex()
             .w_full()

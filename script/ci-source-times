@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import re
+import subprocess
+import time
+from collections.abc import Iterable
+from pathlib import Path
+
+REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
+RECORD = "target/source-times.json"
+EMBEDDED_FOLDER = re.compile(
+    r'^util::fs_embed! \{[^}]*\bcrate_relative = "(?P<folder>[^"]+)"', re.MULTILINE
+)
+
+
+def tracked_versions(root: Path) -> dict[str, str]:
+    listing = subprocess.run(
+        ["git", "ls-tree", "-r", "-t", "-z", "HEAD"], cwd=root, check=True, stdout=subprocess.PIPE
+    ).stdout
+    entries = (entry.partition(b"\t") for entry in listing.split(b"\0") if entry)
+    return {os.fsdecode(path): version.decode() for version, _, path in entries}
+
+
+def package_directory(source: str, paths: Iterable[str]) -> str:
+    return next(
+        parent.as_posix()
+        for parent in Path(source).parents
+        if (parent / "Cargo.toml").as_posix() in paths
+    )
+
+
+def embedded_folders(root: Path, versions: dict[str, str]) -> dict[str, str]:
+    folders = {}
+    for source in versions:
+        if not source.endswith(".rs"):
+            continue
+        if match := EMBEDDED_FOLDER.search((root / source).read_text(encoding="utf-8")):
+            folder = os.path.join(package_directory(source, versions), match["folder"])
+            folders[source] = os.path.normpath(folder)
+    return folders
+
+
+def names_below(folder: str, paths: Iterable[str]) -> set[str]:
+    return {path for path in paths if path.startswith(f"{folder}/")}
+
+
+def remember(root: Path) -> None:
+    record = {
+        path: [version, (root / path).lstat().st_mtime_ns]
+        for path, version in tracked_versions(root).items()
+    }
+    (root / RECORD).write_text(json.dumps(record), encoding="utf-8")
+    print(f"Remembered the times of {len(record)} files and folders")
+
+
+def restore(root: Path) -> None:
+    record = json.loads((root / RECORD).read_text(encoding="utf-8"))
+    versions = tracked_versions(root)
+    unchanged = {
+        path: modified
+        for path, (version, modified) in record.items()
+        if versions.get(path) == version
+    }
+    for source, folder in embedded_folders(root, versions).items():
+        if names_below(folder, record) != names_below(folder, versions):
+            unchanged.pop(source, None)
+    now = time.time_ns()
+    for path in versions:
+        modified = unchanged.get(path, now)
+        os.utime(root / path, ns=(modified, modified), follow_symlinks=False)
+    changed = sorted(path for path in versions if path not in unchanged)
+    print(f"Unchanged since the restored build: {len(unchanged)} files and folders")
+    print(f"Changed: {' '.join(changed) or 'nothing'}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="script/ci-source-times")
+    parser.add_argument("action", choices=("remember", "restore"))
+    if parser.parse_args().action == "remember":
+        remember(REPOSITORY_ROOT)
+    else:
+        restore(REPOSITORY_ROOT)
+
+
+if __name__ == "__main__":
+    main()

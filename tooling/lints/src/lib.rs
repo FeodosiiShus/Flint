@@ -19,7 +19,7 @@ use rustc_hir::def_id::DefId;
 use rustc_hir::intravisit::{Visitor, walk_expr};
 use rustc_hir::{
     Closure, ClosureKind, CoroutineDesugaring, CoroutineKind, CoroutineSource, Expr, ExprKind,
-    YieldSource,
+    HirId, MatchSource, Node, YieldSource,
 };
 use rustc_lint::{LateContext, LateLintPass};
 use rustc_middle::hir::nested_filter;
@@ -28,7 +28,6 @@ use rustc_span::Span;
 
 mod blocking_io_on_foreground;
 mod entity_update_in_render;
-mod file_too_long;
 mod map_lookup_then_insert;
 mod notify_in_render;
 mod owned_string_into_shared;
@@ -36,7 +35,6 @@ mod render_helpers;
 
 use blocking_io_on_foreground::BLOCKING_IO_ON_FOREGROUND;
 use entity_update_in_render::ENTITY_UPDATE_IN_RENDER;
-use file_too_long::{FILE_LONGER_THAN_EXPECTED, FILE_TOO_LONG};
 use map_lookup_then_insert::MAP_LOOKUP_THEN_INSERT;
 use notify_in_render::NOTIFY_IN_RENDER;
 use owned_string_into_shared::OWNED_STRING_INTO_SHARED;
@@ -53,13 +51,15 @@ dylint_linting::dylint_library!();
 #[unsafe(no_mangle)]
 pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint::LintStore) {
     dylint_linting::init_config(sess);
+    // The length of files is checked by loq now (loq.toml). Older files still name these lints. The
+    // names stay known, so a `forbid` is accepted, and an `expect` only warns that it is unfulfilled.
+    lint_store.register_ignored("file_too_long");
+    lint_store.register_ignored("file_longer_than_expected");
     lint_store.register_lints(&[
         SHARED_STRING_FROM_STR_LITERAL,
         ASYNC_BLOCK_WITHOUT_AWAIT,
         BLOCKING_IO_ON_FOREGROUND,
         ENTITY_UPDATE_IN_RENDER,
-        FILE_LONGER_THAN_EXPECTED,
-        FILE_TOO_LONG,
         MAP_LOOKUP_THEN_INSERT,
         NOTIFY_IN_RENDER,
         OWNED_STRING_INTO_SHARED,
@@ -68,7 +68,6 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
     lint_store.register_late_pass(|_| Box::new(AsyncBlockWithoutAwait));
     lint_store.register_late_pass(|_| Box::new(blocking_io_on_foreground::BlockingIoOnForeground));
     lint_store.register_late_pass(|_| Box::new(entity_update_in_render::EntityUpdateInRender));
-    lint_store.register_late_pass(|_| Box::new(file_too_long::FileTooLong));
     lint_store.register_late_pass(|_| Box::new(map_lookup_then_insert::MapLookupThenInsert));
     lint_store.register_late_pass(|_| Box::new(notify_in_render::NotifyInRender));
     lint_store.register_late_pass(|_| Box::new(owned_string_into_shared::OwnedStringIntoShared));
@@ -81,41 +80,32 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
 rustc_session::declare_lint! {
     /// ### What it does
     ///
-    /// Flags `gpui::SharedString` values constructed from a string literal by
-    /// any path other than `SharedString::new_static`.
+    /// Flags `gpui::SharedString` values constructed from a string literal
+    /// longer than 23 bytes by any path other than
+    /// `SharedString::new_static`.
     ///
     /// ### Why is this bad?
     ///
-    /// `SharedString` wraps a `SmolStr`. `SmolStr::from` either copies the
-    /// bytes into inline storage (literals ≤ 23 bytes) or allocates a fresh
-    /// `Arc<str>` on the heap (literals > 23 bytes). `SharedString::new_static`
-    /// does neither: it stores the `'static` pointer directly. For a string
-    /// literal the constant-pointer path is always available and strictly
-    /// cheaper.
+    /// `SharedString` wraps a `SmolStr`. For a literal longer than 23 bytes,
+    /// `SmolStr::from` allocates a fresh `Arc<str>` on the heap on every call.
+    /// `SharedString::new_static` stores the `'static` pointer directly
+    /// instead. Shorter literals are stored inline, so they are left alone.
     ///
     /// This lint fires on `SharedString::from("…")`, `SharedString::new("…")`,
     /// `<SharedString as From<_>>::from("…")`, and `"…".into()` whose inferred
-    /// target type is `SharedString`. It does not fire on
-    /// `SharedString::new_static(…)`.
-    ///
-    /// The lint distinguishes two tiers of wastefulness:
-    /// * Literals > 23 bytes trigger a heap allocation per call site, flagged
-    ///   at full severity.
-    /// * Literals ≤ 23 bytes "only" pay a memcpy; still strictly worse than
-    ///   `new_static`, but cheaper to leave alone.
+    /// target type is `SharedString`, when the literal exceeds 23 bytes. It
+    /// does not fire on `SharedString::new_static(…)`.
     ///
     /// ### Example
     ///
     /// ```ignore
     /// let s: SharedString = SharedString::from("Right-click for more options");
-    /// let t: SharedString = "hello".into();
     /// ```
     ///
     /// Use instead:
     ///
     /// ```ignore
     /// let s = SharedString::new_static("Right-click for more options");
-    /// let t = SharedString::new_static("hello");
     /// ```
     pub SHARED_STRING_FROM_STR_LITERAL,
     Warn,
@@ -136,7 +126,7 @@ impl<'tcx> LateLintPass<'tcx> for SharedStringFromStrLiteral {
     fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
         // Do not descend into macro-expanded code: we'd be suggesting edits to
         // spans the user cannot actually touch.
-        if expr.span.from_expansion() {
+        if expr.span.from_expansion() || cx.tcx.sess.is_test_crate() {
             return;
         }
 
@@ -148,6 +138,10 @@ impl<'tcx> LateLintPass<'tcx> for SharedStringFromStrLiteral {
         let Some(literal) = extract_literal_source(cx, expr) else {
             return;
         };
+
+        if literal.contents.len() <= SMOL_STR_INLINE_CAP {
+            return;
+        }
 
         emit_shared_string(cx, expr.span, literal);
     }
@@ -286,7 +280,6 @@ fn emit_shared_string(cx: &LateContext<'_>, call_span: Span, literal: LiteralSou
         replace_span,
     } = literal;
     let byte_len = contents.len();
-    let over_inline = byte_len > SMOL_STR_INLINE_CAP;
 
     // Use the original source text for the replacement where possible so we
     // preserve raw-string syntax, escapes, etc. Fall back to debug-formatting
@@ -297,27 +290,15 @@ fn emit_shared_string(cx: &LateContext<'_>, call_span: Span, literal: LiteralSou
 
     let suggestion = format!("SharedString::new_static({replacement_lit})");
 
-    let primary_msg = if over_inline {
-        "this `SharedString` construction heap-allocates on every call"
-    } else {
-        "this `SharedString` construction copies the literal on every call"
-    };
-
     span_lint_and_then(
         cx,
         SHARED_STRING_FROM_STR_LITERAL,
         call_span,
-        primary_msg,
+        "this `SharedString` construction heap-allocates on every call",
         |diag| {
-            if over_inline {
-                diag.note(format!(
+            diag.note(format!(
                 "the literal is {byte_len} bytes, which exceeds `SmolStr`'s {SMOL_STR_INLINE_CAP}-byte inline capacity, so `SmolStr::from` allocates an `Arc<str>` here",
             ));
-            } else {
-                diag.note(format!(
-                "the literal is {byte_len} bytes (≤ {SMOL_STR_INLINE_CAP}) so it stays inline, but the copy is still avoidable",
-            ));
-            }
             diag.note("`SharedString::new_static` stores the `'static` pointer directly and performs no allocation or copy");
             diag.span_suggestion(
                 replace_span,
@@ -402,7 +383,10 @@ rustc_session::declare_lint! {
     /// ### What it does
     ///
     /// Flags `async { … }` and `async move { … }` blocks whose body contains
-    /// no `.await` expression at their own nesting level.
+    /// no `.await` expression at their own nesting level. Does not flag a block
+    /// whose future is passed to a function or method call, stored in a struct
+    /// literal field, or returned from a closure, because those positions
+    /// require a future.
     ///
     /// ### Why is this bad?
     ///
@@ -429,6 +413,73 @@ rustc_session::declare_lint! {
 }
 
 rustc_session::declare_lint_pass!(AsyncBlockWithoutAwait => [ASYNC_BLOCK_WITHOUT_AWAIT]);
+
+fn is_await_desugar_call(cx: &LateContext<'_>, call_id: HirId) -> bool {
+    matches!(
+        cx.tcx.parent_hir_node(call_id),
+        Node::Expr(Expr {
+            kind: ExprKind::Match(scrutinee, _, MatchSource::AwaitDesugar),
+            ..
+        }) if scrutinee.hir_id == call_id
+    )
+}
+
+fn future_is_required<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) -> bool {
+    let mut child_id = expr.hir_id;
+    for (parent_id, node) in cx.tcx.hir_parent_iter(expr.hir_id) {
+        match node {
+            Node::Block(block) => {
+                if !block.expr.is_some_and(|tail| tail.hir_id == child_id) {
+                    return false;
+                }
+            }
+            Node::ExprField(_) => return true,
+            Node::Arm(arm) => {
+                if arm.body.hir_id != child_id {
+                    return false;
+                }
+            }
+            Node::Expr(parent) => match &parent.kind {
+                ExprKind::Block(..)
+                | ExprKind::DropTemps(..)
+                | ExprKind::Use(..)
+                | ExprKind::AddrOf(..) => {}
+                ExprKind::If(cond, ..) => {
+                    if cond.hir_id == child_id {
+                        return false;
+                    }
+                }
+                ExprKind::Match(scrutinee, ..) => {
+                    if scrutinee.hir_id == child_id {
+                        return false;
+                    }
+                }
+                ExprKind::Closure(closure) => {
+                    return matches!(closure.kind, ClosureKind::Closure)
+                        && cx.tcx.hir_body(closure.body).value.hir_id == child_id;
+                }
+                ExprKind::Call(_, args) => {
+                    if args.iter().any(|arg| arg.hir_id == child_id) {
+                        return !is_await_desugar_call(cx, parent_id);
+                    }
+                    return false;
+                }
+                ExprKind::MethodCall(_, receiver, args, _) => {
+                    if args.iter().any(|arg| arg.hir_id == child_id) {
+                        return true;
+                    }
+                    if receiver.hir_id != child_id {
+                        return false;
+                    }
+                }
+                _ => return false,
+            },
+            _ => return false,
+        }
+        child_id = parent_id;
+    }
+    false
+}
 
 impl<'tcx> LateLintPass<'tcx> for AsyncBlockWithoutAwait {
     fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
@@ -470,7 +521,7 @@ impl<'tcx> LateLintPass<'tcx> for AsyncBlockWithoutAwait {
         };
         walk_expr(&mut visitor, body.value);
 
-        if !visitor.found_await {
+        if !visitor.found_await && !future_is_required(cx, expr) {
             span_lint_and_help(
                 cx,
                 ASYNC_BLOCK_WITHOUT_AWAIT,

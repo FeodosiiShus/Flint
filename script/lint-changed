@@ -2,7 +2,8 @@
 
 # Hook for coding agents: runs the linters on the crates that the branch changes and shows what
 # they say. `turn` runs Clippy when the agent ends its turn, `push` also checks the length of files
-# with dylint before `git push`. The rules are in Cargo.toml, clippy.toml and tooling/lints.
+# with loq before `git push`, which compiles nothing. The rules are in Cargo.toml, clippy.toml and
+# loq.toml.
 #
 # Exit status 2 shows the problems to the agent, and refuses a push. When a linter couldn't check
 # the code, a note says so and CI does it.
@@ -43,6 +44,22 @@ finish() {
     exit 0
 }
 
+if [[ "$MODE" == push ]]; then
+    if command -v pipx > /dev/null; then
+        status=0
+        output="$(timeout "$SECONDS_FOR_EACH_LINTER" pipx run loq==0.2.0 check 2>&1)" || status=$?
+        if ((status == 1)); then
+            head -n 150 <<< "$output" >&2
+            echo "loq found files that are too long. Split them; don't change loq.toml." >&2
+            exit 2
+        elif ((status != 0)); then
+            note "loq didn't run: $(tail -n 3 <<< "$output")."
+        fi
+    else
+        note "pipx isn't installed, so the length of files wasn't checked."
+    fi
+fi
+
 if ! base="$(git merge-base HEAD origin/main 2> /dev/null)"; then
     note "The linters didn't run, because there is no origin/main to compare with."
     finish
@@ -53,7 +70,7 @@ packages=()
 for manifest in $(sed -nE 's#^(crates/[^/]+)/.*#\1/Cargo.toml#p' <<< "$files" | sort -u); do
     [[ -f "$manifest" ]] && packages+=(--package "$(sed -nE 's/^name = "(.*)"/\1/p' "$manifest" | head -n 1)")
 done
-((${#packages[@]})) || exit 0
+((${#packages[@]})) || finish
 
 # Nothing to do when the same code already passed.
 state="$MODE $(git hash-object Cargo.toml Cargo.lock clippy.toml $files | git hash-object --stdin)"
@@ -90,17 +107,6 @@ if rustc="$(rustup which rustc 2> /dev/null)" && driver="$(rustup which clippy-d
         cargo "+$toolchain" check --locked --all-targets "${packages[@]}"
 else
     note "Clippy isn't installed."
-fi
-
-if [[ "$MODE" == push ]]; then
-    if command -v cargo-dylint > /dev/null &&
-        compgen -G "target/dylint/target/$toolchain-*/debug/deps/libgpui-*" > /dev/null; then
-        # Incremental data would double the space that the build takes.
-        run Dylint env CARGO_INCREMENTAL=0 DYLINT_RUSTFLAGS="-A warnings -D file_too_long" \
-            cargo dylint --all -- --locked --all-targets "${packages[@]}"
-    else
-        note "Dylint isn't built yet, so the length of files wasn't checked."
-    fi
 fi
 
 [[ -n "$notes" ]] || echo "$state" > "$passed"

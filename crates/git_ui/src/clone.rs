@@ -25,7 +25,7 @@ pub fn clone_and_open(
         files: false,
         directories: true,
         multiple: false,
-        prompt: Some("Select as Repository Destination".into()),
+        prompt: Some(SharedString::new_static("Select as Repository Destination")),
     });
 
     window

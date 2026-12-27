@@ -336,6 +336,7 @@ impl TailTool {
             background: false,
             line: self.line,
             images: Vec::new(),
+            files: Vec::new(),
             readings: ToolReadings::default(),
         };
         // It ran when the app was quit, and nothing runs it anymore.
@@ -408,6 +409,7 @@ mod tests {
             background: false,
             line: None,
             images: Vec::new(),
+            files: Vec::new(),
             readings: ToolReadings::default(),
         }
     }

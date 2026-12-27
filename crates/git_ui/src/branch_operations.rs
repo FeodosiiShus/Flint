@@ -18,7 +18,13 @@ pub mod smart_operation;
 pub mod update_dialog;
 
 #[cfg(test)]
+mod no_commit_merge_tests;
+#[cfg(test)]
 pub(crate) mod operation_tests;
+#[cfg(test)]
+mod restore_missing_tests;
+#[cfg(test)]
+mod restore_notice_tests;
 #[cfg(test)]
 mod scenario_tests;
 
@@ -433,6 +439,7 @@ pub struct BranchNotice {
     pub message: SharedString,
     pub severity: NoticeSeverity,
     pub actions: Vec<NoticeAction>,
+    pub stays_until_closed: bool,
 }
 
 impl BranchNotice {
@@ -466,6 +473,12 @@ impl BranchNotice {
         self
     }
 
+    /// A notice with this link never closes by itself: the link is the only way back.
+    pub fn restore_action(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.stays_until_closed = true;
+        self.action("Restore", handler)
+    }
+
     pub fn action_keeping_notice(
         mut self,
         label: impl Into<SharedString>,
@@ -485,6 +498,7 @@ impl BranchNotice {
             message: message.into(),
             severity,
             actions: Vec::new(),
+            stays_until_closed: false,
         }
     }
 }

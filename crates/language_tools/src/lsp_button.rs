@@ -1,10 +1,6 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1164 lines")
-)]
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, hash_map::Entry},
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
@@ -300,19 +296,22 @@ impl LanguageServers {
         message: Option<&str>,
         name: Option<LanguageServerName>,
     ) {
-        if let Some(state) = self.health_statuses.get_mut(&id) {
-            state.health = Some((message.map(SharedString::new), health));
-            if let Some(name) = name {
-                state.name = name;
+        match self.health_statuses.entry(id) {
+            Entry::Occupied(entry) => {
+                let state = entry.into_mut();
+                state.health = Some((message.map(SharedString::new), health));
+                if let Some(name) = name {
+                    state.name = name;
+                }
             }
-        } else if let Some(name) = name {
-            self.health_statuses.insert(
-                id,
-                LanguageServerHealthStatus {
-                    health: Some((message.map(SharedString::new), health)),
-                    name,
-                },
-            );
+            Entry::Vacant(entry) => {
+                if let Some(name) = name {
+                    entry.insert(LanguageServerHealthStatus {
+                        health: Some((message.map(SharedString::new), health)),
+                        name,
+                    });
+                }
+            }
         }
     }
 
