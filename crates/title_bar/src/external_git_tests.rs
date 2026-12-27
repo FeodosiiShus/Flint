@@ -202,3 +202,46 @@ async fn external_git_branch_shows_in_the_background_beside_another_project(
     let (_directory, app) = repository();
     check_out_outside(&app, &app.join(".git"), Around::Background, cx).await;
 }
+
+#[gpui::test]
+async fn branch_widget_follows_a_file_of_a_worktree_inside_the_project(cx: &mut TestAppContext) {
+    let (_directory, app) = repository();
+    git(&app, &["worktree", "add", "-b", "nested", "nested"]);
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        AppState::test(cx);
+        PlatformTitleBar::init(cx);
+        editor::init(cx);
+    });
+    let fs = RealFs::new(None, cx.executor());
+    let project = Project::test(fs, [app.as_path()], cx).await;
+    project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    workspace.update_in(cx, |workspace, window, cx| {
+        let title_bar = cx.new(|cx| TitleBar::new("title-bar", workspace, None, window, cx));
+        workspace.set_titlebar_item(title_bar.into(), window, cx);
+    });
+    cx.update(|window, _| window.activate_window());
+    wait_for_widget("main", &project, cx).await;
+
+    workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_abs_path(
+                app.join("nested/a.txt"),
+                workspace::OpenOptions::default(),
+                window,
+                cx,
+            )
+        })
+        .await
+        .expect("the file of the nested worktree opens");
+
+    // Git Log and its Cherry-Pick work on the active repository, so the widget names its branch.
+    wait_for_widget("nested", &project, cx).await;
+    assert_eq!(known_branch(&project, cx).as_deref(), Some("nested"));
+}
