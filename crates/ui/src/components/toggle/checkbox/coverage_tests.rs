@@ -12,7 +12,7 @@ fn checkbox_new_initializes_defaults() {
     assert!(!checkbox.visualization);
     assert_eq!(checkbox.label, None);
     assert_eq!(checkbox.label_size, LabelSize::Default);
-    assert_eq!(checkbox.label_color, Color::Muted);
+    assert_eq!(checkbox.label_color, Color::Default);
     assert!(checkbox.tooltip.is_none());
     assert!(checkbox.on_click.is_none());
     assert_eq!(checkbox.tab_index, None);

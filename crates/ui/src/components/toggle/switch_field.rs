@@ -78,11 +78,22 @@ impl SwitchField {
 
 impl RenderOnce for SwitchField {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let (label_color, description_color) = if self.disabled {
+            (Color::Disabled, Color::Disabled)
+        } else {
+            (Color::Default, Color::Muted)
+        };
+        let title = |label: SharedString| Label::new(label).color(label_color);
+        let explanation = |description: SharedString| {
+            Label::new(description)
+                .size(LabelSize::Small)
+                .color(description_color)
+        };
         let tooltip = self
             .tooltip
             .zip(self.label.clone())
             .map(|(tooltip_fn, label)| {
-                h_flex().gap_0p5().child(Label::new(label)).child(
+                h_flex().gap_0p5().child(title(label)).child(
                     IconButton::new("tooltip_button", IconName::Info)
                         .icon_size(IconSize::XSmall)
                         .icon_color(Color::Muted)
@@ -110,18 +121,18 @@ impl RenderOnce for SwitchField {
                     .gap_0p5()
                     .max_w_5_6()
                     .child(tooltip)
-                    .child(Label::new(description.clone()).color(Color::Muted))
+                    .child(explanation(description.clone()))
                     .into_any_element(),
                 (Some(description), None) => v_flex()
                     .gap_0p5()
                     .max_w_5_6()
-                    .when_some(self.label, |this, label| this.child(Label::new(label)))
-                    .child(Label::new(description.clone()).color(Color::Muted))
+                    .when_some(self.label, |this, label| this.child(title(label)))
+                    .child(explanation(description.clone()))
                     .into_any_element(),
                 (None, Some(tooltip)) => tooltip.into_any_element(),
                 (None, None) => {
                     if let Some(label) = self.label.clone() {
-                        Label::new(label).into_any_element()
+                        title(label).into_any_element()
                     } else {
                         gpui::Empty.into_any_element()
                     }

@@ -110,7 +110,7 @@ impl ToggleMark {
         } else if self.disabled {
             cx.theme().colors().border_disabled
         } else {
-            separator_color(cx)
+            empty_outline(cx)
         };
         let (off, on, on_outline) = if self.disabled {
             let fills = ToggleFills::disabled(cx);
@@ -129,7 +129,10 @@ impl ToggleMark {
             };
             (off, on, on_outline)
         };
-        let focus_ring = keyboard_focus_ring(toggle_focus_color(self.on, cx));
+        let ring_color = toggle_focus_color(self.on, cx);
+        let focus_ring = keyboard_focus_ring(ring_color);
+        // The outline would show as a second line around the ring.
+        let focused_outline = if self.on { on_outline } else { ring_color };
         let follows_mouse = self.follows_mouse;
         let content = self.content;
         let turned_on = self.on;
@@ -145,7 +148,9 @@ impl ToggleMark {
             .border_1()
             .when_some(self.keyboard, |this, (tab_index, on_click)| {
                 this.tab_index(tab_index)
-                    .focus_visible(move |style| style.shadow(vec![focus_ring]))
+                    .focus_visible(move |style| {
+                        style.border_color(focused_outline).shadow(vec![focus_ring])
+                    })
                     .when_some(on_click, |this, on_click| {
                         this.on_click(move |click, window, cx| {
                             cx.stop_propagation();
@@ -183,6 +188,17 @@ impl ToggleMark {
     }
 }
 
+/// Strong enough to be seen without the fill, which light surfaces almost swallow.
+const EMPTY_OUTLINE_OPACITY_LIGHT: f32 = 0.5;
+
+fn empty_outline(cx: &App) -> Hsla {
+    if cx.theme().appearance().is_light() {
+        gpui::black().opacity(EMPTY_OUTLINE_OPACITY_LIGHT)
+    } else {
+        separator_color(cx)
+    }
+}
+
 /// Blue on blue would not show.
 pub(super) fn toggle_focus_color(on: bool, cx: &App) -> Hsla {
     if on {
@@ -214,4 +230,21 @@ fn mix(off: Hsla, on: Hsla, position: f32) -> Hsla {
         b: channel(from.b, to.b),
         a: alpha,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::utils::calculate_contrast_ratio;
+
+    #[test]
+    fn the_outline_of_an_empty_mark_stands_out_on_every_light_surface() {
+        let outline = gpui::black().opacity(EMPTY_OUTLINE_OPACITY_LIGHT);
+        let frame: Hsla = gpui::rgb(0xdcdcdc).into();
+        let hovered_card = frame.blend(gpui::black().opacity(OPEN_FILL_OPACITY));
+        for surface in [gpui::white(), frame, hovered_card] {
+            let ratio = calculate_contrast_ratio(surface.blend(outline), surface);
+            assert!(ratio >= 3., "{ratio} on {surface:?}");
+        }
+    }
 }

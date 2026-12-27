@@ -25,6 +25,7 @@ pub struct ChoiceCard {
     description: Option<SharedString>,
     is_selected: bool,
     invalid: bool,
+    disabled: bool,
     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
 }
 
@@ -62,6 +63,7 @@ impl ChoiceCard {
             description: None,
             is_selected,
             invalid: false,
+            disabled: false,
             on_click: None,
         }
     }
@@ -78,6 +80,11 @@ impl ChoiceCard {
         self
     }
 
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
     /// The card is only focusable and shows a pointer cursor once a click handler is set.
     pub fn on_click(
         mut self,
@@ -90,23 +97,28 @@ impl ChoiceCard {
 
 impl RenderOnce for ChoiceCard {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let on_click = self.on_click.filter(|_| !self.disabled);
+        let (label_color, description_color) = if self.disabled {
+            (Color::Disabled, Color::Disabled)
+        } else {
+            (Color::Default, Color::Muted)
+        };
         let mark_id = "mark";
         let (role, mark) = match self.kind {
             ChoiceCardKind::Radio => (
                 Role::RadioButton,
-                radio_mark(mark_id, self.is_selected, false, cx),
+                radio_mark(mark_id, self.is_selected, self.disabled, cx),
             ),
             ChoiceCardKind::Checkbox => (
                 Role::CheckBox,
-                checkbox_mark(mark_id, self.is_selected, window),
+                checkbox_mark(mark_id, self.is_selected, self.disabled, window),
             ),
         };
-        let mark = mark
-            .invalid(self.invalid)
-            .follows_mouse(self.on_click.is_some());
+        let mark = mark.invalid(self.invalid).follows_mouse(on_click.is_some());
         let hover_fill = light_fill(OPEN_FILL_OPACITY, cx);
         let pressed_fill = light_fill(PRESSED_FILL_OPACITY, cx);
-        let focus_ring = keyboard_focus_ring(cx.theme().colors().border_focused);
+        let ring_color = cx.theme().colors().border_focused;
+        let focus_ring = keyboard_focus_ring(ring_color);
 
         raised_card(GLASS_RADIUS_MEDIUM, cx)
             .h_flex()
@@ -126,18 +138,22 @@ impl RenderOnce for ChoiceCard {
             .min_h(rems_from_px(28_f32))
             .items_start()
             .gap_1p5()
-            .when(self.is_selected, |this| {
+            .when(self.is_selected && !self.disabled, |this| {
                 this.border_color(cx.theme().colors().text_accent)
             })
             .when(self.invalid, |this| this.border_color(danger_color(cx)))
             .px_2()
             .py_1()
-            .when_some(self.on_click, |this, on_click| {
+            .when(self.disabled, |this| this.cursor_not_allowed())
+            .when_some(on_click, |this, on_click| {
                 this.tab_index(0)
                     .cursor_pointer()
                     .hover(move |style| style.bg(hover_fill))
                     .active(move |style| style.bg(pressed_fill))
-                    .focus_visible(move |style| style.shadow(vec![focus_ring]))
+                    // The outline would show as a second line around the ring.
+                    .focus_visible(move |style| {
+                        style.border_color(ring_color).shadow(vec![focus_ring])
+                    })
                     .on_click(on_click)
             })
             .child(mark.render(cx))
@@ -146,12 +162,12 @@ impl RenderOnce for ChoiceCard {
                     .min_w_0()
                     .flex_1()
                     .gap_0p5()
-                    .child(Label::new(self.label))
+                    .child(Label::new(self.label).color(label_color))
                     .when_some(self.description, |this, description| {
                         this.child(
                             Label::new(description)
                                 .size(LabelSize::Small)
-                                .color(Color::Muted),
+                                .color(description_color),
                         )
                     }),
             )
@@ -173,8 +189,8 @@ impl Component for ChoiceCard {
                 .description("Keeps every commit of both branches.")
                 .on_click(|_, _, _| {})
         };
-        let states = |title: &'static str, ids: [&'static str; 5], selected: bool| {
-            let [rest, hovered, pressed, focused, invalid] = ids;
+        let states = |title: &'static str, ids: [&'static str; 6], selected: bool| {
+            let [rest, hovered, pressed, focused, invalid, disabled] = ids;
             example_group_with_title(
                 title,
                 vec![
@@ -189,6 +205,10 @@ impl Component for ChoiceCard {
                         "Invalid",
                         card(invalid, selected).invalid(true).into_any_element(),
                     ),
+                    single_example(
+                        "Disabled",
+                        card(disabled, selected).disabled(true).into_any_element(),
+                    ),
                 ],
             )
         };
@@ -196,12 +216,12 @@ impl Component for ChoiceCard {
             .gap_6()
             .child(states(
                 "Not chosen",
-                ["off", "off-hover", "off-pressed", "off-focus", "off-invalid"],
+                ["off", "off-hover", "off-pressed", "off-focus", "off-invalid", "off-disabled"],
                 false,
             ))
             .child(states(
                 "Chosen",
-                ["on", "on-hover", "on-pressed", "on-focus", "on-invalid"],
+                ["on", "on-hover", "on-pressed", "on-focus", "on-invalid", "on-disabled"],
                 true,
             ))
             .child(example_group_with_title(

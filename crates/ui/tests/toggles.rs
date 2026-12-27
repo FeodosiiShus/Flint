@@ -276,7 +276,7 @@ fn the_keyboard_shows_a_ring_inside_the_control_and_a_click_shows_none(cx: &mut 
 
 #[gpui::test]
 fn a_disabled_control_ignores_the_mouse(cx: &mut TestAppContext) {
-    let controls: [(Build, f32); 3] = [
+    let controls: [(Build, f32); 4] = [
         (
             |on, cx| {
                 Checkbox::new("checkbox", ToggleState::from(on))
@@ -298,6 +298,15 @@ fn a_disabled_control_ignores_the_mouse(cx: &mut TestAppContext) {
         (
             |on, cx| {
                 Radio::new("radio", on)
+                    .disabled(true)
+                    .on_click(cx.listener(|probe, _, _, _| probe.on = true))
+                    .into_any_element()
+            },
+            16.,
+        ),
+        (
+            |on, cx| {
+                ChoiceCard::radio("card", "Merge", on)
                     .disabled(true)
                     .on_click(cx.listener(|probe, _, _, _| probe.on = true))
                     .into_any_element()
@@ -369,4 +378,19 @@ fn only_the_outline_tells_the_chosen_card(cx: &mut TestAppContext) {
 
     let mark = shape_of(cx, 16., 16.);
     assert_eq!(mark.fill, accent(cx), "the card has the mark of a radio");
+}
+
+#[gpui::test]
+fn the_ring_of_a_card_replaces_its_outline(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx, false, choice_card);
+    let is_card = |bounds: Bounds<Pixels>| bounds.size.width == px(300.);
+    let rest = shapes(cx, is_card).remove(0);
+    focus_by_keyboard(cx);
+    assert_eq!(focus_rings(cx), [rest.bounds]);
+    let focused = shapes(cx, is_card).remove(0);
+    assert_eq!(
+        focused.outline,
+        color(cx, |cx| cx.theme().colors().border_focused)
+    );
+    assert_eq!(focused.bounds, rest.bounds);
 }

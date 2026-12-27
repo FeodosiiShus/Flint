@@ -46,7 +46,7 @@ impl Checkbox {
             visualization: false,
             label: None,
             label_size: LabelSize::Default,
-            label_color: Color::Muted,
+            label_color: Color::Default,
             tooltip: None,
             on_click: None,
             tab_index: None,
@@ -127,9 +127,19 @@ fn check(icon: IconName, color: Color, window: &Window) -> AnyElement {
 }
 
 /// The box of a checkbox, without its label and its clicks.
-pub(crate) fn checkbox_mark(id: impl Into<ElementId>, on: bool, window: &Window) -> ToggleMark {
-    let content = on.then(|| check(IconName::CheckBoxMark, Color::Custom(white()), window));
-    ToggleMark::new(id, COMPONENT_CORNER_RADII.checkbox, on, content)
+pub(crate) fn checkbox_mark(
+    id: impl Into<ElementId>,
+    on: bool,
+    disabled: bool,
+    window: &Window,
+) -> ToggleMark {
+    let color = if disabled {
+        Color::Disabled
+    } else {
+        Color::Custom(white())
+    };
+    let content = on.then(|| check(IconName::CheckBoxMark, color, window));
+    ToggleMark::new(id, COMPONENT_CORNER_RADII.checkbox, on, content).disabled(disabled)
 }
 
 impl Checkbox {
