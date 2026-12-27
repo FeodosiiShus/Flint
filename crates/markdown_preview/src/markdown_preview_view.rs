@@ -986,7 +986,7 @@ impl Render for MarkdownPreview {
                         .track_scroll(&self.scroll_handle)
                         .restrict_scroll_to_axis()
                         .p_4()
-                        .child({
+                        .child(crate::reading_page::page({
                             let markdown_element = self.render_markdown_element(window, cx);
                             let markdown = self.markdown.clone();
                             right_click_menu("markdown-preview-context-menu")
@@ -1042,7 +1042,7 @@ impl Render for MarkdownPreview {
                                             })
                                     }))
                                 })
-                        }),
+                        })),
                 ),
             )
             .custom_scrollbars(
