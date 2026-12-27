@@ -22,7 +22,7 @@ use replaced_edits::Offer;
 pub(crate) use replaced_edits::offer as offer_replaced_edits;
 
 mod changed_files;
-pub(crate) mod replaced_edits;
+pub mod replaced_edits;
 
 gpui::actions!(
     editor,

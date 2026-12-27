@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use collections::HashMap;
-use fs::MTime;
+use fs::{ContentDigest, MTime};
 use gpui::{
     App, AppContext as _, Context, Entity, EntityId, Global, Subscription, Task, WeakEntity, Window,
 };
@@ -177,34 +177,40 @@ impl ChangedFiles {
             // Files in another encoding can't be read like this. They count as different.
             let on_disk = on_disk.await.log_err();
             let shown = buffer.read_with(cx, |buffer, _| buffer.as_rope().clone());
-            let is_same = cx
+            let (is_same, digest) = cx
                 .background_spawn(async move {
-                    on_disk.is_some_and(|mut on_disk| {
+                    on_disk.map_or((false, None), |mut on_disk| {
+                        let digest = ContentDigest::of_bytes(on_disk.as_bytes());
                         LineEnding::normalize(&mut on_disk);
-                        shown.len() == on_disk.len() && shown.to_string() == on_disk
+                        let same = shown.len() == on_disk.len() && shown.to_string() == on_disk;
+                        (same, Some(digest))
                     })
                 })
                 .await;
-            this.update(cx, |this, cx| this.compared(&buffer, is_same, cx))
+            this.update(cx, |this, cx| this.compared(&buffer, is_same, digest, cx))
                 .ok();
         }));
     }
 
-    fn compared(&mut self, buffer: &Entity<Buffer>, is_same: bool, cx: &mut Context<Self>) {
+    fn compared(
+        &mut self,
+        buffer: &Entity<Buffer>,
+        is_same: bool,
+        digest: Option<ContentDigest>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(file) = self.files.get_mut(&buffer.entity_id()) else {
             return;
         };
         file.comparison = None;
         let still_conflicts = buffer.read(cx).has_conflict();
-        if still_conflicts && is_same {
-            // Nothing to choose from: this only marks the text as saved.
-            let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
-            cx.background_spawn(async move {
-                if let Ok(reloaded) = reload.await {
-                    reloaded.log_err();
-                }
-            })
-            .detach();
+        if still_conflicts
+            && is_same
+            && let Some(digest) = digest
+        {
+            buffer.update(cx, |buffer, cx| {
+                buffer.accept_unchanged_text(digest, cx);
+            });
         }
         let has_conflict = still_conflicts && !is_same;
         let written = buffer

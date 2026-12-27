@@ -2,6 +2,13 @@
 //! the file that it read before the last save.
 
 use super::*;
+use edit_history::History;
+use gpui::{AsyncApp, TaskExt as _, WeakEntity};
+use std::{path::Path, sync::Arc, time::SystemTime};
+use util::{
+    paths::{PathMatcher, PathStyle},
+    rel_path::RelPath,
+};
 
 /// Edits older than this count as settled: a later write of the file may change them freely.
 const RECENT: Duration = Duration::from_secs(10 * 60);
@@ -15,6 +22,8 @@ pub(super) struct OwnEdits {
     saved: Vec<Saved>,
     /// Whether the file was read again since the last save, which starts a new pair.
     reloaded_since_save: bool,
+    /// The newest write of the history.
+    writing: Option<Write>,
     replaced: Option<ReplacedEdits>,
 }
 
@@ -163,7 +172,172 @@ impl ReplacedEdits {
     }
 }
 
+/// Changes whenever a history starts, for its settings to be applied to it.
+pub struct HistoryStarted;
+
+impl gpui::Global for HistoryStarted {}
+
+#[derive(Clone)]
+struct Recorded(Arc<History>);
+
+impl gpui::Global for Recorded {}
+
+/// Keeps what is saved on disk from now on, so that it is still there after a restart.
+pub fn set_edit_history(history: Arc<History>, cx: &mut App) {
+    cx.set_global(Recorded(history.clone()));
+    cx.set_global(HistoryStarted);
+    // What grew too old while Flint was closed goes now, not at the next save.
+    cx.background_spawn(async move { history.prune(SystemTime::now()) })
+        .detach_and_log_err(cx);
+}
+
+pub fn edit_history(cx: &App) -> Option<Arc<History>> {
+    cx.try_global::<Recorded>()
+        .map(|recorded| recorded.0.clone())
+}
+
+/// The `private_files` of the user. A worktree of a single file doesn't match them itself.
+struct NeverRecorded(PathMatcher);
+
+impl gpui::Global for NeverRecorded {}
+
+pub fn never_record_in_history(private_files: PathMatcher, cx: &mut App) {
+    cx.set_global(NeverRecorded(private_files));
+}
+
+fn is_matched(matcher: &PathMatcher, path: &Path) -> bool {
+    path.ancestors().any(|ancestor| {
+        let relative = ancestor
+            .components()
+            .filter(|component| matches!(component, std::path::Component::Normal(_)))
+            .collect::<std::path::PathBuf>();
+        RelPath::new(&relative, PathStyle::local()).is_ok_and(|path| matcher.is_match(&*path))
+    })
+}
+
+/// Ends with why it failed, if it did.
+type Write = Shared<Task<Option<String>>>;
+
+/// The writes of the history that may still be running, of closed buffers too.
+#[derive(Default)]
+struct PendingWrites(Vec<Write>);
+
+impl gpui::Global for PendingWrites {}
+
+/// Ends when every save is in the history. Quitting waits for it.
+pub fn edit_history_written(cx: &App) -> impl Future<Output = ()> + use<> {
+    let pending = cx
+        .try_global::<PendingWrites>()
+        .map(|pending| pending.0.clone())
+        .unwrap_or_default();
+    async move {
+        futures::future::join_all(pending).await;
+    }
+}
+
+/// What to tell the user when the history could not be written or removed.
+pub struct EditHistoryFailure(pub String);
+
+impl gpui::Global for EditHistoryFailure {}
+
 impl Buffer {
+    /// Writes the newest pair to the history. A private file stays in memory.
+    fn record_newest_save(&mut self, cx: &mut App) {
+        let Some(saved) = self.own_edits.saved.last().cloned() else {
+            return;
+        };
+        self.write_history(cx, move |history, path| {
+            let texts = edit_history::Texts {
+                before: saved.before_edits.to_string(),
+                saved: saved.text.to_string(),
+            };
+            history.record(path, &texts, SystemTime::now())
+        });
+    }
+
+    /// What another program wrote over stays in the history when it runs out of room.
+    fn keep_overwritten_version(&mut self, cx: &mut App) {
+        let Some(saved_at) = self.own_edits.saved.last().map(|saved| saved.at) else {
+            return;
+        };
+        if self.was_restored_since(saved_at, cx) {
+            return;
+        }
+        let now = self.as_rope().clone();
+        self.write_history(cx, move |history, path| {
+            history.mark_newest_overwritten(path, |texts| {
+                !has_edits(&now.to_string(), &texts.before, &texts.saved)
+            })
+        });
+    }
+
+    /// Runs `write` off the main thread, after the writes that were started before it.
+    fn write_history(
+        &mut self,
+        cx: &mut App,
+        write: impl FnOnce(&History, &Path) -> Result<()> + Send + 'static,
+    ) {
+        let Some(history) = edit_history(cx) else {
+            return;
+        };
+        let Some(file) = self.file().and_then(|file| file.as_local()) else {
+            return;
+        };
+        if file.is_private() {
+            return;
+        }
+        let path = file.abs_path(cx);
+        let never = cx
+            .try_global::<NeverRecorded>()
+            .map(|never| never.0.clone());
+        let previous = self.own_edits.writing.take();
+        let written = cx
+            .background_executor()
+            .spawn(async move {
+                // In order, so that an older save never ends up as the newest version.
+                if let Some(previous) = previous {
+                    previous.await;
+                }
+                // A link may lead to a private file.
+                let real = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                if never.is_some_and(|never| is_matched(&never, &path) || is_matched(&never, &real))
+                {
+                    return None;
+                }
+                write(&history, &path)
+                    .err()
+                    .map(|error| format!("{error:#}"))
+            })
+            .shared();
+        self.own_edits.writing = Some(written.clone());
+        let pending = &mut cx.default_global::<PendingWrites>().0;
+        pending.retain(|write| write.peek().is_none());
+        pending.push(written.clone());
+        cx.spawn(async move |cx| {
+            if let Some(error) = written.await {
+                log::error!("writing the edit history: {error}");
+                cx.update(|cx| {
+                    let message =
+                        format!("The file is saved, but its edit history is not: {error}");
+                    cx.set_global(EditHistoryFailure(message));
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// A reload waits for this, so that the version it replaces is in the history by then. A
+    /// write that fails is reported and holds nothing up.
+    pub(super) async fn save_written(this: &WeakEntity<Self>, cx: &mut AsyncApp) {
+        let writing = this
+            .read_with(cx, |this, _| this.own_edits.writing.clone())
+            .ok()
+            .flatten();
+        if let Some(writing) = writing {
+            writing.await;
+        }
+    }
+
     pub fn take_replaced_edits(&mut self) -> Option<ReplacedEdits> {
         self.own_edits.replaced.take()
     }
@@ -173,7 +347,31 @@ impl Buffer {
         self.own_edits.saved.clear();
     }
 
-    pub(super) fn note_save(&mut self, cx: &App) {
+    pub fn accept_unchanged_text(&mut self, digest: ContentDigest, cx: &mut Context<Self>) {
+        let was_dirty = self.is_dirty();
+        let mtime = self
+            .file
+            .as_ref()
+            .and_then(|file| file.disk_state().mtime());
+        let text = self.as_rope().clone();
+        self.own_edits.loaded = Some(text);
+        self.own_edits.reloaded_since_save = true;
+        self.has_conflict = false;
+        let version = self.version();
+        self.saved_version = version;
+        self.has_unsaved_edits
+            .set((self.saved_version.clone(), false));
+        self.saved_digest = Some(digest);
+        self.saved_mtime = mtime;
+        self.was_changed();
+        self.non_text_state_update_count += 1;
+        if was_dirty != self.is_dirty() {
+            cx.emit(BufferEvent::DirtyChanged);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn note_save(&mut self, cx: &mut App) {
         let now = cx.background_executor().now();
         let text = self.as_rope().clone();
         let before_edits = self
@@ -199,6 +397,7 @@ impl Buffer {
         if own.saved.len() > MOST_PAIRS {
             own.saved.remove(0);
         }
+        self.record_newest_save(cx);
     }
 
     pub(super) fn edits_at_risk(&self, cx: &App) -> Option<ReplacedEdits> {
@@ -240,7 +439,13 @@ impl Buffer {
 
     /// Called once a reload has put the text of the disk into the buffer. With
     /// `has_typed_text` the buffer also has what was typed meanwhile, which is not on the disk.
-    pub(super) fn finish_reload(&mut self, at_risk: Option<ReplacedEdits>, has_typed_text: bool) {
+    pub(super) fn finish_reload(
+        &mut self,
+        at_risk: Option<ReplacedEdits>,
+        has_typed_text: bool,
+        cx: &mut App,
+    ) {
+        self.keep_overwritten_version(cx);
         if !has_typed_text {
             self.own_edits.loaded = Some(self.as_rope().clone());
         }

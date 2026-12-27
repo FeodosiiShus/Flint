@@ -27,6 +27,7 @@ mod document_colors;
 mod document_links;
 mod document_symbols;
 mod editor_settings;
+mod editor_style;
 mod element;
 mod emmet_ext;
 mod fold;
@@ -92,6 +93,20 @@ mod signature_help;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
 
+use crate::{
+    bookmarks::BookmarksTabState,
+    code_context_menus::CompletionsMenuSource,
+    editor_settings::MultiCursorModifier,
+    hover_links::{find_url, find_url_from_range},
+    inlays::{
+        InlineValueCache,
+        inlay_hints::{LspInlayHintData, inlay_hint_settings},
+    },
+    scroll::ScrollOffset,
+    selections_collection::resolve_selections_wrapping_blocks,
+    semantic_tokens::SemanticTokenState,
+    signature_help::{SignatureHelpHiddenBy, SignatureHelpState},
+};
 use ::git::{Blame, status::FileStatus};
 pub(crate) use actions::*;
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, BuildError};
@@ -131,6 +146,7 @@ pub use editor_settings::{
     DocumentColorsRenderMode, EditorSettings, EditorSettingsScrollbarProxy, OpenResultsIn,
     ScrollBeyondLastLine, ScrollbarAxes, SearchSettings, ui_scrollbar_settings_from_raw,
 };
+pub use editor_style::EditorStyle;
 pub use element::{
     CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine, PointForPosition,
     file_status_label_color, render_breadcrumb_text,
@@ -256,9 +272,7 @@ use std::{
 pub use text::Bias;
 use text::{BufferId, FromAnchor, OffsetUtf16, Rope, ToOffset as _, ToPoint as _};
 pub use text_editor_with_preview::{EditorPreview, PreviewLayout};
-use theme::{
-    AccentColors, ActiveTheme, GlobalTheme, PlayerColor, StatusColors, SyntaxTheme, Theme,
-};
+use theme::{AccentColors, ActiveTheme, GlobalTheme, PlayerColor, Theme};
 use theme_settings::{ThemeSettings, observe_buffer_font_size_adjustment};
 use ui::{
     CloseButton, CloseButtonSize, ContextMenu, IconButtonShape, Indicator, KeyBinding, Tooltip,
@@ -277,21 +291,6 @@ use workspace::{
 };
 pub use zed_actions::editor::RevealInFileManager;
 use zed_actions::editor::{MoveDown, MoveUp};
-
-use crate::{
-    bookmarks::BookmarksTabState,
-    code_context_menus::CompletionsMenuSource,
-    editor_settings::MultiCursorModifier,
-    hover_links::{find_url, find_url_from_range},
-    inlays::{
-        InlineValueCache,
-        inlay_hints::{LspInlayHintData, inlay_hint_settings},
-    },
-    scroll::ScrollOffset,
-    selections_collection::resolve_selections_wrapping_blocks,
-    semantic_tokens::SemanticTokenState,
-    signature_help::{SignatureHelpHiddenBy, SignatureHelpState},
-};
 
 pub const FILE_HEADER_HEIGHT: u32 = 2;
 pub const BUFFER_HEADER_PADDING: Rems = rems(0.25);
@@ -341,6 +340,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(GlobalBlameRenderer(Arc::new(())));
     cx.set_global(breadcrumbs::RenderBreadcrumbText(render_breadcrumb_text));
 
+    disk_banner::replaced_edits::init(cx);
     workspace::register_project_item::<Editor>(cx);
     workspace::FollowableViewRegistry::register::<Editor>(cx);
     workspace::register_serializable_item::<Editor>(cx);
@@ -499,45 +499,6 @@ pub enum SoftWrap {
     EditorWidth,
     /// Soft wrap line at the preferred line length or the editor width (whichever is smaller).
     Bounded(u32),
-}
-
-#[derive(Clone)]
-pub struct EditorStyle {
-    pub background: Hsla,
-    pub border: Hsla,
-    pub local_player: PlayerColor,
-    pub text: TextStyle,
-    pub scrollbar_width: Pixels,
-    pub syntax: Arc<SyntaxTheme>,
-    pub status: StatusColors,
-    pub inlay_hints_style: HighlightStyle,
-    pub unnecessary_code_fade: f32,
-    pub show_underlines: bool,
-}
-
-impl Default for EditorStyle {
-    fn default() -> Self {
-        static NONE_SYNTAX: std::sync::LazyLock<Arc<SyntaxTheme>> =
-            std::sync::LazyLock::new(|| Arc::new(SyntaxTheme::default()));
-        // Views build a style on every render, and these colors are parsed from their hex codes.
-        static DARK_STATUS: std::sync::LazyLock<StatusColors> =
-            std::sync::LazyLock::new(StatusColors::dark);
-        Self {
-            background: Hsla::default(),
-            border: Hsla::default(),
-            local_player: PlayerColor::default(),
-            text: TextStyle::default(),
-            scrollbar_width: Pixels::default(),
-            syntax: NONE_SYNTAX.clone(),
-            // HACK: Status colors don't have a real default.
-            // We should look into removing the status colors from the editor
-            // style and retrieve them directly from the theme.
-            status: DARK_STATUS.clone(),
-            inlay_hints_style: HighlightStyle::default(),
-            unnecessary_code_fade: Default::default(),
-            show_underlines: true,
-        }
-    }
 }
 
 pub fn make_inlay_hints_style(cx: &App) -> HighlightStyle {
@@ -11134,6 +11095,7 @@ impl Editor {
             inlay_hints_style: make_inlay_hints_style(cx),
             unnecessary_code_fade: settings.unnecessary_code_fade,
             show_underlines: self.diagnostics_enabled(),
+            placeholder_inset: Pixels::ZERO,
         }
     }
 

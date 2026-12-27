@@ -529,7 +529,7 @@ fn main() {
         #[cfg(target_os = "linux")]
         prewarm_fonts(cx);
 
-        editor::init(cx);
+        editor::disk_banner::replaced_edits::init_for_app(cx);
         media_viewer::init(cx);
         diagnostics::init(cx);
 

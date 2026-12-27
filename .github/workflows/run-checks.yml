@@ -212,6 +212,7 @@ jobs:
           SHARD_PACKAGES: ${{ matrix.shard.packages }}
           SHARD_FEATURES: ${{ matrix.shard.features }}
           SHARD_PARTITION: ${{ matrix.shard.partition }}
+          UPDATE_DESIGN_PICTURES: ${{ contains(format(' {0} ', matrix.shard.packages), ' ui ') && 'Banner' || '' }}
         run: |
           set -o pipefail
           arguments=(nextest run --locked --profile ci --tests --no-tests=warn)
@@ -271,6 +272,17 @@ jobs:
         with:
           name: junit-${{ strategy.job-index }}
           path: ${{ runner.temp }}/report
+          retention-days: 1
+          overwrite: true
+
+      - name: Upload design pictures
+        if: ${{ always() && contains(format(' {0} ', matrix.shard.packages), ' ui ') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: design-pictures-${{ strategy.job-index }}
+          path: |
+            crates/ui/design/elements
+            target/design-pictures
           retention-days: 1
           overwrite: true
 

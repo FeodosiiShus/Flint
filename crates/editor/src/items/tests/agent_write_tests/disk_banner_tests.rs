@@ -15,6 +15,18 @@ async fn write_over_unsaved_text<'a>(
     (fs, editor, cx)
 }
 
+async fn write_over_unsaved_text_with_room<'a>(
+    content: &str,
+    cx: &'a mut gpui::TestAppContext,
+) -> (Arc<FakeFs>, Entity<Editor>, &'a mut VisualTestContext) {
+    let (fs, editor, cx) = open_with_room(cx).await;
+    cx.dispatch_action(crate::actions::MoveToBeginning);
+    cx.simulate_input("mine ");
+    agent_writes(&fs, content).await;
+    wait_for_the_autosave(cx);
+    (fs, editor, cx)
+}
+
 fn wait_for_the_autosave(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_secs(1));
@@ -63,16 +75,16 @@ async fn keeping_mine_saves_it_and_autosave_goes_on(cx: &mut gpui::TestAppContex
 
 #[gpui::test]
 async fn loading_from_disk_can_be_taken_back(cx: &mut gpui::TestAppContext) {
-    let (fs, editor, cx) = write_over_unsaved_text("original\n\nagent\n", cx).await;
+    let (fs, editor, cx) = write_over_unsaved_text_with_room("original\n\nend\nagent\n", cx).await;
 
     click("disk-load", cx);
-    assert_eq!(text(&editor, cx), "original\n\nagent\n");
+    assert_eq!(text(&editor, cx), "original\n\nend\nagent\n");
     assert_eq!(cx.debug_bounds("disk-keep-mine"), None);
 
     click("disk-restore", cx);
-    assert_eq!(text(&editor, cx), "mine original\n\nagent\n");
+    assert_eq!(text(&editor, cx), "mine original\n\nend\nagent\n");
     assert_eq!(cx.debug_bounds("disk-banner"), None);
-    assert_eq!(text_on_disk(&fs).await, "mine original\n\nagent\n");
+    assert_eq!(text_on_disk(&fs).await, "mine original\n\nend\nagent\n");
 }
 
 #[gpui::test]
@@ -256,8 +268,7 @@ async fn a_conflict_that_ends_takes_its_notification_away(cx: &mut gpui::TestApp
 
 #[gpui::test]
 async fn a_choice_in_one_pane_counts_in_the_other(cx: &mut gpui::TestAppContext) {
-    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
-    fs.unpause_events_and_flush();
+    let (fs, editor, cx) = open_with_room(cx).await;
     let workspace = workspace_of(&editor, cx);
     cx.dispatch_action(workspace::SplitRight::default());
     cx.run_until_parked();
@@ -270,8 +281,9 @@ async fn a_choice_in_one_pane_counts_in_the_other(cx: &mut gpui::TestAppContext)
                 .count()
         })
     };
+    cx.dispatch_action(crate::actions::MoveToBeginning);
     cx.simulate_input("mine ");
-    agent_writes(&fs, "original\n\nagent\n").await;
+    agent_writes(&fs, "original\n\nend\nagent\n").await;
     wait_for_the_autosave(cx);
     assert_eq!(strips(cx), 2);
 

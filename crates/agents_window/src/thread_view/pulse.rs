@@ -12,7 +12,7 @@ use gpui::{
     Bounds, ContentMask, EntityId, Hsla, Pixels, TextAlign, TextRun, TransformationMatrix, canvas,
     fill, point, pulsating_between, radians,
 };
-use ui::prelude::*;
+use ui::{SPINNER_TRACK_OPACITY, prelude::*};
 use util::ResultExt as _;
 
 use super::format::format_duration;
@@ -169,7 +169,17 @@ impl Pulses {
                     window
                         .paint_svg(
                             placed.bounds,
-                            IconName::LoadCircle.path().into(),
+                            IconName::SpinnerTrack.path().into(),
+                            None,
+                            TransformationMatrix::default(),
+                            color.opacity(SPINNER_TRACK_OPACITY),
+                            cx,
+                        )
+                        .log_err();
+                    window
+                        .paint_svg(
+                            placed.bounds,
+                            IconName::Spinner.path().into(),
                             None,
                             rotation,
                             *color,
