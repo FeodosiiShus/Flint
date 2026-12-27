@@ -974,3 +974,11 @@ async fn copies_that_could_not_be_removed_are_reported(cx: &mut gpui::TestAppCon
     });
     assert_eq!(shown, 1);
 }
+
+/// Measurement programs set their data directory after this, which fails once it was read.
+#[gpui::test]
+async fn the_editor_alone_starts_no_history(cx: &mut gpui::TestAppContext) {
+    init_test(cx, |_| {});
+
+    assert!(cx.update(|cx| language::edit_history(cx).is_none()));
+}
