@@ -31,6 +31,7 @@ mod child_session_view;
 mod code_blocks;
 pub(crate) mod composer;
 mod elicitation_card;
+pub(crate) use elicitation_card::attachments::delete_answer_pictures;
 mod file_cards;
 mod find;
 mod format;

@@ -3,6 +3,7 @@
 //! shows until the agent has loaded the rest. Beside them is how the user left the window, so that
 //! it opens again as it was.
 
+use crate::thread_view::delete_answer_pictures;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -847,7 +848,9 @@ impl ThreadStore {
         if let Some(deleted) = &mut self.deleted_while_loading {
             deleted.insert(id);
         }
-        self.threads.remove(&id);
+        if let Some(deleted) = self.threads.remove(&id) {
+            delete_answer_pictures(&deleted.session_id, cx);
+        }
         self.write(DbOperation::Delete(id));
         cx.notify();
     }

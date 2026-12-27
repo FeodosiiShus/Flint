@@ -41,36 +41,14 @@ use crate::{
 
 const MAX_INSET_HEIGHT: Pixels = px(240.);
 const DENY_OPTION: &str = "Deny";
-const COMMAND_ARGUMENT: &str = "command";
-const ARGUMENTS_HEADING: &str = "Arguments:";
-const ARGUMENTS_LINE: &str = "\nArguments:";
 
-pub(super) enum ElicitationSubject {
-    Question(Entity<Markdown>),
-    Approval(Approval),
-}
+mod approval;
+pub(crate) mod attachments;
 
-pub(super) struct Approval {
-    pub(super) title: SharedString,
-    tool: SharedString,
-    pub(super) details: Option<ApprovalDetails>,
-    approving: String,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum ApprovalDetails {
-    Arguments {
-        notes: SharedString,
-        arguments: Vec<(SharedString, ArgumentValue)>,
-    },
-    Preformatted(SharedString),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum ArgumentValue {
-    Text(SharedString),
-    Command(SharedString),
-}
+use approval::approval_kind;
+pub(in crate::thread_view) use approval::Approval;
+#[cfg(test)]
+pub(in crate::thread_view) use approval::{ApprovalDetails, ArgumentValue};
 
 #[derive(Clone, Copy)]
 enum OptionMark {
@@ -78,85 +56,9 @@ enum OptionMark {
     Checkbox,
 }
 
-impl Approval {
-    fn new(asked: ToolApproval) -> Self {
-        Self {
-            title: format!("Allow {}?", asked.tool).into(),
-            tool: asked.tool.clone(),
-            details: approval_details(&asked.details),
-            approving: asked
-                .approval
-                .values()
-                .find_map(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-        }
-    }
-}
-
-fn approval_details(details: &str) -> Option<ApprovalDetails> {
-    if details.is_empty() {
-        return None;
-    }
-    let parts = match details.strip_prefix(ARGUMENTS_HEADING) {
-        Some(arguments) => Some(("", arguments)),
-        None => details.split_once(ARGUMENTS_LINE),
-    };
-    let parsed = parts.and_then(|(notes, arguments)| {
-        serde_json::from_str::<Map<String, Value>>(arguments.trim())
-            .ok()
-            .map(|arguments| (notes, arguments))
-    });
-    Some(match parsed {
-        Some((notes, arguments)) => ApprovalDetails::Arguments {
-            notes: notes.trim().to_string().into(),
-            arguments: arguments
-                .into_iter()
-                .map(|(name, value)| {
-                    let value = argument_value(&name, value);
-                    (name.into(), value)
-                })
-                .collect(),
-        },
-        None => ApprovalDetails::Preformatted(details.to_string().into()),
-    })
-}
-
-fn argument_value(name: &str, value: Value) -> ArgumentValue {
-    match value {
-        Value::String(command) if name == COMMAND_ARGUMENT => {
-            ArgumentValue::Command(command.into())
-        }
-        value => ArgumentValue::Text(argument_text(value).into()),
-    }
-}
-
-fn argument_text(value: Value) -> String {
-    match value {
-        Value::String(text) if text.is_empty() => "(empty)".to_string(),
-        Value::String(text) => text,
-        Value::Array(items) if items.is_empty() => "(none)".to_string(),
-        Value::Array(items) => items
-            .into_iter()
-            .map(|item| match item {
-                Value::String(text) => text,
-                item => format!("{item:#}"),
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        value => format!("{value:#}"),
-    }
-}
-
-/// The kind of an omp tool that asks for approval; `None` for one that only its name describes.
-fn approval_kind(tool: &str) -> Option<ToolKind> {
-    match tool {
-        "bash" | "eval" => Some(ToolKind::Execute),
-        "edit" | "write" | "ast_edit" => Some(ToolKind::Edit),
-        "read" => Some(ToolKind::Read),
-        "fetch" | "browser" | "web_search" => Some(ToolKind::Fetch),
-        _ => None,
-    }
+pub(super) enum ElicitationSubject {
+    Question(Entity<Markdown>),
+    Approval(Approval),
 }
 
 pub(super) fn request_header(
@@ -348,6 +250,7 @@ pub struct ElicitationCard {
     /// The editor for the typed answer of each choice that takes one.
     other_editors: Vec<Option<Entity<Editor>>>,
     pub(super) error: Option<SharedString>,
+    attached: attachments::Attached,
     current_field: usize,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
@@ -441,6 +344,7 @@ impl ElicitationCard {
                 ));
             }
         }
+        let attached = attachments::Attached::new(text_editors.len());
         Self {
             thread,
             elicitation,
@@ -449,6 +353,7 @@ impl ElicitationCard {
             text_editors,
             other_editors,
             error: None,
+            attached,
             current_field: 0,
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
@@ -667,6 +572,9 @@ impl ElicitationCard {
     }
 
     pub(super) fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.is_attaching(cx) {
+            return;
+        }
         let mut values = self.values.clone();
         for (value, editor) in values.iter_mut().zip(&self.text_editors) {
             if let Some(editor) = editor {
@@ -683,13 +591,7 @@ impl ElicitationCard {
                     .unwrap_or_default()
             })
             .collect::<Vec<_>>();
-        match self.elicitation.content(&values, &others) {
-            Ok(content) => self.respond(ElicitationResponse::Accept(content), cx),
-            Err(error) => {
-                self.error = Some(error.into());
-                cx.notify();
-            }
-        }
+        self.send_answer(values, others, cx);
     }
 
     pub(super) fn submit_label(&self, cx: &App) -> SharedString {
@@ -822,70 +724,6 @@ impl ElicitationCard {
         .into_any_element()
     }
 
-    fn render_details(&self, details: &ApprovalDetails, cx: &App) -> AnyElement {
-        let inset = request_inset("approval-details", &self.scroll, cx)
-            .debug_selector(|| "approval-details".into());
-        let preformatted = |text: &SharedString| {
-            div()
-                .flex_none()
-                .w_full()
-                .min_w_0()
-                .whitespace_normal()
-                .child(text.clone())
-        };
-        match details {
-            ApprovalDetails::Preformatted(text) => {
-                inset.child(preformatted(text)).into_any_element()
-            }
-            ApprovalDetails::Arguments { notes, arguments } => inset
-                .when(!notes.is_empty(), |inset| {
-                    inset.child(preformatted(notes).text_color(cx.theme().colors().text_muted))
-                })
-                .children(
-                    arguments
-                        .iter()
-                        .map(|(name, value)| self.render_argument(name, value, cx)),
-                )
-                .into_any_element(),
-        }
-    }
-
-    fn render_argument(&self, name: &SharedString, value: &ArgumentValue, cx: &App) -> Div {
-        let colors = cx.theme().colors();
-        let selector = format!("approval-argument-{name}");
-        let value = match value {
-            ArgumentValue::Text(text) => div()
-                .w_full()
-                .min_w_0()
-                .whitespace_normal()
-                .child(text.clone()),
-            ArgumentValue::Command(command) => h_flex()
-                .debug_selector(|| "approval-command".into())
-                .w_full()
-                .min_w_0()
-                .items_start()
-                .gap_1()
-                .p_2()
-                .rounded(GLASS_RADIUS_SMALL)
-                .bg(ui::flat_card_fill(cx))
-                .child(div().flex_none().text_color(colors.text_accent).child("$"))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .child(command.clone()),
-                ),
-        };
-        v_flex()
-            .debug_selector(move || selector)
-            .flex_none()
-            .w_full()
-            .min_w_0()
-            .child(div().text_color(colors.text_muted).child(name.clone()))
-            .child(value)
-    }
-
     fn render_options(
         &self,
         field_index: usize,
@@ -1003,12 +841,12 @@ impl ElicitationCard {
             FieldInput::Boolean { .. } => self.render_yes_no(field_index, cx).into_any_element(),
             FieldInput::Text { .. } | FieldInput::Number { .. } => {
                 let editor = self.text_editors.get(field_index).cloned().flatten()?;
-                div()
+                let text = div()
                     .w_full()
                     .min_w_0()
                     .debug_selector(move || format!("elicitation-text-{field_index}"))
-                    .child(text_box(editor, cx))
-                    .into_any_element()
+                    .child(text_box(editor.clone(), cx));
+                self.with_attachments(field_index, editor, text, cx)
             }
         };
         let other = self
@@ -1017,11 +855,12 @@ impl ElicitationCard {
             .cloned()
             .flatten()
             .map(|editor| {
-                div()
+                let text = div()
                     .w_full()
                     .min_w_0()
                     .debug_selector(move || format!("elicitation-other-{field_index}"))
-                    .child(text_box(editor, cx))
+                    .child(text_box(editor.clone(), cx));
+                self.with_attachments(field_index, editor, text, cx)
             });
         Some(
             v_flex()
@@ -1342,7 +1181,7 @@ impl Render for ElicitationCard {
         };
         let actions = self.render_actions(cx);
 
-        composer_card(cx)
+        self.accept_drops_on_card(composer_card(cx), cx)
             .debug_selector(|| "elicitation-card".into())
             .key_context("Elicitation")
             .track_focus(&self.focus_handle)
