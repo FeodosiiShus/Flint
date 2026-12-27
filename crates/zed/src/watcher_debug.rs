@@ -13,7 +13,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use ui::{Tab, TabBar, TabPosition, prelude::*};
+use ui::{PillTab, TabBar, prelude::*};
 use util::ResultExt;
 use workspace::AppState;
 
@@ -455,14 +455,7 @@ impl Render for WatcherDebug {
             .text_color(cx.theme().colors().text)
             .child(
                 TabBar::new("watcher-tabs").children(WatcherTab::ALL.map(|tab| {
-                    Tab::new(tab.label())
-                        .position(match tab {
-                            WatcherTab::RawEvents => TabPosition::First,
-                            WatcherTab::WatchRoots => {
-                                TabPosition::Middle(tab.cmp(&self.active_tab))
-                            }
-                            WatcherTab::ScanExclusions => TabPosition::Last,
-                        })
+                    PillTab::new(tab.label())
                         .toggle_state(self.active_tab == tab)
                         .child(Label::new(tab.label()))
                         .on_click(

@@ -1,27 +1,28 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1490 lines")
+    expect(file_too_long, reason = "at most 1359 lines")
 )]
 use std::{ops::Range, rc::Rc};
 
 use crate::{
-    ActiveTheme as _, AnyElement, App, Button, ButtonCommon as _, ButtonStyle, Color, Component,
-    ComponentScope, Context, Div, DraggedColumn, ElementId, FixedWidth as _, FluentBuilder as _,
-    HeaderResizeInfo, Indicator, InteractiveElement, IntoElement, ParentElement, Pixels,
-    RESIZE_DIVIDER_WIDTH, RedistributableColumnsState, RegisterComponent, RenderOnce, ScrollAxes,
-    ScrollableHandle, Scrollbars, SharedString, StatefulInteractiveElement, Styled, StyledExt as _,
-    StyledTypography, TableResizeBehavior, Window, WithScrollbar, bind_redistributable_columns,
-    div, example_group_with_title, h_flex, px, redistribute_hidden_widths,
-    render_column_resize_divider, render_redistributable_columns_resize_handles, single_example,
+    ActiveTheme as _, AnyElement, App, Context, Div, DraggedColumn, ElementId, FluentBuilder as _,
+    HeaderResizeInfo, InteractiveElement, IntoElement, LIST_ROW_HEIGHT, ParentElement, Pixels,
+    RESIZE_DIVIDER_WIDTH, RedistributableColumnsState, RegisterComponent, RenderOnce,
+    SELECTED_ROW_RADIUS, ScrollAxes, ScrollableHandle, Scrollbars, SharedString,
+    StatefulInteractiveElement, Styled, StyledExt as _, StyledTypography, TableResizeBehavior,
+    Window, WithScrollbar, bind_redistributable_columns, div, h_flex, px,
+    redistribute_hidden_widths, render_column_resize_divider,
+    render_redistributable_columns_resize_handles, separator_color,
     table_row::{IntoTableRow as _, TableRow},
-    v_flex,
+    window_fills,
 };
 use gpui::{
     AbsoluteLength, DefiniteLength, DragMoveEvent, Entity, EntityId, FocusHandle, Length,
     ListHorizontalSizingBehavior, ListSizingBehavior, ListState, Point, ScrollHandle, Stateful,
-    UniformListScrollHandle, WeakEntity, list, transparent_black, uniform_list,
+    UniformListScrollHandle, WeakEntity, list, uniform_list,
 };
 
+mod preview;
 pub mod table_row;
 #[cfg(test)]
 mod tests;
@@ -359,7 +360,6 @@ impl ColumnWidthConfig {
 #[derive(RegisterComponent, IntoElement)]
 pub struct Table {
     striped: bool,
-    show_row_borders: bool,
     show_row_hover: bool,
     headers: Option<TableRow<AnyElement>>,
     rows: TableContents,
@@ -383,7 +383,6 @@ impl Table {
         Self {
             cols,
             striped: false,
-            show_row_borders: true,
             show_row_hover: true,
             headers: None,
             rows: TableContents::Vec(Vec::new()),
@@ -469,12 +468,6 @@ impl Table {
         self
     }
 
-    /// Hides the border lines between rows
-    pub fn hide_row_borders(mut self) -> Self {
-        self.show_row_borders = false;
-        self
-    }
-
     /// Sets a fixed table width with auto column widths.
     ///
     /// This is a shorthand for `.width_config(ColumnWidthConfig::auto_with_table_width(width))`.
@@ -544,8 +537,7 @@ impl Table {
         self
     }
 
-    /// Hides the default hover background on table rows.
-    /// Use this when you want to handle row hover styling manually via `map_row`.
+    /// Leaves the height, the corners and the hover background of the rows to `map_row`.
     pub fn hide_row_hover(mut self) -> Self {
         self.show_row_hover = false;
         self
@@ -605,9 +597,9 @@ fn render_header_cell(
     use_ui_font: bool,
     cx: &App,
 ) -> Stateful<Div> {
-    base_cell_style_text(width, use_ui_font, cx)
+    base_cell_style(width)
+        .when(use_ui_font, |cell| cell.text_ui_sm(cx))
         .px_1()
-        .py_0p5()
         .child(header)
         .id(ElementId::NamedInteger(
             shared_element_id.clone(),
@@ -634,7 +626,6 @@ pub fn render_table_row(
     cx: &mut App,
 ) -> AnyElement {
     let is_striped = table_context.striped;
-    let is_last = row_index == table_context.total_row_count - 1;
     let bg = if row_index % 2 == 1 && is_striped {
         Some(cx.theme().colors().text.opacity(0.05))
     } else {
@@ -654,7 +645,8 @@ pub fn render_table_row(
         .size_full()
         .when_some(bg, |row, bg| row.bg(bg))
         .when(table_context.show_row_hover, |row| {
-            row.hover(|s| s.bg(cx.theme().colors().element_hover.opacity(0.6)))
+            let hover = window_fills(cx).hover;
+            row.rounded(SELECTED_ROW_RADIUS).hover(|s| s.bg(hover))
         });
 
     let pinned_cols = table_context.pinned_cols;
@@ -681,17 +673,9 @@ pub fn render_table_row(
         .map(|(_, pair)| pair);
 
     let render_section = |cells: Box<dyn Iterator<Item = (AnyElement, Option<Length>)>>| {
-        div()
-            .flex()
-            .flex_row()
-            .when(!is_striped && table_context.show_row_borders, |row| {
-                row.border_b_1().map(|row| {
-                    if is_last {
-                        row.border_color(transparent_black())
-                    } else {
-                        row.border_color(cx.theme().colors().border)
-                    }
-                })
+        h_flex()
+            .when(table_context.show_row_hover, |row| {
+                row.min_h(LIST_ROW_HEIGHT)
             })
             .children(cells.map(|(cell, width)| render_cell(width, cell, &table_context, cx)))
     };
@@ -762,10 +746,11 @@ pub fn render_table_header(
     let pinned_cols = table_context.pinned_cols;
 
     let outer = h_flex()
-        .py_1()
+        .h(LIST_ROW_HEIGHT)
         .w_full()
+        .text_color(cx.theme().colors().text_muted)
         .border_b_1()
-        .border_color(cx.theme().colors().border_variant);
+        .border_color(separator_color(cx));
 
     let use_ui_font = table_context.use_ui_font;
     let resize_info_ref = resize_info.as_ref();
@@ -868,9 +853,7 @@ pub fn render_table_header(
 #[derive(Clone)]
 pub struct TableRenderContext {
     pub striped: bool,
-    pub show_row_borders: bool,
     pub show_row_hover: bool,
-    pub total_row_count: usize,
     pub column_widths: Option<TableRow<Length>>,
     pub map_row: Option<Rc<dyn Fn((usize, Stateful<Div>), &mut Window, &mut App) -> AnyElement>>,
     pub use_ui_font: bool,
@@ -889,9 +872,7 @@ impl TableRenderContext {
     fn new(table: &Table, h_scroll_handle: Option<ScrollHandle>, cx: &App) -> Self {
         Self {
             striped: table.striped,
-            show_row_borders: table.show_row_borders,
             show_row_hover: table.show_row_hover,
-            total_row_count: table.rows.len(),
             column_widths: table
                 .column_width_config
                 .widths_to_render(cx)
@@ -908,9 +889,7 @@ impl TableRenderContext {
     pub fn for_column_widths(column_widths: Option<TableRow<Length>>, use_ui_font: bool) -> Self {
         Self {
             striped: false,
-            show_row_borders: true,
             show_row_hover: true,
-            total_row_count: 0,
             column_widths,
             map_row: None,
             use_ui_font,
@@ -1376,115 +1355,5 @@ impl RenderOnce for Table {
         } else {
             table.into_any_element()
         }
-    }
-}
-
-impl Component for Table {
-    fn scope() -> ComponentScope {
-        ComponentScope::Layout
-    }
-
-    fn description() -> &'static str {
-        "A table component for displaying data in rows and columns with optional styling."
-    }
-
-    fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
-        v_flex()
-            .gap_6()
-            .children(vec![
-                example_group_with_title(
-                    "Basic Tables",
-                    vec![
-                        single_example(
-                            "Simple Table",
-                            Table::new(3)
-                                .width(px(400.))
-                                .header(vec!["Name", "Age", "City"])
-                                .row(vec!["Alice", "28", "New York"])
-                                .row(vec!["Bob", "32", "San Francisco"])
-                                .row(vec!["Charlie", "25", "London"])
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Two Column Table",
-                            Table::new(2)
-                                .header(vec!["Category", "Value"])
-                                .width(px(300.))
-                                .row(vec!["Revenue", "$100,000"])
-                                .row(vec!["Expenses", "$75,000"])
-                                .row(vec!["Profit", "$25,000"])
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-                example_group_with_title(
-                    "Styled Tables",
-                    vec![
-                        single_example(
-                            "Default",
-                            Table::new(3)
-                                .width(px(400.))
-                                .header(vec!["Product", "Price", "Stock"])
-                                .row(vec!["Laptop", "$999", "In Stock"])
-                                .row(vec!["Phone", "$599", "Low Stock"])
-                                .row(vec!["Tablet", "$399", "Out of Stock"])
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Striped",
-                            Table::new(3)
-                                .width(px(400.))
-                                .striped()
-                                .header(vec!["Product", "Price", "Stock"])
-                                .row(vec!["Laptop", "$999", "In Stock"])
-                                .row(vec!["Phone", "$599", "Low Stock"])
-                                .row(vec!["Tablet", "$399", "Out of Stock"])
-                                .row(vec!["Headphones", "$199", "In Stock"])
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-                example_group_with_title(
-                    "Mixed Content Table",
-                    vec![single_example(
-                        "Table with Elements",
-                        Table::new(5)
-                            .width(px(840.))
-                            .header(vec!["Status", "Name", "Priority", "Deadline", "Action"])
-                            .row(vec![
-                                Indicator::dot().color(Color::Success).into_any_element(),
-                                "Project A".into_any_element(),
-                                "High".into_any_element(),
-                                "2023-12-31".into_any_element(),
-                                Button::new("view_a", "View")
-                                    .style(ButtonStyle::Filled)
-                                    .full_width()
-                                    .into_any_element(),
-                            ])
-                            .row(vec![
-                                Indicator::dot().color(Color::Warning).into_any_element(),
-                                "Project B".into_any_element(),
-                                "Medium".into_any_element(),
-                                "2024-03-15".into_any_element(),
-                                Button::new("view_b", "View")
-                                    .style(ButtonStyle::Filled)
-                                    .full_width()
-                                    .into_any_element(),
-                            ])
-                            .row(vec![
-                                Indicator::dot().color(Color::Error).into_any_element(),
-                                "Project C".into_any_element(),
-                                "Low".into_any_element(),
-                                "2024-06-30".into_any_element(),
-                                Button::new("view_c", "View")
-                                    .style(ButtonStyle::Filled)
-                                    .full_width()
-                                    .into_any_element(),
-                            ])
-                            .into_any_element(),
-                    )],
-                ),
-            ])
-            .into_any_element()
     }
 }

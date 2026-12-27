@@ -3490,7 +3490,6 @@ impl Pane {
         cx: &mut Context<Pane>,
     ) -> TabBar {
         tab_bar
-            .islands(true)
             .in_header(self.shows_tab_bar_in_tool_window_header())
             .when(
                 self.display_nav_history_buttons.unwrap_or_default(),
@@ -3611,7 +3610,6 @@ impl Pane {
             .child(pinned_tab_bar)
             .child(
                 TabBar::new("unpinned_tab_bar")
-                    .islands(true)
                     .child(self.render_unpinned_tabs_container(unpinned_tabs, tab_count, cx))
                     .fade_cut_tabs(&self.tab_bar_scroll_handle, self.unpinned_tab_count()),
             )
@@ -3753,7 +3751,7 @@ impl Pane {
         div()
             .id("tab_bar_drop_target")
             .min_w_6()
-            .h(TabBar::strip_height(true, cx))
+            .h(TabBar::strip_height(cx))
             .flex_grow_1()
             // HACK: This empty child is currently necessary to force the drop target to appear
             // despite us setting a min width above.
@@ -3797,7 +3795,7 @@ impl Pane {
             .id("pinned_tabs_border")
             .debug_selector(|| "pinned_tabs_border".into())
             .min_w_6()
-            .h(TabBar::strip_height(true, cx))
+            .h(TabBar::strip_height(cx))
             .flex_grow_1()
             // HACK: This empty child is currently necessary to force the drop target to appear
             // despite us setting a min width above.
@@ -9209,7 +9207,7 @@ mod tests {
 
         add_described_items(&pane, &HIDDEN_TABS_LABELS, cx);
 
-        let strip_height = cx.update(|_, cx| TabBar::strip_height(true, cx));
+        let strip_height = cx.update(|_, cx| TabBar::strip_height(cx));
         let tab = cx
             .debug_bounds("TAB-0")
             .expect("the first tab should be painted");
