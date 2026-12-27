@@ -4,7 +4,7 @@ use git::status::{FileStatus, StatusCode, TrackedStatus, UnmergedStatus, Unmerge
 use gpui::{
     Bounds, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point, px,
 };
-use project::FakeFs;
+use project::{FakeFs, Fs as _};
 use serde_json::json;
 use settings::{DiffViewStyle, SettingsStore};
 use ui::Color;
@@ -364,4 +364,60 @@ fn panel_constants_are_stable() {
     assert_eq!(PANEL_NAME, "Changes");
     assert_eq!(DEFAULT_WIDTH, ui::SIDEBAR_WIDTH);
     assert_eq!(MIN_WIDTH, px(240.));
+}
+
+#[gpui::test]
+async fn a_file_that_the_project_scan_excludes_leaves_the_list_when_it_is_removed(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = open_changes_panel(&numbered_file_names(1), cx).await;
+    let fs = workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().as_fake()
+    });
+    let row = format!("{ROW_SELECTOR_PREFIX}.DS_Store");
+    let listed =
+        |cx: &mut VisualTestContext| rendered_rows(cx).iter().any(|(name, _)| *name == row);
+
+    fs.insert_file(path!("/project/.DS_Store"), b"\0\0\0\x01Bud1".to_vec())
+        .await;
+    cx.run_until_parked();
+    assert!(listed(cx), "{:?}", rendered_rows(cx));
+
+    fs.remove_file(Path::new(path!("/project/.DS_Store")), Default::default())
+        .await
+        .expect("the file is removed");
+    cx.run_until_parked();
+    assert!(!listed(cx), "{:?}", rendered_rows(cx));
+}
+
+#[gpui::test]
+async fn a_binary_file_alone_does_not_make_the_diff_say_that_nothing_changed(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/project"), json!({ ".git": {} }))
+        .await;
+    fs.insert_file(path!("/project/.DS_Store"), b"\0\0\0\x01Bud1".to_vec())
+        .await;
+    fs.set_head_and_index_for_repo(Path::new(path!("/project/.git")), &[]);
+    let project = Project::test(fs, [Path::new(path!("/project"))], cx).await;
+    project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    workspace.update_in(cx, |workspace, window, cx| {
+        let panel = ChangesPanel::new(workspace, window, cx);
+        workspace.add_panel(panel, window, cx);
+        workspace.open_panel::<ChangesPanel>(window, cx);
+    });
+    cx.run_until_parked();
+
+    click_row(".DS_Store", cx);
+
+    assert!(cx.debug_bounds("diff_changes_not_shown").is_some());
+    assert_eq!(cx.debug_bounds("diff_no_changes"), None);
 }
