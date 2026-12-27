@@ -1,5 +1,6 @@
 import contextlib
 import io
+import re
 import subprocess
 import tempfile
 import unittest
@@ -160,6 +161,35 @@ class SourceTimesTest(unittest.TestCase):
         self.assertEqual(folders["crates/settings/src/settings.rs"], "assets")
         self.assertEqual(folders["crates/grammars/src/grammars.rs"], "crates/grammars/src")
         self.assertNotIn("crates/util/src/util.rs", folders)
+
+
+class SavedBuildsTest(unittest.TestCase):
+    def setUp(self):
+        workflows = ci_source_times.REPOSITORY_ROOT / ".github/workflows"
+        self.warm = (workflows / "warm-cache.yml").read_text()
+        self.readers = "".join(
+            path.read_text() for path in workflows.glob("*.yml") if path.name != "warm-cache.yml"
+        )
+        self.saved = set(re.findall(r"cache-key: (\S+)", self.warm))
+
+    def test_deleting_the_earlier_builds_of_one_name_leaves_the_others(self):
+        for name in self.saved:
+            for other in self.saved - {name}:
+                with self.subTest(name=name, other=other):
+                    self.assertFalse(f"build-{other}-".startswith(f"build-{name}-"))
+
+    def test_a_build_is_read_on_the_kind_of_machine_that_saved_it(self):
+        def machines(text):
+            jobs = re.findall(r"\n    runs-on: (\S+)\n(.*?)(?=\n  [\w-]+:\n|\Z)", text, re.DOTALL)
+            return {
+                (name, machine)
+                for machine, body in jobs
+                for name in re.findall(r"cache-key: (\S+)", body)
+                if name in self.saved
+            }
+
+        self.assertTrue(machines(self.readers))
+        self.assertLessEqual(machines(self.readers), machines(self.warm))
 
 
 if __name__ == "__main__":

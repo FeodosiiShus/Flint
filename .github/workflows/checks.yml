@@ -36,6 +36,7 @@ jobs:
       check-app: ${{ steps.plan.outputs.check-app }}
       audit: ${{ steps.plan.outputs.audit }}
       clippy: ${{ steps.plan.outputs.clippy }}
+      clippy-macos: ${{ steps.plan.outputs.clippy-macos }}
       unused-dependencies: ${{ steps.plan.outputs.unused-dependencies }}
       dylint: ${{ steps.plan.outputs.dylint }}
       lint-tests: ${{ steps.plan.outputs.lint-tests }}
@@ -149,6 +150,7 @@ jobs:
       format: ${{ needs.plan.outputs.format == 'true' }}
       check-app: ${{ needs.plan.outputs.check-app == 'true' }}
       clippy: ${{ needs.plan.outputs.clippy == 'true' }}
+      clippy-macos: ${{ needs.plan.outputs.clippy-macos == 'true' }}
       unused-dependencies: ${{ needs.plan.outputs.unused-dependencies == 'true' }}
       dylint: ${{ needs.plan.outputs.dylint == 'true' }}
       lint-tests: ${{ needs.plan.outputs.lint-tests == 'true' }}

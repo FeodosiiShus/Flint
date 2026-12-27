@@ -97,7 +97,7 @@ Crates that keep a rule everywhere forbid breaking it at the top of their main f
 
 Claude Code, Codex and omp run [`script/lint-changed`](../script/lint-changed) by themselves, on the crates that the branch changes: Clippy at the end of a turn, Clippy and the check for long files (which needs `pipx`) before `git push`. A linter that isn't installed or needs more than two minutes, because nothing is built yet, is left to the pull request, and a note says so. Codex asks once whether you trust the hooks of the project: open `/hooks` and allow them.
 
-Code that is only compiled on macOS isn't checked on pull requests, because they run on Ubuntu. On a Mac, `bash script/clippy` checks it.
+Pull requests check every file on Ubuntu, also the code that is only compiled on macOS: the job "Clippy for macOS" runs [`script/clippy-for-macos`](../script/clippy-for-macos), which compiles the C libraries for a Mac with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild). It links nothing and doesn't compile the Metal shaders. Dylint only sees the code that is compiled on Linux. On a Mac, `bash script/clippy` runs Clippy.
 
 `bash script/clippy` runs Clippy and, if `cargo-dylint` and `dylint-link` are installed, the project's [own lints](../tooling/lints/README.md).
 
@@ -109,7 +109,7 @@ Code that is only compiled on macOS isn't checked on pull requests, because they
 
 | Workflow                                                  | When it runs                                                       | What it does                                                                                                            |
 | --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, unused dependencies, a security audit when the locked versions changed, a compile check of the app, Clippy, custom lints, performance and memory checks, and the tests of the affected crates, all on Ubuntu. For a draft only the formatting, the dependencies and the tests of the crates it edits |
+| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, unused dependencies, a security audit when the locked versions changed, a compile check of the app, Clippy for Linux and macOS, custom lints, performance and memory checks, and the tests of the affected crates, all on Ubuntu. For a draft only the formatting, the dependencies and the tests of the crates it edits |
 | [`mutants.yml`](../.github/workflows/mutants.yml)         | After the checks of a pull request that changes Rust code passed   | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
 | [`audit.yml`](../.github/workflows/audit.yml)             | Every day on `main`, or by hand                                    | Looks for new security advisories about the dependencies that are already in use |
 | [`coverage.yml`](../.github/workflows/coverage.yml)       | Every Sunday on `main`, or by hand                                 | Reports [where tests are missing the most](#find-code-without-tests)                                                    |

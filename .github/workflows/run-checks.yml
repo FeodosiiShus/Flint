@@ -14,6 +14,9 @@ on:
       clippy:
         type: boolean
         required: true
+      clippy-macos:
+        type: boolean
+        required: true
       unused-dependencies:
         type: boolean
         required: true
@@ -124,6 +127,25 @@ jobs:
       - name: Check for unused dependencies
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.unused-dependencies }}
         run: cargo shear --locked --deny-warnings
+
+  clippy-macos:
+    name: Clippy for macOS
+    if: inputs.clippy-macos
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: macos-check
+
+      - name: Run clippy on the code for macOS
+        run: script/clippy-for-macos
 
   dylint:
     name: Dylint
@@ -389,6 +411,7 @@ jobs:
     needs:
       - format
       - clippy
+      - clippy-macos
       - dylint
       - memory
       - performance

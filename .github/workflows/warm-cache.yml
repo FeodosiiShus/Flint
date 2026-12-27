@@ -111,6 +111,35 @@ jobs:
           build-key: ${{ steps.setup.outputs.build-key }}
           build-paths: ${{ steps.setup.outputs.build-paths }}
 
+  macos-check:
+    name: macos-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    concurrency:
+      group: build-macos-check-${{ github.ref }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        id: setup
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: macos-check
+          start-fresh: ${{ env.START_FRESH }}
+
+      - name: Run clippy on the code for macOS
+        run: script/clippy-for-macos
+
+      - name: Save the build
+        uses: ./.github/actions/save-build
+        with:
+          cache-key: macos-check
+          build-key: ${{ steps.setup.outputs.build-key }}
+          build-paths: ${{ steps.setup.outputs.build-paths }}
+
   linux-performance:
     name: linux-performance
     runs-on: ubuntu-latest

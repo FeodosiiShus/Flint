@@ -69,6 +69,7 @@ JOBS = (
     "audit",
     "check-app",
     "clippy",
+    "clippy-macos",
     "unused-dependencies",
     "dylint",
     "lint-tests",
@@ -105,8 +106,8 @@ SOURCE_BYTES_PER_COMPILE_SECOND = 116_000
 TESTS_AT_ONCE = 4
 MINIMUM_SHARD_BUDGET_SECONDS = 120
 # How many full runs of checks.yml work at once, and into how many shards each splits its tests when
-# it is alone and when it is not. Next to the tests a full run has five jobs, so one run that began
-# alone and two that came later use (5 + 9) + 2 * (5 + 5) = 34 of 40 runners.
+# it is alone and when it is not. Next to the tests a full run has six jobs, so one run that began
+# alone and two that came later use (6 + 9) + 2 * (6 + 5) = 37 of 40 runners.
 FULL_RUN_SLOTS, MAXIMUM_SHARDS, MAXIMUM_SHARDS_WHEN_BUSY = 3, 9, 5
 SLOT_ARTIFACT = "full-checks-{}"
 UNFINISHED_STATUSES = ("in_progress", "queued", "pending", "waiting", "requested")
@@ -332,7 +333,7 @@ class Snapshot:
             case "check-app":
                 names = [name for name in APP_PACKAGES if name in self.packages]
                 inputs = [self.inputs(name, with_tests=False) for name in names]
-            case "clippy":
+            case "clippy" | "clippy-macos":
                 inputs = [self.inputs(name, with_tests=True) for name in sorted(self.packages)]
             case "dylint":
                 names = sorted(self.packages)
