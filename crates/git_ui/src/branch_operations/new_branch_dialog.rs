@@ -557,7 +557,9 @@ impl Render for NewBranchDialog {
                             })
                             .child(under_branch_name_field(
                                 h_flex()
-                                    .gap_4()
+                                    .flex_wrap()
+                                    .gap_x_4()
+                                    .gap_y_2()
                                     .when(self.show_checkout_option, |this| {
                                         this.child(
                                             div()
