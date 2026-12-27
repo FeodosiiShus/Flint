@@ -66,7 +66,7 @@ impl Editor {
                         buffer.finalize_last_transaction();
                     }
                     if let Some(trigger) = trigger.filter(|trigger| *trigger != formatting) {
-                        log::debug!("{formatting:?} {trigger:?}");
+                        buffer.merge_transactions(formatting, trigger);
                     }
                     (buffer.remote_id(), formatted_ranges)
                 });
