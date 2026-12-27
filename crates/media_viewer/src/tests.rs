@@ -78,13 +78,27 @@ async fn open_workspace<'a>(
     WorktreeId,
     &'a mut VisualTestContext,
 ) {
+    open_workspace_at(cx, Path::new("/root"), tree, binary_files).await
+}
+
+async fn open_workspace_at<'a>(
+    cx: &'a mut TestAppContext,
+    root: &Path,
+    tree: serde_json::Value,
+    binary_files: &[(&'static str, &[u8])],
+) -> (
+    Entity<Workspace>,
+    Entity<Project>,
+    WorktreeId,
+    &'a mut VisualTestContext,
+) {
     init_test(cx);
     let fs = FakeFs::new(cx.executor());
-    fs.insert_tree("/root", tree).await;
+    fs.insert_tree(root, tree).await;
     for &(path, contents) in binary_files {
         fs.insert_file(path, contents.to_vec()).await;
     }
-    let project = Project::test(fs.clone(), [Path::new("/root")], cx).await;
+    let project = Project::test(fs.clone(), [root], cx).await;
     let worktree_id = first_worktree_id(&project, cx);
     let (workspace, cx) =
         cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
@@ -850,8 +864,10 @@ async fn video_controls_play_pause_and_seek_with_fake_backend(cx: &mut TestAppCo
 async fn failed_video_shows_error_and_controls_without_opening_external_app(
     cx: &mut TestAppContext,
 ) {
+    let directory = tempfile::tempdir().expect("a temporary folder");
+    std::fs::write(directory.path().join("broken.mp4"), "").expect("the video can be written");
     let (workspace, _project, worktree_id, cx) =
-        open_workspace(cx, json!({ "broken.mp4": "" }), &[]).await;
+        open_workspace_at(cx, directory.path(), json!({ "broken.mp4": "" }), &[]).await;
 
     let handle = open_path(&workspace, worktree_id, "broken.mp4", false, cx).await;
     assert_media_item(
@@ -904,6 +920,37 @@ async fn failed_video_shows_error_and_controls_without_opening_external_app(
 
     exercise_tab_content(handle.as_ref(), cx);
     assert!(cx.opened_url().is_none());
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_program_behind_a_video_link_is_shown_in_its_folder_instead_of_opened(
+    cx: &mut TestAppContext,
+) {
+    let directory = tempfile::tempdir().expect("a temporary folder");
+    let program = directory.path().join("tool.sh");
+    std::fs::write(&program, "#!/bin/sh\n").expect("the program can be written");
+    std::os::unix::fs::symlink(&program, directory.path().join("broken.mp4"))
+        .expect("the link can be made");
+    let program = std::fs::canonicalize(program).expect("the program is there");
+    let (workspace, _project, worktree_id, cx) =
+        open_workspace_at(cx, directory.path(), json!({ "broken.mp4": "" }), &[]).await;
+
+    let handle = open_path(&workspace, worktree_id, "broken.mp4", false, cx).await;
+    let view = handle
+        .downcast::<VideoView>()
+        .expect("active item is a VideoView");
+    let (backend, _state) = FakeVideoBackend::failed(FAILED_VIDEO_MESSAGE);
+    view.update(cx, |view, cx| view.replace_backend(Box::new(backend), cx));
+    draw_window(cx);
+    let button = cx
+        .debug_bounds("video-open-with-system")
+        .expect("failed video offers opening with the default app");
+    cx.simulate_click(button.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(cx.opened_with_system().is_empty());
+    assert_eq!(cx.revealed_paths(), [program]);
 }
 
 #[gpui::test]
