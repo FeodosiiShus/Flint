@@ -17,7 +17,7 @@
       "background.appearance": "opaque",
       "background": "#26282c",
       "surface.background": "#212326",
-      "elevated_surface.background": "#26282c",
+      "elevated_surface.background": "#2b2c30",
       "border": "#40434a",
       "border.variant": "#33353b",
       "border.focused": "#3871e1",

@@ -89,6 +89,7 @@ pub struct Button {
     key_binding_position: KeybindingPosition,
     alpha: Option<f32>,
     truncate: bool,
+    natural_width: bool,
     loading: bool,
     spread_content: bool,
     leading: Option<AnyElement>,
@@ -123,6 +124,7 @@ impl Button {
             key_binding_position: KeybindingPosition::default(),
             alpha: None,
             truncate: false,
+            natural_width: false,
             loading: false,
             spread_content: false,
             leading: None,
@@ -244,6 +246,13 @@ impl Button {
     /// this is only used when the label is dynamic and may overflow.
     pub fn truncate(mut self, truncate: bool) -> Self {
         self.truncate = truncate;
+        self
+    }
+
+    /// As wide as its text and padding, without the least width of a form button: for a plain
+    /// word beside other buttons, which that width would set apart from them.
+    pub fn natural_width(mut self) -> Self {
+        self.natural_width = true;
         self
     }
 
@@ -520,7 +529,7 @@ impl RenderOnce for Button {
             Some(gap) => DefiniteLength::from(gap),
             None => DefiniteLength::from(DynamicSpacing::Base04.rems(cx)),
         };
-        if let Some(minimum_width) = metrics.minimum_width {
+        if let Some(minimum_width) = metrics.minimum_width.filter(|_| !self.natural_width) {
             self.base.base = self.base.base.min_w(minimum_width).justify_center();
         }
 

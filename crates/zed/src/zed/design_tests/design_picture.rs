@@ -11,6 +11,8 @@ use workspace::{AppState, OpenOptions, open_paths};
 
 use super::*;
 
+mod parts;
+
 const WINDOW: Size<Pixels> = Size {
     width: px(1512.),
     height: px(945.),

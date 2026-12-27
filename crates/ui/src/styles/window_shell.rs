@@ -133,6 +133,20 @@ pub fn field(cx: &App) -> Div {
         .gap_1p5()
 }
 
+/// The same in every theme: themes paint warnings from yellow to nearly red.
+pub fn amber() -> Hsla {
+    gpui::rgb(0xd99a3d).into()
+}
+
+/// The sign and words of what waits for the user. Light themes keep their own warning colour.
+pub fn waiting_color(cx: &App) -> Color {
+    if cx.theme().appearance().is_light() {
+        Color::Warning
+    } else {
+        Color::Custom(amber())
+    }
+}
+
 /// The colour of "failed" and of what deletes something, softer than the theme's error red.
 pub fn danger_color(cx: &App) -> Hsla {
     if cx.theme().appearance().is_light() {

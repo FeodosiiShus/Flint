@@ -856,11 +856,11 @@ impl ComposerArea {
                 });
                 design::question_card(cx)
                     .debug_selector(move || format!("permission-card-{index}"))
-                    .flex()
-                    .flex_col()
-                    .p_3()
-                    .gap_3()
-                    .child(question_header(question_title(thread, permission), show))
+                    .child(question_header(
+                        question_title(thread, permission),
+                        show,
+                        cx,
+                    ))
                     .children(title)
                     .children(details)
                     .child(PermissionPrompts::render_answers(
@@ -1545,7 +1545,7 @@ impl ComposerArea {
         match &thread.status {
             ThreadStatus::Failed(_) => Color::Error,
             ThreadStatus::Idle if thread.last_turn_failed() => Color::Error,
-            ThreadStatus::NeedsApproval => Color::Warning,
+            ThreadStatus::NeedsApproval => ui::waiting_color(cx),
             _ => Color::Muted,
         }
     }

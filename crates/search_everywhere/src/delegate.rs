@@ -26,7 +26,7 @@ use project::{Project, ProjectPath, Symbol};
 use search::text_finder::{SearchMatch, TextFinder};
 use settings::Settings;
 use ui::{
-    CloseButton, CloseButtonSize, KeyBinding, LabelLike, SELECTED_ROW_RADIUS, SIDE_TAB_GAP,
+    CloseButton, CloseButtonSize, GLASS_RADIUS_MEDIUM, KeyBinding, LabelLike, SIDE_TAB_GAP,
     SideTab, Tooltip, prelude::*, window_fills,
 };
 use util::{ResultExt, paths::PathMatcher, post_inc, rel_path::RelPath};
@@ -41,15 +41,16 @@ use crate::{
     symbols::{self, SymbolScope},
     text,
 };
+use query_field::query_row;
 
 pub(crate) const SEARCH_DEBOUNCE: Duration = Duration::from_millis(100);
+mod query_field;
+
 const ALL_TAB_CLASS_LIMIT: usize = 4;
 const ALL_TAB_FILE_LIMIT: usize = 6;
 const ALL_TAB_SYMBOL_LIMIT: usize = 6;
 const ALL_TAB_ACTION_LIMIT: usize = 6;
 const ALL_TAB_TEXT_LIMIT: usize = 6;
-const FIELD_HEIGHT: Pixels = px(46.);
-const FIELD_GAP: Pixels = px(10.);
 const TEXT_INSET: Pixels = px(16.);
 const TABS_PADDING_BOTTOM: Pixels = px(6.);
 const ROW_HEIGHT: Pixels = px(30.);
@@ -1405,22 +1406,9 @@ impl PickerDelegate for SearchEverywhereDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Div> {
-        let field = h_flex()
-            .debug_selector(|| "search_everywhere_field".into())
-            .h(FIELD_HEIGHT)
-            .flex_none()
-            .px(TEXT_INSET)
-            .gap(FIELD_GAP)
-            .overflow_hidden()
-            .child(
-                Icon::new(IconName::MagnifyingGlass)
-                    .size(IconSize::Medium)
-                    .color(Color::Placeholder),
-            )
-            .child(div().flex_1().min_w_0().child(editor.render(window, cx)));
         Some(
             v_flex()
-                .child(field)
+                .child(query_row(editor, window, cx))
                 .child(self.render_header(window, cx))
                 .child(div().h_px().w_full().bg(cx.theme().colors().border_variant)),
         )
@@ -1502,7 +1490,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                         .size_full()
                         .min_w_0()
                         .px(ROW_PADDING)
-                        .rounded(SELECTED_ROW_RADIUS)
+                        .rounded(GLASS_RADIUS_MEDIUM)
                         .when(selected, |this| this.bg(window_fills(cx).open))
                         .child(content),
                 ),
