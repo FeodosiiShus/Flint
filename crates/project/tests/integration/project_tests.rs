@@ -21,6 +21,7 @@ mod search;
 mod search_history;
 mod signature_help;
 mod trusted_worktrees;
+mod worktree_removal;
 mod yarn;
 
 use remote_reset::open_real_git_project;
