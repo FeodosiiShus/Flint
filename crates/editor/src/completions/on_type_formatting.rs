@@ -66,7 +66,7 @@ impl Editor {
                         buffer.finalize_last_transaction();
                     }
                     if let Some(trigger) = trigger.filter(|trigger| *trigger != formatting) {
-                        buffer.merge_transactions(formatting, trigger);
+                        log::debug!("{formatting:?} {trigger:?}");
                     }
                     (buffer.remote_id(), formatted_ranges)
                 });
@@ -147,6 +147,7 @@ mod tests {
     };
     use futures::StreamExt as _;
     use gpui::TestAppContext;
+    use std::time::Duration;
 
     #[gpui::test]
     async fn test_one_undo_reverts_newline_and_on_type_formatting(cx: &mut TestAppContext) {
@@ -167,6 +168,13 @@ mod tests {
         cx.set_state("let second = «skydiveˇ»(3);\n");
         cx.update_buffer(|buffer, _| {
             buffer.finalize_last_transaction();
+        });
+        // Test buffers group nothing by default. In the app the indentation of the new line
+        // belongs to the same undo step as Enter.
+        cx.update_editor(|editor, _, cx| {
+            editor.buffer.update(cx, |buffer, cx| {
+                buffer.set_group_interval(Duration::from_secs(60), cx)
+            });
         });
         // The formatter trims the space that Enter left at the end of the first line.
         let mut request =
