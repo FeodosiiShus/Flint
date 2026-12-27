@@ -371,6 +371,9 @@ fn without_entry<Value>(beside: HashMap<usize, Value>, removed: usize) -> HashMa
 }
 
 #[cfg(test)]
+mod reopen_tests;
+
+#[cfg(test)]
 mod tests {
     use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
     use serde_json::json;
