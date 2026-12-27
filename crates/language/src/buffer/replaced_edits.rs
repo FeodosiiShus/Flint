@@ -353,9 +353,6 @@ impl Buffer {
             .file
             .as_ref()
             .and_then(|file| file.disk_state().mtime());
-        let text = self.as_rope().clone();
-        self.own_edits.loaded = Some(text);
-        self.own_edits.reloaded_since_save = true;
         self.has_conflict = false;
         let version = self.version();
         self.saved_version = version;
