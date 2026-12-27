@@ -11,7 +11,7 @@ host="$(rustc -vV | awk '/^host:/ {print $2}')"
 checked="target/dylint/target/${toolchain}-${host}"
 used_rules="${checked}/rules"
 
-rules="$(git ls-files -z tooling/lints script/lint-own-rules | xargs -0 git hash-object | git hash-object --stdin)"
+rules="$(git ls-files -z tooling/lints script/install-dylint script/lint-own-rules | xargs -0 git hash-object | git hash-object --stdin)"
 if [[ -d "${checked}" && "$(cat "${used_rules}" 2>/dev/null)" != "${rules}" ]]; then
   echo "The lints changed, so every crate is checked again."
   cargo "+${toolchain}" clean --workspace --target-dir "${checked}"
