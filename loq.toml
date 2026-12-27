@@ -20,7 +20,7 @@ max_lines = 1500
 
 [[rules]]
 path = "crates/agents_window/src/agents_window.rs"
-max_lines = 7712
+max_lines = 7633
 
 [[rules]]
 path = "crates/agents_window/src/flicker_tests.rs"
@@ -460,7 +460,7 @@ max_lines = 3171
 
 [[rules]]
 path = "crates/git/src/repository/scenario_tests.rs"
-max_lines = 3098
+max_lines = 3076
 
 [[rules]]
 path = "crates/git_ui/src/branch_diff.rs"
