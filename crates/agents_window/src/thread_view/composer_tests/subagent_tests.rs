@@ -226,3 +226,38 @@ async fn a_claude_subagent_shows_its_model_and_effort(cx: &mut TestAppContext) {
 async fn a_codex_subagent_shows_its_model_and_effort(cx: &mut TestAppContext) {
     shows_its_model_and_effort(Harness::Codex, cx);
 }
+
+#[gpui::test]
+async fn code_in_a_subagents_transcript_is_highlighted(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let registry = Arc::new(language::LanguageRegistry::test(cx.executor()));
+    registry.add(language::rust_lang());
+    let launcher = agent_with_subagents(true, Arc::new(Mutex::new(Vec::new())));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, _| {
+            thread.language_registry = Some(registry);
+        });
+    });
+    send_prompt(&view, cx);
+    launcher.agent().update(
+        "background",
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "```rust\nfn main() {}\n```"}}),
+    );
+    cx.run_until_parked();
+    open_subagent("background", cx);
+
+    view.read_with(cx, |view, cx| {
+        let opened = view.timeline.read(cx).opened.as_ref();
+        let texts = &opened.expect("the transcript is open").texts;
+        let highlighted = texts.values().any(|text| {
+            let parsed = text.markdown.read(cx).parsed_markdown();
+            parsed
+                .languages_by_name
+                .get(&SharedString::from("rust"))
+                .is_some()
+        });
+        assert!(highlighted);
+    });
+}

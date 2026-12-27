@@ -456,6 +456,7 @@ impl Render for WatcherDebug {
             .child(
                 TabBar::new("watcher-tabs").children(WatcherTab::ALL.map(|tab| {
                     PillTab::new(tab.label())
+                        .debug_selector(move || format!("TAB-{}", tab.label()))
                         .toggle_state(self.active_tab == tab)
                         .child(Label::new(tab.label()))
                         .on_click(

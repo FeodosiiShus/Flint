@@ -84,6 +84,10 @@ impl<D: PickerDelegate> Render for Picker<D> {
             .when(self.draws_own_container() && self.shell_style, |this| {
                 this.rounded(SHELL_RADIUS)
                     .debug_selector(|| "picker_shell_surface".into())
+                    // Search Everywhere is a window of its own shade, darker than menus.
+                    .when(!cx.theme().appearance().is_light(), |this| {
+                        this.bg(cx.theme().colors().background)
+                    })
             })
             .when(has_preview, |this| this.overflow_hidden())
             .when(is_panel, |this| this.size_full())

@@ -2,7 +2,7 @@ use gpui::{Bounds, Corners, Pixels, Point, point, px, size};
 use settings::GitGutterWidth;
 use theme::UiDensity;
 
-const VCS_MARKER_DEFAULT_WIDTH: Pixels = px(4.);
+const VCS_MARKER_DEFAULT_WIDTH: Pixels = px(3.);
 const VCS_MARKER_VERTICAL_INSET: Pixels = px(1.);
 const DELETED_VCS_MARKER_HEIGHT: Pixels = px(8.);
 const GUTTER_SEPARATOR_WIDTH: Pixels = px(1.);
@@ -536,7 +536,7 @@ mod tests {
             placement,
             VcsMarkerPlacement::GutterEdge {
                 x: px(54.),
-                width: px(4.),
+                width: px(3.),
             },
         );
     }
@@ -550,12 +550,12 @@ mod tests {
 
         assert_eq!(
             bounds,
-            Bounds::new(point(px(64.), px(46.)), size(px(4.), px(58.))),
+            Bounds::new(point(px(64.), px(46.)), size(px(3.), px(58.))),
             "the marker is inset 1 px at the top and bottom of its rows"
         );
         assert_eq!(
             placement.marker_corner_radii(),
-            Corners::all(px(2.)),
+            Corners::all(px(1.5)),
             "a corner radius of half the width makes both ends fully round"
         );
     }
@@ -569,7 +569,7 @@ mod tests {
 
         assert_eq!(
             bounds,
-            Bounds::new(point(px(64.), px(26.)), size(px(4.), px(18.))),
+            Bounds::new(point(px(64.), px(26.)), size(px(3.), px(18.))),
         );
     }
 
@@ -584,14 +584,14 @@ mod tests {
 
         assert_eq!(
             bounds,
-            Bounds::new(point(px(64.), px(41.)), size(px(4.), px(8.))),
+            Bounds::new(point(px(64.), px(41.)), size(px(3.), px(8.))),
             "the deleted marker is 8 px tall and centered on the boundary between two lines"
         );
         assert_eq!(
             paint_bounds, bounds,
             "the painted capsule matches its hitbox"
         );
-        assert_eq!(corner_radii, Corners::all(px(2.)));
+        assert_eq!(corner_radii, Corners::all(px(1.5)));
     }
 
     #[test]
