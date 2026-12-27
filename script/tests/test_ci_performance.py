@@ -155,6 +155,118 @@ class MeasureTest(PerformanceTest):
         self.assertIn("::error::", output)
 
 
+class BuildTest(PerformanceTest):
+    def program_file(self, name):
+        path = self.directory / "target" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"#!/usr/bin/env bash\necho {name}\n")
+        path.chmod(0o755)
+        return path
+
+    def run_build(self, programs, messages):
+        commands = []
+
+        def run(command, **options):
+            commands.append(command)
+            return subprocess.CompletedProcess(
+                command, 0, "\n".join(json.dumps(message) for message in messages).encode()
+            )
+
+        with mock.patch.object(ci_performance.subprocess, "run", side_effect=run):
+            status, output = self.run_script("build", self.directory / "head", "--programs", *programs)
+        self.assertEqual(status, 0, output)
+        self.assertEqual(len(commands), 1)
+        return commands[0]
+
+    def test_all_programs_are_built_with_one_cargo_command(self):
+        files = {name: self.program_file(name) for name in ci_performance.PROGRAMS}
+        messages = [
+            {
+                "reason": "compiler-artifact",
+                "target": {"name": name},
+                "executable": str(files[name]),
+            }
+            for name in ci_performance.PROGRAMS
+        ]
+        command = self.run_build(list(ci_performance.PROGRAMS), messages)
+        self.assertEqual(
+            command,
+            [
+                "cargo",
+                "build",
+                "--locked",
+                "--package",
+                "performance_checks",
+                "--features",
+                "bench-support",
+                "--profile",
+                "release-fast",
+                "--bench",
+                "foreground",
+                "--test",
+                "memory",
+                "--test",
+                "frames",
+                "--message-format=json-render-diagnostics",
+            ],
+        )
+        for name, target in (
+            ("foreground", self.directory / "head"),
+            ("memory", self.directory / "memory"),
+            ("frames", self.directory / "frames"),
+        ):
+            self.assertEqual(target.read_text(), files[name].read_text())
+            self.assertTrue(os.access(target, os.X_OK))
+
+    def test_the_default_builds_only_the_benchmark(self):
+        foreground = self.program_file("foreground")
+        command = self.run_build(
+            ["foreground"],
+            [
+                {
+                    "reason": "compiler-artifact",
+                    "target": {"name": "foreground"},
+                    "executable": str(foreground),
+                }
+            ],
+        )
+        self.assertEqual(command.count("--bench"), 1)
+        self.assertNotIn("--test", command)
+        self.assertTrue((self.directory / "head").exists())
+        self.assertFalse((self.directory / "memory").exists())
+
+
+class RunTest(PerformanceTest):
+    def test_a_program_runs_in_the_package_with_the_manifest_path(self):
+        result = self.directory / "result"
+        program = self.program(
+            f'printf "%s\\n%s\\n" "$PWD" "$CARGO_MANIFEST_DIR" > "{result}"'
+        )
+        status, _ = self.run_script("run", program)
+        self.assertEqual(status, 0)
+        package = ci_performance.REPOSITORY_ROOT / "crates" / "performance_checks"
+        self.assertEqual(result.read_text().splitlines(), [str(package), str(package)])
+
+    def test_a_failing_program_fails_the_step(self):
+        status, _ = self.run_script("run", self.program("exit 3"))
+        self.assertEqual(status, 3)
+
+
+class RunnerVersionTest(unittest.TestCase):
+    def test_the_version_comes_from_cargo_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Cargo.lock").write_text(
+                'version = 4\n\n[[package]]\nname = "gungraun"\nversion = "0.20.2"\n'
+            )
+            output = io.StringIO()
+            with mock.patch.object(ci_performance, "REPOSITORY_ROOT", root):
+                with contextlib.redirect_stdout(output):
+                    status = ci_performance.main(["runner-version"])
+        self.assertEqual(status, 0)
+        self.assertEqual(output.getvalue().strip(), "0.20.2")
+
+
 class FindTest(PerformanceTest):
     def artifact(self, identifier, created_at, expired=False, head_repository=1):
         return {

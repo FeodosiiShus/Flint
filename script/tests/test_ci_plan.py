@@ -629,7 +629,7 @@ class MeasuredCodeTest(PlanTest):
             self.assertNotEqual(code, before)
             before = code
             pending = ci_plan.pending_checks(self.snapshot(), self.base, frozenset()).measurements
-            self.assertLessEqual({"memory", "performance"}, pending.keys())
+            self.assertLessEqual(set(ci_plan.MEASUREMENTS), pending.keys())
 
     def test_a_change_of_the_performance_workflow_retests_no_package(self):
         before = self.base.measured_code(self.base)
@@ -638,13 +638,56 @@ class MeasuredCodeTest(PlanTest):
         self.assertEqual(self.retested(), set())
         self.assertNotEqual(head.measured_code(head), before)
 
-    def test_memory_and_performance_pass_separately(self):
+    def test_each_measurement_passes_separately(self):
         self.append("crates/engine/src/gears.rs")
         planned = ci_plan.pending_checks(self.snapshot(), self.base, frozenset()).measurements
-        passed = frozenset({planned["performance"]})
+        self.assertEqual(set(planned), set(ci_plan.MEASUREMENTS))
+        passed = frozenset({planned["editor"], planned["agents_and_window"]})
         repeated = ci_plan.pending_checks(self.snapshot(), self.base, passed).measurements
-        self.assertIn("memory", repeated)
-        self.assertNotIn("performance", repeated)
+        self.assertEqual(set(repeated), {"memory"})
+        passed = frozenset({planned["memory"], planned["agents_and_window"]})
+        repeated = ci_plan.pending_checks(self.snapshot(), self.base, passed).measurements
+        self.assertEqual(set(repeated), {"editor"})
+
+    def test_a_readme_change_after_a_green_run_repeats_nothing(self):
+        self.append("crates/engine/src/gears.rs")
+        planned = ci_plan.pending_checks(self.snapshot(), self.base, frozenset()).measurements
+        self.assertEqual(set(planned), set(ci_plan.MEASUREMENTS))
+        passed = frozenset(planned.values())
+        self.write("README.md", "Guide\n")
+        repeated = ci_plan.pending_checks(self.snapshot(), self.base, passed).measurements
+        self.assertEqual(repeated, {})
+
+    def test_a_changed_base_repeats_the_comparisons(self):
+        self.append("crates/panel/src/panel.rs")
+        head = self.snapshot()
+        planned = ci_plan.pending_checks(head, self.base, frozenset()).measurements
+        self.assertEqual(set(planned), set(ci_plan.MEASUREMENTS))
+        passed = frozenset(planned.values())
+        self.write("crates/panel/src/panel.rs", FILES["crates/panel/src/panel.rs"])
+        self.append("crates/engine/src/gears.rs")
+        new_base = self.snapshot()
+        repeated = ci_plan.pending_checks(head, new_base, passed).measurements
+        self.assertEqual(set(repeated), {"editor", "agents_and_window"})
+        self.assertNotEqual(repeated["editor"], planned["editor"])
+        self.assertNotEqual(repeated["agents_and_window"], planned["agents_and_window"])
+
+    def test_only_the_failed_comparison_is_repeated(self):
+        self.append("crates/engine/src/gears.rs")
+        planned = ci_plan.pending_checks(self.snapshot(), self.base, frozenset()).measurements
+        passed = ci_plan.passed_keys(
+            {"tests": {}, "jobs": {}, "measurements": planned, "shards": []},
+            self.root,
+            {
+                "memory": {"result": "success"},
+                "editor": {"result": "failure"},
+                "agents_and_window": {"result": "success"},
+            },
+        )
+        repeated = ci_plan.pending_checks(
+            self.snapshot(), self.base, frozenset(passed)
+        ).measurements
+        self.assertEqual(set(repeated), {"editor"})
 
 
 JUNIT = """<testsuites>
@@ -727,6 +770,23 @@ class RecordTest(unittest.TestCase):
         jobs = {"clippy": {"result": "success"}, "format": {"result": "cancelled"}}
         self.assertEqual(self.passed(jobs), {"key-clippy"})
 
+    def test_a_comparison_passes_only_with_its_job(self):
+        self.plan["measurements"] = {
+            "memory": "key-memory",
+            "editor": "key-editor",
+            "agents_and_window": "key-window",
+        }
+        self.assertEqual(
+            self.passed(
+                {
+                    "memory": {"result": "success"},
+                    "editor": {"result": "failure"},
+                    "agents_and_window": {"result": "success"},
+                }
+            ),
+            {"key-memory", "key-window"},
+        )
+
     def test_a_failing_test_the_report_does_not_explain_records_nothing(self):
         self.report(0, 100, JUNIT.format(panel=""))
         self.assertEqual(self.passed(), set())
@@ -752,10 +812,9 @@ class RepositoryTest(unittest.TestCase):
         planned = {name for shard in plan["shards"] for name in shard["packages"].split()}
         self.assertEqual(planned, set(plan["tests"]))
         self.assertIn("zed", planned)
-        self.assertEqual(json.loads(outputs["memory"]), True)
-        self.assertEqual(json.loads(outputs["performance"]), True)
-        self.assertNotIn("memory", plan["jobs"])
-        self.assertNotIn("performance", plan["jobs"])
+        for measurement in ci_plan.MEASUREMENTS:
+            self.assertEqual(json.loads(outputs[measurement]), True)
+            self.assertNotIn(measurement, plan["jobs"])
         self.assertTrue(outputs["measured-code"])
         self.assertEqual(outputs["measured-base-code"], "")
 
