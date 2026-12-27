@@ -900,7 +900,7 @@ max_lines = 1896
 
 [[rules]]
 path = "crates/markdown_preview/src/markdown_preview_view.rs"
-max_lines = 1848
+max_lines = 1786
 
 [[rules]]
 path = "crates/media_viewer/src/ffmpeg_player.rs"
