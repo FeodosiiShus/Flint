@@ -2086,12 +2086,12 @@ impl PickerDelegate for BranchesDelegate {
                                 .size(ROW_ICON_SIZE)
                                 .color(Color::Muted),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(editor.render_with_text_color(text_color, window, cx)),
-                        )
+                        .child(div().flex_1().min_w_0().child(editor.render_with_style(
+                            text_color,
+                            ui_input::FieldTextStyle::default(),
+                            window,
+                            cx,
+                        )))
                         .child(
                             h_flex()
                                 .flex_none()

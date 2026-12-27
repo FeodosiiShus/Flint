@@ -105,47 +105,38 @@ fn add_closed_right_side_entries(
     )
 }
 
-/// The row of a side: its tool windows as tabs, then, after a thin line, the tabs of the shown
-/// window itself. A side at the left or right also shows that window's buttons while the mouse is
-/// over it; the bottom side has them in the row's menu only.
-pub(crate) fn render_tool_window_header(
+fn render_header_actions(
     dock: &Dock,
     panel: Arc<dyn PanelHandle>,
-    header_content: Option<AnyElement>,
+    dock_entity: Entity<Dock>,
     always_show_actions: bool,
     window: &mut Window,
-    cx: &mut Context<Dock>,
-) -> AnyElement {
+    cx: &mut App,
+) -> Option<AnyElement> {
     let position = dock.position();
+    if position == DockPosition::Bottom {
+        return None;
+    }
     let position_key = position.key();
     let panel_id = panel.panel_id();
-    let dock_entity = cx.entity();
     let dock_focus_handle = dock.dock_focus_handle();
-    let (tabs, has_hidden) = tool_window_tabs(dock, &dock_entity, window, cx);
-    let scroll_handle = dock.tabs_scroll_handle();
-    let beside_the_editor = position != DockPosition::Bottom;
-
-    let actions = beside_the_editor.then(|| {
-        let (icon_size, button_side) = header_action_metrics(window, cx);
-        let header_actions = panel.header_actions(window, cx);
-        // A window without actions of its own keeps `⋯` in sight, as the only sign of its menu.
-        let on_hover = !always_show_actions && !header_actions.is_empty();
-        let options = PopoverMenu::new(("tool-window-options", panel_id))
-            .menu({
-                let panel = panel.clone();
-                let dock_entity = dock_entity.clone();
-                move |window, cx| Some(row_menu(panel.clone(), dock_entity.clone(), window, cx))
-            })
-            .trigger_with_tooltip(
-                IconButton::new(("tool-window-options-button", panel_id), IconName::Ellipsis)
-                    .shape(IconButtonShape::Square)
-                    .icon_size(icon_size)
-                    .icon_color(Color::Muted)
-                    .box_size(button_side)
-                    .aria_label("Tool Window Options"),
-                Tooltip::text("Options"),
-            )
-            .anchor(Anchor::TopRight);
+    let (icon_size, button_side) = header_action_metrics(window, cx);
+    let header_actions = panel.header_actions(window, cx);
+    // A window without actions of its own keeps `⋯` in sight, as the only sign of its menu.
+    let on_hover = !always_show_actions && !header_actions.is_empty();
+    let options = PopoverMenu::new(("tool-window-options", panel_id))
+        .menu(move |window, cx| Some(row_menu(panel.clone(), dock_entity.clone(), window, cx)))
+        .trigger_with_tooltip(
+            IconButton::new(("tool-window-options-button", panel_id), IconName::Ellipsis)
+                .shape(IconButtonShape::Square)
+                .icon_size(icon_size)
+                .icon_color(Color::Muted)
+                .box_size(button_side)
+                .aria_label("Tool Window Options"),
+            Tooltip::text("Options"),
+        )
+        .anchor(Anchor::TopRight);
+    Some(
         h_flex()
             .flex_none()
             .gap(HEADER_ACTION_BUTTON_GAP)
@@ -185,7 +176,36 @@ pub(crate) fn render_tool_window_header(
                     .debug_selector(move || format!("tool_window_options_{position_key}"))
                     .child(options),
             )
-    });
+            .into_any_element(),
+    )
+}
+
+/// The row of a side: its tool windows as tabs, then, after a thin line, the tabs of the shown
+/// window itself. A side at the left or right also shows that window's buttons while the mouse is
+/// over it; the bottom side has them in the row's menu only.
+pub(crate) fn render_tool_window_header(
+    dock: &Dock,
+    panel: Arc<dyn PanelHandle>,
+    header_content: Option<AnyElement>,
+    always_show_actions: bool,
+    window: &mut Window,
+    cx: &mut Context<Dock>,
+) -> AnyElement {
+    let position = dock.position();
+    let position_key = position.key();
+    let panel_id = panel.panel_id();
+    let dock_entity = cx.entity();
+    let (tabs, has_hidden) = tool_window_tabs(dock, &dock_entity, window, cx);
+    let scroll_handle = dock.tabs_scroll_handle();
+
+    let actions = render_header_actions(
+        dock,
+        panel.clone(),
+        dock_entity.clone(),
+        always_show_actions,
+        window,
+        cx,
+    );
 
     // A height the user set for tool window headers is the height of this row.
     let configured_height = ui::chrome_height(ChromeRegion::Panel, cx);

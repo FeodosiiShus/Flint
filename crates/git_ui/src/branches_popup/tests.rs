@@ -365,11 +365,11 @@ fn dialog_focus(
         {
             Some("name")
         } else if form
-            .branch_list()
+            .branch_filter()
             .focus_handle(cx)
             .contains_focused(window, cx)
         {
-            Some("list")
+            Some("filter")
         } else if form
             .folder_name_editor()
             .focus_handle(cx)
@@ -3088,7 +3088,7 @@ async fn new_worktree_from_a_free_local_branch_creates_it_from_the_popup(cx: &mu
         assert_eq!(form.folder_name(cx), "topic");
         assert_eq!(form.branch_problem(cx), None);
     });
-    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("list"));
+    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("filter"));
     let expected = form.read_with(&fixture.cx, |form, cx| {
         form.request(cx).expect("the form is valid").path
     });
@@ -3274,7 +3274,7 @@ async fn new_worktree_from_a_remote_only_branch_creates_a_tracking_branch(cx: &m
             Some("Creates local branch review tracking origin/review")
         );
     });
-    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("list"));
+    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("filter"));
     let expected = form.read_with(&fixture.cx, |form, cx| {
         let request = form.request(cx).expect("the form is valid");
         assert_eq!(request.branch_name(), "review");
@@ -3345,7 +3345,7 @@ async fn new_worktree_from_a_remote_branch_with_a_local_twin_checks_out_the_twin
         assert_eq!(chosen.kind, RefKind::Local);
         assert_eq!(form.folder_name(cx), "topic");
     });
-    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("list"));
+    assert_eq!(dialog_focus(&form, &mut fixture.cx), Some("filter"));
     let expected = form.read_with(&fixture.cx, |form, cx| {
         let request = form.request(cx).expect("the form is valid");
         assert_eq!(

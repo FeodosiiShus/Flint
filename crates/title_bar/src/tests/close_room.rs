@@ -56,6 +56,7 @@ fn assert_crosses_lie_at_the_ends(cx: &mut VisualTestContext) {
         );
         cx.run_until_parked();
         let hovered = drawn_tabs(cx);
+        assert_eq!(hovered, at_rest, "hovering {name} moves nothing");
         let hovered_tab = hovered[index]
             .0
             .unwrap_or_else(|| panic!("the hovered {name} tab is drawn"));
@@ -71,11 +72,6 @@ fn assert_crosses_lie_at_the_ends(cx: &mut VisualTestContext) {
             "a click in the middle of {name} opens it: {close:?} in {hovered_tab:?}"
         );
         if name == SHORT_NAME {
-            assert_eq!(
-                hovered_tab.left(),
-                tab.left(),
-                "hovering {name} keeps its place"
-            );
             let hovered_label = hovered[index]
                 .1
                 .unwrap_or_else(|| panic!("the hovered {name} label is drawn"));
@@ -84,8 +80,6 @@ fn assert_crosses_lie_at_the_ends(cx: &mut VisualTestContext) {
                     && hovered_label.right() <= hovered_tab.right(),
                 "the label of {name} stays inside its tab: {hovered_label:?} in {hovered_tab:?}"
             );
-        } else {
-            assert_eq!(hovered, at_rest, "hovering {name} moves nothing");
         }
     }
 }

@@ -1,9 +1,11 @@
-use crate::diff_multibuffer::hunk_controls::hunk_controls;
+use crate::diff_multibuffer::hunk_controls::{
+    hunk_controls, next_hunk_button, previous_hunk_button, restore_hunk_button, stage_toggle_button,
+};
 use crate::{diff_multibuffer::DiffMultibuffer, git_panel::GitPanelAddon};
 use anyhow::{Context as _, Result};
 use buffer_diff::DiffHunkStatus;
 use editor::{
-    DiffHunkRenderer, Direction, Editor, EditorEvent, SplittableEditor, ToPoint as _,
+    DiffHunkRenderer, Editor, EditorEvent, SplittableEditor,
     actions::{GoToHunk, GoToPreviousHunk},
 };
 use git::{StageAll, StageAndNext};
@@ -51,110 +53,17 @@ impl DiffHunkRenderer for UnstagedDiffHunkRenderer {
         {
             return gpui::Empty.into_any_element();
         }
-        let focus_handle = editor.focus_handle(cx);
         let hunk_range_for_restore = hunk_range.clone();
         let hunk_range_for_next = hunk_range.clone();
         let hunk_range_for_prev = hunk_range.clone();
-        let hunk_range = hunk_range.start..hunk_range.start;
         hunk_controls(
             line_height,
             cx,
             vec![
-                Button::new(("stage", row as u64), "Stage")
-                    .loading(status.is_pending())
-                    .tooltip(Tooltip::text("Stage Hunk"))
-                    .on_click({
-                        let editor = editor.clone();
-                        move |_event, window, cx| {
-                            editor.update(cx, |editor, cx| {
-                                editor.stage_or_unstage_diff_hunks(
-                                    true,
-                                    vec![hunk_range.clone()],
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }
-                    })
-                    .into_any_element(),
-                Button::new(("restore", row as u64), "Restore")
-                    .loading(status.is_pending())
-                    .tooltip(Tooltip::text("Restore Hunk"))
-                    .on_click({
-                        let editor = editor.clone();
-                        move |_event, window, cx| {
-                            editor.update(cx, |editor, cx| {
-                                let snapshot = editor.buffer().read(cx).snapshot(cx);
-                                let hunks: Vec<_> = editor
-                                    .diff_hunks_in_ranges(
-                                        std::slice::from_ref(&hunk_range_for_restore),
-                                        &snapshot,
-                                    )
-                                    .collect();
-                                if !hunks.is_empty() {
-                                    editor.apply_restore(hunks, window, cx);
-                                }
-                            });
-                        }
-                    })
-                    .disabled(is_created_file)
-                    .into_any_element(),
-                IconButton::new(("prev-hunk", row as u64), IconName::ArrowUp)
-                    .icon_size(IconSize::Small)
-                    .tooltip(Tooltip::for_action_title_in(
-                        "Previous Hunk",
-                        &GoToPreviousHunk,
-                        &focus_handle,
-                    ))
-                    .on_click({
-                        let editor = editor.clone();
-                        move |_event, window, cx| {
-                            editor.update(cx, |editor, cx| {
-                                let snapshot = editor.snapshot(window, cx);
-                                let point = hunk_range_for_prev
-                                    .start
-                                    .to_point(&snapshot.buffer_snapshot());
-                                editor.go_to_hunk_before_or_after_position(
-                                    &snapshot,
-                                    point,
-                                    Direction::Prev,
-                                    true,
-                                    window,
-                                    cx,
-                                );
-                                editor.expand_selected_diff_hunks(cx);
-                            });
-                        }
-                    })
-                    .into_any_element(),
-                IconButton::new(("next-hunk", row as u64), IconName::ArrowDown)
-                    .icon_size(IconSize::Small)
-                    .tooltip(Tooltip::for_action_title_in(
-                        "Next Hunk",
-                        &GoToHunk,
-                        &focus_handle,
-                    ))
-                    .on_click({
-                        let editor = editor.clone();
-                        move |_event, window, cx| {
-                            editor.update(cx, |editor, cx| {
-                                let snapshot = editor.snapshot(window, cx);
-                                let position = hunk_range_for_next
-                                    .end
-                                    .to_point(&snapshot.buffer_snapshot());
-                                editor.go_to_hunk_before_or_after_position(
-                                    &snapshot,
-                                    position,
-                                    Direction::Next,
-                                    true,
-                                    window,
-                                    cx,
-                                );
-                                editor.expand_selected_diff_hunks(cx);
-                            });
-                        }
-                    })
-                    .into_any_element(),
+                stage_toggle_button(true, row, status, hunk_range, editor),
+                restore_hunk_button(row, status, hunk_range_for_restore, is_created_file, editor),
+                previous_hunk_button(row, hunk_range_for_prev, editor, cx),
+                next_hunk_button(row, hunk_range_for_next, editor, cx),
             ],
         )
     }

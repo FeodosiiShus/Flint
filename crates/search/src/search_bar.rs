@@ -101,12 +101,15 @@ pub(crate) fn search_field(
         .track_focus(&focus_handle)
         .focus_visible(move |focused| focused.shadow(vec![focus_ring]))
         .children(leading)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(editor.render_with_text_color(color, window, cx)),
-        )
+        .child(div().flex_1().min_w_0().child(editor.render_with_style(
+            color,
+            ui_input::FieldTextStyle {
+                code_font: true,
+                font_size: None,
+            },
+            window,
+            cx,
+        )))
         .children(trailing)
 }
 

@@ -1,0 +1,189 @@
+use super::StagedDiff;
+use editor::actions::{GoToHunk, GoToPreviousHunk};
+use git::{Commit, UnstageAll, UnstageAndNext};
+use gpui::{
+    Action, App, Context, Entity, EventEmitter, Focusable as _, IntoElement, Render, WeakEntity,
+    Window,
+};
+use ui::{DiffStat, KeyBinding, Tooltip, prelude::*};
+use workspace::{ItemHandle, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, Workspace};
+
+pub struct StagedDiffToolbar {
+    staged_diff: Option<WeakEntity<StagedDiff>>,
+}
+
+impl StagedDiffToolbar {
+    pub fn new(_: &Workspace, _: &mut Context<Self>) -> Self {
+        Self { staged_diff: None }
+    }
+
+    fn staged_diff(&self, _: &App) -> Option<Entity<StagedDiff>> {
+        self.staged_diff.as_ref()?.upgrade()
+    }
+
+    fn dispatch_action(&self, action: &dyn Action, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(staged_diff) = self.staged_diff(cx) {
+            staged_diff.focus_handle(cx).focus(window, cx);
+        }
+        let action = action.boxed_clone();
+        cx.defer(move |cx| {
+            cx.dispatch_action(action.as_ref());
+        })
+    }
+
+    fn unstage_selected_staged_hunks(
+        &mut self,
+        move_to_next: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(staged_diff) = self.staged_diff(cx) else {
+            return;
+        };
+        staged_diff.update(cx, |staged_diff, cx| {
+            staged_diff.unstage_selected_staged_hunks(move_to_next, window, cx);
+        });
+    }
+
+    fn unstage_all(&mut self, cx: &mut Context<Self>) {
+        if let Some(staged_diff) = self.staged_diff(cx) {
+            let diff = staged_diff.read(cx).diff.clone();
+            diff.update(cx, |diff, cx| diff.change_all_files_stage(false, cx));
+        }
+    }
+}
+
+impl EventEmitter<ToolbarItemEvent> for StagedDiffToolbar {}
+
+impl ToolbarItemView for StagedDiffToolbar {
+    fn set_active_pane_item(
+        &mut self,
+        active_pane_item: Option<&dyn ItemHandle>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ToolbarItemLocation {
+        self.staged_diff = active_pane_item
+            .and_then(|item| item.act_as::<StagedDiff>(cx))
+            .map(|entity| entity.downgrade());
+        if self.staged_diff.is_some() {
+            ToolbarItemLocation::PrimaryRight
+        } else {
+            ToolbarItemLocation::Hidden
+        }
+    }
+
+    fn pane_focus_update(
+        &mut self,
+        _pane_focused: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
+}
+
+impl Render for StagedDiffToolbar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(staged_diff) = self.staged_diff(cx) else {
+            return div();
+        };
+        let focus_handle = staged_diff.focus_handle(cx);
+        let button_states = staged_diff.read(cx).button_states(cx);
+
+        let diff = staged_diff.read(cx).diff.read(cx);
+        let (additions, deletions) = diff.calculate_changed_lines(cx);
+        let is_multibuffer_empty = diff.multibuffer().read(cx).is_empty();
+
+        h_flex()
+            .gap(px(16.))
+            .flex_wrap()
+            .justify_between()
+            .when(!is_multibuffer_empty, |this| {
+                this.child(DiffStat::new(
+                    "staged-diff-stat",
+                    additions as usize,
+                    deletions as usize,
+                ))
+            })
+            // n.b. the only reason these arrows are here is because we don't
+            // support "undo" for staging so we need a way to go back.
+            .child(
+                h_group_sm()
+                    .child(
+                        IconButton::new("up", IconName::ArrowUp)
+                            .icon_size(IconSize::Small)
+                            .disabled(!button_states.prev_next)
+                            .tooltip(Tooltip::for_action_title_in(
+                                "Go to Previous Hunk",
+                                &GoToPreviousHunk,
+                                &focus_handle,
+                            ))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.dispatch_action(&GoToPreviousHunk, window, cx)
+                            })),
+                    )
+                    .child(
+                        IconButton::new("down", IconName::ArrowDown)
+                            .icon_size(IconSize::Small)
+                            .disabled(!button_states.prev_next)
+                            .tooltip(Tooltip::for_action_title_in(
+                                "Go to Next Hunk",
+                                &GoToHunk,
+                                &focus_handle,
+                            ))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.dispatch_action(&GoToHunk, window, cx)
+                            })),
+                    ),
+            )
+            .child(
+                h_group_sm()
+                    .when(button_states.selection, |this| {
+                        this.child(
+                            Button::new("unstage", "Unstage")
+                                .disabled(!button_states.unstage)
+                                .tooltip(Tooltip::text("Unstage Selected Hunks"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.unstage_selected_staged_hunks(false, window, cx)
+                                })),
+                        )
+                    })
+                    .when(!button_states.selection, |this| {
+                        this.child(
+                            Button::new("unstage", "Unstage")
+                                .disabled(!button_states.unstage)
+                                .tooltip(Tooltip::for_action_title_in(
+                                    "Unstage and Go to Next Hunk",
+                                    &UnstageAndNext,
+                                    &focus_handle,
+                                ))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.unstage_selected_staged_hunks(true, window, cx)
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                Button::new("unstage-all", "Unstage All")
+                    .width(px(80.))
+                    .disabled(!button_states.unstage_all)
+                    .tooltip(Tooltip::for_action_title_in(
+                        "Unstage All Changes",
+                        &UnstageAll,
+                        &focus_handle,
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| this.unstage_all(cx))),
+            )
+            .child(
+                Button::new("commit", "Commit")
+                    .key_binding(KeyBinding::for_action_in(&Commit, &focus_handle, cx))
+                    .tooltip(Tooltip::for_action_title_in(
+                        "Commit",
+                        &Commit,
+                        &focus_handle,
+                    ))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.dispatch_action(&Commit, window, cx);
+                    })),
+            )
+    }
+}

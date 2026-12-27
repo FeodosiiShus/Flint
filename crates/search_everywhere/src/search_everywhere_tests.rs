@@ -1039,6 +1039,7 @@ async fn open_over_files(
     files: serde_json::Value,
     cx: &mut TestAppContext,
 ) -> (
+    Entity<Workspace>,
     Entity<Picker<SearchEverywhereDelegate>>,
     &mut VisualTestContext,
 ) {
@@ -1051,13 +1052,13 @@ async fn open_over_files(
     let project = Project::test(app_state.fs.clone(), [path!("/dir").as_ref()], cx).await;
     let (workspace, cx) = build_workspace(project, cx);
     let picker = open_search_everywhere(None, &workspace, cx);
-    (picker, cx)
+    (workspace, picker, cx)
 }
 
 #[gpui::test]
 async fn the_window_has_the_sizes_of_the_design(cx: &mut TestAppContext) {
     let files = json!({ "button.tsx": "", "button.css": "" });
-    let (picker, cx) = open_over_files(files, cx).await;
+    let (_, picker, cx) = open_over_files(files, cx).await;
     // The pictures are drawn at the default UI font size.
     cx.update(|_, cx| {
         settings::SettingsStore::update_global(cx, |store, cx| {
@@ -1112,7 +1113,7 @@ async fn a_narrow_window_keeps_the_tabs_and_rows_inside(cx: &mut TestAppContext)
             "a_button_component_with_a_name_that_does_not_fit_either.tsx": ""
         }
     } });
-    let (_, cx) = open_over_files(files, cx).await;
+    let (_, _, cx) = open_over_files(files, cx).await;
     cx.simulate_resize(gpui::size(gpui::px(420.), gpui::px(600.)));
     type_query(cx, "button");
     draw(cx);
@@ -1134,7 +1135,7 @@ async fn a_narrow_window_keeps_the_tabs_and_rows_inside(cx: &mut TestAppContext)
 #[gpui::test]
 async fn opening_and_switching_a_tab_take_one_frame(cx: &mut TestAppContext) {
     let files = json!({ "button.tsx": "" });
-    let (picker, cx) = open_over_files(files, cx).await;
+    let (_, picker, cx) = open_over_files(files, cx).await;
     for selector in ["search_everywhere_field", "search_everywhere_tabs"] {
         bounds(cx, selector);
     }
@@ -1195,7 +1196,7 @@ async fn typing_never_blanks_the_list_while_sources_search(cx: &mut TestAppConte
 #[gpui::test]
 async fn a_query_without_matches_says_so_after_the_search(cx: &mut TestAppContext) {
     let files = json!({ "button.tsx": "" });
-    let (picker, cx) = open_over_files(files, cx).await;
+    let (_, picker, cx) = open_over_files(files, cx).await;
     type_query(cx, "qqqqqq");
     settle(cx);
     draw(cx);
@@ -1206,13 +1207,41 @@ async fn a_query_without_matches_says_so_after_the_search(cx: &mut TestAppContex
 
 #[gpui::test]
 async fn a_click_on_include_non_project_items_switches_it(cx: &mut TestAppContext) {
-    let files = json!({ "button.tsx": "" });
-    let (picker, cx) = open_over_files(files, cx).await;
+    let files = json!({
+        ".gitignore": "qzignored.txt",
+        "qzignored.txt": "",
+        "qzvisible.txt": "",
+    });
+    let (workspace, picker, cx) = open_over_files(files, cx).await;
+    cx.dispatch_action(Toggle {
+        tab: Some(Tab::Files),
+    });
+    cx.run_until_parked();
+    type_query(cx, "qz");
+    assert_eq!(entries(&picker, cx), vec!["qzvisible.txt"]);
     draw(cx);
+
     let checkbox = bounds(cx, "search_everywhere_non_project_items");
     cx.simulate_click(checkbox.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
+    settle(cx);
     assert!(picker.read_with(cx, |picker, _| picker.delegate.include_non_project_items));
+    assert!(
+        workspace.read_with(cx, |workspace, cx| {
+            workspace.active_modal::<SearchEverywhere>(cx).is_some()
+        }),
+        "clicking the checkbox must keep the picker open"
+    );
+    let mut refreshed = entries(&picker, cx);
+    refreshed.sort();
+    assert_eq!(refreshed, vec!["qzignored.txt", "qzvisible.txt"]);
+
+    type_query(cx, "visible");
+    assert_eq!(
+        picker.read_with(cx, |picker, cx| picker.query(cx)),
+        "qzvisible",
+        "typing after the click must still change the query"
+    );
+    assert_eq!(entries(&picker, cx), vec!["qzvisible.txt"]);
 }
 
 #[gpui::test]

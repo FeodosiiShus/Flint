@@ -450,7 +450,7 @@ impl ComposerArea {
                         this.child(
                             div()
                                 .flex_none()
-                                .debug_selector(move || numbers_selector.clone())
+                                .debug_selector(move || numbers_selector)
                                 .child(
                                     Label::new(numbers)
                                         .size(LabelSize::Small)
@@ -461,9 +461,7 @@ impl ComposerArea {
                     .child(
                         div()
                             .flex_none()
-                            .when(is_shown, |this| {
-                                this.debug_selector(move || open_selector.clone())
-                            })
+                            .when(is_shown, |this| this.debug_selector(move || open_selector))
                             .child(
                                 Icon::new(IconName::ChevronRight)
                                     .size(IconSize::Medium)

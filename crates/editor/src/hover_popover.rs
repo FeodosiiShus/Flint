@@ -1202,15 +1202,20 @@ impl InfoPopover {
             })
             .when_some(self.parsed_content.clone(), |this, markdown| {
                 this.child(
-                    div().p(POPOVER_CONTENT_PADDING).child(
-                        div()
-                            .id("info-md-container")
-                            .overflow_y_scroll()
-                            .max_w(max_size.width.min(px(416.)))
-                            .max_h(max_size.height.min(px(176.)))
-                            .track_scroll(&self.scroll_handle)
-                            .child(
-                                MarkdownElement::new(markdown, hover_markdown_style(window, cx))
+                    div()
+                        .p(POPOVER_CONTENT_PADDING)
+                        .child(
+                            div()
+                                .id("info-md-container")
+                                .overflow_y_scroll()
+                                .max_w(max_size.width.min(px(416.)))
+                                .max_h(max_size.height.min(px(176.)))
+                                .track_scroll(&self.scroll_handle)
+                                .child(
+                                    MarkdownElement::new(
+                                        markdown,
+                                        hover_markdown_style(window, cx),
+                                    )
                                     .scroll_handle(self.scroll_handle.clone())
                                     .code_block_renderer(markdown::CodeBlockRenderer::Default {
                                         copy_button_visibility: CopyButtonVisibility::Hidden,
@@ -1218,25 +1223,27 @@ impl InfoPopover {
                                             markdown::WrapButtonVisibility::Hidden,
                                         border: false,
                                     })
-                                    .on_url_click(move |link, window, cx| {
-                                        open_markdown_url(
-                                            this2
-                                                .read_with(cx, |editor, _| editor.workspace())
-                                                .ok()
-                                                .flatten(),
-                                            link,
-                                            window,
-                                            cx,
-                                        )
-                                    }),
-                            )
-                            .custom_scrollbars(
-                                Scrollbars::for_settings::<EditorSettingsScrollbarProxy>()
-                                    .tracked_scroll_handle(&self.scroll_handle),
-                                window,
-                                cx,
-                            ),
-                    ),
+                                    .on_url_click(
+                                        move |link, window, cx| {
+                                            open_markdown_url(
+                                                this2
+                                                    .read_with(cx, |editor, _| editor.workspace())
+                                                    .ok()
+                                                    .flatten(),
+                                                link,
+                                                window,
+                                                cx,
+                                            )
+                                        },
+                                    ),
+                                ),
+                        )
+                        .custom_scrollbars(
+                            Scrollbars::for_settings::<EditorSettingsScrollbarProxy>()
+                                .tracked_scroll_handle(&self.scroll_handle),
+                            window,
+                            cx,
+                        ),
                 )
             });
         match motion_id {
@@ -1368,32 +1375,37 @@ impl DiagnosticPopover {
                             .max_w(max_size.width.min(px(362.)))
                             .max_h(max_size.height)
                             .child(
-                                div().id("diagnostic-content-container").child(
-                                    MarkdownElement::new(
-                                        self.markdown.clone(),
-                                        diagnostics_markdown_style(window, cx),
-                                    )
-                                    .code_block_renderer(markdown::CodeBlockRenderer::Default {
-                                        copy_button_visibility: CopyButtonVisibility::Hidden,
-                                        wrap_button_visibility:
-                                            markdown::WrapButtonVisibility::Hidden,
-                                        border: false,
-                                    })
-                                    .on_url_click(
-                                        move |link, window, cx| {
-                                            if let Some(renderer) =
-                                                GlobalDiagnosticRenderer::global(cx)
-                                            {
-                                                this.update(cx, |this, cx| {
-                                                    renderer
-                                                        .as_ref()
-                                                        .open_link(this, link, window, cx);
-                                                })
-                                                .ok();
-                                            }
-                                        },
+                                div()
+                                    .id("diagnostic-content-container")
+                                    .max_h(max_size.height)
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.scroll_handle)
+                                    .child(
+                                        MarkdownElement::new(
+                                            self.markdown.clone(),
+                                            diagnostics_markdown_style(window, cx),
+                                        )
+                                        .code_block_renderer(markdown::CodeBlockRenderer::Default {
+                                            copy_button_visibility: CopyButtonVisibility::Hidden,
+                                            wrap_button_visibility:
+                                                markdown::WrapButtonVisibility::Hidden,
+                                            border: false,
+                                        })
+                                        .on_url_click(
+                                            move |link, window, cx| {
+                                                if let Some(renderer) =
+                                                    GlobalDiagnosticRenderer::global(cx)
+                                                {
+                                                    this.update(cx, |this, cx| {
+                                                        renderer
+                                                            .as_ref()
+                                                            .open_link(this, link, window, cx);
+                                                    })
+                                                    .ok();
+                                                }
+                                            },
+                                        ),
                                     ),
-                                ),
                             )
                             .custom_scrollbars(
                                 Scrollbars::for_settings::<EditorSettingsScrollbarProxy>()
@@ -3689,3 +3701,7 @@ mod tests {
 #[cfg(test)]
 #[path = "hover_popover_deep_tests.rs"]
 mod hover_popover_deep_tests;
+
+#[cfg(test)]
+#[path = "hover_popover_scroll_tests.rs"]
+mod hover_popover_scroll_tests;

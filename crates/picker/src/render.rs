@@ -23,6 +23,7 @@ use std::sync::Arc;
 use ui::{Divider, SurfaceMotion, Tooltip, prelude::*};
 use ui_input::ErasedEditor;
 
+mod rows;
 pub mod window_controls;
 
 use super::{

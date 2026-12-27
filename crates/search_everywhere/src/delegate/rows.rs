@@ -2,7 +2,8 @@ use std::path::Path;
 
 use file_icons::FileIcons;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FocusHandle, Pixels, Role, SharedString, Window, px,
+    AnyElement, ClickEvent, Context, Div, FocusHandle, MouseButton, Pixels, Role, SharedString,
+    Window, px,
 };
 use picker::Picker;
 use picker::highlighted_match_with_paths::search_match_style;
@@ -223,6 +224,7 @@ impl SearchEverywhereDelegate {
                     cx,
                 )
             })
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(|picker, _: &ClickEvent, window, cx| {
                 picker.delegate.toggle_non_project_items();
                 picker.refresh(window, cx);
@@ -295,169 +297,184 @@ impl SearchEverywhereDelegate {
         index: usize,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<AnyElement> {
-        let show_file_icons = ItemSettings::get_global(cx).file_icons;
         match section {
-            Section::RecentFiles => {
-                let found_path = self.recent_files.get(index)?;
-                let file_name = found_path
-                    .absolute
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let directory = self
-                    .project
-                    .read(cx)
-                    .worktree_for_id(found_path.project.worktree_id, cx)
-                    .map(|worktree| {
-                        let root_name = worktree.read(cx).root_name();
-                        self.folder_label(root_name, &found_path.project.path, cx)
-                    })
-                    .unwrap_or_default();
-                let icon = show_file_icons
-                    .then(|| FileIcons::get_icon(&found_path.absolute, cx))
-                    .flatten();
-                Some(
-                    self.render_file_row(file_name, Vec::new(), directory, Vec::new(), icon, cx)
-                        .into_any_element(),
-                )
-            }
-            Section::Files => {
-                let path_match = self.results.files.get(index)?;
-                let full_path = path_match.path_prefix.join(&path_match.path);
-                let file_name = full_path.file_name().unwrap_or_default().to_string();
-                let directory = self.folder_label(&path_match.path_prefix, &path_match.path, cx);
-                let path_style = self.project.read(cx).path_style(cx);
-                let (file_positions, directory_positions) =
-                    labels::path_match_positions(path_match, &file_name, &directory, path_style);
-                let icon_path = Path::new(&file_name);
-                let icon = if path_match.is_dir {
-                    FileIcons::get_folder_icon(false, icon_path, cx)
-                } else if show_file_icons {
-                    FileIcons::get_icon(icon_path, cx)
-                } else {
-                    None
-                };
-                Some(
-                    self.render_file_row(
-                        file_name,
-                        file_positions,
-                        directory,
-                        directory_positions,
-                        icon,
-                        cx,
-                    )
-                    .into_any_element(),
-                )
-            }
-            Section::Classes | Section::Symbols => {
-                let string_match = match section {
-                    Section::Classes => self.results.classes.get(index),
-                    _ => self.results.other_symbols.get(index),
-                }?;
-                let symbol = self.results.symbols.get(string_match.candidate_id)?;
-                let show_worktree_root_name =
-                    self.project.read(cx).visible_worktrees(cx).count() > 1;
-                let location = format!(
-                    "{}:{}",
-                    project_symbols::symbol_path_label(
-                        symbol,
-                        self.project.read(cx),
-                        show_worktree_root_name,
-                        cx,
-                    ),
-                    symbol.range.start.0.row + 1
-                );
-                Some(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap(ROW_GAP)
-                        .child(
-                            div()
-                                .min_w_0()
-                                .max_w_full()
-                                .child(LabelLike::new().truncate().child(
-                                    project_symbols::symbol_label(
-                                        symbol,
-                                        &string_match.positions,
-                                        cx,
-                                    ),
-                                )),
-                        )
-                        .child(
-                            Label::new(location)
-                                .size(LabelSize::Small)
-                                .color(Color::Placeholder)
-                                .single_line()
-                                .flex_1()
-                                .truncate_start(),
-                        )
-                        .into_any_element(),
-                )
-            }
-            Section::Actions => {
-                let action_match = self.results.actions.get(index)?;
-                let command = self.commands.get(action_match.candidate_id)?;
-                let toggle = toggles::toggle_state(self, &*command.action, cx);
-                let end = if let Some(on) = toggle {
-                    let picker = cx.weak_entity();
-                    let action = command.action.boxed_clone();
-                    let previous_focus_handle = self.previous_focus_handle.clone();
-                    Switch::new(
-                        ("search-everywhere-action-switch", index),
-                        if on {
-                            ToggleState::Selected
-                        } else {
-                            ToggleState::Unselected
-                        },
-                    )
-                    .on_click(move |_, window, cx| {
-                        toggles::dispatch_toggle(&*action, &previous_focus_handle, window, cx);
-                        picker.update(cx, |_, cx| cx.notify()).ok();
-                    })
-                    .into_any_element()
-                } else {
-                    KeyBinding::for_action_in(&*command.action, &self.previous_focus_handle, cx)
-                        .into_any_element()
-                };
-                Some(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap(ROW_GAP)
-                        .child(
-                            HighlightedLabel::new(
-                                command.name.clone(),
-                                action_match.positions.clone(),
-                            )
-                            .highlight_style(search_match_style(cx))
-                            .single_line()
-                            .truncate()
-                            .flex_1(),
-                        )
-                        .child(h_flex().flex_none().child(end))
-                        .into_any_element(),
-                )
-            }
-            Section::Text => {
-                let search_match = self.results.text.get(index)?;
-                let location = crate::text::location(self.project.read(cx), search_match, cx);
-                Some(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap(ROW_GAP)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(search::text_finder::render_matched_line(search_match, cx)),
-                        )
-                        .child(crate::text::render_location(location))
-                        .into_any_element(),
-                )
-            }
+            Section::RecentFiles => self.render_recent_file_row(index, cx),
+            Section::Files => self.render_file_match_row(index, cx),
+            Section::Classes | Section::Symbols => self.render_symbol_row(section, index, cx),
+            Section::Actions => self.render_action_row(index, cx),
+            Section::Text => self.render_text_row(index, cx),
         }
+    }
+
+    fn render_recent_file_row(&self, index: usize, cx: &App) -> Option<AnyElement> {
+        let found_path = self.recent_files.get(index)?;
+        let file_name = found_path
+            .absolute
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let directory = self
+            .project
+            .read(cx)
+            .worktree_for_id(found_path.project.worktree_id, cx)
+            .map(|worktree| {
+                let root_name = worktree.read(cx).root_name();
+                self.folder_label(root_name, &found_path.project.path, cx)
+            })
+            .unwrap_or_default();
+        let icon = ItemSettings::get_global(cx)
+            .file_icons
+            .then(|| FileIcons::get_icon(&found_path.absolute, cx))
+            .flatten();
+        Some(
+            self.render_file_row(file_name, Vec::new(), directory, Vec::new(), icon, cx)
+                .into_any_element(),
+        )
+    }
+
+    fn render_file_match_row(&self, index: usize, cx: &App) -> Option<AnyElement> {
+        let path_match = self.results.files.get(index)?;
+        let full_path = path_match.path_prefix.join(&path_match.path);
+        let file_name = full_path.file_name().unwrap_or_default().to_string();
+        let directory = self.folder_label(&path_match.path_prefix, &path_match.path, cx);
+        let path_style = self.project.read(cx).path_style(cx);
+        let (file_positions, directory_positions) =
+            labels::path_match_positions(path_match, &file_name, &directory, path_style);
+        let icon_path = Path::new(&file_name);
+        let icon = if path_match.is_dir {
+            FileIcons::get_folder_icon(false, icon_path, cx)
+        } else if ItemSettings::get_global(cx).file_icons {
+            FileIcons::get_icon(icon_path, cx)
+        } else {
+            None
+        };
+        Some(
+            self.render_file_row(
+                file_name,
+                file_positions,
+                directory,
+                directory_positions,
+                icon,
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn render_symbol_row(&self, section: Section, index: usize, cx: &App) -> Option<AnyElement> {
+        let string_match = match section {
+            Section::Classes => self.results.classes.get(index),
+            Section::Symbols => self.results.other_symbols.get(index),
+            Section::RecentFiles | Section::Files | Section::Actions | Section::Text => {
+                return None;
+            }
+        }?;
+        let symbol = self.results.symbols.get(string_match.candidate_id)?;
+        let show_worktree_root_name = self.project.read(cx).visible_worktrees(cx).count() > 1;
+        let location = format!(
+            "{}:{}",
+            project_symbols::symbol_path_label(
+                symbol,
+                self.project.read(cx),
+                show_worktree_root_name,
+                cx,
+            ),
+            symbol.range.start.0.row + 1
+        );
+        Some(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap(ROW_GAP)
+                .child(
+                    div()
+                        .min_w_0()
+                        .max_w_full()
+                        .child(
+                            LabelLike::new()
+                                .truncate()
+                                .child(project_symbols::symbol_label(
+                                    symbol,
+                                    &string_match.positions,
+                                    cx,
+                                )),
+                        ),
+                )
+                .child(
+                    Label::new(location)
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder)
+                        .single_line()
+                        .flex_1()
+                        .truncate_start(),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_action_row(
+        &self,
+        index: usize,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        let action_match = self.results.actions.get(index)?;
+        let command = self.commands.get(action_match.candidate_id)?;
+        let toggle = toggles::toggle_state(self, &*command.action, cx);
+        let end = if let Some(on) = toggle {
+            let picker = cx.weak_entity();
+            let action = command.action.boxed_clone();
+            let previous_focus_handle = self.previous_focus_handle.clone();
+            Switch::new(
+                ("search-everywhere-action-switch", index),
+                if on {
+                    ToggleState::Selected
+                } else {
+                    ToggleState::Unselected
+                },
+            )
+            .on_click(move |_, window, cx| {
+                toggles::dispatch_toggle(&*action, &previous_focus_handle, window, cx);
+                picker.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .into_any_element()
+        } else {
+            KeyBinding::for_action_in(&*command.action, &self.previous_focus_handle, cx)
+                .into_any_element()
+        };
+        Some(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap(ROW_GAP)
+                .child(
+                    HighlightedLabel::new(command.name.clone(), action_match.positions.clone())
+                        .highlight_style(search_match_style(cx))
+                        .single_line()
+                        .truncate()
+                        .flex_1(),
+                )
+                .child(h_flex().flex_none().child(end))
+                .into_any_element(),
+        )
+    }
+
+    fn render_text_row(&self, index: usize, cx: &App) -> Option<AnyElement> {
+        let search_match = self.results.text.get(index)?;
+        let location = crate::text::location(self.project.read(cx), search_match, cx);
+        Some(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap(ROW_GAP)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(search::text_finder::render_matched_line(search_match, cx)),
+                )
+                .child(crate::text::render_location(location))
+                .into_any_element(),
+        )
     }
 }

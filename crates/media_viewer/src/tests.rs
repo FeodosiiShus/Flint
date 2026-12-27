@@ -861,6 +861,66 @@ async fn video_controls_play_pause_and_seek_with_fake_backend(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+async fn ready_video_plays_without_duration_and_seeks_once_duration_is_known(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, _project, worktree_id, cx) =
+        open_workspace(cx, json!({ "clip.mp4": "" }), &[]).await;
+    let view = open_path(&workspace, worktree_id, "clip.mp4", false, cx)
+        .await
+        .downcast::<VideoView>()
+        .expect("active item is a VideoView");
+    let (backend, state) = FakeVideoBackend::ready();
+    state.borrow_mut().duration = None;
+    view.update(cx, |view, cx| {
+        view.replace_backend(Box::new(backend), cx);
+    });
+    draw_window(cx);
+
+    let play_bounds = cx
+        .debug_bounds("video-play-pause")
+        .expect("play/pause control is rendered");
+    cx.simulate_click(play_bounds.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        state.borrow().playing,
+        "Play starts without a known duration"
+    );
+    assert_eq!(state.borrow().plays, 1);
+
+    draw_window(cx);
+    let seek_bounds = cx.debug_bounds("video-seek").expect("seek bar is rendered");
+    cx.simulate_click(
+        Point::new(
+            seek_bounds.origin.x + seek_bounds.size.width * 0.5,
+            seek_bounds.center().y,
+        ),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(
+        state.borrow().seeks.is_empty(),
+        "seeking stays off until the duration is known"
+    );
+
+    state.borrow_mut().duration = Some(VIDEO_DURATION);
+    draw_window(cx);
+    let seek_bounds = cx
+        .debug_bounds("video-seek")
+        .expect("seek bar is rendered after the duration is known");
+    cx.simulate_click(
+        Point::new(
+            seek_bounds.origin.x + seek_bounds.size.width * 0.5,
+            seek_bounds.center().y,
+        ),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert_eq!(state.borrow().seeks.len(), 1);
+    assert_seek_approx(state.borrow().seeks[0], VIDEO_DURATION * 0.5);
+}
+
+#[gpui::test]
 async fn failed_video_shows_error_and_controls_without_opening_external_app(
     cx: &mut TestAppContext,
 ) {

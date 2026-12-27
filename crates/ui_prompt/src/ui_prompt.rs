@@ -52,6 +52,7 @@ fn zed_prompt_renderer(
     let renderer = cx.new({
         |cx| {
             let actions: Vec<PromptButton> = actions.to_vec();
+            let active_action_id = default_action_index(&actions);
             let action_focus_handles = actions.iter().map(|_| cx.focus_handle()).collect();
             ZedPromptRenderer {
                 level,
@@ -59,7 +60,7 @@ fn zed_prompt_renderer(
                 actions,
                 focus: cx.focus_handle(),
                 action_focus_handles,
-                active_action_id: 0,
+                active_action_id,
                 detail: detail.filter(|text| !text.is_empty()).map(|text| {
                     cx.new(|cx| Markdown::new(SharedString::new(text), None, None, cx))
                 }),
@@ -68,7 +69,13 @@ fn zed_prompt_renderer(
         }
     });
 
-    let initial_focus = renderer.read(cx).action_focus_handles.first().cloned();
+    let initial_focus = {
+        let renderer = renderer.read(cx);
+        renderer
+            .action_focus_handles
+            .get(renderer.active_action_id)
+            .cloned()
+    };
     let renderable = handle.with_view(renderer, window, cx);
     if let Some(focus) = initial_focus {
         window.focus(&focus, cx);
@@ -99,31 +106,106 @@ fn is_cancel_button(button: &PromptButton) -> bool {
 }
 
 fn is_destructive_label(label: &str) -> bool {
-    let label = label.to_ascii_lowercase();
-    label.contains("discard")
-        || label.contains("don't save")
-        || label.contains("don’t save")
-        || label.contains("without saving")
+    let normalized = label.to_ascii_lowercase();
+    let mut words = normalized
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’'))
+        .filter(|word| !word.is_empty());
+    let Some(first) = words.next() else {
+        return false;
+    };
+    let second = words.next();
+    if matches!(
+        first,
+        "delete" | "drop" | "discard" | "overwrite" | "replace"
+    ) {
+        return true;
+    }
+    if first == "remove" && second != Some("from") {
+        return true;
+    }
+    if first == "force" && matches!(second, Some("delete" | "push")) {
+        return true;
+    }
+    let mut previous = first;
+    let mut current = second;
+    while let Some(word) = current {
+        if (previous == "without" && word == "saving")
+            || ((previous == "don't" || previous == "don’t") && word == "save")
+        {
+            return true;
+        }
+        previous = word;
+        current = words.next();
+    }
+    false
 }
 
-fn arrange_prompt_buttons(actions: &[PromptButton]) -> PromptFooterButtons {
-    let cancel_indices: Vec<usize> = actions
+fn cancel_action_indices(actions: &[PromptButton]) -> Vec<usize> {
+    actions
         .iter()
         .enumerate()
         .filter_map(|(index, action)| is_cancel_button(action).then_some(index))
-        .collect();
+        .collect()
+}
+
+fn ok_action_index(actions: &[PromptButton]) -> Option<usize> {
+    actions
+        .iter()
+        .position(|action| matches!(action, PromptButton::Ok(_)))
+}
+
+fn main_action_index(actions: &[PromptButton], cancel_indices: &[usize]) -> Option<usize> {
+    if let Some(index) = ok_action_index(actions) {
+        return Some(index);
+    }
     let non_cancel: Vec<usize> = (0..actions.len())
         .filter(|index| !cancel_indices.contains(index))
         .collect();
-    let ok_index = actions
-        .iter()
-        .position(|action| matches!(action, PromptButton::Ok(_)));
-    let main_index = ok_index.or_else(|| match non_cancel.as_slice() {
+    match non_cancel.as_slice() {
         [] => None,
         [only] => Some(*only),
         _ if !cancel_indices.is_empty() => Some(non_cancel[0]),
         _ => non_cancel.last().copied(),
-    });
+    }
+}
+
+fn escape_action_index(actions: &[PromptButton]) -> Option<usize> {
+    if actions.len() == 1 {
+        return Some(0);
+    }
+    actions.iter().position(is_cancel_button)
+}
+
+fn default_action_index(actions: &[PromptButton]) -> usize {
+    if actions.is_empty() {
+        return 0;
+    }
+    let cancel_indices = cancel_action_indices(actions);
+    if cancel_indices.contains(&0) && ok_action_index(actions).is_none() {
+        return 0;
+    }
+    if let Some(main_index) = main_action_index(actions, &cancel_indices)
+        && !is_destructive_label(actions[main_index].label().as_str())
+    {
+        return main_index;
+    }
+    if let Some(index) = cancel_indices.first() {
+        return *index;
+    }
+    actions
+        .iter()
+        .position(|action| !is_destructive_label(action.label().as_str()))
+        .unwrap_or(0)
+}
+
+fn arrange_prompt_buttons(actions: &[PromptButton]) -> PromptFooterButtons {
+    let cancel_indices = cancel_action_indices(actions);
+    let non_cancel: Vec<usize> = (0..actions.len())
+        .filter(|index| !cancel_indices.contains(index))
+        .collect();
+    let ok_index = ok_action_index(actions);
+    let main_index = main_action_index(actions, &cancel_indices);
     let split_extras = !cancel_indices.is_empty() || ok_index.is_some();
     let cancel_leads = cancel_indices.contains(&0) && ok_index.is_none();
     let mut left = Vec::new();
@@ -173,7 +255,7 @@ impl ZedPromptRenderer {
     }
 
     fn cancel(&mut self, _: &menu::Cancel, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ix) = self.actions.iter().position(is_cancel_button) {
+        if let Some(ix) = escape_action_index(&self.actions) {
             cx.emit(PromptResponse(ix));
         }
     }
@@ -231,20 +313,29 @@ impl ZedPromptRenderer {
         }
     }
 
-    fn action_button(&self, index: usize, style: ButtonStyle, cx: &mut Context<Self>) -> Button {
+    fn action_button(
+        &self,
+        index: usize,
+        style: ButtonStyle,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let label = self.actions[index].label().clone();
-        Button::new(index, label)
-            .size(ButtonSize::Medium)
-            .style(style)
-            .track_focus(&self.action_focus_handles[index])
-            .on_click(cx.listener(move |_, _, _window, cx| {
-                cx.emit(PromptResponse(index));
-            }))
+        div()
+            .debug_selector(move || format!("prompt-action-{index}"))
+            .child(
+                Button::new(index, label)
+                    .size(ButtonSize::Medium)
+                    .style(style)
+                    .track_focus(&self.action_focus_handles[index])
+                    .on_click(cx.listener(move |_, _, _window, cx| {
+                        cx.emit(PromptResponse(index));
+                    })),
+            )
     }
 
     fn footer(&self, cx: &mut Context<Self>) -> ModalFooter {
         let buttons = arrange_prompt_buttons(&self.actions);
-        let mut footer = ModalFooter::new().button_gap(px(8.));
+        let mut footer = ModalFooter::new();
         if !buttons.left.is_empty() {
             footer = footer.start_slot(
                 h_flex().gap(px(8.)).children(
@@ -284,16 +375,25 @@ impl ZedPromptRenderer {
         Some(
             v_flex().w_full().px(DIALOG_METRICS.padding_x).child(
                 flat_card(GLASS_RADIUS_MEDIUM, cx)
-                    .id("prompt-detail")
                     .w_full()
                     .max_h(vh(0.5, window))
-                    .px(px(12.))
-                    .py(px(8.))
                     .vertical_scrollbar_for(&self.detail_scroll, window, cx)
-                    .child(div().w_full().min_w_0().child(MarkdownElement::new(
-                        detail,
-                        markdown_style(false, window, cx),
-                    ))),
+                    .child(
+                        div()
+                            .id("prompt-detail")
+                            .debug_selector(|| "prompt-detail".into())
+                            .w_full()
+                            .min_w_0()
+                            .max_h(vh(0.5, window))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.detail_scroll)
+                            .px(px(12.))
+                            .py(px(8.))
+                            .child(MarkdownElement::new(
+                                detail,
+                                markdown_style(false, window, cx),
+                            )),
+                    ),
             ),
         )
     }
@@ -419,8 +519,13 @@ impl Focusable for ZedPromptRenderer {
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
     use super::*;
-    use gpui::{Empty, TestAppContext};
+    use gpui::{
+        Empty, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase,
+        VisualTestContext, point, px,
+    };
 
     #[gpui::test]
     async fn a_prompt_fades_in_and_takes_keys_from_its_first_frame(cx: &mut TestAppContext) {
@@ -450,7 +555,209 @@ mod tests {
         ui::assert_fades_in(cx, |cx| cx.simulate_keystrokes("tab"));
         ui::assert_stands_still(cx);
         cx.simulate_keystrokes("enter");
+        assert_eq!(answer.try_recv().ok().flatten(), Some(0));
+    }
+
+    #[gpui::test]
+    async fn enter_takes_the_main_answer_and_escape_the_cancel_answer(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            cx.bind_keys([
+                gpui::KeyBinding::new("enter", menu::Confirm, Some("Prompt")),
+                gpui::KeyBinding::new("escape", menu::Cancel, Some("Prompt")),
+            ]);
+            cx.set_prompt_builder(zed_prompt_renderer);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Empty);
+
+        let mut answer = cx.update(|window, cx| {
+            window.prompt(
+                PromptLevel::Warning,
+                "Delete the file?",
+                None,
+                &["Delete", "Cancel"],
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        draw_window(cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            answer.try_recv().ok().flatten(),
+            Some(1),
+            "a destructive answer is never the default"
+        );
+
+        let mut answer = cx.update(|window, cx| {
+            window.prompt(
+                PromptLevel::Info,
+                "Save changes?",
+                None,
+                &["Save", "Don't Save", "Cancel"],
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        draw_window(cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            answer.try_recv().ok().flatten(),
+            Some(0),
+            "Enter takes the main answer"
+        );
+
+        let mut answer = cx.update(|window, cx| {
+            window.prompt(
+                PromptLevel::Warning,
+                "Delete the file?",
+                None,
+                &["Delete", "Cancel"],
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        draw_window(cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(
+            answer.try_recv().ok().flatten(),
+            Some(1),
+            "Escape takes the cancel answer"
+        );
+    }
+
+    #[gpui::test]
+    async fn escape_does_nothing_without_a_cancel_and_answers_a_single_button(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            cx.bind_keys([
+                gpui::KeyBinding::new("enter", menu::Confirm, Some("Prompt")),
+                gpui::KeyBinding::new("escape", menu::Cancel, Some("Prompt")),
+            ]);
+            cx.set_prompt_builder(zed_prompt_renderer);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Empty);
+
+        let mut answer = cx.update(|window, cx| {
+            window.prompt(
+                PromptLevel::Info,
+                "Restart?",
+                None,
+                &["Restart", "Later"],
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        draw_window(cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(answer.try_recv().ok().flatten(), None);
+        assert!(
+            cx.update(|window, _| window.has_active_prompt()),
+            "Escape does not answer without a cancel button"
+        );
+        cx.simulate_keystrokes("enter");
         assert_eq!(answer.try_recv().ok().flatten(), Some(1));
+
+        let mut answer =
+            cx.update(|window, cx| window.prompt(PromptLevel::Info, "Done?", None, &["OK"], cx));
+        cx.run_until_parked();
+        draw_window(cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(
+            answer.try_recv().ok().flatten(),
+            Some(0),
+            "Escape answers the only button"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_long_prompt_detail_scrolls_to_its_last_line_with_buttons_in_view(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            cx.set_prompt_builder(zed_prompt_renderer);
+        });
+        let renderers = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|_, _| Empty);
+        cx.update(|_, cx| {
+            let renderers = renderers.clone();
+            cx.observe_new(move |_: &mut ZedPromptRenderer, _, cx| {
+                renderers.borrow_mut().push(cx.entity());
+            })
+            .detach();
+        });
+        let detail = (0..120)
+            .map(|line| format!("Line {line}\n\n"))
+            .collect::<String>();
+        let _answer = cx.update(|window, cx| {
+            window.prompt(
+                PromptLevel::Warning,
+                "Delete the file?",
+                Some(&detail),
+                &["Delete", "Cancel"],
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        draw_window(cx);
+        let renderer = {
+            let renderers = renderers.borrow();
+            assert_eq!(renderers.len(), 1, "one prompt renderer is shown");
+            renderers[0].clone()
+        };
+
+        let detail_bounds = cx
+            .debug_bounds("prompt-detail")
+            .expect("the detail is shown");
+        cx.simulate_event(ScrollWheelEvent {
+            position: detail_bounds.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-100_000.))),
+            modifiers: Modifiers::none(),
+            touch_phase: TouchPhase::Moved,
+        });
+        cx.run_until_parked();
+        draw_window(cx);
+        let (offset, max_offset) = renderer.read_with(cx, |renderer, _| {
+            (
+                renderer.detail_scroll.offset(),
+                renderer.detail_scroll.max_offset(),
+            )
+        });
+        assert!(
+            max_offset.y > px(0.),
+            "the detail is higher than its cap, got {max_offset:?}"
+        );
+        assert_eq!(
+            offset.y, -max_offset.y,
+            "the wheel scrolls the detail to its last line"
+        );
+
+        let viewport = cx
+            .update(|window, _| gpui::Bounds::new(gpui::Point::default(), window.viewport_size()));
+        let actions = cx.debug_bounds_with_prefix("prompt-action-");
+        assert_eq!(actions.len(), 2, "both answers are shown");
+        for (selector, bounds) in actions {
+            assert!(
+                viewport.contains(&bounds.origin) && viewport.contains(&bounds.bottom_right()),
+                "{selector} is inside the window: {bounds:?} in {viewport:?}"
+            );
+        }
+    }
+
+    fn draw_window(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
     }
 
     #[test]
@@ -473,5 +780,55 @@ mod tests {
             buttons.right,
             vec![(0, ButtonStyle::Secondary), (1, ButtonStyle::Secondary)]
         );
+    }
+
+    #[test]
+    fn escape_answers_only_a_cancel_or_a_single_button() {
+        let restart_or_later = [PromptButton::new("Restart"), PromptButton::new("Later")];
+        assert_eq!(escape_action_index(&restart_or_later), None);
+        let ok_only = [PromptButton::new("OK")];
+        assert_eq!(escape_action_index(&ok_only), Some(0));
+        let delete_or_cancel = [PromptButton::new("Delete"), PromptButton::cancel("Cancel")];
+        assert_eq!(escape_action_index(&delete_or_cancel), Some(1));
+    }
+
+    #[test]
+    fn destructive_answers_are_never_the_default() {
+        assert!(is_destructive_label("Delete"));
+        assert!(is_destructive_label("Delete Worktree"));
+        assert!(is_destructive_label("Force Delete"));
+        assert!(is_destructive_label("Force Push"));
+        assert!(is_destructive_label("Drop"));
+        assert!(is_destructive_label("Drop Local Commits"));
+        assert!(is_destructive_label("Discard all"));
+        assert!(is_destructive_label("Overwrite"));
+        assert!(is_destructive_label("Replace"));
+        assert!(is_destructive_label("Remove"));
+        assert!(is_destructive_label("Remove Worktree"));
+        assert!(is_destructive_label("Don't Save"));
+        assert!(is_destructive_label("Don’t Save"));
+        assert!(is_destructive_label("Close Without Saving"));
+        assert!(!is_destructive_label("Open"));
+        assert!(!is_destructive_label("Save"));
+        assert!(!is_destructive_label("Remove from Recent Projects"));
+        assert!(!is_destructive_label("Drop-in"));
+        assert!(!is_destructive_label("Undelete"));
+
+        let delete_or_cancel = [PromptButton::new("Delete"), PromptButton::cancel("Cancel")];
+        assert_eq!(default_action_index(&delete_or_cancel), 1);
+
+        let save = [
+            PromptButton::ok("Save"),
+            PromptButton::new("Don't Save"),
+            PromptButton::cancel("Cancel"),
+        ];
+        assert_eq!(default_action_index(&save), 0);
+
+        let cancel_first = [
+            PromptButton::cancel("Cancel"),
+            PromptButton::new("Open"),
+            PromptButton::new("Copy Address"),
+        ];
+        assert_eq!(default_action_index(&cancel_first), 0);
     }
 }

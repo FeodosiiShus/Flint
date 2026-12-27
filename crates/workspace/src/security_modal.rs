@@ -21,7 +21,7 @@ use smallvec::SmallVec;
 use theme::ActiveTheme;
 use ui::{
     AlertModal, Checkbox, DialogWidth, FluentBuilder, KeyBinding, ModalFooter, ToggleState,
-    WithScrollbar, prelude::*, waiting_color,
+    Tooltip, WithScrollbar, prelude::*, waiting_color,
 };
 use ui_input::InputField;
 
@@ -115,14 +115,14 @@ impl Render for SecurityModal {
 
         let paths = self
             .restricted_paths
-            .values()
-            .filter_map(|restricted_path| {
+            .iter()
+            .filter_map(|(worktree_id, restricted_path)| {
                 let abs_path = if restricted_path.is_file {
                     restricted_path.abs_path.parent()
                 } else {
                     Some(restricted_path.abs_path.as_ref())
                 }?;
-                let label = match &restricted_path.host {
+                let label: SharedString = match &restricted_path.host {
                     Some(remote_host) => match &remote_host.user_name {
                         Some(user_name) => format!(
                             "{} ({}@{})",
@@ -137,12 +137,28 @@ impl Render for SecurityModal {
                         ),
                     },
                     None => self.shorten_path(abs_path).display().to_string(),
-                };
+                }
+                .into();
+                let row_id = worktree_id.to_usize();
                 Some(
                     h_flex()
+                        .id(("security-path", row_id))
+                        .debug_selector(move || format!("security_path_row_{row_id}"))
                         .h(px(24.))
                         .w_full()
                         .gap(px(8.))
+                        .tooltip(Tooltip::element({
+                            let label = label.clone();
+                            move |_, _| {
+                                let tooltip_label = label.clone();
+                                let tooltip_selector =
+                                    format!("security_path_tooltip_{tooltip_label}");
+                                div()
+                                    .debug_selector(move || tooltip_selector)
+                                    .child(Label::new(tooltip_label))
+                                    .into_any_element()
+                            }
+                        }))
                         .child(
                             Icon::new(IconName::Folder)
                                 .size(IconSize::Medium)
@@ -172,15 +188,22 @@ impl Render for SecurityModal {
                     .gap(px(12.))
                     .child(
                         div()
-                            .id("paths_container")
                             .w_full()
-                            .max_h(px(96.))
                             .vertical_scrollbar_for(
                                 &self.project_list_scroll_handle,
                                 window,
                                 cx,
                             )
-                            .children(paths),
+                            .child(
+                                v_flex()
+                                    .id("paths_container")
+                                    .debug_selector(|| "security_paths".into())
+                                    .w_full()
+                                    .max_h(px(96.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.project_list_scroll_handle)
+                                    .children(paths),
+                            ),
                     )
                     .child(
                         v_flex()
@@ -246,7 +269,6 @@ impl Render for SecurityModal {
             )
             .footer(
                 ModalFooter::new()
-                    .button_gap(px(8.))
                     .end_button(
                         Button::new("rm", "Stay in Restricted Mode")
                             .style(ButtonStyle::Secondary)
@@ -536,7 +558,216 @@ fn validate_trust_scope(
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::{any::Any, sync::Mutex, time::Duration};
+
+    use fs::FakeFs;
+    use gpui::{
+        AnyElement, App, Bounds, FocusHandle, Modifiers, MouseButton, Pixels, ScrollDelta,
+        ScrollWheelEvent, Subscription, TestAppContext, TouchPhase, VisualTestContext, Window, div,
+        point, px, size,
+    };
+    use project::Project;
+    use ui_input::{ErasedEditor, ErasedEditorEvent};
+
+    use crate::tests::init_test;
+
     use super::*;
+
+    struct FakeEditor {
+        text: Mutex<String>,
+        focus_handle: FocusHandle,
+    }
+
+    impl FakeEditor {
+        fn new(focus_handle: FocusHandle) -> Self {
+            Self {
+                text: Mutex::new(String::new()),
+                focus_handle,
+            }
+        }
+    }
+
+    impl ErasedEditor for FakeEditor {
+        fn text(&self, _: &App) -> String {
+            self.text
+                .lock()
+                .expect("the test editor is used by one thread")
+                .clone()
+        }
+
+        fn has_text(&self, _: &App) -> bool {
+            !self
+                .text
+                .lock()
+                .expect("the test editor is used by one thread")
+                .is_empty()
+        }
+
+        fn set_text(&self, text: &str, _: &mut Window, _: &mut App) {
+            *self
+                .text
+                .lock()
+                .expect("the test editor is used by one thread") = text.to_owned();
+        }
+
+        fn clear(&self, _: &mut Window, _: &mut App) {
+            self.text
+                .lock()
+                .expect("the test editor is used by one thread")
+                .clear();
+        }
+
+        fn set_placeholder_text(&self, _: &str, _: &mut Window, _: &mut App) {}
+
+        fn move_selection_to_end(&self, _: &mut Window, _: &mut App) {}
+
+        fn select_all(&self, _: &mut Window, _: &mut App) {}
+
+        fn set_masked(&self, _: bool, _: &mut Window, _: &mut App) {}
+
+        fn set_read_only(&self, _: bool, _: &mut App) {}
+
+        fn set_multiline(&self, _: Option<usize>, _: &mut Window, _: &mut App) {}
+
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+
+        fn subscribe(
+            &self,
+            _: Box<dyn FnMut(ErasedEditorEvent, &mut Window, &mut App) + 'static>,
+            _: &mut Window,
+            _: &mut App,
+        ) -> Subscription {
+            Subscription::new(|| {})
+        }
+
+        fn render(&self, _: &mut Window, _: &App) -> AnyElement {
+            div().into_any_element()
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    async fn open_security_modal<'a>(
+        cx: &'a mut TestAppContext,
+        paths: &[String],
+    ) -> &'a mut VisualTestContext {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let worktree_store = project.read_with(cx, |project, _| project.worktree_store());
+        let restricted_paths = paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| {
+                (
+                    WorktreeId::from_usize(index + 1),
+                    RestrictedPath {
+                        abs_path: Arc::from(Path::new(path.as_str())),
+                        is_file: false,
+                        host: None,
+                    },
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        let (_, cx) = cx.add_window_view(move |window, cx| {
+            let trust_path_input = cx.new(|cx| {
+                let focus_handle = cx.focus_handle();
+                InputField::with_editor(
+                    Arc::new(FakeEditor::new(focus_handle)),
+                    "Folder to trust",
+                    window,
+                    cx,
+                )
+            });
+            SecurityModal {
+                restricted_paths,
+                home_dir: None,
+                trust_parents: false,
+                worktree_store: worktree_store.downgrade(),
+                remote_host: None,
+                focus_handle: cx.focus_handle(),
+                project_list_scroll_handle: ScrollHandle::new(),
+                trusted: None,
+                trust_path_input,
+            }
+        });
+        cx.simulate_resize(size(px(900.), px(700.)));
+        cx.run_until_parked();
+        cx
+    }
+
+    fn lowest_row(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+        cx.debug_bounds_with_prefix("security_path_row_")
+            .into_iter()
+            .map(|(_, bounds)| bounds)
+            .reduce(|lowest, row| {
+                if row.bottom() > lowest.bottom() {
+                    row
+                } else {
+                    lowest
+                }
+            })
+            .expect("rows are painted")
+    }
+
+    #[gpui::test]
+    async fn the_wheel_brings_the_last_restricted_path_into_view(cx: &mut TestAppContext) {
+        let paths = (0..10)
+            .map(|index| format!("/projects/project-{index:02}"))
+            .collect::<Vec<_>>();
+        let cx = open_security_modal(cx, &paths).await;
+        let list = cx
+            .debug_bounds("security_paths")
+            .expect("the list is painted");
+        assert!(
+            lowest_row(cx).bottom() > list.bottom() + px(0.5),
+            "more rows are listed than fit"
+        );
+        cx.simulate_event(ScrollWheelEvent {
+            position: list.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-1000.))),
+            modifiers: Modifiers::none(),
+            touch_phase: TouchPhase::Moved,
+        });
+        cx.run_until_parked();
+        let last = lowest_row(cx);
+        assert!(
+            last.bottom() <= list.bottom() + px(0.5),
+            "the wheel brings the last row into view: {last:?} vs {list:?}"
+        );
+        assert!(
+            last.top() >= list.top() - px(0.5),
+            "the last row is fully visible: {last:?} vs {list:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_cut_off_restricted_path_shows_its_full_path_in_a_tooltip(cx: &mut TestAppContext) {
+        let full_path =
+            "/Users/someone/workspace/an-extremely-long-project-name-that-is-cut-off-in-the-row";
+        let cx = open_security_modal(cx, &[full_path.to_string()]).await;
+        let row = cx
+            .debug_bounds("security_path_row_1")
+            .expect("the row is painted");
+        let outside = point(px(1.), px(1.));
+        for position in [outside, row.center()] {
+            cx.simulate_mouse_move(position, None::<MouseButton>, Modifiers::none());
+            cx.run_until_parked();
+        }
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        let tooltip_selector = format!("security_path_tooltip_{full_path}");
+        assert!(
+            cx.debug_bounds_with_prefix(&tooltip_selector)
+                .iter()
+                .any(|(painted, _)| painted == &tooltip_selector),
+            "the tooltip shows the full path"
+        );
+    }
 
     #[test]
     fn accepts_ancestor_or_equal() {

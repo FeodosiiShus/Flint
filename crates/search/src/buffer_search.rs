@@ -373,7 +373,7 @@ impl Render for BufferSearchBar {
                 Default::default(),
                 "Close Search Bar",
                 &Dismiss,
-                focus_handle.clone(),
+                focus_handle,
             ));
 
         self.replace_entrance.follow(should_show_replace_input);

@@ -6,7 +6,27 @@ use crate::{
     exact_icon_size, prelude::*, strong_text,
 };
 
-const MAX_MESSAGE_HEIGHT_FRACTION: f32 = 0.6;
+const BALLOON_LINE_HEIGHT: Pixels = px(20.);
+const BALLOON_GAP: Pixels = px(4.);
+const BALLOON_ACTION_ROW_PADDING_TOP: Pixels = px(4.);
+
+fn max_message_height(window: &Window, has_title: bool, has_actions: bool) -> Pixels {
+    let chrome = BALLOON_CONTENT_INSETS.top
+        + BALLOON_CONTENT_INSETS.bottom
+        + BALLOON_METRICS.border_stroke_width * 2.
+        + BALLOON_METRICS.window_inset * 2.;
+    let title = if has_title {
+        BALLOON_LINE_HEIGHT + BALLOON_GAP
+    } else {
+        px(0.)
+    };
+    let actions = if has_actions {
+        BALLOON_GAP + BALLOON_ACTION_ROW_PADDING_TOP + BALLOON_LINE_HEIGHT
+    } else {
+        px(0.)
+    };
+    (window.viewport_size().height - chrome - title - actions).max(px(0.))
+}
 
 /// IntelliJ's notification balloon, the one notification surface of the app: a severity icon,
 /// a title that wraps, an optional message, action links and a close (×) that shows on hover.
@@ -143,6 +163,7 @@ impl RenderOnce for Balloon {
         } = self;
         let has_title = title.is_some();
         let has_actions = !actions.is_empty() || more_actions.is_some();
+        let message_max_height = max_message_height(window, has_title, has_actions);
 
         let action_row = has_actions.then(|| {
             h_flex()
@@ -150,7 +171,7 @@ impl RenderOnce for Balloon {
                 .flex_none()
                 .flex_wrap()
                 .items_center()
-                .pt(px(4.))
+                .pt(BALLOON_ACTION_ROW_PADDING_TOP)
                 .gap_x(BALLOON_METRICS.action_gap)
                 .children(actions)
                 .children(more_actions)
@@ -170,7 +191,7 @@ impl RenderOnce for Balloon {
             };
             div()
                 .id("balloon-message")
-                .max_h(vh(MAX_MESSAGE_HEIGHT_FRACTION, window))
+                .max_h(message_max_height)
                 .overflow_y_scroll()
                 .child(content)
         });
@@ -195,6 +216,7 @@ impl RenderOnce for Balloon {
             .id(id)
             .occlude()
             .w(BALLOON_METRICS.width)
+            .line_height(px(20.))
             .items_start()
             .gap_x(BALLOON_CONTENT_INSETS.gap)
             .pt(BALLOON_CONTENT_INSETS.top)
@@ -209,7 +231,7 @@ impl RenderOnce for Balloon {
                 h_flex()
                     .flex_none()
                     .w(BALLOON_METRICS.icon_column_width)
-                    .pt(px(2.))
+                    .pt((BALLOON_LINE_HEIGHT - px(16.)) / 2.)
                     .pl(BALLOON_METRICS.icon_offset_x)
                     .child(icon.size(exact_icon_size(px(16.), window.rem_size()))),
             )
@@ -217,7 +239,7 @@ impl RenderOnce for Balloon {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(4.))
+                    .gap(BALLOON_GAP)
                     .when_some(title, |this, title| {
                         this.child(
                             div().debug_selector(|| "BALLOON_TITLE".into()).child(
@@ -389,6 +411,41 @@ impl Component for Balloon {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SurfaceKind;
+    use gpui::{Context, Render, TestAppContext, VisualTestContext, size};
+    use settings::SettingsStore;
+
+    struct BalloonTest {
+        message: SharedString,
+    }
+
+    impl Render for BalloonTest {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            window.set_rem_size(px(15.));
+            div().size_full().p(px(8.)).child(
+                Balloon::new("balloon-test", Severity::Info)
+                    .title("A title")
+                    .message(self.message.clone())
+                    .action("Retry", |_, _, _| {})
+                    .on_close(|_, _, _| {}),
+            )
+        }
+    }
+
+    fn draw_balloon(message: String, cx: &mut TestAppContext) -> &mut VisualTestContext {
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let (_, cx) = cx.add_window_view(move |_, _| BalloonTest {
+            message: message.into(),
+        });
+        cx.simulate_resize(size(px(400.), px(300.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx
+    }
 
     #[test]
     fn severity_icons_follow_the_intellij_balloon_colors() {
@@ -404,5 +461,40 @@ mod tests {
             severity_glyph(Severity::Error),
             (IconName::XCircle, Color::Error)
         ));
+    }
+
+    #[gpui::test]
+    fn a_balloon_with_a_title_a_message_and_actions_is_96_px_high(cx: &mut TestAppContext) {
+        let cx = draw_balloon("Flint starts with the next launch.".to_string(), cx);
+        let balloon = cx
+            .debug_bounds(SurfaceKind::Balloon.debug_selector())
+            .expect("the balloon is painted");
+        assert_eq!(balloon.size.height, px(96.));
+    }
+
+    #[gpui::test]
+    fn a_very_long_message_scrolls_and_keeps_actions_and_close_in_the_window(
+        cx: &mut TestAppContext,
+    ) {
+        let message = "The notification text keeps going. ".repeat(80);
+        let cx = draw_balloon(message, cx);
+        let balloon = cx
+            .debug_bounds(SurfaceKind::Balloon.debug_selector())
+            .expect("the balloon is painted");
+        let actions = cx
+            .debug_bounds("BALLOON_ACTIONS")
+            .expect("the actions are painted");
+        let close = cx
+            .debug_bounds("CLOSE_BUTTON-balloon-close")
+            .expect("the close button is painted");
+        assert!(balloon.bottom() <= px(292.), "{balloon:?}");
+        assert!(
+            balloon.contains(&actions.center()),
+            "{actions:?} in {balloon:?}"
+        );
+        assert!(
+            balloon.contains(&close.center()),
+            "{close:?} in {balloon:?}"
+        );
     }
 }

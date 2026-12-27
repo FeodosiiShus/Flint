@@ -3,11 +3,10 @@
     clippy::let_underscore_must_use,
     clippy::mod_module_files
 )]
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1188 lines")
-)]
 pub mod file_finder_settings;
+
+mod match_row;
+mod replace_confirmation;
 
 #[cfg(test)]
 mod open_path_prompt_tests;
@@ -15,25 +14,22 @@ mod open_path_prompt_tests;
 #[cfg(test)]
 mod open_path_prompt_extra_tests;
 
-use file_finder_settings::FileFinderSettings;
-use file_icons::FileIcons;
 use futures::channel::oneshot;
 use fuzzy::{CharBag, StringMatch, StringMatchCandidate};
-use gpui::{FocusHandle, Focusable as _, HighlightStyle, StyledText, Task};
-use picker::highlighted_match_with_paths::search_match_style;
+use gpui::Task;
 use picker::{Picker, PickerDelegate};
 use project::{DirectoryItem, DirectoryLister};
+use replace_confirmation::ReplaceConfirmation;
+use settings::ProjectPanelSortMode;
 use settings::SettingsStore;
-use settings::{ProjectPanelSortMode, Settings};
 use std::{
-    path::{self, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{self, AtomicBool},
     },
 };
-use ui::{AlertModal, Context, DialogWidth, LabelLike, ListItem, ModalFooter, Window};
-use ui::{HighlightedLabel, ListItemSpacing, prelude::*};
+use ui::{Context, Window, prelude::*};
 use util::{
     ResultExt, maybe,
     paths::{PathStyle, compare_paths},
@@ -51,8 +47,7 @@ pub struct OpenPathDelegate {
     cancel_flag: Arc<AtomicBool>,
     prompt_root: String,
     path_style: PathStyle,
-    replace_focus_handle: FocusHandle,
-    pending_replace: Option<PathBuf>,
+    pending_replace: Option<ReplaceConfirmation>,
     render_footer:
         Arc<dyn Fn(&mut Window, &mut Context<Picker<Self>>) -> Option<AnyElement> + 'static>,
     hidden_entries: bool,
@@ -85,7 +80,6 @@ impl OpenPathDelegate {
                 PathStyle::Windows => "C:\\".to_string(),
             },
             path_style,
-            replace_focus_handle: cx.focus_handle(),
             pending_replace: None,
             render_footer: Arc::new(|_, _| None),
             hidden_entries: false,
@@ -202,92 +196,6 @@ impl OpenPathDelegate {
             PathStyle::Unix => "./",
             PathStyle::Windows => ".\\",
         }
-    }
-
-    fn cancel_replace(&mut self, window: &mut Window, cx: &mut Context<Picker<Self>>) {
-        if self.pending_replace.take().is_some() {
-            let picker = cx.entity();
-            window.defer(cx, move |window, cx| {
-                let focus_handle = picker.read(cx).focus_handle(cx);
-                window.focus(&focus_handle, cx);
-            });
-            cx.notify();
-        }
-    }
-
-    fn confirm_replace(&mut self, _window: &mut Window, cx: &mut Context<Picker<Self>>) {
-        if let Some(path) = self.pending_replace.take() {
-            if let Some(tx) = self.tx.take() {
-                tx.send(Some(vec![path])).ok();
-            }
-            cx.emit(gpui::DismissEvent);
-        }
-    }
-
-    fn render_replace_confirmation(
-        &self,
-        path: &Path,
-        cx: &mut Context<Picker<Self>>,
-    ) -> AnyElement {
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.to_string_lossy().into_owned());
-        let cancel_click = cx.listener(|picker, _: &gpui::ClickEvent, window, cx| {
-            picker.delegate.cancel_replace(window, cx);
-        });
-        let replace_click = cx.listener(|picker, _: &gpui::ClickEvent, window, cx| {
-            picker.delegate.confirm_replace(window, cx);
-        });
-        div()
-            .id("open-path-replace-overlay")
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .occlude()
-            .track_focus(&self.replace_focus_handle)
-            .child(
-                AlertModal::new("open-path-replace-dialog")
-                    .width(DialogWidth::Small)
-                    .icon(Icon::new(IconName::Warning).color(Color::Warning))
-                    .title(format!(
-                        "“{name}” already exists. Do you want to replace it?"
-                    ))
-                    .child(
-                        Label::new(
-                            "A file or folder with the same name already exists. Replacing it will overwrite its current contents.",
-                        )
-                        .color(Color::Muted),
-                    )
-                    .footer(
-                        ModalFooter::new()
-                            .end_button(
-                                div()
-                                    .debug_selector(|| "open-path-replace-cancel".into())
-                                    .child(
-                                        Button::new("open-path-replace-cancel", "Cancel")
-                                            .size(ButtonSize::Medium)
-                                            .style(ButtonStyle::Secondary)
-                                            .on_click(cancel_click),
-                                    ),
-                            )
-                            .end_button(
-                                div()
-                                    .debug_selector(|| "open-path-replace-confirm".into())
-                                    .child(
-                                        Button::new("open-path-replace-confirm", "Replace")
-                                            .size(ButtonSize::Medium)
-                                            .style(ButtonStyle::Danger)
-                                            .on_click(replace_click),
-                                    ),
-                            ),
-                    ),
-            )
-            .into_any_element()
     }
 }
 
@@ -806,6 +714,9 @@ impl PickerDelegate for OpenPathDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<String> {
+        if self.pending_replace.is_some() {
+            return None;
+        }
         match &self.directory_state {
             // A folder can't be the new file, so it is opened to choose a name in it.
             DirectoryState::Create { .. } => self.select_child(window, cx),
@@ -819,6 +730,7 @@ impl PickerDelegate for OpenPathDelegate {
 
     fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
         if self.pending_replace.is_some() {
+            self.activate_replace_choice(window, cx);
             return;
         }
         let Some(candidate) = self.get_entry(self.selected_index) else {
@@ -873,9 +785,7 @@ impl PickerDelegate for OpenPathDelegate {
                     return;
                 };
                 if exists {
-                    self.pending_replace = Some(prompted_path);
-                    window.focus(&self.replace_focus_handle, cx);
-                    cx.notify();
+                    self.begin_replace(prompted_path, window, cx);
                     return;
                 } else if let Some(tx) = self.tx.take() {
                     tx.send(Some(vec![prompted_path])).ok();
@@ -910,183 +820,7 @@ impl PickerDelegate for OpenPathDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
-        let settings = FileFinderSettings::get_global(cx);
-        let candidate = self.get_entry(ix)?;
-        let string_match = match &self.directory_state {
-            DirectoryState::List { .. } => self.string_matches.get(ix),
-            DirectoryState::Create { user_input, .. } => {
-                if let Some(user_input) = user_input {
-                    if !user_input.exists || !user_input.is_dir {
-                        if ix == 0 {
-                            None
-                        } else {
-                            self.string_matches.get(ix - 1)
-                        }
-                    } else {
-                        self.string_matches.get(ix)
-                    }
-                } else {
-                    self.string_matches.get(ix)
-                }
-            }
-            DirectoryState::None { .. } => None,
-        };
-
-        // Directory entries and string matches can briefly go out of sync during
-        // async updates. When that happens, render the row without highlights.
-        let mut match_positions = string_match
-            .filter(|string_match| {
-                string_match.candidate_id == candidate.path.id
-                    && string_match.string == candidate.path.string
-            })
-            .map(|string_match| string_match.positions.clone())
-            .unwrap_or_default();
-
-        let is_current_dir_candidate = candidate.path.string == self.current_dir();
-
-        let file_icon = maybe!({
-            if !settings.file_icons {
-                return None;
-            }
-
-            let path = path::Path::new(&candidate.path.string);
-            let icon = if candidate.is_dir {
-                if is_current_dir_candidate {
-                    return Some(Icon::new(IconName::ReplyArrowRight).color(Color::Muted));
-                } else {
-                    FileIcons::get_folder_icon(false, path, cx)?
-                }
-            } else {
-                FileIcons::get_icon(path, cx)?
-            };
-            Some(Icon::from_path(icon).color(Color::Muted))
-        });
-
-        match &self.directory_state {
-            DirectoryState::List { parent_path, .. } => {
-                let (label, indices) = if is_current_dir_candidate {
-                    ("open this directory".to_string(), vec![])
-                } else if *parent_path == self.prompt_root {
-                    for position in &mut match_positions {
-                        *position += self.prompt_root.len();
-                    }
-                    (
-                        format!("{}{}", self.prompt_root, candidate.path.string),
-                        match_positions,
-                    )
-                } else {
-                    (candidate.path.string, match_positions)
-                };
-                let start_slot = match file_icon {
-                    Some(icon) => icon.into_any_element(),
-                    None => div().flex_none().size(px(16.)).into_any_element(),
-                };
-                Some(
-                    ListItem::new(ix)
-                        .spacing(ListItemSpacing::Sparse)
-                        .start_slot(start_slot)
-                        .inset(true)
-                        .toggle_state(selected)
-                        .child(
-                            HighlightedLabel::new(label, indices)
-                                .highlight_style(search_match_style(cx)),
-                        ),
-                )
-            }
-            DirectoryState::Create {
-                parent_path,
-                user_input,
-                ..
-            } => {
-                let (label, delta) = if *parent_path == self.prompt_root {
-                    for position in &mut match_positions {
-                        *position += self.prompt_root.len();
-                    }
-                    (
-                        format!("{}{}", self.prompt_root, candidate.path.string),
-                        self.prompt_root.len(),
-                    )
-                } else {
-                    (candidate.path.string.clone(), 0)
-                };
-
-                let label_with_highlights = match user_input {
-                    Some(user_input) => {
-                        let label_len = label.len();
-                        if user_input.file.string == candidate.path.string {
-                            if user_input.exists {
-                                if user_input.is_dir {
-                                    StyledText::new(label)
-                                        .with_default_highlights(
-                                            &window.text_style(),
-                                            vec![(
-                                                delta..label_len,
-                                                HighlightStyle::color(Color::Conflict.color(cx)),
-                                            )],
-                                        )
-                                        .into_any_element()
-                                } else {
-                                    h_flex()
-                                        .min_w_0()
-                                        .gap(px(6.))
-                                        .child(StyledText::new(label).with_default_highlights(
-                                            &window.text_style(),
-                                            vec![(
-                                                delta..label_len,
-                                                HighlightStyle::color(Color::Conflict.color(cx)),
-                                            )],
-                                        ))
-                                        .child(
-                                            Label::new("(replace)")
-                                                .size(LabelSize::Small)
-                                                .color(Color::Placeholder),
-                                        )
-                                        .into_any_element()
-                                }
-                            } else {
-                                h_flex()
-                                    .min_w_0()
-                                    .gap(px(6.))
-                                    .child(StyledText::new(label).with_default_highlights(
-                                        &window.text_style(),
-                                        vec![(
-                                            delta..label_len,
-                                            HighlightStyle::color(Color::Created.color(cx)),
-                                        )],
-                                    ))
-                                    .child(
-                                        Label::new("(create)")
-                                            .size(LabelSize::Small)
-                                            .color(Color::Placeholder),
-                                    )
-                                    .into_any_element()
-                            }
-                        } else {
-                            HighlightedLabel::new(label, match_positions)
-                                .highlight_style(search_match_style(cx))
-                                .into_any_element()
-                        }
-                    }
-                    None => HighlightedLabel::new(label, match_positions)
-                        .highlight_style(search_match_style(cx))
-                        .into_any_element(),
-                };
-
-                let start_slot = match file_icon {
-                    Some(icon) => icon.into_any_element(),
-                    None => div().flex_none().size(px(16.)).into_any_element(),
-                };
-                Some(
-                    ListItem::new(ix)
-                        .spacing(ListItemSpacing::Sparse)
-                        .start_slot(start_slot)
-                        .inset(true)
-                        .toggle_state(selected)
-                        .child(LabelLike::new().child(label_with_highlights)),
-                )
-            }
-            DirectoryState::None { .. } => None,
-        }
+        self.render_path_row(ix, selected, window, cx)
     }
 
     fn render_footer(
@@ -1094,8 +828,8 @@ impl PickerDelegate for OpenPathDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<AnyElement> {
-        if let Some(path) = &self.pending_replace {
-            return Some(self.render_replace_confirmation(path, cx));
+        if let Some(confirmation) = self.render_replace_confirmation(cx) {
+            return Some(confirmation);
         }
         (self.render_footer)(window, cx)
     }

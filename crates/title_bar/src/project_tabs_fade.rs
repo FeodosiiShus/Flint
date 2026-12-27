@@ -7,7 +7,7 @@ use ui::{GradientFade, PILL_TAB_GAP, prelude::*};
 const PROJECT_TABS_FADE_WIDTH: Pixels = px(24.);
 
 struct ShownIf {
-    shown: Box<dyn Fn() -> bool>,
+    scroll_handle: ScrollHandle,
     child: AnyElement,
 }
 
@@ -50,7 +50,7 @@ impl Element for ShownIf {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        let shown = (self.shown)();
+        let shown = self.scroll_handle.max_offset().x > Pixels::ZERO;
         if shown {
             self.child.prepaint(window, cx);
         }
@@ -78,9 +78,8 @@ pub(crate) fn overflow_fade(scroll_handle: &ScrollHandle, cx: &App) -> AnyElemen
     let fade = GradientFade::new(background, background, background)
         .width(PROJECT_TABS_FADE_WIDTH)
         .gradient_stop(1.);
-    let handle = scroll_handle.clone();
     ShownIf {
-        shown: Box::new(move || handle.max_offset().x > Pixels::ZERO),
+        scroll_handle: scroll_handle.clone(),
         child: fade.into_any_element(),
     }
     .into_any_element()

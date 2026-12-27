@@ -280,7 +280,6 @@ impl CommitTooltip {
 }
 
 impl Render for CommitTooltip {
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let avatar = CommitAvatar::from_commit_details(&self.commit)
@@ -415,7 +414,7 @@ impl Render for CommitTooltip {
                         )
                     })
                     .child(
-                        Button::new("commit-sha-button", short_commit_id.clone())
+                        Button::new("commit-sha-button", short_commit_id)
                             .style(ButtonStyle::Ghost)
                             .on_click(move |_, window, cx| {
                                 CommitView::open(

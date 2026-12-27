@@ -223,6 +223,7 @@ impl Render for RenameBranchDialog {
                                 this.child(
                                     h_flex()
                                         .debug_selector(|| "RENAME_UNSET_UPSTREAM".into())
+                                        .self_start()
                                         .h(px(28.))
                                         .items_center()
                                         .child(

@@ -105,19 +105,13 @@ impl SplitEditorView {
     }
 }
 
-fn sticky_header_backdrop(
-    editor_background: Hsla,
-    width: Pixels,
-    height: Pixels,
-    window: &Window,
-    cx: &App,
-) -> Div {
-    let backdrop = div().w(width).h(height).absolute().top_0();
-    if window.on_glass_surface() {
-        backdrop.child(ui::island_cover_layer())
-    } else {
-        backdrop.bar_surface(editor_background, cx)
-    }
+fn sticky_header_backdrop(editor_background: Hsla, width: Pixels, height: Pixels, cx: &App) -> Div {
+    div()
+        .w(width)
+        .h(height)
+        .absolute()
+        .top_0()
+        .bar_surface(editor_background, cx)
 }
 
 impl RenderOnce for SplitEditorView {
@@ -567,7 +561,6 @@ impl SplitBufferHeadersElement {
                 editor_bg_color,
                 available_width,
                 header_geometry.height,
-                window,
                 cx,
             ))
             .child(

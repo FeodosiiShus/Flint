@@ -523,95 +523,21 @@ concentric_case!(concentric_fractional_radius, 12.5, 3.25, 9.25);
 concentric_case!(concentric_fractional_result_rounds_never, 7.5, 2.25, 5.25);
 concentric_case!(concentric_large_radius_small_inset, 100., 1., 99.);
 
-macro_rules! dialog_width_pixels_case {
-    ($name:ident, $width:expr, $rem:expr, $expected:expr) => {
-        #[test]
-        fn $name() {
-            assert_eq!($width.pixels(px($rem)), px($expected));
-        }
-    };
-}
-
-dialog_width_pixels_case!(dialog_small_at_ten_rem, DialogWidth::Small, 10., 320.);
-dialog_width_pixels_case!(dialog_medium_at_10_rem, DialogWidth::Medium, 10., 360.);
-dialog_width_pixels_case!(dialog_large_at_10_rem, DialogWidth::Large, 10., 480.);
-dialog_width_pixels_case!(dialog_small_at_12_rem, DialogWidth::Small, 12., 384.);
-dialog_width_pixels_case!(dialog_medium_at_12_rem, DialogWidth::Medium, 12., 432.);
-dialog_width_pixels_case!(dialog_large_at_12_rem, DialogWidth::Large, 12., 576.);
-dialog_width_pixels_case!(dialog_small_at_13_rem, DialogWidth::Small, 13., 416.);
-dialog_width_pixels_case!(dialog_medium_at_13_rem, DialogWidth::Medium, 13., 468.);
-dialog_width_pixels_case!(dialog_large_at_13_rem, DialogWidth::Large, 13., 624.);
-dialog_width_pixels_case!(dialog_small_at_14_rem, DialogWidth::Small, 14., 448.);
-dialog_width_pixels_case!(dialog_medium_at_14_rem, DialogWidth::Medium, 14., 504.);
-dialog_width_pixels_case!(dialog_large_at_14_rem, DialogWidth::Large, 14., 672.);
-dialog_width_pixels_case!(dialog_small_at_15_rem, DialogWidth::Small, 15., 480.);
-dialog_width_pixels_case!(dialog_medium_at_15_rem, DialogWidth::Medium, 15., 540.);
-dialog_width_pixels_case!(dialog_large_at_15_rem, DialogWidth::Large, 15., 720.);
-dialog_width_pixels_case!(dialog_small_at_16_rem, DialogWidth::Small, 16., 512.);
-dialog_width_pixels_case!(dialog_medium_at_16_rem, DialogWidth::Medium, 16., 576.);
-dialog_width_pixels_case!(dialog_large_at_16_rem, DialogWidth::Large, 16., 768.);
-dialog_width_pixels_case!(dialog_small_at_18_rem, DialogWidth::Small, 18., 576.);
-dialog_width_pixels_case!(dialog_medium_at_18_rem, DialogWidth::Medium, 18., 648.);
-dialog_width_pixels_case!(dialog_large_at_18_rem, DialogWidth::Large, 18., 864.);
-dialog_width_pixels_case!(dialog_small_at_20_rem, DialogWidth::Small, 20., 640.);
-dialog_width_pixels_case!(dialog_medium_at_20_rem, DialogWidth::Medium, 20., 720.);
-dialog_width_pixels_case!(dialog_large_at_20_rem, DialogWidth::Large, 20., 960.);
-dialog_width_pixels_case!(dialog_small_at_24_rem, DialogWidth::Small, 24., 768.);
-dialog_width_pixels_case!(dialog_medium_at_24_rem, DialogWidth::Medium, 24., 864.);
-dialog_width_pixels_case!(dialog_large_at_24_rem, DialogWidth::Large, 24., 1152.);
-dialog_width_pixels_case!(
-    dialog_small_at_13_5_rem_rounds,
-    DialogWidth::Small,
-    13.5,
-    432.
-);
-dialog_width_pixels_case!(
-    dialog_medium_at_13_5_rem_rounds,
-    DialogWidth::Medium,
-    13.5,
-    486.
-);
-dialog_width_pixels_case!(
-    dialog_large_at_13_5_rem_rounds,
-    DialogWidth::Large,
-    13.5,
-    648.
-);
-dialog_width_pixels_case!(
-    dialog_small_at_15_5_rem_rounds,
-    DialogWidth::Small,
-    15.5,
-    496.
-);
-dialog_width_pixels_case!(
-    dialog_medium_at_15_5_rem_rounds,
-    DialogWidth::Medium,
-    15.5,
-    558.
-);
-dialog_width_pixels_case!(
-    dialog_large_at_15_5_rem_rounds,
-    DialogWidth::Large,
-    15.5,
-    744.
-);
-
 #[test]
-fn dialog_widths_are_ordered_small_medium_large() {
-    assert!(DialogWidth::Small.pixels(px(15.)) < DialogWidth::Medium.pixels(px(15.)));
-    assert!(DialogWidth::Medium.pixels(px(15.)) < DialogWidth::Large.pixels(px(15.)));
-}
-
-#[test]
-fn dialog_widths_scale_monotonically_with_rem_size() {
-    for width in [DialogWidth::Small, DialogWidth::Medium, DialogWidth::Large] {
-        let mut previous = px(0.);
+fn dialog_widths_are_fixed_pixels_at_every_rem_size() {
+    for (width, expected) in [
+        (DialogWidth::Small, 480.),
+        (DialogWidth::Medium, 540.),
+        (DialogWidth::Large, 720.),
+    ] {
         for rem in [
-            8., 10., 11., 12., 13., 14., 15., 16., 17., 18., 20., 24., 32.,
+            8., 10., 11., 12., 13., 13.5, 14., 15., 15.5, 16., 17., 18., 20., 24., 32.,
         ] {
-            let pixels = width.pixels(px(rem));
-            assert!(pixels > previous, "{width:?} at {rem}");
-            previous = pixels;
+            assert_eq!(
+                width.pixels(px(rem)),
+                px(expected),
+                "{width:?} at rem {rem}"
+            );
         }
     }
 }
@@ -719,7 +645,7 @@ fn tooltip_surface_radius_matches_the_tooltip_metrics() {
     );
     assert_eq!(
         SurfaceKind::Tooltip.standard().content_inset,
-        TOOLTIP_METRICS.padding_x
+        TOOLTIP_METRICS.padding_x + SurfaceKind::Tooltip.standard().border_width
     );
 }
 

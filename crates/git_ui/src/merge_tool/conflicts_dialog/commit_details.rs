@@ -3,14 +3,10 @@ use std::collections::HashMap;
 use anyhow::Result;
 use git::repository::{CommitFileStatus, CommitSummary, RepoPath};
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, FontWeight, Render, SharedString, Task, Window,
-    px, size,
+    App, Context, Entity, FocusHandle, Focusable, Render, SharedString, Task, Window, px, size,
 };
 use project::git_store::{CommitDiff, Repository};
-use ui::{
-    Banner, Checkbox, CloseButton, CloseButtonSize, DialogWidth, Divider, ListItem, Spinner,
-    prelude::*, strong_text,
-};
+use ui::{Banner, Checkbox, DialogWidth, Divider, ListItem, ModalHeader, Spinner, prelude::*};
 use util::ResultExt as _;
 
 use super::messages;
@@ -403,28 +399,14 @@ impl Render for CommitDetailsDialog {
             .size_full()
             .max_h_full()
             .child(attach_window_drag(
-                h_flex()
+                div()
                     .id("commit-details-title-row")
                     .w_full()
                     .flex_none()
-                    .h(px(40.))
-                    .px(px(12.))
-                    .pt(px(12.))
-                    .pb(px(8.))
-                    .gap(px(8.))
-                    .items_center()
                     .child(
-                        Label::new(DIALOG_TITLE)
-                            .color(Color::Custom(strong_text(cx)))
-                            .weight(FontWeight::SEMIBOLD)
-                            .truncate(),
-                    )
-                    .child(h_flex().flex_1().min_w_0())
-                    .child(
-                        CloseButton::new("commit-details-header-close", CloseButtonSize::Header)
-                            .on_click(cx.listener(|_, _, window, _| {
-                                close_dialog_window(window);
-                            })),
+                        ModalHeader::new()
+                            .headline(DIALOG_TITLE)
+                            .show_dismiss_button(true),
                     ),
             ))
             .child(

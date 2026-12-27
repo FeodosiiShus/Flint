@@ -1567,7 +1567,7 @@ async fn dropping_a_stash_from_the_picker_removes_exactly_that_one(cx: &mut Test
     select_stash(&mut harness, &list, 1);
 
     harness.cx.dispatch_action(DropStashItem);
-    harness.answer_prompt("Yes").await;
+    harness.answer_prompt("Drop").await;
     harness
         .wait_for("the dropped stash", |_| stashes(&root).len() == 1)
         .await;

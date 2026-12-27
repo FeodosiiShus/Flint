@@ -49,20 +49,39 @@ impl ui_input::ErasedEditor for ErasedEditorImpl {
     }
 
     fn render(&self, window: &mut Window, cx: &App) -> AnyElement {
-        self.render_with_text_color(cx.theme().colors().text, window, cx)
+        self.render_with_style(
+            cx.theme().colors().text,
+            ui_input::FieldTextStyle::default(),
+            window,
+            cx,
+        )
     }
 
-    fn render_with_text_color(&self, text_color: Hsla, _: &mut Window, cx: &App) -> AnyElement {
+    fn render_with_style(
+        &self,
+        text_color: Hsla,
+        style: ui_input::FieldTextStyle,
+        _: &mut Window,
+        cx: &App,
+    ) -> AnyElement {
         let settings = ThemeSettings::get_global(cx);
-        let font_size = ui::TextSize::Default.pixels(cx);
+        let font_size = style
+            .font_size
+            .unwrap_or_else(|| ui::TextSize::Default.pixels(cx));
+        let font = if style.code_font {
+            &settings.buffer_font
+        } else {
+            &settings.ui_font
+        };
 
         let text_style = TextStyle {
-            font_family: settings.ui_font.family.clone(),
-            font_features: settings.ui_font.features.clone(),
+            font_family: font.family.clone(),
+            font_features: font.features.clone(),
+            font_fallbacks: font.fallbacks.clone(),
             font_size: font_size.into(),
-            font_weight: settings.ui_font.weight,
+            font_weight: font.weight,
             font_style: FontStyle::Normal,
-            line_height: (font_size + px(7.)).into(),
+            line_height: (font_size + px(7.)).max(ui::FIELD_LINE_HEIGHT).into(),
             color: text_color,
             ..Default::default()
         };

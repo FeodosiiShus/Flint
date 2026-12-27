@@ -25,8 +25,8 @@ use crate::{
     thread::{
         AgentThread, OptionCategory, ThreadOption,
         omp::{
-            AgentSource, MODELS_COMMAND, ROLE_THINKING_LEVELS, ROLES, SESSION_ACTIONS,
-            follows_default, split_thinking,
+            AgentSource, MODELS_COMMAND, OmpConfig, ROLE_THINKING_LEVELS, ROLES, SESSION_ACTIONS,
+            TaskAgent, follows_default, split_thinking,
         },
     },
 };
@@ -588,143 +588,153 @@ impl ComposerArea {
                 .into_any_element();
         }
         let rows = config.agents.iter().enumerate().map(|(index, agent)| {
-            let name = agent.name.clone();
-            let enabled = !config
-                .disabled_agents
-                .iter()
-                .any(|disabled| disabled.as_str() == name.as_ref());
-            let runs_on = config
-                .agent_model(agent)
-                .unwrap_or_else(|| "the session's model".to_string());
-            let asked = agent
-                .models
-                .first()
-                .map(ToString::to_string)
-                .unwrap_or_else(|| "session model".to_string());
-            let source = match agent.source {
-                AgentSource::Bundled => "bundled",
-                AgentSource::User => "yours",
-                AgentSource::Project => "project",
-            };
-            let override_value = config.agent_override(&name).map(ToOwned::to_owned);
-            let picker = model_option.clone().map(|option| {
-                let weak_thread = weak_thread.clone();
-                let agent_name = name.to_string();
-                let label = override_value.as_deref().map_or_else(
-                    || ModelButtonLabel {
-                        name: "Override…".into(),
-                        provider: None,
-                    },
-                    |value| model_button_label(&option.choices, value),
-                );
-                model_button(
-                    SharedString::from(format!("omp-agent-{index}")),
-                    label,
-                    option,
-                    override_value.clone().unwrap_or_default().into(),
-                    Rc::new(move |picked: SharedString, _, cx: &mut App| {
-                        let agent_name = agent_name.clone();
-                        weak_thread
-                            .update(cx, |thread, cx| {
-                                thread.set_agent_model(&agent_name, Some(picked.to_string()), cx)
-                            })
-                            .ok();
-                    }),
-                )
-            });
-            let clear = override_value.is_some().then(|| {
-                let weak_thread = weak_thread.clone();
-                let agent_name = name.to_string();
-                named(
-                    format!("omp-agent-clear-{index}"),
-                    IconButton::new(
-                        SharedString::from(format!("omp-agent-clear-{index}")),
-                        IconName::Eraser,
-                    )
-                    .icon_size(IconSize::Small)
-                    .tooltip(Tooltip::text("Clear the override"))
-                    .on_click(move |_, _, cx| {
-                        weak_thread
-                            .update(cx, |thread, cx| {
-                                thread.set_agent_model(&agent_name, None, cx)
-                            })
-                            .ok();
-                    }),
-                )
-            });
-            let toggle = {
-                let weak_thread = weak_thread.clone();
-                let agent_name = name.to_string();
-                named(
-                    format!("omp-agent-enabled-{index}"),
-                    Switch::new(
-                        SharedString::from(format!("omp-agent-enabled-{index}")),
-                        if enabled {
-                            ToggleState::Selected
-                        } else {
-                            ToggleState::Unselected
-                        },
-                    )
-                    .on_click(move |state, _, cx| {
-                        let enabled = *state == ToggleState::Selected;
-                        weak_thread
-                            .update(cx, |thread, cx| {
-                                thread.set_agent_enabled(&agent_name, enabled, cx)
-                            })
-                            .ok();
-                    }),
-                )
-            };
-            v_flex()
-                .w_full()
-                .min_w_0()
-                .gap(px(4.))
-                .py(px(4.))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .min_h(px(28.))
-                        .px(px(8.))
-                        .gap(px(8.))
-                        .rounded(GLASS_RADIUS_SMALL)
-                        .child(toggle)
-                        .child(Label::new(name))
-                        .child(
-                            Label::new(source)
-                                .size(LabelSize::Small)
-                                .color(Color::Placeholder),
-                        )
-                        .child(div().flex_1())
-                        .children(picker)
-                        .children(clear),
-                )
-                .child(
-                    Label::new(format!(
-                        "Asks for {asked}{} · runs on {runs_on}",
-                        agent
-                            .thinking
-                            .as_ref()
-                            .map(|thinking| format!(", thinking {thinking}"))
-                            .unwrap_or_default()
-                    ))
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-                )
-                .when_some(agent.description.clone(), |this, description| {
-                    this.child(
-                        Label::new(description)
-                            .size(LabelSize::Small)
-                            .color(Color::Placeholder)
-                            .truncate(),
-                    )
-                })
+            Self::render_agent_row(index, &config, agent, model_option.as_ref(), &weak_thread)
         });
         v_flex()
             .w_full()
             .gap(px(8.))
             .children(rows)
             .into_any_element()
+    }
+
+    fn render_agent_row(
+        index: usize,
+        config: &OmpConfig,
+        agent: &TaskAgent,
+        model_option: Option<&ThreadOption>,
+        weak_thread: &WeakEntity<AgentThread>,
+    ) -> impl IntoElement + use<> {
+        let name = agent.name.clone();
+        let enabled = !config
+            .disabled_agents
+            .iter()
+            .any(|disabled| disabled.as_str() == name.as_ref());
+        let runs_on = config
+            .agent_model(agent)
+            .unwrap_or_else(|| "the session's model".to_string());
+        let asked = agent
+            .models
+            .first()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "session model".to_string());
+        let source = match agent.source {
+            AgentSource::Bundled => "bundled",
+            AgentSource::User => "yours",
+            AgentSource::Project => "project",
+        };
+        let override_value = config.agent_override(&name).map(ToOwned::to_owned);
+        let picker = model_option.cloned().map(|option| {
+            let weak_thread = weak_thread.clone();
+            let agent_name = name.to_string();
+            let label = override_value.as_deref().map_or_else(
+                || ModelButtonLabel {
+                    name: "Override…".into(),
+                    provider: None,
+                },
+                |value| model_button_label(&option.choices, value),
+            );
+            model_button(
+                SharedString::from(format!("omp-agent-{index}")),
+                label,
+                option,
+                override_value.clone().unwrap_or_default().into(),
+                Rc::new(move |picked: SharedString, _, cx: &mut App| {
+                    let agent_name = agent_name.clone();
+                    weak_thread
+                        .update(cx, |thread, cx| {
+                            thread.set_agent_model(&agent_name, Some(picked.to_string()), cx)
+                        })
+                        .ok();
+                }),
+            )
+        });
+        let clear = override_value.is_some().then(|| {
+            let weak_thread = weak_thread.clone();
+            let agent_name = name.to_string();
+            named(
+                format!("omp-agent-clear-{index}"),
+                IconButton::new(
+                    SharedString::from(format!("omp-agent-clear-{index}")),
+                    IconName::Eraser,
+                )
+                .icon_size(IconSize::Small)
+                .tooltip(Tooltip::text("Clear the override"))
+                .on_click(move |_, _, cx| {
+                    weak_thread
+                        .update(cx, |thread, cx| {
+                            thread.set_agent_model(&agent_name, None, cx)
+                        })
+                        .ok();
+                }),
+            )
+        });
+        let toggle = {
+            let weak_thread = weak_thread.clone();
+            let agent_name = name.to_string();
+            named(
+                format!("omp-agent-enabled-{index}"),
+                Switch::new(
+                    SharedString::from(format!("omp-agent-enabled-{index}")),
+                    if enabled {
+                        ToggleState::Selected
+                    } else {
+                        ToggleState::Unselected
+                    },
+                )
+                .on_click(move |state, _, cx| {
+                    let enabled = *state == ToggleState::Selected;
+                    weak_thread
+                        .update(cx, |thread, cx| {
+                            thread.set_agent_enabled(&agent_name, enabled, cx)
+                        })
+                        .ok();
+                }),
+            )
+        };
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(px(4.))
+            .py(px(4.))
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .min_h(px(28.))
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .rounded(GLASS_RADIUS_SMALL)
+                    .child(toggle)
+                    .child(Label::new(name))
+                    .child(
+                        Label::new(source)
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder),
+                    )
+                    .child(div().flex_1())
+                    .children(picker)
+                    .children(clear),
+            )
+            .child(
+                Label::new(format!(
+                    "Asks for {asked}{} · runs on {runs_on}",
+                    agent
+                        .thinking
+                        .as_ref()
+                        .map(|thinking| format!(", thinking {thinking}"))
+                        .unwrap_or_default()
+                ))
+                .size(LabelSize::Small)
+                .color(Color::Muted),
+            )
+            .when_some(agent.description.clone(), |this, description| {
+                this.child(
+                    Label::new(description)
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder)
+                        .truncate(),
+                )
+            })
     }
 }
 

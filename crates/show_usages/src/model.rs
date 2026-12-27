@@ -1,7 +1,3 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1626 lines")
-)]
 use std::ops::Range;
 use std::path::Path;
 
@@ -366,22 +362,44 @@ impl<L: Clone> UsagesModel<L> {
     }
 
     pub fn initial_selection(&self) -> Option<usize> {
-        self.display_rows.first()?;
-        let origin = self
+        if self.display_rows.is_empty() {
+            return None;
+        }
+        let mut first_usage = None;
+        let mut origin = None;
+        for (display_index, display_row) in self.display_rows.iter().enumerate() {
+            let DisplayRow::Usage(row_index) = display_row else {
+                continue;
+            };
+            if first_usage.is_none() {
+                first_usage = Some(display_index);
+            }
+            if origin.is_none() && self.rows.get(*row_index).is_some_and(|row| row.is_origin) {
+                origin = Some(display_index);
+            }
+        }
+        let Some(first_usage) = first_usage else {
+            return Some(0);
+        };
+        let Some(origin) = origin else {
+            return Some(first_usage);
+        };
+        let next_usage = self
             .display_rows
             .iter()
-            .position(|display_row| match display_row {
-                DisplayRow::Usage(row_index) => {
-                    self.rows.get(*row_index).is_some_and(|row| row.is_origin)
-                }
+            .enumerate()
+            .skip(origin + 1)
+            .find_map(|(display_index, display_row)| match display_row {
+                DisplayRow::Usage(_) => Some(display_index),
                 DisplayRow::MoreUsages | DisplayRow::OutOfScope(_) | DisplayRow::FilteredOut(_) => {
-                    false
+                    None
                 }
             });
-        Some(match origin {
-            Some(index) => (index + 1) % self.display_rows.len(),
-            None => 0,
-        })
+        Some(next_usage.unwrap_or(if first_usage == origin {
+            origin
+        } else {
+            first_usage
+        }))
     }
 
     pub fn file_label(&self, row: &UsageRow<L>, short_file_path: bool) -> SharedString {
@@ -1435,45 +1453,6 @@ mod tests {
     }
 
     #[test]
-    fn initial_selection_chooses_the_row_after_the_origin() {
-        let origin_first = model(vec![
-            RawUsage {
-                is_origin: true,
-                ..usage(0, "a.ts", 0, "foo", "foo")
-            },
-            usage(1, "a.ts", 1, "foo", "foo"),
-        ]);
-        assert_eq!(origin_first.initial_selection(), Some(1));
-
-        let origin_middle = model(vec![
-            usage(0, "a.ts", 0, "foo", "foo"),
-            RawUsage {
-                is_origin: true,
-                ..usage(1, "a.ts", 1, "foo", "foo")
-            },
-            usage(2, "a.ts", 2, "foo", "foo"),
-        ]);
-        assert_eq!(origin_middle.initial_selection(), Some(2));
-
-        let origin_second = model(vec![
-            usage(0, "a.ts", 0, "foo", "foo"),
-            RawUsage {
-                is_origin: true,
-                ..usage(1, "a.ts", 1, "foo", "foo")
-            },
-        ]);
-        assert_eq!(origin_second.initial_selection(), Some(0));
-
-        let origin_only = model(vec![RawUsage {
-            is_origin: true,
-            ..usage(0, "a.ts", 0, "foo", "foo")
-        }]);
-        assert_eq!(origin_only.initial_selection(), Some(0));
-
-        assert_eq!(model(Vec::new()).initial_selection(), None);
-    }
-
-    #[test]
     fn short_file_path_uses_shortest_unique_suffix() {
         let model = model(vec![
             usage(0, "a/index.ts", 0, "foo", "foo"),
@@ -1621,3 +1600,6 @@ mod tests {
         assert_eq!(defaults.preview_ratio, 0.6);
     }
 }
+
+#[cfg(test)]
+mod initial_selection_tests;

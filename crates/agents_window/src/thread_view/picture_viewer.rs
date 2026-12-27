@@ -148,6 +148,46 @@ impl PictureViewer {
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         cx.emit(DismissEvent);
     }
+
+    fn open_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        match self.pictures.get(self.index) {
+            Some(ViewedPicture::File(_) | ViewedPicture::Agent(_)) => Some(
+                viewer_button(
+                    "picture-viewer-open",
+                    IconName::ArrowUpRight,
+                    "Open in App",
+                    cx.listener(|this, _, _, cx| {
+                        let Some(picture) = this.pictures.get(this.index) else {
+                            return;
+                        };
+                        match picture {
+                            ViewedPicture::File(path) => {
+                                if let Some(path) = path.to_str() {
+                                    cx.open_url(&format!("file://{path}"));
+                                }
+                            }
+                            ViewedPicture::Agent(picture) => {
+                                let Ok(bytes) = picture.bytes() else {
+                                    return;
+                                };
+                                let folder = std::env::temp_dir().join("flint-picture-viewer");
+                                let path = folder.join(format!("picture-{}.png", picture.id()));
+                                if std::fs::create_dir_all(&folder).is_ok()
+                                    && std::fs::write(&path, bytes).is_ok()
+                                    && let Some(path) = path.to_str()
+                                {
+                                    cx.open_url(&format!("file://{path}"));
+                                }
+                            }
+                            ViewedPicture::Data(_) => {}
+                        }
+                    }),
+                )
+                .into_any_element(),
+            ),
+            _ => None,
+        }
+    }
 }
 
 fn encoded(picture: &AgentImage) -> anyhow::Result<Image> {
@@ -242,37 +282,7 @@ impl Render for PictureViewer {
                 }
             }),
         );
-        let open = viewer_button(
-            "picture-viewer-open",
-            IconName::ArrowUpRight,
-            "Open in App",
-            cx.listener(|this, _, _, cx| {
-                let Some(picture) = this.pictures.get(this.index) else {
-                    return;
-                };
-                match picture {
-                    ViewedPicture::File(path) => {
-                        if let Some(path) = path.to_str() {
-                            cx.open_url(&format!("file://{path}"));
-                        }
-                    }
-                    ViewedPicture::Agent(picture) => {
-                        let Ok(bytes) = picture.bytes() else {
-                            return;
-                        };
-                        let folder = std::env::temp_dir().join("flint-picture-viewer");
-                        let path = folder.join(format!("picture-{}.png", picture.id()));
-                        if std::fs::create_dir_all(&folder).is_ok()
-                            && std::fs::write(&path, bytes).is_ok()
-                            && let Some(path) = path.to_str()
-                        {
-                            cx.open_url(&format!("file://{path}"));
-                        }
-                    }
-                    ViewedPicture::Data(_) => {}
-                }
-            }),
-        );
+        let open = self.open_button(cx);
         let close = div()
             .debug_selector(|| "picture-viewer-close".into())
             .child(viewer_button(
@@ -287,7 +297,7 @@ impl Render for PictureViewer {
             .right(px(12.))
             .gap(px(8.))
             .child(copy)
-            .child(open)
+            .children(open)
             .child(close);
         let name = self.pictures.get(self.index).map(picture_name);
         let count = format!("{} of {}", self.index + 1, self.pictures.len());

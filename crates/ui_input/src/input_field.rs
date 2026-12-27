@@ -10,7 +10,7 @@ use ui::{
     Tooltip, danger_color, field, keyboard_focus_ring, raised_card, strong_text,
 };
 
-use crate::ErasedEditor;
+use crate::{ErasedEditor, FieldTextStyle};
 
 pub struct InputFieldStyle {
     text_color: Hsla,
@@ -51,6 +51,7 @@ pub struct InputField {
     search: bool,
     height: Option<Pixels>,
     lines: Option<(usize, usize)>,
+    text_style: FieldTextStyle,
     applied_max_lines: Option<Option<usize>>,
 }
 
@@ -66,6 +67,15 @@ impl InputField {
             .get()
             .expect("ErasedEditorFactory to be initialized");
         let editor = (editor_factory)(window, cx);
+        Self::with_editor(editor, placeholder_text, window, cx)
+    }
+
+    pub fn with_editor(
+        editor: Arc<dyn ErasedEditor>,
+        placeholder_text: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
         editor.set_placeholder_text(placeholder_text, window, cx);
 
         Self {
@@ -82,6 +92,7 @@ impl InputField {
             search: false,
             height: None,
             lines: None,
+            text_style: FieldTextStyle::default(),
             applied_max_lines: Some(None),
         }
     }
@@ -140,10 +151,37 @@ impl InputField {
     }
 
     pub fn lines(mut self, lines: RangeInclusive<usize>) -> Self {
-        let min_lines = (*lines.start()).max(1);
-        let max_lines = (*lines.end()).max(min_lines);
-        self.lines = Some((min_lines, max_lines));
+        self.lines = Some(Self::normalize_lines(&lines));
         self
+    }
+
+    pub fn text_style(mut self, style: FieldTextStyle) -> Self {
+        self.text_style = style;
+        self
+    }
+
+    pub fn line_range(&self) -> Option<(usize, usize)> {
+        self.lines
+    }
+
+    pub fn set_line_range(&mut self, lines: RangeInclusive<usize>, cx: &mut Context<Self>) {
+        let range = Self::normalize_lines(&lines);
+        if self.lines != Some(range) {
+            self.lines = Some(range);
+            cx.notify();
+        }
+    }
+
+    pub fn set_text_style(&mut self, style: FieldTextStyle, cx: &mut Context<Self>) {
+        if self.text_style != style {
+            self.text_style = style;
+            cx.notify();
+        }
+    }
+
+    fn normalize_lines(lines: &RangeInclusive<usize>) -> (usize, usize) {
+        let min_lines = (*lines.start()).max(1);
+        (min_lines, (*lines.end()).max(min_lines))
     }
 
     /// Sets a validation error message, turning the field's border red and
@@ -230,10 +268,12 @@ impl InputField {
                     .debug_selector(|| "SEARCH_TEXT".into())
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        self.editor
-                            .render_with_text_color(style.text_color, window, cx),
-                    ),
+                    .child(self.editor.render_with_style(
+                        style.text_color,
+                        self.text_style,
+                        window,
+                        cx,
+                    )),
             )
             .when(self.editor.has_text(cx), |this| {
                 this.child(
@@ -275,10 +315,12 @@ impl InputField {
                     .debug_selector(|| "INPUT_FIELD_TEXT".into())
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        self.editor
-                            .render_with_text_color(style.text_color, window, cx),
-                    ),
+                    .child(self.editor.render_with_style(
+                        style.text_color,
+                        self.text_style,
+                        window,
+                        cx,
+                    )),
             )
             .when_some(self.masked, |this, is_masked| {
                 this.child(
@@ -339,10 +381,12 @@ impl InputField {
                     .debug_selector(|| "INPUT_FIELD_TEXT".into())
                     .w_full()
                     .min_w_0()
-                    .child(
-                        self.editor
-                            .render_with_text_color(style.text_color, window, cx),
-                    ),
+                    .child(self.editor.render_with_style(
+                        style.text_color,
+                        self.text_style,
+                        window,
+                        cx,
+                    )),
             )
             .when(!has_error, |this| {
                 let focus_ring = keyboard_focus_ring(cx.theme().colors().border_focused);

@@ -5,12 +5,9 @@
     clippy::too_many_lines,
     clippy::unwrap_used
 )]
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1863 lines")
-)]
 mod command_palette_settings;
 mod persistence;
+mod render;
 
 use std::{
     cmp::{self, Reverse},
@@ -28,19 +25,15 @@ use command_palette_settings::CommandPaletteSettings;
 
 use fuzzy_nucleo::{StringMatch, StringMatchCandidate};
 use gpui::{
-    Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, MouseButton,
-    ParentElement, Render, Styled, Task, TaskExt, WeakEntity, Window, actions,
+    Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    ParentElement, Render, Task, TaskExt, WeakEntity, Window, actions,
 };
 use persistence::CommandPaletteDB;
 use picker::Direction;
-use picker::highlighted_match_with_paths::search_match_style;
 use picker::{Picker, PickerDelegate};
 use postage::{sink::Sink, stream::Stream};
 use settings::Settings;
-use ui::{
-    CloseButton, CloseButtonSize, Divider, HighlightedLabel, KeyBinding, ListItem, ListItemSpacing,
-    Tooltip, prelude::*,
-};
+use ui::{ListItem, prelude::*};
 use util::ResultExt;
 use workspace::{ModalView, Workspace, WorkspaceSettings};
 use zed_actions::command_palette::Toggle;
@@ -441,58 +434,6 @@ impl CommandPaletteDelegate {
         })
     }
 
-    fn render_history_button(
-        ix: usize,
-        command_name: SharedString,
-        cx: &mut Context<Picker<Self>>,
-    ) -> impl IntoElement {
-        h_flex()
-            .id(("command-history", ix))
-            .debug_selector(move || format!("command-history-{ix}"))
-            .group("command-history-button")
-            .flex_none()
-            .w(px(16.))
-            .h(px(16.))
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                cx.stop_propagation();
-                window.prevent_default();
-            })
-            .on_mouse_up(MouseButton::Right, |_, window, cx| {
-                cx.stop_propagation();
-                window.prevent_default();
-            })
-            .relative()
-            .child(
-                h_flex()
-                    .size_full()
-                    .justify_center()
-                    .group_hover("command-history-button", |this| this.invisible())
-                    .child(
-                        Icon::new(IconName::HistoryRerun)
-                            .color(Color::Placeholder)
-                            .size(IconSize::Medium),
-                    ),
-            )
-            .child(
-                h_flex().absolute().inset_0().justify_center().child(
-                    CloseButton::new(("remove-command-history", ix), CloseButtonSize::Inline)
-                        .aria_label("Remove from Command History")
-                        .tooltip(Tooltip::for_action_title(
-                            "Remove from Command History",
-                            &RemoveSelected,
-                        ))
-                        .visible_on_hover("command-history-button")
-                        .on_click(cx.listener(move |picker, _, window, cx| {
-                            window.prevent_default();
-                            picker
-                                .delegate
-                                .remove_command_history(command_name.clone(), window, cx)
-                                .detach();
-                        })),
-                ),
-            )
-    }
-
     fn selected_command(&self) -> Option<&Command> {
         if self.matches.is_empty() {
             return None;
@@ -746,52 +687,7 @@ impl PickerDelegate for CommandPaletteDelegate {
         _: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
-        let matching_command = self.matches.get(ix)?;
-        let command = self.commands.get(matching_command.candidate_id)?;
-
-        let has_history = command.usage.is_some();
-        Some(
-            ListItem::new(ix)
-                .inset(true)
-                .spacing(ListItemSpacing::Sparse)
-                .toggle_state(selected)
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .justify_between()
-                        .gap(px(8.))
-                        .child(
-                            HighlightedLabel::new(
-                                command.name.clone(),
-                                matching_command.positions.clone(),
-                            )
-                            .highlight_style(search_match_style(cx))
-                            .truncate(),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_shrink_0()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(KeyBinding::for_action_in(
-                                    &*command.action,
-                                    &self.previous_focus_handle,
-                                    cx,
-                                ))
-                                .when(has_history, |this| {
-                                    this.child(Self::render_history_button(
-                                        ix,
-                                        command.name.clone(),
-                                        cx,
-                                    ))
-                                })
-                                .when(!has_history, |this| {
-                                    this.child(div().flex_none().size(px(16.)))
-                                }),
-                        ),
-                ),
-        )
+        render::render_match(self, ix, selected, cx)
     }
 
     fn render_footer(
@@ -799,67 +695,7 @@ impl PickerDelegate for CommandPaletteDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<AnyElement> {
-        let selected_command = self.selected_command()?;
-        let keybind =
-            KeyBinding::for_action_in(&*selected_command.action, &self.previous_focus_handle, cx);
-
-        let focus_handle = &self.previous_focus_handle;
-        let keybinding_buttons = if keybind.has_binding(window) {
-            Button::new("change", "Change Keybinding…")
-                .style(ButtonStyle::Ghost)
-                .color(Color::Muted)
-                .key_binding(KeyBinding::for_action_in(
-                    &menu::SecondaryConfirm,
-                    focus_handle,
-                    cx,
-                ))
-                .on_click(move |_, window, cx| {
-                    window.dispatch_action(menu::SecondaryConfirm.boxed_clone(), cx);
-                })
-        } else {
-            Button::new("add", "Add Keybinding…")
-                .style(ButtonStyle::Ghost)
-                .color(Color::Muted)
-                .key_binding(KeyBinding::for_action_in(
-                    &menu::SecondaryConfirm,
-                    focus_handle,
-                    cx,
-                ))
-                .on_click(move |_, window, cx| {
-                    window.dispatch_action(menu::SecondaryConfirm.boxed_clone(), cx);
-                })
-        };
-
-        Some(
-            v_flex()
-                .w_full()
-                .flex_none()
-                .child(Divider::horizontal())
-                .child(
-                    h_flex()
-                        .w_full()
-                        .h(px(36.))
-                        .px(px(8.))
-                        .gap(px(2.))
-                        .items_center()
-                        .child(div().flex_1())
-                        .child(keybinding_buttons)
-                        .child(
-                            Button::new("run-action", "Run")
-                                .style(ButtonStyle::Ghost)
-                                .color(Color::Muted)
-                                .key_binding(KeyBinding::for_action_in(
-                                    &menu::Confirm,
-                                    &focus_handle,
-                                    cx,
-                                ))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(menu::Confirm.boxed_clone(), cx)
-                                }),
-                        ),
-                )
-                .into_any(),
-        )
+        render::render_footer(self, window, cx)
     }
 }
 
@@ -973,7 +809,7 @@ mod tests {
     use super::*;
     use editor::Editor;
     use go_to_line::GoToLine;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{MouseButton, TestAppContext, VisualTestContext};
     use language::Point;
     use project::Project;
     use settings::KeymapFile;

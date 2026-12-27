@@ -2,6 +2,8 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 2157 lines")
 )]
+#[path = "code_context_menus_kind.rs"]
+mod kind;
 #[path = "code_context_menus_placeholder.rs"]
 mod placeholder;
 use crate::scroll::ScrollAmount;
@@ -12,9 +14,10 @@ use gpui::{
     UniformListScrollHandle, div, px, uniform_list,
 };
 use itertools::Itertools;
+use kind::render_completion_kind_letter;
 use language::CodeLabel;
 use language::{Buffer, LanguageName, LanguageRegistry};
-use lsp::{CompletionItemKind, CompletionItemTag, LanguageServerId};
+use lsp::{CompletionItemTag, LanguageServerId};
 use markdown::{CopyButtonVisibility, Markdown, MarkdownElement};
 use multi_buffer::Anchor;
 use ordered_float::OrderedFloat;
@@ -34,7 +37,7 @@ use std::{
 };
 use ui::{
     Divider, GLASS_RADIUS_XSMALL, IconSize, ListItem, ListSubHeader, Popover, ScrollAxes,
-    Scrollbars, Tooltip, WithScrollbar, prelude::*,
+    Scrollbars, WithScrollbar, prelude::*,
 };
 use util::ResultExt;
 
@@ -545,6 +548,9 @@ impl CompletionsMenu {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) {
+        if self.entries.borrow().is_empty() {
+            return;
+        }
         let index = if self.scroll_handle.y_flipped() {
             self.next_match_index()
         } else {
@@ -559,6 +565,9 @@ impl CompletionsMenu {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) {
+        if self.entries.borrow().is_empty() {
+            return;
+        }
         let index = if self.scroll_handle.y_flipped() {
             self.prev_match_index()
         } else {
@@ -586,8 +595,9 @@ impl CompletionsMenu {
         if len == 0 {
             return 0;
         }
-        let mut index = if self.selected_item > 0 {
-            self.selected_item - 1
+        let selected_item = self.selected_item.min(len - 1);
+        let mut index = if selected_item > 0 {
+            selected_item - 1
         } else {
             len - 1
         };
@@ -598,7 +608,7 @@ impl CompletionsMenu {
             }
             index = if index > 0 { index - 1 } else { len - 1 };
             if index == start {
-                return self.selected_item;
+                return selected_item;
             }
         }
     }
@@ -609,8 +619,9 @@ impl CompletionsMenu {
         if len == 0 {
             return 0;
         }
-        let mut index = if self.selected_item + 1 < len {
-            self.selected_item + 1
+        let selected_item = self.selected_item.min(len - 1);
+        let mut index = if selected_item + 1 < len {
+            selected_item + 1
         } else {
             0
         };
@@ -621,7 +632,7 @@ impl CompletionsMenu {
             }
             index = if index + 1 < len { index + 1 } else { 0 };
             if index == start {
-                return self.selected_item;
+                return selected_item;
             }
         }
     }
@@ -632,7 +643,8 @@ impl CompletionsMenu {
         if len == 0 {
             return None;
         }
-        let mut index = start;
+        let mut index = start.min(len - 1);
+        let start = index;
         loop {
             if entries[index].is_selectable() {
                 return Some(index);
@@ -658,11 +670,9 @@ impl CompletionsMenu {
             .scroll_to_item(self.selected_item, ScrollStrategy::Nearest);
         if let Some(provider) = provider {
             let entries = self.entries.borrow();
-            let entry = if self.selected_item < entries.len() {
-                entries[self.selected_item].as_match()
-            } else {
-                None
-            };
+            let entry = entries
+                .get(self.selected_item)
+                .and_then(|entry| entry.as_match());
             provider.selection_changed(entry, window, cx);
         }
         self.resolve_visible_completions(provider, cx);
@@ -734,8 +744,9 @@ impl CompletionsMenu {
 
         // Current selection is always resolved even if it already has documentation, to handle
         // out-of-spec language servers that return more results later.
-        let Some(selected_candidate_id) = entries[self.selected_item]
-            .as_match()
+        let Some(selected_candidate_id) = entries
+            .get(self.selected_item)
+            .and_then(|entry| entry.as_match())
             .map(|m| m.candidate_id)
         else {
             drop(entries);
@@ -801,10 +812,7 @@ impl CompletionsMenu {
         cx: &mut Context<Editor>,
     ) -> Option<Entity<Markdown>> {
         let entries = self.entries.borrow();
-        if index >= entries.len() {
-            return None;
-        }
-        let candidate_id = entries[index].as_match()?.candidate_id;
+        let candidate_id = entries.get(index)?.as_match()?.candidate_id;
         let completions = self.completions.borrow();
         match &completions[candidate_id].documentation {
             Some(CompletionDocumentation::MultiLineMarkdown(source)) if !source.is_empty() => self
@@ -1267,7 +1275,10 @@ impl CompletionsMenu {
         }
 
         let entries = self.entries.borrow();
-        let Some(mat) = entries[self.selected_item].as_match() else {
+        let Some(mat) = entries
+            .get(self.selected_item)
+            .and_then(|entry| entry.as_match())
+        else {
             return None;
         };
         let completions = self.completions.borrow();
@@ -1730,128 +1741,6 @@ impl CompletionsMenu {
         cx.notify();
         self.scroll_handle_aside.set_offset(offset);
     }
-}
-
-fn render_completion_kind_letter(
-    kind: Option<CompletionItemKind>,
-    item_ix: usize,
-    style: &EditorStyle,
-    cx: &gpui::App,
-) -> AnyElement {
-    let badge = div()
-        .flex_none()
-        .w(px(16.))
-        .text_center()
-        .text_size(TextSize::Small.pixels(cx))
-        .line_height(px(18.));
-
-    let Some(kind) = kind else {
-        return badge.into_any_element();
-    };
-    let Some(letter) = completion_kind_letter(kind) else {
-        return badge.into_any_element();
-    };
-
-    let color = completion_kind_highlight_name(kind)
-        .and_then(|name| {
-            style.syntax.style_for_name(name).or_else(|| {
-                let (parent, _) = name.rsplit_once('.')?;
-                style.syntax.style_for_name(parent)
-            })
-        })
-        .and_then(|hl| hl.color);
-
-    badge
-        .id(("completion-kind", item_ix))
-        .tooltip(Tooltip::text(completion_kind_name(kind)))
-        .child(letter)
-        .when_some(color, |element, color| element.text_color(color))
-        .into_any_element()
-}
-
-fn completion_kind_name(kind: CompletionItemKind) -> &'static str {
-    match kind {
-        CompletionItemKind::TEXT => "Text",
-        CompletionItemKind::METHOD => "Method",
-        CompletionItemKind::FUNCTION => "Function",
-        CompletionItemKind::CONSTRUCTOR => "Constructor",
-        CompletionItemKind::FIELD => "Field",
-        CompletionItemKind::VARIABLE => "Variable",
-        CompletionItemKind::CLASS => "Class",
-        CompletionItemKind::INTERFACE => "Interface",
-        CompletionItemKind::MODULE => "Module",
-        CompletionItemKind::PROPERTY => "Property",
-        CompletionItemKind::UNIT => "Unit",
-        CompletionItemKind::VALUE => "Value",
-        CompletionItemKind::ENUM => "Enum",
-        CompletionItemKind::KEYWORD => "Keyword",
-        CompletionItemKind::SNIPPET => "Snippet",
-        CompletionItemKind::COLOR => "Color",
-        CompletionItemKind::FILE => "File",
-        CompletionItemKind::REFERENCE => "Reference",
-        CompletionItemKind::FOLDER => "Folder",
-        CompletionItemKind::ENUM_MEMBER => "Enum Member",
-        CompletionItemKind::CONSTANT => "Constant",
-        CompletionItemKind::STRUCT => "Struct",
-        CompletionItemKind::EVENT => "Event",
-        CompletionItemKind::OPERATOR => "Operator",
-        CompletionItemKind::TYPE_PARAMETER => "Type Parameter",
-        _ => "Unknown",
-    }
-}
-
-fn completion_kind_letter(kind: CompletionItemKind) -> Option<&'static str> {
-    Some(match kind {
-        CompletionItemKind::TEXT => "t",
-        CompletionItemKind::METHOD => "m",
-        CompletionItemKind::FUNCTION => "f",
-        CompletionItemKind::CONSTRUCTOR => "C",
-        CompletionItemKind::FIELD => "f",
-        CompletionItemKind::VARIABLE => "v",
-        CompletionItemKind::CLASS => "c",
-        CompletionItemKind::INTERFACE => "i",
-        CompletionItemKind::MODULE => "M",
-        CompletionItemKind::PROPERTY => "p",
-        CompletionItemKind::UNIT => "u",
-        CompletionItemKind::VALUE => "v",
-        CompletionItemKind::ENUM => "e",
-        CompletionItemKind::KEYWORD => "k",
-        CompletionItemKind::SNIPPET => "s",
-        CompletionItemKind::COLOR => "c",
-        CompletionItemKind::FILE => "F",
-        CompletionItemKind::REFERENCE => "r",
-        CompletionItemKind::FOLDER => "D",
-        CompletionItemKind::ENUM_MEMBER => "e",
-        CompletionItemKind::CONSTANT => "c",
-        CompletionItemKind::STRUCT => "S",
-        CompletionItemKind::EVENT => "E",
-        CompletionItemKind::OPERATOR => "o",
-        CompletionItemKind::TYPE_PARAMETER => "T",
-        _ => return None,
-    })
-}
-
-fn completion_kind_highlight_name(kind: CompletionItemKind) -> Option<&'static str> {
-    Some(match kind {
-        CompletionItemKind::CLASS => "type",
-        CompletionItemKind::CONSTANT => "constant",
-        CompletionItemKind::CONSTRUCTOR => "constructor",
-        CompletionItemKind::ENUM => "enum",
-        CompletionItemKind::ENUM_MEMBER => "variant",
-        CompletionItemKind::FIELD => "property",
-        CompletionItemKind::FUNCTION => "function",
-        CompletionItemKind::INTERFACE => "type",
-        CompletionItemKind::METHOD => "function.method",
-        CompletionItemKind::MODULE => "namespace",
-        CompletionItemKind::OPERATOR => "operator",
-        CompletionItemKind::PROPERTY => "property",
-        CompletionItemKind::STRUCT => "type",
-        CompletionItemKind::TYPE_PARAMETER => "type",
-        CompletionItemKind::VARIABLE => "variable",
-        CompletionItemKind::KEYWORD => "keyword",
-        CompletionItemKind::SNIPPET => "string",
-        _ => return None,
-    })
 }
 
 fn split_completion_label<'a>(

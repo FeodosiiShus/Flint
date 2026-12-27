@@ -5,7 +5,7 @@ use std::{
 
 use futures::channel::oneshot;
 use fuzzy::{StringMatch, StringMatchCandidate};
-use gpui::{AppContext, Entity, TestAppContext, VisualTestContext};
+use gpui::{AppContext, Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
 use picker::{Picker, PickerDelegate};
 use project::Project;
 use serde_json::json;
@@ -509,7 +509,13 @@ async fn test_new_path_prompt_asks_before_replacing_another_spelling(cx: &mut Te
         picker.delegate.confirm(false, window, cx)
     });
     cx.run_until_parked();
-    let pending = picker.read_with(cx, |picker, _| picker.delegate.pending_replace.clone());
+    let pending = picker.read_with(cx, |picker, _| {
+        picker
+            .delegate
+            .pending_replace
+            .as_ref()
+            .map(|confirmation| confirmation.path().to_path_buf())
+    });
     assert_eq!(pending, Some(PathBuf::from(path!("/root/readme.md"))));
     picker.update_in(cx, |picker, window, cx| {
         picker.cancel(&menu::Cancel, window, cx);
@@ -544,7 +550,12 @@ fn save_as<'a>(
     cx.update(|cx| {
         cx.bind_keys([
             gpui::KeyBinding::new("down", menu::SelectNext, None),
+            gpui::KeyBinding::new("tab", menu::SelectNext, None),
+            gpui::KeyBinding::new("shift-tab", menu::SelectPrevious, None),
+            gpui::KeyBinding::new("left", menu::SelectPrevious, Some("Prompt")),
+            gpui::KeyBinding::new("right", menu::SelectNext, Some("Prompt")),
             gpui::KeyBinding::new("enter", menu::Confirm, None),
+            gpui::KeyBinding::new("escape", menu::Cancel, None),
         ])
     });
     let (multi_workspace, cx) =
@@ -567,6 +578,38 @@ fn prompt_query(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Op
         workspace.active_modal::<Picker<OpenPathDelegate>>(cx)
     })?;
     Some(picker.read_with(cx, |picker, cx| picker.query(cx)))
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+}
+
+fn has_focus_ring(cx: &mut VisualTestContext, selector: &'static str) -> bool {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"));
+    cx.update(|window, _| {
+        let scale_factor = window.scale_factor();
+        let center = bounds.center().scale(scale_factor);
+        let widest_ring = (bounds.size.width + gpui::px(4.)).scale(scale_factor);
+        window.painted_shadows().iter().any(|shadow| {
+            shadow.inset == 1
+                && shadow.color.a > 0.
+                && shadow.element_bounds.size.width <= widest_ring
+                && shadow.element_bounds.contains(&center)
+        })
+    })
+}
+
+fn press_space(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("space");
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("space").expect("a key"),
+    });
+    cx.run_until_parked();
 }
 
 #[gpui::test]
@@ -616,14 +659,15 @@ async fn test_enter_on_a_file_in_the_new_path_prompt_replaces_that_file(cx: &mut
     let picker = workspace_picker.expect("the path prompt stays open while asking");
     picker.read_with(cx, |picker, _| {
         assert_eq!(
-            picker.delegate.pending_replace,
+            picker
+                .delegate
+                .pending_replace
+                .as_ref()
+                .map(|confirmation| confirmation.path().to_path_buf()),
             Some(PathBuf::from(path!("/root/notes.md")))
         );
     });
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-    });
+    draw(cx);
     let replace_button = cx
         .debug_bounds("open-path-replace-confirm")
         .expect("the Replace button is drawn");
@@ -633,6 +677,126 @@ async fn test_enter_on_a_file_in_the_new_path_prompt_replaces_that_file(cx: &mut
         chosen.try_recv(),
         Ok(Some(Some(vec![PathBuf::from(path!("/root/notes.md"))])))
     );
+}
+
+#[gpui::test]
+async fn test_keyboard_enter_replaces_the_selected_replace_button(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let fs = app_state.fs.as_fake();
+    fs.insert_tree(path!("/root"), json!({ "notes.md": "" }))
+        .await;
+    let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+    let (_workspace, mut chosen, cx) = save_as(project, "note", cx);
+
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(has_focus_ring(cx, "open-path-replace-cancel"));
+    assert!(!has_focus_ring(cx, "open-path-replace-confirm"));
+
+    cx.simulate_keystrokes("right");
+    draw(cx);
+    assert!(has_focus_ring(cx, "open-path-replace-confirm"));
+    assert!(!has_focus_ring(cx, "open-path-replace-cancel"));
+
+    cx.simulate_keystrokes("left");
+    draw(cx);
+    assert!(has_focus_ring(cx, "open-path-replace-cancel"));
+
+    cx.simulate_keystrokes("shift-tab");
+    draw(cx);
+    assert!(has_focus_ring(cx, "open-path-replace-confirm"));
+
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    assert!(has_focus_ring(cx, "open-path-replace-cancel"));
+
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    assert!(has_focus_ring(cx, "open-path-replace-confirm"));
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        chosen.try_recv(),
+        Ok(Some(Some(vec![PathBuf::from(path!("/root/notes.md"))])))
+    );
+}
+
+#[gpui::test]
+async fn test_keyboard_space_activates_cancel_and_replace(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let fs = app_state.fs.as_fake();
+    fs.insert_tree(path!("/root"), json!({ "notes.md": "" }))
+        .await;
+    let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+    let (workspace, mut chosen, cx) = save_as(project, "note", cx);
+
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(has_focus_ring(cx, "open-path-replace-cancel"));
+    press_space(cx);
+    assert!(chosen.try_recv().is_err());
+    let picker = workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.active_modal::<Picker<OpenPathDelegate>>(cx)
+        })
+        .expect("the path prompt stays open after cancelling the replace");
+    picker.read_with(cx, |picker, _| {
+        assert!(picker.delegate.pending_replace.is_none());
+    });
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(has_focus_ring(cx, "open-path-replace-cancel"));
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    assert!(has_focus_ring(cx, "open-path-replace-confirm"));
+    press_space(cx);
+    assert_eq!(
+        chosen.try_recv(),
+        Ok(Some(Some(vec![PathBuf::from(path!("/root/notes.md"))])))
+    );
+}
+
+#[gpui::test]
+async fn test_keyboard_escape_cancels_replace_and_returns_to_the_query(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let fs = app_state.fs.as_fake();
+    fs.insert_tree(path!("/root"), json!({ "notes.md": "" }))
+        .await;
+    let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+    let (workspace, mut chosen, cx) = save_as(project, "note", cx);
+
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(has_focus_ring(cx, "open-path-replace-cancel"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let picker = workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.active_modal::<Picker<OpenPathDelegate>>(cx)
+        })
+        .expect("the path prompt stays open after cancelling the replace");
+    picker.read_with(cx, |picker, _| {
+        assert!(
+            picker.delegate.pending_replace.is_none(),
+            "Escape cancels the replace confirmation"
+        );
+    });
+    assert!(chosen.try_recv().is_err());
+    cx.simulate_input("s");
+    cx.run_until_parked();
+    assert_eq!(
+        prompt_query(&workspace, cx).as_deref(),
+        Some(path!("/root/notes")),
+        "typing continues in the query after cancelling"
+    );
+    draw(cx);
+    assert!(cx.debug_bounds("open-path-replace-confirm").is_none());
 }
 
 #[gpui::test]

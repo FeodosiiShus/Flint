@@ -377,8 +377,9 @@ impl Render for VideoView {
         self.loading.set_loading(waiting, cx);
         self.update_displayed_image(frame.as_ref(), window);
         let playing = self.player.is_playing();
+        let ready = matches!(&status, PlaybackStatus::Ready);
         let duration = self.player.duration();
-        let controls_enabled = duration.is_some() && matches!(&status, PlaybackStatus::Ready);
+        let seek_enabled = ready && duration.is_some_and(|duration| duration > 0.0);
         let current_time = self.player.current_time();
         let progress = self.seek_preview.unwrap_or_else(|| {
             duration
@@ -391,11 +392,10 @@ impl Render for VideoView {
             .seek_preview
             .and_then(|fraction| duration.map(|duration| duration * f64::from(fraction)))
             .unwrap_or(current_time);
-        let time_text = format!(
-            "{} / {}",
-            format_time(display_time),
-            format_time(duration.unwrap_or(0.0))
-        );
+        let time_text = match duration {
+            Some(duration) => format!("{} / {}", format_time(display_time), format_time(duration)),
+            None => format_time(display_time),
+        };
         let local_path = self.source.abs_path(cx);
         let video_element = match status {
             PlaybackStatus::Failed(message) => v_flex()
@@ -403,7 +403,7 @@ impl Render for VideoView {
                 .debug_selector(|| "video-error".into())
                 .child(media_error_state(
                     SharedString::new_static("This video can’t be played here."),
-                    message.clone(),
+                    message,
                     local_path,
                     ui::waiting_color(cx),
                     "video-open-with-system",
@@ -461,7 +461,7 @@ impl Render for VideoView {
                             .size(ButtonSize::Medium)
                             .style(ButtonStyle::Secondary)
                             .width(px(72.))
-                            .disabled(!controls_enabled)
+                            .disabled(!ready)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_playback(cx))),
                         ),
                     )
@@ -472,12 +472,12 @@ impl Render for VideoView {
                             .h(px(16.))
                             .flex()
                             .items_center()
-                            .when(controls_enabled, |this| this.cursor_pointer())
+                            .when(seek_enabled, |this| this.cursor_pointer())
                             .debug_selector(|| "video-seek".into())
                             .child(Self::seek_bar(
                                 weak_view,
                                 progress,
-                                controls_enabled,
+                                seek_enabled,
                                 track_color,
                                 text_accent,
                                 thumb_color,
@@ -490,13 +490,11 @@ impl Render for VideoView {
                             .flex()
                             .justify_end()
                             .debug_selector(|| "video-time".into())
-                            .child(Label::new(time_text).size(LabelSize::Small).color(
-                                if controls_enabled {
-                                    Color::Muted
-                                } else {
-                                    Color::Disabled
-                                },
-                            )),
+                            .child(
+                                Label::new(time_text)
+                                    .size(LabelSize::Small)
+                                    .color(if ready { Color::Muted } else { Color::Disabled }),
+                            ),
                     ),
             )
     }

@@ -8,7 +8,7 @@ use git::Clone as GitClone;
 use gpui::WeakEntity;
 use gpui::{
     Action, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, ParentElement, Render, Role, Styled, Task, TaskExt, Window, actions,
+    InteractiveElement, ParentElement, Render, Styled, Task, TaskExt, Window, actions,
 };
 use menu::{Confirm, SelectNext, SelectPrevious};
 
@@ -125,7 +125,6 @@ impl RenderOnce for SectionButton {
                     .rounded()
                     .horizontal_padding(px(8.), px(8.))
                     .tab_index(self.tab_index as isize)
-                    .aria_role(Role::Button)
                     .aria_label(label)
                     .on_click(move |_, window, cx| {
                         click_focus_handle.dispatch_action(&*action, window, cx)

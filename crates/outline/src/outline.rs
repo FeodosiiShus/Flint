@@ -3,11 +3,6 @@
     clippy::mod_module_files,
     clippy::unwrap_used
 )]
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1236 lines")
-)]
-use std::ops::Range;
 use std::{cmp, sync::Arc};
 
 use editor::scroll::ScrollOffset;
@@ -16,16 +11,15 @@ use editor::{MultiBufferOffset, RowHighlightOptions, SelectionEffects};
 use fuzzy_nucleo::StringMatch;
 use gpui::{
     AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    ParentElement, Point, Render, StyledText, Task, TextStyle, WeakEntity, Window, div, relative,
+    ParentElement, Point, Render, Task, WeakEntity, Window, div,
 };
 use language::{OffsetRangeExt, Outline, OutlineItem, OutlineSearchEntry};
-use picker::highlighted_match_with_paths::search_match_style;
 use picker::{MatchLocation, Picker, PickerDelegate, PreviewUpdate};
-use settings::Settings;
 use theme::ActiveTheme;
-use theme_settings::ThemeSettings;
 use ui::{ListItem, ListItemSpacing, prelude::*};
 use workspace::{DismissDecision, ModalView};
+
+mod render;
 
 pub fn init(cx: &mut App) {
     cx.observe_new(OutlineView::register).detach();
@@ -470,40 +464,9 @@ impl PickerDelegate for OutlineViewDelegate {
                 .spacing(ListItemSpacing::Sparse)
                 .toggle_state(selected)
                 .indent_level(outline_item.depth)
-                .child(render_item(outline_item, ranges, cx)),
+                .child(render::render_item(outline_item, ranges, cx)),
         )
     }
-}
-
-fn render_item<T, M: IntoIterator<Item = Range<usize>>>(
-    outline_item: &OutlineItem<T>,
-    match_ranges: M,
-    cx: &App,
-) -> impl IntoElement + use<T, M> {
-    let highlight_style = search_match_style(cx);
-    let custom_highlights = match_ranges
-        .into_iter()
-        .map(|range| (range, highlight_style));
-    let theme = cx.theme();
-    let settings = ThemeSettings::get_global(cx);
-    let text_style = TextStyle {
-        color: theme.colors().text,
-        font_family: settings.ui_font.family.clone(),
-        font_features: settings.ui_font.features.clone(),
-        font_fallbacks: settings.ui_font.fallbacks.clone(),
-        font_size: TextSize::Default.pixels(cx).into(),
-        font_weight: settings.ui_font.weight,
-        line_height: relative(1.),
-        ..Default::default()
-    };
-    let highlights = gpui::combine_highlights(
-        custom_highlights,
-        outline_item.highlight_ranges.iter().cloned(),
-    );
-
-    div().child(
-        StyledText::new(outline_item.text.clone()).with_default_highlights(&text_style, highlights),
-    )
 }
 
 #[cfg(test)]

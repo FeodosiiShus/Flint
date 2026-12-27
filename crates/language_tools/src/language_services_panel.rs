@@ -490,9 +490,7 @@ impl LanguageServicesPanel {
                         ),
                         cx,
                     ))
-                    .child(
-                        Label::new(server_name.0.clone()).color(Color::Custom(ui::strong_text(cx))),
-                    )
+                    .child(Label::new(server_name.0).color(Color::Custom(ui::strong_text(cx))))
                     .child(
                         Label::new(row.status_label)
                             .size(LabelSize::Small)
@@ -571,7 +569,7 @@ impl LanguageServicesPanel {
             cx,
         );
 
-        let view_message_button = row.message.clone().map(|message| {
+        let view_message_button = row.message.map(|message| {
             let server_name = server_name.clone();
             IconButton::new(("language-server-view-message", server_id), IconName::Info)
                 .tooltip(Tooltip::text("View Message"))

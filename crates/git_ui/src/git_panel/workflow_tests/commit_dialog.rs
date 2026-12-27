@@ -74,6 +74,58 @@ async fn the_commit_dialog_follows_a_repository_switch(cx: &mut TestAppContext) 
     assert_eq!(harness.message(), "For the first");
 }
 
+#[gpui::test]
+async fn undoing_in_the_dialog_after_a_repository_switch_keeps_drafts_apart(
+    cx: &mut TestAppContext,
+) {
+    let (directory, first) = new_repository(cx);
+    let second = directory.path().join("second");
+    initialize(&second);
+    for root in [&first, &second] {
+        commit_file(root, "file.txt", "one\n", "first");
+        write(root, "file.txt", "two\n");
+    }
+    let mut harness = Harness::open_roots(cx, directory, &["project", "second"]).await;
+    harness.activate_repository("project");
+    harness.wait_for_commit_buffer().await;
+    harness.set_message("Draft of the first");
+    harness.wait_for_changes(1).await;
+    harness.open_commit_modal().await;
+
+    harness.activate_repository("second");
+    harness.wait_for_commit_buffer().await;
+    harness.wait_for_changes(1).await;
+    harness.wait_for_button(COMMIT_BUTTON).await;
+    harness.cx.dispatch_action(editor::actions::Undo);
+    harness.cx.run_until_parked();
+
+    assert_eq!(harness.message(), "");
+    harness.activate_repository("project");
+    harness.wait_for_commit_buffer().await;
+    assert_eq!(harness.message(), "Draft of the first");
+}
+
+#[gpui::test]
+async fn typing_in_the_dialog_is_one_undo_history_with_the_panel(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "file.txt", "one\n", "first");
+    write(&root, "file.txt", "two\n");
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.open_commit_modal().await;
+
+    harness.cx.simulate_input("ab");
+    assert_eq!(harness.message(), "ab");
+    harness.cx.dispatch_action(menu::Cancel);
+    harness.cx.run_until_parked();
+    harness.open_commit_modal().await;
+
+    harness.cx.dispatch_action(editor::actions::Undo);
+    harness.cx.run_until_parked();
+
+    assert_eq!(harness.message(), "a");
+}
+
 /// Two repositories with a changed file each, the second with a message left in it, and the
 /// commit dialog open on the first.
 async fn open_two_repositories_with_a_draft_in_the_second(
@@ -194,6 +246,57 @@ async fn saving_drafts_while_a_repository_loads_keeps_its_draft(cx: &mut TestApp
         .get(second.to_string_lossy().as_ref())
         .and_then(|draft| draft.message.as_deref());
     assert_eq!(draft, Some("Draft of the second"));
+}
+
+#[gpui::test]
+async fn the_message_field_has_a_fixed_height_while_one_types(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "file.txt", "one\n", "first");
+    write(&root, "file.txt", "two\n");
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.open_commit_modal().await;
+
+    let field_height = |harness: &mut Harness| {
+        harness.cx.update(|window, _| window.refresh());
+        harness.cx.run_until_parked();
+        harness
+            .cx
+            .debug_bounds("INPUT_FIELD")
+            .expect("the message field is painted")
+            .size
+            .height
+    };
+    assert_eq!(field_height(&mut harness), px(248.));
+    let long_message = "a commit message long enough to wrap onto another line ".repeat(4);
+    harness.cx.simulate_input(&long_message);
+    assert_eq!(field_height(&mut harness), px(248.));
+}
+
+#[gpui::test]
+async fn the_message_follows_the_git_commit_font_size(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "file.txt", "one\n", "first");
+    write(&root, "file.txt", "two\n");
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.open_commit_modal().await;
+
+    let text_height = |harness: &mut Harness| {
+        harness.cx.update(|window, _| window.refresh());
+        harness.cx.run_until_parked();
+        harness
+            .cx
+            .debug_bounds("INPUT_FIELD_TEXT")
+            .expect("the message text is painted")
+            .size
+            .height
+    };
+    let before = text_height(&mut harness);
+    harness
+        .cx
+        .dispatch_action(zed_actions::IncreaseBufferFontSize { persist: false });
+    assert!(text_height(&mut harness) > before);
 }
 
 #[gpui::test]

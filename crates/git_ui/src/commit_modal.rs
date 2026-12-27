@@ -1,10 +1,10 @@
-use crate::branch_operations::input_helpers::input_field_editor;
 use crate::git_panel::commit_editor::configure_commit_message_editor;
 use crate::git_panel::{GitPanel, commit_title_exceeds_limit};
 use crate::git_panel_settings::GitPanelSettings;
 use git::{Amend, Commit, Signoff, SkipHooks};
 use git_ui_core::GitPickerPopover;
-use settings::Settings;
+use settings::{Settings, SettingsStore};
+use theme_settings::{GitCommitBufferFontSize, ThemeSettings};
 use ui::{
     Banner, Button, ButtonSize, ButtonStyle, CloseButton, CloseButtonSize, ContextMenu,
     ContextMenuEntry, DialogWidth, DocumentationSide, KeybindingHint, PopoverMenu,
@@ -12,11 +12,13 @@ use ui::{
 };
 use zed_actions::{DecreaseBufferFontSize, IncreaseBufferFontSize, ResetBufferFontSize};
 
-use editor::{Editor, EditorEvent, MultiBufferOffset};
+use editor::{Editor, EditorEvent, EditorMode, MultiBuffer, MultiBufferOffset};
 use gpui::*;
-use language::BufferEvent;
-use ui_input::InputField;
+use ui_input::{FieldTextStyle, InputField};
 use workspace::{ModalView, Workspace};
+
+const COMMIT_MESSAGE_LINES: usize = 12;
+const COMMIT_MESSAGE_BANNER_LINES: usize = 10;
 
 pub struct CommitModal {
     git_panel: Entity<GitPanel>,
@@ -28,10 +30,8 @@ pub struct CommitModal {
     commit_menu_handle: PopoverMenuHandle<ContextMenu>,
     completion: Option<futures::channel::oneshot::Sender<anyhow::Result<()>>>,
     commit_repository: Option<Entity<project::git_store::Repository>>,
-    panel_buffer_id: Option<EntityId>,
-    _panel_buffer_subscription: Option<Subscription>,
-    _field_subscription: Subscription,
-    syncing_from_panel: bool,
+    _message_subscription: Subscription,
+    _text_style_subscription: Subscription,
 }
 
 impl Focusable for CommitModal {
@@ -160,43 +160,16 @@ impl CommitModal {
             repository.update(cx, |repository, cx| repository.rescan(cx));
         }
 
-        let initial_message = git_panel.read(cx).commit_message_buffer(cx).read(cx).text();
-        let placeholder = git_panel
-            .read(cx)
-            .suggest_commit_message(cx)
-            .unwrap_or_else(|| "Enter commit message".to_string());
-        let message_field = cx.new(|cx| {
-            let field = InputField::new(window, cx, &placeholder).lines(1..=8);
-            if !initial_message.is_empty() {
-                field.set_text(&initial_message, window, cx);
-            }
-            field
-        });
-        let field_editor = input_field_editor(message_field.read(cx));
-        let project = git_panel.read(cx).project.clone();
-        field_editor.update(cx, |editor, cx| {
-            configure_commit_message_editor(editor, project, cx);
-        });
-
-        let panel_buffer = git_panel.read(cx).commit_message_buffer(cx);
-        let panel_buffer_id = Some(panel_buffer.entity_id());
-        let panel_buffer_subscription = cx.subscribe_in(
-            &panel_buffer,
-            window,
-            |this: &mut Self, _, event: &BufferEvent, window, cx| {
-                if matches!(event, BufferEvent::Edited { .. }) {
-                    this.sync_message_from_panel(window, cx);
-                }
-            },
-        );
-        let field_subscription = cx.subscribe_in(
-            &field_editor,
-            window,
-            |this: &mut Self, _, event: &EditorEvent, _window, cx| {
-                if let EditorEvent::BufferEdited = event {
-                    this.push_message_to_panel(cx);
-                }
-            },
+        let suggested = git_panel.read(cx).suggest_commit_message(cx);
+        let placeholder = suggested.as_deref().unwrap_or("Enter commit message");
+        let (field_editor, message_field) =
+            Self::build_message_field(&git_panel, placeholder, window, cx);
+        let message_subscription = Self::subscribe_message_editor(&field_editor, cx);
+        let text_style_subscription = Subscription::join(
+            cx.observe_global::<SettingsStore>(|this, cx| this.refresh_message_text_style(cx)),
+            cx.observe_global::<GitCommitBufferFontSize>(|this, cx| {
+                this.refresh_message_text_style(cx)
+            }),
         );
 
         let focus_handle = cx.focus_handle();
@@ -233,65 +206,66 @@ impl CommitModal {
             commit_menu_handle: PopoverMenuHandle::default(),
             completion: None,
             commit_repository: None,
-            panel_buffer_id,
-            _panel_buffer_subscription: Some(panel_buffer_subscription),
-            _field_subscription: field_subscription,
-            syncing_from_panel: false,
+            _message_subscription: message_subscription,
+            _text_style_subscription: text_style_subscription,
         }
     }
 
-    fn push_message_to_panel(&mut self, cx: &mut Context<Self>) {
-        if self.syncing_from_panel {
-            return;
-        }
-        let text = self.message_field.read(cx).text(cx);
-        let buffer = self.git_panel.read(cx).commit_message_buffer(cx);
-        if buffer.read(cx).text() == text {
-            return;
-        }
-        buffer.update(cx, |buffer, cx| {
-            buffer.set_text(text, cx);
+    fn build_message_field(
+        git_panel: &Entity<GitPanel>,
+        placeholder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<Editor>, Entity<InputField>) {
+        let panel_buffer = git_panel.read(cx).commit_message_buffer(cx);
+        let panel_editor = git_panel.read(cx).commit_editor.clone();
+        let project = git_panel.read(cx).project.clone();
+        let text_style = Self::message_text_style(cx);
+        let field_editor = cx.new(|cx| {
+            let buffer = cx.new(|cx| MultiBuffer::singleton(panel_buffer, cx));
+            let mut editor = Editor::new(
+                EditorMode::AutoHeight {
+                    min_lines: 1,
+                    max_lines: Some(COMMIT_MESSAGE_LINES),
+                },
+                buffer,
+                None,
+                window,
+                cx,
+            );
+            configure_commit_message_editor(&mut editor, project, cx);
+            editor.set_soft_wrap();
+            editor.sync_selections(panel_editor, cx).detach();
+            editor
         });
-        cx.notify();
+        let erased = field_editor.update(cx, |editor, cx| editor.erased(cx));
+        let message_field = cx.new(|cx| {
+            InputField::with_editor(erased, placeholder, window, cx)
+                .lines(COMMIT_MESSAGE_LINES..=COMMIT_MESSAGE_LINES)
+                .text_style(text_style)
+        });
+        (field_editor, message_field)
     }
 
-    fn sync_message_from_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.syncing_from_panel {
-            return;
-        }
-        let panel_text = self
-            .git_panel
-            .read(cx)
-            .commit_message_buffer(cx)
-            .read(cx)
-            .text();
-        let field_text = self.message_field.read(cx).text(cx);
-        if panel_text == field_text {
-            return;
-        }
-        let (old_text, selections) = self.field_editor.update(cx, |editor, cx| {
-            let snapshot = editor.display_snapshot(cx);
-            let selections = editor
-                .selections
-                .all::<MultiBufferOffset>(&snapshot)
-                .into_iter()
-                .map(|selection| selection.range())
-                .collect::<Vec<_>>();
-            (editor.text(cx), selections)
-        });
-        self.syncing_from_panel = true;
-        self.field_editor.update(cx, |editor, cx| {
-            editor.set_text(panel_text.clone(), window, cx);
-            if panel_text == old_text || !old_text.is_empty() && panel_text.starts_with(&old_text) {
-                editor.change_selections(Default::default(), window, cx, |editor_selections| {
-                    editor_selections.select_ranges(selections)
-                });
-            } else {
-                editor.move_to_end(&Default::default(), window, cx);
+    fn subscribe_message_editor(editor: &Entity<Editor>, cx: &mut Context<Self>) -> Subscription {
+        cx.subscribe(editor, |_, _, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::BufferEdited) {
+                cx.notify();
             }
-        });
-        self.syncing_from_panel = false;
-        cx.notify();
+        })
+    }
+
+    fn message_text_style(cx: &App) -> FieldTextStyle {
+        FieldTextStyle {
+            code_font: false,
+            font_size: Some(ThemeSettings::get_global(cx).git_commit_buffer_font_size(cx)),
+        }
+    }
+
+    fn refresh_message_text_style(&mut self, cx: &mut Context<Self>) {
+        let style = Self::message_text_style(cx);
+        self.message_field
+            .update(cx, |field, cx| field.set_text_style(style, cx));
     }
 
     /// The panel replaces its buffer once the repository's one has loaded and when the active
@@ -303,20 +277,44 @@ impl CommitModal {
         cx: &mut Context<Self>,
     ) {
         let panel_buffer = git_panel.read(cx).commit_message_buffer(cx);
-        if self.panel_buffer_id != Some(panel_buffer.entity_id()) {
-            self.panel_buffer_id = Some(panel_buffer.entity_id());
-            self._panel_buffer_subscription = Some(cx.subscribe_in(
-                &panel_buffer,
-                window,
-                |this: &mut Self, _, event: &BufferEvent, window, cx| {
-                    if matches!(event, BufferEvent::Edited { .. }) {
-                        this.sync_message_from_panel(window, cx);
-                    }
-                },
-            ));
+        if self.field_editor.read(cx).buffer().read(cx).as_singleton() != Some(panel_buffer) {
+            let (old_text, selections) = self.field_editor.update(cx, |editor, cx| {
+                let snapshot = editor.display_snapshot(cx);
+                let selections = editor
+                    .selections
+                    .all::<MultiBufferOffset>(&snapshot)
+                    .into_iter()
+                    .map(|selection| selection.range())
+                    .collect::<Vec<_>>();
+                (editor.text(cx), selections)
+            });
+            let was_focused = self
+                .message_field
+                .focus_handle(cx)
+                .contains_focused(window, cx);
+            let suggested = git_panel.read(cx).suggest_commit_message(cx);
+            let placeholder = suggested.as_deref().unwrap_or("Enter commit message");
+            let (field_editor, message_field) =
+                Self::build_message_field(&git_panel, placeholder, window, cx);
+            self._message_subscription = Self::subscribe_message_editor(&field_editor, cx);
+            self.field_editor = field_editor;
+            self.message_field = message_field;
+            self.field_editor.update(cx, |editor, cx| {
+                let text = editor.text(cx);
+                if text == old_text || !old_text.is_empty() && text.starts_with(&old_text) {
+                    editor.change_selections(Default::default(), window, cx, |editor_selections| {
+                        editor_selections.select_ranges(selections)
+                    });
+                } else {
+                    editor.move_to_end(&Default::default(), window, cx);
+                }
+            });
+            if was_focused {
+                self.message_field.focus_handle(cx).focus(window, cx);
+            }
+        } else {
+            self.update_placeholder(window, cx);
         }
-        self.sync_message_from_panel(window, cx);
-        self.update_placeholder(window, cx);
         cx.notify();
     }
 
@@ -326,8 +324,9 @@ impl CommitModal {
         let placeholder = suggested_commit_message
             .as_deref()
             .unwrap_or("Enter commit message");
-        let editor = self.message_field.read(cx).editor().clone();
-        editor.set_placeholder_text(placeholder, window, cx);
+        self.field_editor.update(cx, |editor, cx| {
+            editor.set_placeholder_text(placeholder, window, cx);
+        });
     }
 
     fn is_squeezed(window: &Window) -> bool {
@@ -596,7 +595,6 @@ impl CommitModal {
                             .key_binding(commit_key)
                             .disabled(!can_commit)
                             .tooltip({
-                                let focus_handle = focus_handle.clone();
                                 move |_window, cx| {
                                     if can_commit {
                                         Tooltip::with_meta_in(
@@ -759,6 +757,18 @@ impl Render for CommitModal {
         } else {
             false
         };
+        let desired_lines = if title_exceeds_limit {
+            COMMIT_MESSAGE_BANNER_LINES
+        } else {
+            COMMIT_MESSAGE_LINES
+        };
+        let desired_line_range = Some((desired_lines, desired_lines));
+        let current_line_range = self.message_field.read(cx).line_range();
+        if current_line_range != desired_line_range {
+            self.message_field.update(cx, |field, cx| {
+                field.set_line_range(desired_lines..=desired_lines, cx);
+            });
+        }
         let title = if self.git_panel.read(cx).amend_pending() {
             "Amend"
         } else {

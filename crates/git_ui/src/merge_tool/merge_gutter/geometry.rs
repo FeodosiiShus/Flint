@@ -573,9 +573,13 @@ mod tests {
 
     #[test]
     fn merge_tool_resolved_gutter_band_is_only_dotted_edges_across_the_whole_gutter() {
-        let layout = gutter_layout(14.0, 33.0, true);
+        let layout = gutter_layout(MIN_LINE_NUMBER_WIDTH, icons_area_width(2), true);
         let rects = gutter_band_rects(&layout, &change(2..4, true, true), 40.0, 80.0, true);
-        assert_eq!(rects.len(), 40);
+        let dots_per_edge = (0..layout.width as i32)
+            .step_by(DOTTED_STEP as usize)
+            .count();
+        let last_dot_x = ((layout.width as i32 - 1) / DOTTED_STEP * DOTTED_STEP) as f32;
+        assert_eq!(rects.len(), dots_per_edge * 2);
         assert!(rects.iter().all(|dot| dot.role == FillRole::Solid));
         assert!(
             rects
@@ -588,9 +592,12 @@ mod tests {
             .map(|dot| dot.rect.x)
             .collect();
         assert_eq!(top_xs.first(), Some(&0.0));
-        assert_eq!(top_xs.last(), Some(&76.0));
-        assert_eq!(top_xs.len(), 20);
-        assert_eq!(rects.iter().filter(|dot| dot.rect.y == 78.0).count(), 20);
+        assert_eq!(top_xs.last(), Some(&last_dot_x));
+        assert_eq!(top_xs.len(), dots_per_edge);
+        assert_eq!(
+            rects.iter().filter(|dot| dot.rect.y == 78.0).count(),
+            dots_per_edge
+        );
     }
 
     #[test]

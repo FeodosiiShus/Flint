@@ -97,6 +97,20 @@ async fn a_sent_picture_opens_large(cx: &mut TestAppContext) {
 
     click_painted("sent-image-1-1", cx);
     assert!(painted(cx, "picture-viewer-1"));
+    assert!(!painted(cx, "picture-viewer-open"));
+}
+
+#[gpui::test]
+async fn a_pasted_picture_has_no_open_in_app_action(cx: &mut TestAppContext) {
+    let app_state = window::init(cx);
+    cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+    let (_view, mut cx) = window::open(app_state, Vec::new(), seeing_agent(), cx);
+    let cx = &mut cx;
+    paste(cx, &png(40, 20));
+    click_painted("attached-image-1", cx);
+    assert!(painted(cx, "picture-viewer-copy"));
+    assert!(painted(cx, "picture-viewer-close"));
+    assert!(!painted(cx, "picture-viewer-open"));
 }
 
 #[gpui::test]
@@ -234,6 +248,7 @@ fn answer_and_click(
         .unwrap_or_else(|| panic!("no {suffix} among {cards:?}"));
     click(cx, card.center());
     assert!(painted(cx, "picture-viewer"));
+    assert!(painted(cx, "picture-viewer-open"));
 }
 
 #[gpui::test]

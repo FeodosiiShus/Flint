@@ -1652,15 +1652,14 @@ concentric_radius_case!(concentric_negative_inset, 10., -2., 12.);
 concentric_radius_case!(concentric_zero_radius, 0., 0., 0.);
 
 #[test]
-fn dialog_widths_use_rems_and_round_pixels() {
-    for (width, rems_value) in [
-        (DialogWidth::Small, 32.),
-        (DialogWidth::Medium, 36.),
-        (DialogWidth::Large, 48.),
+fn dialog_widths_are_fixed_pixels() {
+    for (width, expected) in [
+        (DialogWidth::Small, 480.),
+        (DialogWidth::Medium, 540.),
+        (DialogWidth::Large, 720.),
     ] {
-        assert_eq!(width.rems(), rems(rems_value));
-        assert_eq!(width.pixels(px(15.)), px(rems_value * 15.));
-        assert_eq!(width.pixels(px(11.)), px(rems_value * 11.));
+        assert_eq!(width.pixels(px(15.)), px(expected));
+        assert_eq!(width.pixels(px(11.)), px(expected));
     }
 }
 

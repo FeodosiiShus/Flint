@@ -161,8 +161,6 @@ impl Render for ImageView {
             .max_h_full()
             .debug_selector(|| "image-preview".into())
             .with_fallback({
-                let path = path.clone();
-                let error_reason = error_reason.clone();
                 move || {
                     let reason = error_reason
                         .borrow()

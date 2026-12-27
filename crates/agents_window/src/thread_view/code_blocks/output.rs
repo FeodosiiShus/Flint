@@ -49,8 +49,16 @@ impl RenderOnce for OutputScrollArea {
             .debug_selector(move || selector)
             .w_full()
             .min_w_0()
-            .max_h(max_height)
-            .child(content)
+            .child(
+                div()
+                    .id(SharedString::from(format!("output-scroll-area-{id}")))
+                    .w_full()
+                    .min_w_0()
+                    .max_h(max_height)
+                    .overflow_y_scroll()
+                    .track_scroll(&handle)
+                    .child(content),
+            )
             .custom_scrollbars(
                 Scrollbars::new(ScrollAxes::Vertical)
                     .id(SharedString::from(format!("output-scrollbars-{id}")))

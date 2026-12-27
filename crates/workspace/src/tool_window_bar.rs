@@ -350,6 +350,10 @@ pub(crate) fn sidebar_search_field(cx: &App) -> AnyElement {
                 .child(
                     ui::field(cx)
                         .h(ui::SEARCH_FIELD_HEIGHT)
+                        .when(!ui::bar_is_glass(cx), |this| {
+                            let background = cx.theme().colors().background.alpha(1.);
+                            this.bg(background.blend(ui::raised_fill(cx)))
+                        })
                         .child(
                             Icon::new(IconName::MagnifyingGlass)
                                 .size(IconSize::Medium)

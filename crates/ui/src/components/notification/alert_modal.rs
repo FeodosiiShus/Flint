@@ -107,6 +107,7 @@ impl RenderOnce for AlertModal {
         let has_default_footer = self.primary_action.is_some() || self.dismiss_label.is_some();
 
         let mut modal = v_flex()
+            .line_height(px(20.))
             .when_some(self.key_context, |this, key_context| {
                 this.key_context(key_context.as_str())
             })
@@ -153,7 +154,6 @@ impl RenderOnce for AlertModal {
 
             modal = modal.child(
                 ModalFooter::new()
-                    .button_gap(px(8.))
                     .end_button(
                         Button::new(dismiss_label.clone(), dismiss_label)
                             .style(ButtonStyle::Secondary)
@@ -215,14 +215,12 @@ impl Component for AlertModal {
             .child("They are lost if you don't save them.")
             .footer(
                 ModalFooter::new()
-                    .button_gap(px(8.))
                     .start_slot(button("Don't save", ButtonStyle::Danger))
                     .end_button(button("Cancel", ButtonStyle::Secondary))
                     .end_button(button("Save", ButtonStyle::Primary)),
             );
         let checkbox = AlertModal::new("checkbox").title("Close 12 tabs?").footer(
             ModalFooter::new()
-                .button_gap(px(8.))
                 .start_slot(Checkbox::new("ask", ToggleState::Unselected).label("Don't ask again"))
                 .end_button(button("Cancel", ButtonStyle::Secondary))
                 .end_button(button("Close tabs", ButtonStyle::Primary)),
@@ -233,7 +231,6 @@ impl Component for AlertModal {
             .child("Projects you don't know can run commands when they open.")
             .footer(
                 ModalFooter::new()
-                    .button_gap(px(8.))
                     .start_slot(
                         Checkbox::new("trust-parent", ToggleState::Unselected)
                             .label("Trust all projects in the parent folder"),

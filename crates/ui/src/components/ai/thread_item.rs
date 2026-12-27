@@ -2,9 +2,11 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1454 lines")
 )]
+mod tooltip;
+
 use crate::{
-    BackgroundImageTarget, CommonAnimationExt, DiffStat, GLASS_RADIUS_MEDIUM, GradientFade,
-    HighlightedLabel, ToolbarWidgetColors, Tooltip, has_background_image, prelude::*,
+    BackgroundImageTarget, DiffStat, GLASS_RADIUS_MEDIUM, GradientFade, HighlightedLabel, Spinner,
+    ToolbarWidgetColors, has_background_image, keyboard_focus_ring, prelude::*,
 };
 
 use gpui::{
@@ -36,6 +38,7 @@ const TWO_LINE_ROW_PADDING_Y: Pixels = px(3.);
 const TWO_LINE_FIRST_LINE_HEIGHT: Pixels = px(20.);
 const TWO_LINE_SECOND_LINE_HEIGHT: Pixels = px(18.);
 const TWO_LINE_GAP: Pixels = px(8.);
+const TWO_LINE_SECOND_LINE_GAP: Pixels = px(6.);
 
 #[derive(Clone, Default)]
 pub struct ThreadItemWorktreeInfo {
@@ -44,81 +47,6 @@ pub struct ThreadItemWorktreeInfo {
     pub full_path: SharedString,
     pub highlight_positions: Vec<usize>,
     pub kind: WorktreeKind,
-}
-
-struct ThreadTooltipState {
-    title: SharedString,
-    status: AgentThreadStatus,
-    details: Vec<SharedString>,
-    added: Option<usize>,
-    removed: Option<usize>,
-}
-
-fn render_tooltip_details(
-    state: &ThreadTooltipState,
-    diff_stat_id: ElementId,
-) -> Option<AnyElement> {
-    let has_diff = state.added.is_some() || state.removed.is_some();
-    if state.details.is_empty() && !has_diff {
-        return None;
-    }
-    Some(
-        h_flex()
-            .debug_selector(|| "thread-item-tooltip-meta".into())
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.))
-            .children(state.details.iter().enumerate().map(|(index, detail)| {
-                div()
-                    .debug_selector(move || format!("thread-item-tooltip-detail-{index}"))
-                    .child(
-                        Label::new(detail.clone())
-                            .size(LabelSize::Small)
-                            .color(Color::Placeholder),
-                    )
-                    .into_any_element()
-            }))
-            .when(has_diff, |this| {
-                this.child(
-                    div()
-                        .debug_selector(|| "thread-item-tooltip-diff".into())
-                        .child(DiffStat::new(
-                            diff_stat_id,
-                            state.added.unwrap_or(0),
-                            state.removed.unwrap_or(0),
-                        )),
-                )
-            })
-            .into_any_element(),
-    )
-}
-
-fn render_tooltip_status(status: AgentThreadStatus) -> Option<AnyElement> {
-    match status {
-        AgentThreadStatus::Error => Some(
-            h_flex()
-                .gap(px(4.))
-                .child(
-                    Icon::new(IconName::Close)
-                        .size(IconSize::Small)
-                        .color(Color::Error),
-                )
-                .child(Label::new("Thread has an Error"))
-                .into_any_element(),
-        ),
-        AgentThreadStatus::WaitingForConfirmation => Some(
-            h_flex()
-                .gap(px(4.))
-                .child(
-                    Icon::new(IconName::Warning)
-                        .size(IconSize::Small)
-                        .color(Color::Warning),
-                )
-                .child(Label::new("Waiting for Confirmation"))
-                .into_any_element(),
-        ),
-        AgentThreadStatus::Completed | AgentThreadStatus::Running => None,
-    }
 }
 
 #[derive(IntoElement, RegisterComponent)]
@@ -181,7 +109,7 @@ impl ThreadItem {
             selected: false,
             focused: false,
             hovered: false,
-            rounded: false,
+            rounded: true,
             one_line: false,
             is_truncated: true,
             added: None,
@@ -383,7 +311,7 @@ impl RenderOnce for ThreadItem {
         let status = self.status;
 
         let tooltip_state =
-            window.use_keyed_state(self.id.clone(), cx, |_, _| ThreadTooltipState {
+            window.use_keyed_state(self.id.clone(), cx, |_, _| tooltip::ThreadTooltipState {
                 title: title.clone(),
                 status,
                 details: Vec::new(),
@@ -439,14 +367,6 @@ impl RenderOnce for ThreadItem {
             .gradient_stop(0.7)
             .group_name("thread-item");
 
-        let separator_color = Color::Custom(color.text_muted.opacity(0.4));
-        let dot_separator = || {
-            Label::new("•")
-                .size(LabelSize::Small)
-                .color(separator_color)
-                .flex_none()
-        };
-
         let icon_id = format!("icon-{}", self.id);
         let icon_visible = self.icon_visible;
         let icon_container = || {
@@ -477,21 +397,21 @@ impl RenderOnce for ThreadItem {
 
         let status_icon = if self.status == AgentThreadStatus::Error {
             Some(
-                Icon::new(IconName::Close)
-                    .size(IconSize::Small)
+                Icon::new(IconName::XCircle)
+                    .size(IconSize::Medium)
                     .color(Color::Error),
             )
         } else if self.status == AgentThreadStatus::WaitingForConfirmation {
             Some(
                 Icon::new(IconName::Warning)
-                    .size(IconSize::XSmall)
+                    .size(IconSize::Medium)
                     .color(crate::waiting_color(cx)),
             )
         } else if self.notified {
             Some(
-                Icon::new(IconName::Circle)
-                    .size(IconSize::Small)
-                    .color(Color::Accent),
+                Icon::new(IconName::Check)
+                    .size(IconSize::Medium)
+                    .color(Color::Success),
             )
         } else {
             None
@@ -501,12 +421,7 @@ impl RenderOnce for ThreadItem {
             icon_container().child(status_slot).into_any_element()
         } else if self.status == AgentThreadStatus::Running {
             icon_container()
-                .child(
-                    Icon::new(IconName::LoadCircle)
-                        .size(IconSize::Small)
-                        .color(Color::Muted)
-                        .with_keyed_rotate_animation("thread-item-spinner", 2),
-                )
+                .child(Spinner::new("thread-item-spinner"))
                 .into_any_element()
         } else if let Some(status_icon) = status_icon {
             icon_container().child(status_icon).into_any_element()
@@ -544,9 +459,11 @@ impl RenderOnce for ThreadItem {
         };
 
         let has_diff_stats = self.added.is_some() || self.removed.is_some();
+        let added = self.added;
+        let removed = self.removed;
         let diff_stat_id = self.id.clone();
-        let added_count = self.added.unwrap_or(0);
-        let removed_count = self.removed.unwrap_or(0);
+        let added_count = added.unwrap_or(0);
+        let removed_count = removed.unwrap_or(0);
 
         let project_paths = self.project_paths.as_ref().and_then(|paths| {
             let paths_str = paths
@@ -576,6 +493,12 @@ impl RenderOnce for ThreadItem {
 
         let has_worktree = !linked_worktrees.is_empty();
         let shows_action = self.hovered && self.action_slot.is_some();
+        let border_focused = color.border_focused;
+        tooltip_state.update(cx, |state, _| {
+            state.details = tooltip::worktree_details(&linked_worktrees);
+            state.added = added;
+            state.removed = removed;
+        });
 
         v_flex()
             .id(self.id.clone())
@@ -587,17 +510,12 @@ impl RenderOnce for ThreadItem {
             .w_full()
             .py(TWO_LINE_ROW_PADDING_Y)
             .px(TWO_LINE_ROW_INSET)
+            .line_height(px(20.))
             .when(self.selected, |s| s.bg(selected_fill))
-            .border_1()
-            .map(|s| {
-                if self.rounded {
-                    s.rounded(GLASS_RADIUS_MEDIUM)
-                } else {
-                    s.border_r_2()
-                }
+            .when(self.rounded, |s| s.rounded(GLASS_RADIUS_MEDIUM))
+            .when(self.focused, |s| {
+                s.shadow(vec![keyboard_focus_ring(border_focused)])
             })
-            .border_color(gpui::transparent_black())
-            .when(self.focused, |s| s.border_color(color.panel_focused_border))
             .hover(|s| s.bg(hover_fill))
             .active(|s| s.bg(active_fill))
             .on_hover(self.on_hover)
@@ -630,7 +548,7 @@ impl RenderOnce for ThreadItem {
                                     })
                                     .child(
                                         h_flex()
-                                            .pr(px(6.))
+                                            .mr(px(-3.))
                                             .child(slot)
                                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                 cx.stop_propagation()
@@ -647,7 +565,7 @@ impl RenderOnce for ThreadItem {
                                 .child(
                                     Label::new(timestamp)
                                         .size(LabelSize::Small)
-                                        .color(Color::Muted),
+                                        .color(Color::Placeholder),
                                 ),
                         )
                     }),
@@ -659,122 +577,126 @@ impl RenderOnce for ThreadItem {
                     .h(TWO_LINE_SECOND_LINE_HEIGHT)
                     .gap(TWO_LINE_GAP)
                     .child(icon_container()) // Icon Spacing
-                    .when(self.archived, |this| {
-                        this.child(
-                            Icon::new(IconName::Archive)
-                                .size(IconSize::XSmall)
-                                .color(Color::Custom(cx.theme().colors().icon_muted.opacity(0.5))),
-                        )
-                    })
-                    .when(
-                        has_project_name || has_project_paths || has_worktree,
-                        |this| {
-                            this.when_some(self.project_name, |this, name| {
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .flex_1()
+                            .items_center()
+                            .line_height(px(18.))
+                            .gap(TWO_LINE_SECOND_LINE_GAP)
+                            .when(self.archived, |this| {
                                 this.child(
-                                    Label::new(name)
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted)
-                                        .truncate(),
+                                    Icon::new(IconName::Archive)
+                                        .size(IconSize::XSmall)
+                                        .color(Color::Placeholder),
                                 )
                             })
                             .when(
-                                has_project_name && (has_project_paths || has_worktree),
-                                |this| this.child(dot_separator()),
-                            )
-                            .when_some(project_paths, |this, paths| {
-                                this.child(
-                                    Label::new(paths)
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted)
-                                        .truncate(),
-                                )
-                            })
-                            .when(has_project_paths && has_worktree, |this| {
-                                this.child(dot_separator())
-                            })
-                            .children(
-                                linked_worktrees.into_iter().map(|wt| {
-                                    let worktree_label = wt.worktree_name.clone().map(|name| {
-                                        if wt.highlight_positions.is_empty() {
+                                has_project_name || has_project_paths || has_worktree,
+                                |this| {
+                                    this.when_some(self.project_name, |this, name| {
+                                        this.child(
                                             Label::new(name)
                                                 .size(LabelSize::Small)
-                                                .color(Color::Muted)
-                                                .truncate()
-                                                .into_any_element()
-                                        } else {
-                                            HighlightedLabel::new(
-                                                name,
-                                                wt.highlight_positions.clone(),
-                                            )
-                                            .size(LabelSize::Small)
-                                            .color(Color::Muted)
-                                            .truncate()
-                                            .into_any_element()
-                                        }
-                                    });
-
-                                    // When only the branch is shown, lead with a branch icon;
-                                    // otherwise keep the worktree icon (which "covers" both the
-                                    // worktree and any accompanying branch).
-                                    let chip_icon =
-                                        if wt.worktree_name.is_none() && wt.branch_name.is_some() {
-                                            IconName::GitBranch
-                                        } else {
-                                            IconName::GitWorktree
-                                        };
-
-                                    let branch_label = wt.branch_name.map(|branch| {
-                                        Label::new(branch)
-                                            .size(LabelSize::Small)
-                                            .color(Color::Muted)
-                                            .truncate()
-                                            .into_any_element()
-                                    });
-
-                                    let show_separator =
-                                        worktree_label.is_some() && branch_label.is_some();
-
-                                    h_flex()
-                                        .min_w_0()
-                                        .gap(px(4.))
-                                        .child(
-                                            div().flex_none().child(
-                                                Icon::new(chip_icon)
-                                                    .size(IconSize::XSmall)
-                                                    .color(Color::Muted),
-                                            ),
+                                                .color(Color::Placeholder)
+                                                .truncate(),
                                         )
-                                        .when_some(worktree_label, |this, label| this.child(label))
-                                        .when(show_separator, |this| {
-                                            this.child(
-                                                Label::new("/")
+                                    })
+                                    .when_some(project_paths, |this, paths| {
+                                        this.child(
+                                            Label::new(paths)
+                                                .size(LabelSize::Small)
+                                                .color(Color::Placeholder)
+                                                .truncate(),
+                                        )
+                                    })
+                                    .children(
+                                        linked_worktrees.into_iter().map(|wt| {
+                                            let worktree_label =
+                                                wt.worktree_name.clone().map(|name| {
+                                                    if wt.highlight_positions.is_empty() {
+                                                        Label::new(name)
+                                                            .size(LabelSize::Small)
+                                                            .color(Color::Placeholder)
+                                                            .truncate()
+                                                            .into_any_element()
+                                                    } else {
+                                                        HighlightedLabel::new(
+                                                            name,
+                                                            wt.highlight_positions.clone(),
+                                                        )
+                                                        .size(LabelSize::Small)
+                                                        .color(Color::Placeholder)
+                                                        .truncate()
+                                                        .into_any_element()
+                                                    }
+                                                });
+
+                                            // When only the branch is shown, lead with a branch icon;
+                                            // otherwise keep the worktree icon (which "covers" both the
+                                            // worktree and any accompanying branch).
+                                            let chip_icon = if wt.worktree_name.is_none()
+                                                && wt.branch_name.is_some()
+                                            {
+                                                IconName::GitBranch
+                                            } else {
+                                                IconName::GitWorktree
+                                            };
+
+                                            let branch_label = wt.branch_name.map(|branch| {
+                                                Label::new(branch)
                                                     .size(LabelSize::Small)
-                                                    .color(separator_color)
-                                                    .flex_shrink_0(),
-                                            )
-                                        })
-                                        .when_some(branch_label, |this, label| this.child(label))
-                                }),
+                                                    .color(Color::Placeholder)
+                                                    .truncate()
+                                                    .into_any_element()
+                                            });
+
+                                            let show_separator =
+                                                worktree_label.is_some() && branch_label.is_some();
+
+                                            h_flex()
+                                                .min_w_0()
+                                                .gap(px(4.))
+                                                .child(
+                                                    div().flex_none().child(
+                                                        Icon::new(chip_icon)
+                                                            .size(IconSize::XSmall)
+                                                            .color(Color::Placeholder),
+                                                    ),
+                                                )
+                                                .when_some(worktree_label, |this, label| {
+                                                    this.child(label)
+                                                })
+                                                .when(show_separator, |this| {
+                                                    this.child(
+                                                        Label::new("/")
+                                                            .size(LabelSize::Small)
+                                                            .color(Color::Placeholder)
+                                                            .flex_shrink_0(),
+                                                    )
+                                                })
+                                                .when_some(branch_label, |this, label| {
+                                                    this.child(label)
+                                                })
+                                        }),
+                                    )
+                                },
                             )
-                        },
-                    )
-                    .when(
-                        (has_project_name || has_project_paths || has_worktree) && has_diff_stats,
-                        |this| this.child(dot_separator()),
-                    )
-                    .when(has_diff_stats, |this| {
-                        this.child(div().flex_none().child(DiffStat::new(
-                            diff_stat_id,
-                            added_count,
-                            removed_count,
-                        )))
-                    }),
+                            .when(has_diff_stats, |this| {
+                                this.child(div().flex_none().child(DiffStat::new(
+                                    diff_stat_id,
+                                    added_count,
+                                    removed_count,
+                                )))
+                            }),
+                    ),
             )
             .when_some(self.excerpt, |this, (text, positions)| {
                 this.child(
                     h_flex()
                         .debug_selector(|| "thread-item-excerpt".into())
                         .min_w_0()
+                        .line_height(px(18.))
                         .h(TWO_LINE_SECOND_LINE_HEIGHT)
                         .gap(TWO_LINE_GAP)
                         .child(icon_container()) // Icon Spacing
@@ -788,18 +710,7 @@ impl RenderOnce for ThreadItem {
             })
             .when(!has_title_slot, |this| {
                 let tooltip_diff_stat_id = tooltip_diff_stat_id.clone();
-                this.tooltip(Tooltip::element(move |_, cx| {
-                    let state = tooltip_state.read(cx);
-                    let status = render_tooltip_status(state.status);
-                    let details = render_tooltip_details(state, tooltip_diff_stat_id.clone());
-                    v_flex()
-                        .debug_selector(|| "thread-item-tooltip".into())
-                        .gap(px(4.))
-                        .children(status)
-                        .child(Label::new(state.title.clone()))
-                        .children(details)
-                        .into_any_element()
-                }))
+                this.tooltip(tooltip::tooltip(tooltip_state, tooltip_diff_stat_id))
             })
             .when_some(self.on_click, |this, on_click| this.on_click(on_click))
             .into_any_element()
@@ -820,22 +731,11 @@ impl ThreadItem {
             .filter(|worktree| worktree.kind == WorktreeKind::Linked)
             .filter(|worktree| worktree.worktree_name.is_some() || worktree.branch_name.is_some())
             .collect::<Vec<_>>();
-        let has_worktree = !linked_worktrees.is_empty();
-        let details: Vec<SharedString> = linked_worktrees
-            .iter()
-            .filter_map(
-                |worktree| match (&worktree.worktree_name, &worktree.branch_name) {
-                    (Some(name), Some(branch)) => Some(format!("{name} / {branch}").into()),
-                    (Some(name), None) => Some(name.clone()),
-                    (None, Some(branch)) => Some(branch.clone()),
-                    (None, None) => None,
-                },
-            )
-            .collect::<Vec<_>>();
+        let details = tooltip::worktree_details(&linked_worktrees);
         let added = self.added;
         let removed = self.removed;
         let tooltip_state =
-            window.use_keyed_state(self.id.clone(), cx, |_, _| ThreadTooltipState {
+            window.use_keyed_state(self.id.clone(), cx, |_, _| tooltip::ThreadTooltipState {
                 title: title.clone(),
                 status,
                 details: Vec::new(),
@@ -937,11 +837,11 @@ impl ThreadItem {
             .items_center()
             .child(div().flex_1().min_w_0().child(title_label));
         if let Some((name, positions)) = worktree_suffix {
-            title_area = title_area.child(
+            title_area = title_area.gap(px(16.)).child(
                 div().flex_none().max_w(px(140.)).child(
                     HighlightedLabel::new(name, positions)
                         .size(LabelSize::Small)
-                        .color(Color::Muted)
+                        .color(Color::Placeholder)
                         .truncate(),
                 ),
             );
@@ -969,24 +869,8 @@ impl ThreadItem {
                     .into_any_element()
             })
         });
-        let trailing = h_flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .when(has_worktree, |this| {
-                this.child(
-                    Icon::new(IconName::GitWorktree)
-                        .size(IconSize::Small)
-                        .color(Color::Muted),
-                )
-            })
-            .children(trailing);
+        let trailing = h_flex().flex_none().items_center().children(trailing);
 
-        let border_color = if self.focused {
-            colors.panel_focused_border
-        } else {
-            gpui::transparent_black()
-        };
         h_flex()
             .id(self.id)
             .cursor_pointer()
@@ -997,11 +881,13 @@ impl ThreadItem {
             .w_full()
             .h(ONE_LINE_ROW_HEIGHT)
             .px(px(8.))
+            .line_height(px(20.))
             .gap(px(8.))
             .rounded(GLASS_RADIUS_MEDIUM)
-            .border_1()
-            .border_color(border_color)
             .when(self.selected, |style| style.bg(selected_fill))
+            .when(self.focused, |style| {
+                style.shadow(vec![keyboard_focus_ring(colors.border_focused)])
+            })
             .hover(|style| style.bg(hover_fill))
             .active(|style| style.bg(active_fill))
             .on_hover(self.on_hover)
@@ -1009,18 +895,7 @@ impl ThreadItem {
             .child(title_area)
             .child(trailing)
             .when(!has_title_slot, |this| {
-                this.tooltip(Tooltip::element(move |_, cx| {
-                    let state = tooltip_state.read(cx);
-                    let status = render_tooltip_status(state.status);
-                    let details = render_tooltip_details(state, tooltip_diff_stat_id.clone());
-                    v_flex()
-                        .debug_selector(|| "thread-item-tooltip".into())
-                        .gap(px(4.))
-                        .children(status)
-                        .child(Label::new(state.title.clone()))
-                        .children(details)
-                        .into_any_element()
-                }))
+                this.tooltip(tooltip::tooltip(tooltip_state, tooltip_diff_stat_id))
             })
             .when_some(self.on_click, |this, on_click| this.on_click(on_click))
             .into_any_element()
@@ -1390,68 +1265,4 @@ impl Component for ThreadItem {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::{Background, Modifiers, TestAppContext, VisualTestContext, point};
-
-    #[gpui::test]
-    fn test_thread_action_padding_preserves_row_background(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            let settings_store = settings::SettingsStore::test(cx);
-            cx.set_global(settings_store);
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
-        });
-        let (view, cx) = cx.add_window_view(|_, _| ThreadItemTestView { clicks: 0 });
-        let action_bounds = cx.debug_bounds("ACTION_SLOT").expect("action bounds");
-        let position = point(action_bounds.left() + px(2.), action_bounds.center().y);
-        cx.simulate_mouse_move(position, None, Modifiers::default());
-        let before = painted_backgrounds(cx);
-        cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
-        assert_eq!(painted_backgrounds(cx), before);
-        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
-        assert_eq!(view.read_with(cx, |view, _| view.clicks), 0);
-
-        let position = point(px(25.), action_bounds.center().y);
-        cx.simulate_mouse_move(position, None, Modifiers::default());
-        cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
-        let active = cx.update(|_, cx| Background::from(cx.theme().colors().ghost_element_active));
-        assert_eq!(painted_backgrounds(cx).first(), Some(&active));
-        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
-        assert_eq!(view.read_with(cx, |view, _| view.clicks), 1);
-    }
-
-    struct ThreadItemTestView {
-        clicks: usize,
-    }
-
-    impl Render for ThreadItemTestView {
-        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().p(px(20.)).child(
-                div().w(px(400.)).child(
-                    ThreadItem::new("thread", "Thread")
-                        .hovered(true)
-                        .action_slot(
-                            div()
-                                .debug_selector(|| "ACTION_SLOT".to_owned())
-                                .pl(px(16.))
-                                .child(
-                                    IconButton::new("action", IconName::Archive)
-                                        .on_click(|_, _, _| {}),
-                                ),
-                        )
-                        .on_click(cx.listener(|view, _, _, _| view.clicks += 1)),
-                ),
-            )
-        }
-    }
-
-    fn painted_backgrounds(cx: &mut VisualTestContext) -> Vec<Background> {
-        cx.update(|window, _| {
-            window
-                .painted_quads()
-                .into_iter()
-                .map(|quad| quad.background)
-                .collect()
-        })
-    }
-}
+mod tests;

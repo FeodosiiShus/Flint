@@ -19,17 +19,13 @@ use gpui::{
     InteractiveElement, IntoElement, IsZero, Pixels, Render, Resource, RetainAllImageCache,
     ScrollHandle, SharedString, SharedUri, Subscription, Task, WeakEntity, Window, point, px,
 };
-use markdown::{
-    CodeBlockRenderer, CopyButtonVisibility, Markdown, MarkdownElement, MarkdownFont,
-    MarkdownOptions, MarkdownStyle, WrapButtonVisibility,
-};
+use markdown::{Markdown, MarkdownOptions};
 use project::{Project, ProjectPath, image_store};
 use settings::{Settings, update_settings_file};
 use theme_settings::ThemeSettings;
 use ui::utils::WithRemSize;
 use ui::{ScrollAxes, Scrollbars, WithScrollbar, prelude::*};
 use util::{
-    ResultExt,
     markdown::{source_position_from_fragment, split_local_url_fragment},
     paths::{PathStyle, PathWithPosition},
     rel_path::RelPath,
@@ -43,6 +39,8 @@ use crate::{
     ScrollDown, ScrollDownByItem, ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop,
     ScrollUp, ScrollUpByItem,
 };
+
+mod markdown_element;
 
 // IntelliJ's Markdown preview debounces content updates by 20 ms (MarkdownUpdateHandler.Debounced).
 const REPARSE_DEBOUNCE: Duration = Duration::from_millis(20);
@@ -429,72 +427,6 @@ impl MarkdownPreview {
     ) {
         self.scroll_handle.scroll_to_bottom();
         cx.notify();
-    }
-
-    fn render_markdown_element(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> MarkdownElement {
-        let workspace_directory = self.project.as_ref().and_then(|project| {
-            project
-                .read(cx)
-                .worktrees(cx)
-                .next()
-                .map(|tree| tree.read(cx).abs_path().to_path_buf())
-        });
-        let base_directory = self.base_directory();
-        let project = self.project.clone();
-        let source_project_path = self.source_project_path.clone();
-        let preview = cx.entity().downgrade();
-
-        MarkdownElement::new(
-            self.markdown.clone(),
-            crate::reading_page::style(
-                MarkdownStyle::themed(MarkdownFont::Preview, window, cx),
-                cx,
-            ),
-        )
-        .input_focus_handle(self.focus_handle.clone())
-        .code_block_renderer(CodeBlockRenderer::Default {
-            copy_button_visibility: CopyButtonVisibility::AlwaysVisible,
-            wrap_button_visibility: WrapButtonVisibility::AlwaysVisible,
-            border: false,
-        })
-        .scroll_handle(self.scroll_handle.clone())
-        .image_resolver(move |dest_url, cx| {
-            resolve_preview_image(
-                dest_url,
-                base_directory.as_deref(),
-                workspace_directory.as_deref(),
-                project.as_ref(),
-                source_project_path.as_ref(),
-                PathStyle::local(),
-                cx,
-            )
-        })
-        .on_url_click({
-            let preview = preview.clone();
-            move |url, window, cx| {
-                handle_url_click(url, &preview, window, cx);
-            }
-        })
-        .on_url_hover({
-            let preview = preview.clone();
-            move |hovered_url, _window, cx| {
-                preview
-                    .update(cx, |preview, cx| {
-                        if preview.hovered_url != hovered_url {
-                            preview.hovered_url = hovered_url;
-                            cx.notify();
-                        }
-                    })
-                    .log_err();
-            }
-        })
-        .on_checkbox_toggle(move |source_range, checked, window, cx| {
-            toggle_task_checkbox(&preview, source_range, checked, window, cx);
-        })
     }
 }
 

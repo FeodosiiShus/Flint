@@ -1075,12 +1075,12 @@ async fn double_clicking_the_dock_divider_resets_the_panel_size(cx: &mut TestApp
 }
 
 #[gpui::test]
-async fn project_panel_tree_is_inset_below_the_tabs_without_a_line(cx: &mut TestAppContext) {
+async fn project_panel_tree_sits_directly_below_the_tabs_without_a_line(cx: &mut TestAppContext) {
     let mut project = open_project(cx).await;
     for (density, inset_x, inset_top, inset_bottom, row_inset) in [
-        (UiDensity::Comfortable, px(0.), px(2.), px(4.), px(8.)),
-        (UiDensity::Default, px(0.), px(2.), px(4.), px(8.)),
-        (UiDensity::Compact, px(0.), px(2.), px(2.), px(8.)),
+        (UiDensity::Comfortable, px(0.), px(0.), px(4.), px(8.)),
+        (UiDensity::Default, px(0.), px(0.), px(4.), px(8.)),
+        (UiDensity::Compact, px(0.), px(0.), px(2.), px(8.)),
     ] {
         configure(&mut project, 15., 2., density);
         focus_project_panel(&mut project);
@@ -1301,15 +1301,16 @@ fn close_button_hover_alpha_matches_the_new_ui() {
 
 #[test]
 fn dialog_width_small_medium_large_pixels() {
-    assert_eq!(ui::DialogWidth::Small.pixels(px(16.)), px(512.));
-    assert_eq!(ui::DialogWidth::Medium.pixels(px(16.)), px(576.));
-    assert_eq!(ui::DialogWidth::Large.pixels(px(16.)), px(768.));
+    assert_eq!(ui::DialogWidth::Small.pixels(px(16.)), px(480.));
+    assert_eq!(ui::DialogWidth::Medium.pixels(px(16.)), px(540.));
+    assert_eq!(ui::DialogWidth::Large.pixels(px(16.)), px(720.));
 }
 
 #[test]
-fn dialog_width_rounds_pixels_for_fractional_rem_sizes() {
-    assert_eq!(ui::DialogWidth::Small.pixels(px(13.3)), px(426.));
-    assert_eq!(ui::DialogWidth::Medium.pixels(px(13.3)), px(479.));
+fn dialog_widths_stay_fixed_for_fractional_rem_sizes() {
+    assert_eq!(ui::DialogWidth::Small.pixels(px(13.3)), px(480.));
+    assert_eq!(ui::DialogWidth::Medium.pixels(px(13.3)), px(540.));
+    assert_eq!(ui::DialogWidth::Large.pixels(px(13.3)), px(720.));
 }
 
 #[test]
@@ -1335,7 +1336,7 @@ fn dialog_metrics_keep_button_groups_and_title_spacing() {
     assert_eq!(metrics.padding_x, px(11.));
     assert_eq!(metrics.header_padding_top, px(11.));
     assert_eq!(metrics.header_padding_bottom, px(8.));
-    assert_eq!(metrics.section_gap, px(8.));
+    assert_eq!(metrics.section_gap, px(12.));
 }
 
 #[test]
@@ -1343,7 +1344,7 @@ fn dialog_metrics_keep_footer_and_button_gaps() {
     let metrics = ui::DIALOG_METRICS;
     assert_eq!(metrics.footer_padding_top, px(12.));
     assert_eq!(metrics.footer_padding_bottom, px(11.));
-    assert_eq!(metrics.button_gap, px(12.));
+    assert_eq!(metrics.button_gap, px(8.));
     assert_eq!(metrics.button_group_gap, px(20.));
     assert_eq!(metrics.title_icon_gap, px(8.));
 }

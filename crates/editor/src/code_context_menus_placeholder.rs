@@ -25,9 +25,15 @@ impl CompletionsMenu {
         placeholder: CompletionMenuPlaceholder,
         cx: &mut Context<Editor>,
     ) -> AnyElement {
-        let (label, loading) = match placeholder {
-            CompletionMenuPlaceholder::Loading => ("Loading…", true),
-            CompletionMenuPlaceholder::NoSuggestions => ("No suggestions", false),
+        let (label, loading, selector) = match placeholder {
+            CompletionMenuPlaceholder::Loading => {
+                ("Loading…", true, "completion-placeholder-loading")
+            }
+            CompletionMenuPlaceholder::NoSuggestions => (
+                "No suggestions",
+                false,
+                "completion-placeholder-no-suggestions",
+            ),
         };
         let lead = loading.then(|| {
             div()
@@ -43,6 +49,8 @@ impl CompletionsMenu {
             .start_slot::<AnyElement>(lead)
             .child(Label::new(label).color(Color::Placeholder));
         v_flex()
+            .id("completion-placeholder")
+            .debug_selector(move || selector.into())
             .p(COMPLETION_MENU_POPOVER_PADDING)
             .popup_surface(cx)
             .child(

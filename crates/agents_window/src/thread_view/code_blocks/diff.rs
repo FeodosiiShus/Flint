@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     text_style::{AgentText, StyledAgentText as _},
-    thread::DiffLine,
+    thread::{DiffLine, FileDiff},
 };
 
 const DIFF_CARD_PADDING_Y: Pixels = px(8.);
@@ -26,6 +26,7 @@ struct DiffExpansion {
     expanded: HashSet<usize>,
     generation: usize,
     cached: Option<(usize, Rc<PreparedDiff>)>,
+    source: Option<(Arc<[DiffLine]>, Option<Arc<FileDiff>>)>,
 }
 
 /// A diff in the timeline: a card of its own, since it sits between lines of text.
@@ -92,12 +93,24 @@ impl RenderOnce for DiffView {
             cx,
             |_, _| DiffExpansion::default(),
         );
+        let source_matches = expansion
+            .read(cx)
+            .source
+            .as_ref()
+            .is_some_and(|(lines, file)| source.has_source(lines, file));
+        if !source_matches {
+            expansion.update(cx, |state, _| {
+                state.source = Some((source.lines.clone(), source.file.clone()));
+                state.expanded.clear();
+                state.cached = None;
+            });
+        }
         let (generation, expanded) = {
             let state = expansion.read(cx);
             (state.generation, state.expanded.clone())
         };
         let diff = if expanded.is_empty() {
-            source.clone()
+            source
         } else {
             let cached = expansion
                 .read(cx)
@@ -172,8 +185,8 @@ impl RenderOnce for DiffView {
                                 .w_full()
                                 .h(total_height)
                                 .child(DiffGutter {
-                                    diff_id: id.clone(),
-                                    diff: diff.clone(),
+                                    diff_id: id,
+                                    diff,
                                     rows,
                                     row_height,
                                     expansion,
@@ -422,8 +435,27 @@ impl DiffGutter {
         let height = diff_row_height(row, self.row_height);
         if row.skipped > 0 {
             let gap = row.gap_index;
-            let expansion = self.expansion.clone();
             let selector = format!("diff-gap-{gap}");
+            let text = format!("{} unchanged lines", row.skipped);
+            if row.local_start.is_none() {
+                return Some(
+                    h_flex()
+                        .debug_selector(move || selector)
+                        .w_full()
+                        .h(height)
+                        .flex_none()
+                        .px(px(12.))
+                        .gap(px(8.))
+                        .items_center()
+                        .child(
+                            Label::new(text)
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder),
+                        )
+                        .into_any_element(),
+                );
+            }
+            let expansion = self.expansion.clone();
             return Some(
                 h_flex()
                     .id(SharedString::from(format!(
@@ -451,7 +483,7 @@ impl DiffGutter {
                             .color(Color::Placeholder),
                     )
                     .child(
-                        Label::new(format!("{} unchanged lines", row.skipped))
+                        Label::new(text)
                             .size(LabelSize::Small)
                             .color(Color::Placeholder),
                     )

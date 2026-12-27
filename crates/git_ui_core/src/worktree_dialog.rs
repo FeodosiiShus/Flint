@@ -954,6 +954,9 @@ pub struct NewWorktreeForm {
     path_status: PathStatus,
     loading: LoadingGate,
     load_generation: usize,
+    path_check_generation: usize,
+    settled_path_check_generation: usize,
+    pending_submit_in_new_window: Option<bool>,
     _load_refs: Task<()>,
     _check_path: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -1097,6 +1100,7 @@ impl NewWorktreeForm {
             ),
             cx.observe_in(&branch_list, window, |this, _, window, cx| {
                 this.take_list_choice(window, cx);
+                this.finish_pending_submit(cx);
             }),
             cx.subscribe(&branch_list, |_, _, _: &DismissEvent, cx| {
                 cx.emit(NewWorktreeFormEvent::Dismissed);
@@ -1143,6 +1147,9 @@ impl NewWorktreeForm {
             path_status: PathStatus::Checking,
             loading: LoadingGate::new(),
             load_generation: 0,
+            path_check_generation: 0,
+            settled_path_check_generation: 0,
+            pending_submit_in_new_window: None,
             _load_refs: Task::ready(()),
             _check_path: Task::ready(()),
             _subscriptions: subscriptions,
@@ -1260,6 +1267,7 @@ impl NewWorktreeForm {
                 self.refs = RefsState::NoRepository;
                 self._load_refs = Task::ready(());
                 cx.notify();
+                self.finish_pending_submit(cx);
             }
         }
     }
@@ -1304,6 +1312,7 @@ impl NewWorktreeForm {
         self.chosen_checkout = None;
         self.location_is_custom = false;
         self.path_status = PathStatus::Checking;
+        self.path_check_generation += 1;
         self._check_path = Task::ready(());
         self.branch_filter.update(cx, |field, cx| {
             field.set_text("", window, cx);
@@ -1352,7 +1361,9 @@ impl NewWorktreeForm {
             Ok(refs) => refs,
             Err(error) => {
                 self.refs = RefsState::Failed(error);
+                self.settled_path_check_generation = self.path_check_generation;
                 cx.notify();
+                self.finish_pending_submit(cx);
                 return;
             }
         };
@@ -1549,9 +1560,13 @@ impl NewWorktreeForm {
 
     /// Checks the folder on disk off the main thread; a newer check replaces this one.
     fn check_path(&mut self, cx: &mut Context<Self>) {
+        self.path_check_generation += 1;
+        let generation = self.path_check_generation;
         let Some(path) = self.worktree_path(cx) else {
             self.path_status = PathStatus::Checking;
+            self.settled_path_check_generation = generation;
             self._check_path = Task::ready(());
+            self.finish_pending_submit(cx);
             cx.notify();
             return;
         };
@@ -1560,9 +1575,13 @@ impl NewWorktreeForm {
         self._check_path = cx.spawn(async move |this, cx| {
             let status = check_worktree_path(fs.as_ref(), &path).await;
             this.update(cx, |this, cx| {
-                if this.worktree_path(cx).as_ref() == Some(&path) {
+                if this.path_check_generation == generation
+                    && this.worktree_path(cx).as_ref() == Some(&path)
+                {
                     this.path_status = status;
+                    this.settled_path_check_generation = generation;
                     cx.notify();
+                    this.finish_pending_submit(cx);
                 }
             })
             .log_err();
@@ -1622,6 +1641,12 @@ impl NewWorktreeForm {
 
     fn branch_list_focused(&self, window: &Window, cx: &App) -> bool {
         self.branch_list
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+    }
+
+    pub fn branch_filter_is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.branch_filter
             .focus_handle(cx)
             .contains_focused(window, cx)
     }
@@ -1704,6 +1729,18 @@ impl NewWorktreeForm {
     }
 
     pub fn submit(&mut self, in_new_window: bool, cx: &mut Context<Self>) {
+        self.pending_submit_in_new_window = Some(in_new_window);
+        self.finish_pending_submit(cx);
+    }
+
+    fn finish_pending_submit(&mut self, cx: &mut Context<Self>) {
+        let Some(in_new_window) = self.pending_submit_in_new_window else {
+            return;
+        };
+        if !self.submit_is_ready(cx) {
+            return;
+        }
+        self.pending_submit_in_new_window = None;
         match self.confirm(cx) {
             Ok(request) => cx.emit(NewWorktreeFormEvent::Submit {
                 request,
@@ -1711,6 +1748,20 @@ impl NewWorktreeForm {
             }),
             Err(_) => cx.notify(),
         }
+    }
+
+    fn submit_is_ready(&self, cx: &App) -> bool {
+        if matches!(self.refs, RefsState::Loading) {
+            return false;
+        }
+        let list = &self.branch_list.read(cx).delegate;
+        if !list.matches_settled() {
+            return false;
+        }
+        if self.chosen() != list.chosen() {
+            return false;
+        }
+        self.settled_path_check_generation == self.path_check_generation
     }
 
     pub fn open_checked_out_worktree(&mut self, cx: &mut Context<Self>) {
@@ -1826,6 +1877,8 @@ pub struct BranchListDelegate {
     matches: Vec<BranchMatch>,
     selected_index: usize,
     chosen: Option<BranchEntry>,
+    match_generation: u64,
+    settled_match_generation: u64,
 }
 
 impl BranchListDelegate {
@@ -1838,6 +1891,8 @@ impl BranchListDelegate {
             matches: Vec::new(),
             selected_index: 0,
             chosen: None,
+            match_generation: 0,
+            settled_match_generation: 0,
         }
     }
 
@@ -1854,6 +1909,12 @@ impl BranchListDelegate {
         self.selected_index = 0;
         self.chosen = chosen;
         self.mode = mode;
+        self.match_generation = 0;
+        self.settled_match_generation = 0;
+    }
+
+    fn matches_settled(&self) -> bool {
+        self.settled_match_generation == self.match_generation
     }
 
     pub fn entries(&self) -> &[BranchEntry] {
@@ -1937,6 +1998,8 @@ impl PickerDelegate for BranchListDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Task<()> {
         let query = query.trim().to_string();
+        self.match_generation += 1;
+        let generation = self.match_generation;
         if query.is_empty() {
             self.matches = (0..self.entries.len())
                 .map(|entry_index| BranchMatch {
@@ -1952,6 +2015,7 @@ impl PickerDelegate for BranchListDelegate {
                 Some(index) => self.selected_index = index,
                 None => self.choose(0),
             }
+            self.settled_match_generation = generation;
             return Task::ready(());
         }
         let candidates = self.candidates.clone();
@@ -1974,6 +2038,9 @@ impl PickerDelegate for BranchListDelegate {
             picker
                 .update(cx, |picker, cx| {
                     let delegate = &mut picker.delegate;
+                    if delegate.match_generation != generation {
+                        return;
+                    }
                     delegate.matches = matches
                         .into_iter()
                         .map(|string_match| BranchMatch {
@@ -1982,6 +2049,7 @@ impl PickerDelegate for BranchListDelegate {
                         })
                         .collect();
                     delegate.choose(0);
+                    delegate.settled_match_generation = generation;
                     cx.notify();
                 })
                 .log_err();
@@ -2389,6 +2457,10 @@ pub fn new_worktree_action() -> Box<dyn Action> {
 #[cfg(test)]
 #[path = "worktree_dialog_tests.rs"]
 mod worktree_dialog_tests;
+
+#[cfg(test)]
+#[path = "worktree_dialog_pending_submit_tests.rs"]
+mod worktree_dialog_pending_submit_tests;
 
 #[cfg(test)]
 mod tests {
@@ -4505,10 +4577,8 @@ mod tests {
         );
         form.update_in(cx, |form, window, cx| {
             assert!(
-                form.branch_list()
-                    .focus_handle(cx)
-                    .contains_focused(window, cx),
-                "the branch list has focus"
+                form.branch_filter_is_focused(window, cx),
+                "the branch filter has focus"
             );
         });
         let expected = request(&form, cx).expect("the form is valid").path;

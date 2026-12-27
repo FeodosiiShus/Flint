@@ -10,7 +10,7 @@ use markdown::{
 };
 use menu::Cancel;
 use regex::Regex;
-use ui::{IconButton, IconName, Tooltip, prelude::*};
+use ui::{CloseButton, CloseButtonSize, IconButton, IconName, Tooltip, prelude::*};
 use ui_input::{ErasedEditorEvent, InputField};
 
 use super::{
@@ -437,11 +437,17 @@ impl Render for FindBar {
             ))
             .child(named(
                 "thread-find-close",
-                IconButton::new("thread-find-close", IconName::Close)
-                    .icon_color(Color::Muted)
-                    .aria_label("Close Find")
-                    .tooltip(Tooltip::text("Close"))
-                    .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
+                h_flex()
+                    .size(px(22.))
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        CloseButton::new("thread-find-close", CloseButtonSize::Header)
+                            .aria_label("Close Find")
+                            .tooltip(Tooltip::text("Close"))
+                            .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
+                    ),
             ))
     }
 }

@@ -844,14 +844,11 @@ impl TitleBar {
                     )
             });
 
-            let close_slot = shows_close_button
-                .then(|| TabCloseSlot::over_name(icon_scale).content(close_button));
-
             let pill = PillTab::new(("project_tab", workspace_id.as_u64()))
                 .shrinkable()
                 .toggle_state(is_active)
                 .backdrop(cx.theme().colors().title_bar_background)
-                .when_some(close_slot, |pill, slot| pill.close_slot(slot))
+                .close_slot(TabCloseSlot::over_name(icon_scale).content(close_button))
                 .debug_selector(move || format!("PROJECT_TAB-{debug_title}"))
                 .tooltip(Tooltip::text(tooltip))
                 .on_click({
@@ -1508,6 +1505,7 @@ mod tests {
     };
     use settings::{SettingsContent, SettingsStore};
     use std::{cell::RefCell, path::PathBuf, rc::Rc};
+    use ui::PILL_TAB_GAP;
     use ui::utils::platform_title_bar_height;
     use util::paths::PathStyle;
     use workspace::{AgentActivity, AppState};

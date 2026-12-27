@@ -2,7 +2,7 @@ mod preview;
 
 use crate::{
     CloseButton, CloseButtonSize, DIALOG_METRICS, IconButtonShape, component_corner_radii,
-    prelude::*,
+    prelude::*, strong_text,
 };
 
 use gpui::{prelude::FluentBuilder, *};
@@ -70,6 +70,7 @@ impl RenderOnce for Modal {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let has_body = !self.children.is_empty();
         crate::fade_hover(v_flex(), cx)
+            .line_height(px(20.))
             .id(self.id.clone())
             .size_full()
             .flex_1()
@@ -125,7 +126,7 @@ impl ModalHeader {
     }
 
     pub fn icon(mut self, icon: Icon) -> Self {
-        self.icon = Some(icon);
+        self.icon = Some(icon.size(IconSize::Medium));
         self
     }
 
@@ -166,13 +167,14 @@ impl ParentElement for ModalHeader {
 }
 
 impl RenderOnce for ModalHeader {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut children = self.children;
 
         if let Some(headline) = self.headline {
             children.insert(
                 0,
                 Label::new(headline)
+                    .color(Color::Custom(strong_text(cx)))
                     .weight(gpui::FontWeight::SEMIBOLD)
                     .truncate()
                     .into_any_element(),
@@ -228,7 +230,7 @@ impl RenderOnce for ModalHeader {
                             }),
                     )
                     .when_some(self.description, |this, description| {
-                        this.child(Label::new(description).color(Color::Muted).mb_2().flex_1())
+                        this.child(Label::new(description).color(Color::Muted).flex_1())
                     }),
             )
     }
@@ -272,7 +274,6 @@ pub struct ModalFooter {
     start_slot: Option<AnyElement>,
     end_slot: Option<AnyElement>,
     end_buttons: SmallVec<[AnyElement; 3]>,
-    button_gap: Pixels,
 }
 
 impl Default for ModalFooter {
@@ -287,7 +288,6 @@ impl ModalFooter {
             start_slot: None,
             end_slot: None,
             end_buttons: SmallVec::new(),
-            button_gap: DIALOG_METRICS.button_gap,
         }
     }
 
@@ -307,11 +307,6 @@ impl ModalFooter {
         self.end_buttons.push(button.into_any_element());
         self
     }
-
-    pub fn button_gap(mut self, gap: Pixels) -> Self {
-        self.button_gap = gap;
-        self
-    }
 }
 
 impl RenderOnce for ModalFooter {
@@ -325,7 +320,7 @@ impl RenderOnce for ModalFooter {
             .flex_none()
             .flex_wrap()
             .gap_x(DIALOG_METRICS.button_group_gap)
-            .gap_y(self.button_gap)
+            .gap_y(DIALOG_METRICS.button_gap)
             .child(
                 h_flex()
                     .min_w_0()
@@ -341,7 +336,7 @@ impl RenderOnce for ModalFooter {
                     .flex_wrap()
                     .justify_end()
                     .ml_auto()
-                    .gap(self.button_gap)
+                    .gap(DIALOG_METRICS.button_gap)
                     .when_some(self.end_slot, |this, end_slot| this.child(end_slot))
                     .children(self.end_buttons),
             )
@@ -439,8 +434,7 @@ impl RenderOnce for Section {
             v_flex()
                 .w_full()
                 .flex_1()
-                .gap_y(DynamicSpacing::Base04.rems(cx))
-                .pb_2()
+                .gap_y(DIALOG_METRICS.section_gap)
                 .when(self.padded, |this| this.px(DIALOG_METRICS.padding_x))
                 .children(self.children)
         };

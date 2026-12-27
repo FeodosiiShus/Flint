@@ -1,6 +1,9 @@
-use gpui::{Pixels, Rems, Size, px, rems, size};
+use gpui::{Pixels, Size, px, size};
 
-use crate::{BALLOON_METRICS, ElevationIndex, PopupRowMetrics, PopupRowStyle, TOOLTIP_METRICS};
+use crate::{
+    BALLOON_METRICS, ElevationIndex, PopupRowMetrics, PopupRowStyle, TOOLTIP_METRICS,
+    TOOLTIP_OUTER_PADDING_X,
+};
 
 /// Every surface that floats above the editor and the tool windows is one of these kinds, and
 /// each kind is drawn from one [`SurfaceStandard`].
@@ -86,7 +89,7 @@ impl SurfaceKind {
             SurfaceKind::Tooltip => SurfaceStandard {
                 corner_radius: TOOLTIP_METRICS.corner_radius,
                 border_width: SURFACE_BORDER_WIDTH,
-                content_inset: TOOLTIP_METRICS.padding_x,
+                content_inset: TOOLTIP_OUTER_PADDING_X,
                 viewport_margin: POPUP_VIEWPORT_MARGIN,
                 material: SurfaceMaterial::Opaque,
                 elevation: ElevationIndex::ElevatedSurface,
@@ -172,17 +175,13 @@ pub enum DialogWidth {
 }
 
 impl DialogWidth {
-    pub const fn rems(self) -> Rems {
-        match self {
-            DialogWidth::Small => rems(32.),
-            DialogWidth::Medium => rems(36.),
-            DialogWidth::Large => rems(48.),
-        }
-    }
-
     /// Whole pixels, so the dialog's edges and its centred origin land on device pixels.
-    pub fn pixels(self, rem_size: Pixels) -> Pixels {
-        self.rems().to_pixels(rem_size).round()
+    pub const fn pixels(self, _rem_size: Pixels) -> Pixels {
+        match self {
+            DialogWidth::Small => px(480.),
+            DialogWidth::Medium => px(540.),
+            DialogWidth::Large => px(720.),
+        }
     }
 }
 
@@ -208,10 +207,10 @@ pub const DIALOG_METRICS: DialogMetrics = DialogMetrics {
     padding_x: DIALOG_EDGE_PADDING,
     header_padding_top: DIALOG_EDGE_PADDING,
     header_padding_bottom: px(8.),
-    section_gap: px(8.),
+    section_gap: px(12.),
     footer_padding_top: px(12.),
     footer_padding_bottom: DIALOG_EDGE_PADDING,
-    button_gap: px(12.),
+    button_gap: px(8.),
     button_group_gap: px(20.),
     title_icon_gap: px(8.),
 };
@@ -343,17 +342,20 @@ mod tests {
     }
 
     #[test]
-    fn dialog_widths_grow_with_the_ui_font_and_stay_whole_pixels() {
-        for width in [DialogWidth::Small, DialogWidth::Medium, DialogWidth::Large] {
-            let mut previous = px(0.);
+    fn dialog_widths_are_fixed_whole_pixels() {
+        for (width, expected) in [
+            (DialogWidth::Small, 480.),
+            (DialogWidth::Medium, 540.),
+            (DialogWidth::Large, 720.),
+        ] {
             for rem in REM_SIZES {
-                let pixels = width.pixels(px(rem));
-                assert_eq!(pixels, pixels.round(), "{width:?} at rem {rem}");
-                assert!(pixels > previous, "{width:?} grows with the font");
-                previous = pixels;
+                assert_eq!(
+                    width.pixels(px(rem)),
+                    px(expected),
+                    "{width:?} at rem {rem}"
+                );
             }
         }
-        assert_eq!(DialogWidth::Medium.pixels(px(15.)), px(540.));
     }
 
     #[test]
@@ -377,7 +379,7 @@ mod tests {
             let button = ButtonMetrics::for_size(ButtonSize::Medium, density);
             assert_eq!(button.minimum_width, Some(px(72.)), "{density:?}");
         }
-        assert_eq!(DIALOG_METRICS.button_gap, px(12.));
+        assert_eq!(DIALOG_METRICS.button_gap, px(8.));
         assert_eq!(DIALOG_METRICS.button_group_gap, px(20.));
     }
 

@@ -377,7 +377,7 @@ impl BlameRenderer for GitBlameRenderer {
                                     )
                                 })
                                 .child(
-                                    Button::new("commit-sha-button", short_commit_id.clone())
+                                    Button::new("commit-sha-button", short_commit_id)
                                         .style(ButtonStyle::Ghost)
                                         .on_click(move |_, window, cx| {
                                             CommitView::open(

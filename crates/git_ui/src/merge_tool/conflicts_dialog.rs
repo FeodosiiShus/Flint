@@ -28,10 +28,10 @@ use std::{
 use git::repository::RepoPath;
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
-    FontWeight, Render, Task, UniformListScrollHandle, Window, px, size,
+    Render, Task, UniformListScrollHandle, Window, px, size,
 };
 use project::{Project, git_store::Repository};
-use ui::{CloseButton, CloseButtonSize, DialogWidth, Tooltip, prelude::*, strong_text};
+use ui::{DialogWidth, ModalHeader, Tooltip, prelude::*};
 use util::ResultExt as _;
 
 use self::menus::RowContextMenu;
@@ -497,29 +497,11 @@ impl Render for ConflictsDialog {
             .on_key_down(cx.listener(Self::handle_key_down))
             .relative()
             .child(attach_window_drag(
-                h_flex()
+                div()
                     .id("conflicts-dialog-title-row")
                     .w_full()
                     .flex_none()
-                    .h(px(40.))
-                    .px(px(12.))
-                    .pt(px(12.))
-                    .pb(px(8.))
-                    .gap(px(8.))
-                    .items_center()
-                    .child(
-                        Label::new(title)
-                            .color(Color::Custom(strong_text(cx)))
-                            .weight(FontWeight::SEMIBOLD)
-                            .truncate(),
-                    )
-                    .child(h_flex().flex_1().min_w_0())
-                    .child(
-                        CloseButton::new("conflicts-dialog-close", CloseButtonSize::Header)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.close_button_pressed(window, cx);
-                            })),
-                    ),
+                    .child(ModalHeader::new().headline(title).show_dismiss_button(true)),
             ))
             .child(
                 v_flex()

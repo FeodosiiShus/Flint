@@ -107,8 +107,9 @@ pub struct TooltipMetrics {
 
 pub const TOOLTIP_METRICS: TooltipMetrics = TooltipMetrics {
     corner_radius: GLASS_RADIUS_MEDIUM,
-    padding_top: px(8.),
-    padding_x: px(12.),
-    padding_bottom: px(9.),
+    padding_top: px(7.),
+    padding_x: px(11.),
+    padding_bottom: px(7.),
     max_text_width: px(250.),
 };
+pub const TOOLTIP_OUTER_PADDING_X: Pixels = px(12.);

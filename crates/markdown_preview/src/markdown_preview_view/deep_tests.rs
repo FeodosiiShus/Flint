@@ -4,6 +4,7 @@ use std::sync::Arc;
 use fs::FakeFs;
 use gpui::TestAppContext;
 use language::{Buffer, DiskState};
+use markdown::{MarkdownFont, MarkdownStyle};
 use project::Project;
 use serde_json::json;
 use util::path;
