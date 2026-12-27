@@ -4015,7 +4015,6 @@ impl Render for GitGraph {
 
                             let commits_table = Table::new(4)
                                 .interactable(&self.table_interaction_state)
-                                .hide_row_borders()
                                 .hide_row_hover()
                                 .width_config(table_width_config)
                                 .column_filter(table_filter)
