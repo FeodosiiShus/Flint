@@ -4,7 +4,8 @@ use std::rc::Rc;
 use crate::components::button::{DISABLED_FILL_OPACITY, focus_ring_color};
 use crate::{
     ButtonStyle, OPEN_FILL_OPACITY, PRESSED_FILL_OPACITY, TOGGLE_MARK_SIDE, TOGGLE_MARK_SLOT,
-    danger_color, keyboard_focus_ring, light_fill, prelude::*, raised_fill, toggle_motion,
+    danger_color, keyboard_focus_ring, light_fill, prelude::*, raised_fill, separator_color,
+    toggle_motion,
 };
 
 /// The group of a control and its label: pointing at the label lights the control too.
@@ -104,13 +105,12 @@ impl ToggleMark {
     }
 
     pub fn render(self, cx: &App) -> AnyElement {
-        let colors = cx.theme().colors();
         let outline = if self.invalid {
             danger_color(cx)
         } else if self.disabled {
-            colors.border_disabled
+            cx.theme().colors().border_disabled
         } else {
-            colors.border
+            separator_color(cx)
         };
         let (off, on, on_outline) = if self.disabled {
             let fills = ToggleFills::disabled(cx);

@@ -45,11 +45,11 @@ A button that waits for its own action shows `Spinner` in place of its icon and 
 | Search or filter | `InputField` with `search()` | the same with a magnifier, a cross once there is text, and options at the right; 30 px in a sidebar, 46 px in Search Everywhere | 2 |
 | Several lines | `InputField` with `lines(…)` | the same, grows to its limit and then scrolls | 2 |
 | Number | `NumberField` | an `InputField` with − and + | 2 |
-| Yes or no, in a form | `Checkbox` | 16 px, radius 4, 1 px outline; blue with a white mark when on | 2 |
-| Yes or no, takes effect at once | `Switch` | 26 × 16 px, blue when on | 2 |
-| One of a few, with explanations | `Radio` | 16 px circle, blue with a white dot when chosen | 2 |
+| Yes or no, in a form | `Checkbox` | 16 px, radius 4, 1 px outline; blue with a white mark when on | done |
+| Yes or no, takes effect at once | `Switch` | 26 × 16 px, blue when on | done |
+| One of a few, with explanations | `Radio` | 16 px circle, blue with a white dot when chosen | done |
 | One of many | `DropdownMenu` | looks like a field with a chevron, opens a menu as wide as itself | 2 |
-| Choice that needs a picture or a sentence | `ChoiceCard` | `raised_card`, the chosen one with a blue outline | 2 |
+| Choice that needs a picture or a sentence | `ChoiceCard` | `raised_card`, the chosen one with a blue outline | done |
 
 ## Navigation and lists
 

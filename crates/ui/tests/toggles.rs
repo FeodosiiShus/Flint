@@ -17,7 +17,7 @@ use settings::SettingsStore;
 use theme::ActiveTheme as _;
 use ui::{
     Checkbox, ChoiceCard, OPEN_FILL_OPACITY, PRESSED_FILL_OPACITY, Radio, Switch, ToggleState,
-    light_fill, prelude::*, raised_fill,
+    light_fill, prelude::*, raised_fill, separator_color,
 };
 
 type Build = fn(bool, &mut Context<Probe>) -> AnyElement;
@@ -198,7 +198,7 @@ fn an_empty_checkbox_is_a_light_box_with_an_outline(cx: &mut TestAppContext) {
         color(cx, raised_fill),
         "lighter than its surface"
     );
-    assert!(mark.outline.is_some());
+    assert_eq!(mark.outline, color(cx, separator_color));
 }
 
 #[gpui::test]
