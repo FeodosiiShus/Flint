@@ -1,11 +1,3 @@
-/// The path of a `file:` link, however it is written. The system must not get such a link.
-pub(crate) fn path_of(link: &str) -> Option<&str> {
-    let (scheme, rest) = link.split_once(':')?;
-    scheme
-        .eq_ignore_ascii_case("file")
-        .then(|| rest.strip_prefix("//").unwrap_or(rest))
-}
-
 #[cfg(test)]
 mod tests {
     use std::{cell::RefCell, rc::Rc};

@@ -7,8 +7,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
-use gpui::{App, AppContext as _, ClipboardItem, SharedString};
-use url::Url;
+use gpui::{App, AppContext as _, SharedString};
 
 use crate::notifications::{
     NotificationId, show_app_notification, simple_message_notification::MessageNotification,
@@ -81,53 +80,6 @@ impl Runs {
 }
 
 struct SystemOpenNotification;
-
-/// Follows a link that the user did not write, such as one in an agent's answer. Only a web page
-/// or a mail address goes to the system. Another address is shown, to be copied.
-pub fn open_link(url: &str, cx: &mut App) {
-    let is_web = url.split_once(':').is_some_and(|(scheme, _)| {
-        ["http", "https", "mailto"]
-            .iter()
-            .any(|web| scheme.eq_ignore_ascii_case(web))
-    });
-    if is_web {
-        cx.open_url(url);
-        return;
-    }
-    let address = SharedString::from(url.to_string());
-    let message = SharedString::from(format!(
-        "{address} is not a web page or a mail address, so it was not opened."
-    ));
-    show_app_notification(
-        NotificationId::unique::<SystemOpenNotification>(),
-        cx,
-        move |cx| {
-            let (message, address) = (message.clone(), address.clone());
-            cx.new(|cx| {
-                MessageNotification::new(message, cx)
-                    .primary_message("Copy Address")
-                    .primary_on_click(move |_, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(address.to_string()))
-                    })
-            })
-        },
-    );
-}
-
-pub(crate) fn path_of_file_url(url: &Url) -> PathBuf {
-    url.to_file_path()
-        .unwrap_or_else(|()| PathBuf::from(url.path()))
-}
-
-/// What becomes of a link to `path` that Flint could not show itself. A `file:` link is not
-/// handed to the system as it is, since that would skip looking at the file.
-pub(crate) fn open_unshown(url_or_path: &str, path: &Path, cx: &mut App) {
-    if Url::parse(url_or_path).is_ok_and(|url| url.scheme() == "file") {
-        open_with_system(path, cx);
-    } else {
-        cx.open_url(url_or_path);
-    }
-}
 
 /// Opens the file or folder at `path` with the system's default application. A program, a script
 /// or an installer is shown in its folder instead, and the user is told what it is.

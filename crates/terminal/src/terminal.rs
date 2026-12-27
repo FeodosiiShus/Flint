@@ -1886,7 +1886,7 @@ impl Terminal {
         let prev_hovered_word = self.last_content.last_hovered_word.take();
 
         let target = if is_url {
-            if let Some(path) = file_links::path_of(&maybe_url_or_path) {
+            if let Some(path) = maybe_url_or_path.strip_prefix("file://") {
                 let decoded_path = urlencoding::decode(path)
                     .map(|decoded| decoded.into_owned())
                     .unwrap_or(path.to_owned());
