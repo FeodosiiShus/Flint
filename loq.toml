@@ -820,7 +820,7 @@ max_lines = 1186
 
 [[rules]]
 path = "crates/language/src/buffer.rs"
-max_lines = 6707
+max_lines = 6699
 
 [[rules]]
 path = "crates/language/src/buffer_tests.rs"
@@ -964,7 +964,7 @@ max_lines = 2930
 
 [[rules]]
 path = "crates/project/src/git_store.rs"
-max_lines = 15733
+max_lines = 15717
 
 [[rules]]
 path = "crates/project/src/git_store_tests.rs"
