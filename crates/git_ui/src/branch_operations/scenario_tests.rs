@@ -1,7 +1,8 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2541 lines")
+    expect(file_too_long, reason = "at most 2524 lines")
 )]
+mod closing_conflicts;
 mod rebase_update;
 
 use std::path::{Path, PathBuf};
@@ -1728,24 +1729,6 @@ async fn accepting_theirs_and_finishing_commits_the_merge(cx: &mut TestAppContex
 
     assert_eq!(parent_count(&root, "HEAD").await, 2);
     assert_eq!(read_file(root.join("file.txt")), FIRST_LINE_CHANGED);
-}
-
-#[gpui::test]
-async fn closing_the_conflicts_and_aborting_restores_the_branch(cx: &mut TestAppContext) {
-    let (mut fixture, root) = conflicted_merge(cx).await;
-    let head = tip(&root, "HEAD").await;
-
-    close_conflicts(&mut fixture).await;
-    assert!(root.join(".git/MERGE_HEAD").exists());
-    fixture.start(|context, window, cx| {
-        run_ongoing_action(context, OngoingOperationAction::AbortMerge, window, cx)
-    });
-    answer(&mut fixture, "Abort").await;
-    reported(&mut fixture, "Merge abort succeeded").await;
-
-    assert_eq!(tip(&root, "HEAD").await, head);
-    assert_eq!(read_file(root.join("file.txt")), FIRST_LINE_OTHER);
-    assert!(!root.join(".git/MERGE_HEAD").exists());
 }
 
 #[gpui::test]

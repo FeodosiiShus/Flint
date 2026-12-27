@@ -776,9 +776,7 @@ async fn merge_tool_close_button_asks_before_discarding_partially_resolved_files
 }
 
 #[gpui::test]
-async fn merge_tool_escape_closes_silently_and_applies_only_fully_resolved_files(
-    cx: &mut TestAppContext,
-) {
+async fn merge_tool_escape_asks_and_applies_only_fully_resolved_files(cx: &mut TestAppContext) {
     let mut open = open_dialog(
         &[
             conflict("a.txt", AUTO_BASE, AUTO_OURS, AUTO_THEIRS),
@@ -792,6 +790,19 @@ async fn merge_tool_escape_closes_silently_and_applies_only_fully_resolved_files
     assert!(has_partially_resolved_files(&open));
 
     open.dialog.dispatch(menu::Cancel);
+
+    assert_eq!(
+        shown_confirmation(&open),
+        confirmation(
+            "Discard Changes?",
+            "Closing the dialog will discard your changes in partially resolved files",
+            "Discard Changes",
+            "Continue Merge",
+        )
+    );
+    assert!(closed_result(&open).is_none());
+
+    open.dialog.dispatch(menu::Confirm);
 
     assert!(!is_dialog_open(&open));
     assert_eq!(

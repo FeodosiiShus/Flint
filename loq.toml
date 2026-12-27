@@ -488,7 +488,7 @@ max_lines = 1369
 
 [[rules]]
 path = "crates/git_ui/src/branch_operations/scenario_tests.rs"
-max_lines = 2541
+max_lines = 2524
 
 [[rules]]
 path = "crates/git_ui/src/branch_picker.rs"
