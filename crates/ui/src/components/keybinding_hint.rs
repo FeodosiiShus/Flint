@@ -317,3 +317,38 @@ impl Component for KeybindingHint {
             .into_any_element()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{KeybindingKeystroke, Keystroke, TestAppContext};
+
+    struct Probe;
+
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let keystroke = Keystroke::parse("escape").expect("the keystroke is valid");
+            let keys = KeyBinding::from_keystrokes(
+                [KeybindingKeystroke::from_keystroke(keystroke)].into(),
+                false,
+            );
+            let background = cx.theme().colors().editor_background;
+            div()
+                .size_full()
+                .child(KeybindingHint::new(keys, background).suffix("Cancel"))
+        }
+    }
+
+    #[gpui::test]
+    fn a_hint_draws_no_box_around_its_keys(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Probe);
+        let (boxes, shadows) =
+            cx.update(|window, _| (window.painted_quads().len(), window.painted_shadows().len()));
+        assert_eq!((boxes, shadows), (0, 0));
+    }
+}
