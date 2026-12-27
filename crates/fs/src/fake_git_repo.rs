@@ -44,6 +44,7 @@ use util::{ResultExt, paths::PathStyle, rel_path::RelPath};
 mod forced_checkout;
 
 mod line_stats;
+mod tracked_commit;
 
 use line_stats::{gitignores, is_ignored};
 
@@ -1590,20 +1591,6 @@ impl FakeGitRepository {
             fs.with_git_state(&dot_git_path, write, f)?
         }
         .boxed()
-    }
-
-    async fn tracked_worktree_contents(&self) -> Result<Vec<(RepoPath, Option<Vec<u8>>)>> {
-        let tracked_paths = self
-            .with_state_async(false, |state| {
-                Ok(state.index_contents.keys().cloned().collect::<Vec<_>>())
-            })
-            .await?;
-        let working_directory = self.fake_working_directory();
-        Ok(join_all(tracked_paths.into_iter().map(|path| {
-            let absolute_path = working_directory.join(path.as_std_path());
-            async move { (path, self.fs.load_bytes(&absolute_path).await.ok()) }
-        }))
-        .await)
     }
 
     fn edit_ref(&self, edit: RefEdit) -> BoxFuture<'_, Result<()>> {

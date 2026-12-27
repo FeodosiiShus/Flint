@@ -51,6 +51,7 @@ mod line_stats;
 pub use askpass::{AskPassDelegate, AskPassResult, AskPassSession};
 pub use forced_checkout::{DiscardedChanges, ForcedCheckout};
 
+mod staged_changes;
 mod stash_diff;
 mod worktree_merge;
 use worktree_merge::merge_in_worktree;
@@ -6162,7 +6163,7 @@ impl GitRepository for RealGitRepository {
                 cmd.arg("--no-verify");
             }
 
-            if options.include_tracked_changes {
+            if options.include_tracked_changes && !staged_changes::exist(&git, &env).await? {
                 cmd.arg("--all");
             }
 
