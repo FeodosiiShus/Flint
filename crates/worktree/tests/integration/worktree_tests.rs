@@ -6694,6 +6694,57 @@ async fn test_watcher_overflow_rescan_reloads_git_state(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+async fn test_git_events_with_the_real_path_reload_a_project_opened_through_a_symlink(
+    cx: &mut TestAppContext,
+) {
+    // macOS reports a change under the real path of a folder, also when it is watched through
+    // a link.
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(path!("/target"), json!({ ".git": {}, "file.txt": "content" }))
+        .await;
+    fs.create_symlink(path!("/link").as_ref(), path!("/target").into())
+        .await
+        .unwrap();
+
+    let tree = Worktree::local(
+        path!("/link").as_ref(),
+        true,
+        fs.clone(),
+        Default::default(),
+        true,
+        WorktreeId::from_proto(0),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+    tree.update(cx, |tree, _| tree.as_local().unwrap().scan_complete())
+        .await;
+    cx.run_until_parked();
+
+    let repo_update_count: Rc<Cell<usize>> = Rc::new(Cell::new(0));
+    tree.update(cx, {
+        let repo_update_count = repo_update_count.clone();
+        |_, cx| {
+            cx.subscribe(&cx.entity(), move |_, _, event, _| {
+                if matches!(event, Event::UpdatedGitRepositories(_)) {
+                    repo_update_count.set(repo_update_count.get() + 1);
+                }
+            })
+            .detach();
+        }
+    });
+
+    fs.set_branch_name(path!("/target/.git").as_ref(), Some("topic"));
+    cx.run_until_parked();
+
+    assert!(
+        repo_update_count.get() > 0,
+        "a change in the real Git directory should reload the repository"
+    );
+}
+
+#[gpui::test]
 async fn test_git_update_in_same_batch_as_rescan_is_not_lost(cx: &mut TestAppContext) {
     // When a `.git` event and a watcher rescan arrive in the same batch,
     // `update_git_repositories` stamps the repository's `git_dir_scan_id`, but
