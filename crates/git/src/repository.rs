@@ -51,8 +51,8 @@ mod line_stats;
 pub use askpass::{AskPassDelegate, AskPassResult, AskPassSession};
 pub use forced_checkout::{DiscardedChanges, ForcedCheckout};
 
-mod stash_diff;
 mod staged_changes;
+mod stash_diff;
 mod worktree_merge;
 use worktree_merge::merge_in_worktree;
 

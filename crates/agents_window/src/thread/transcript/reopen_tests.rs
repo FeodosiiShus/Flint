@@ -86,7 +86,7 @@ fn start(harness: Harness, prompt: &str, cx: &mut TestAppContext) -> Entity<Agen
     let thread = cx.new(|cx| {
         AgentThread::start(
             options(harness),
-            Some(prompt.to_string().into()),
+            Some(prompt.to_string()),
             launcher,
             None,
             cx,

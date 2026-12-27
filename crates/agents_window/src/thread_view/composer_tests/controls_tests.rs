@@ -4,6 +4,7 @@
     expect(file_too_long, reason = "at most 6375 lines")
 )]
 
+mod review_focus;
 use std::collections::HashMap;
 
 use agent_client_protocol_schema::v1::PermissionOptionId;
@@ -6363,29 +6364,4 @@ async fn hiding_the_file_tree_keeps_the_keyboard_in_the_review_panel(cx: &mut Te
         view.read_with(cx, |view, _| view.review_panel().is_none()),
         "the keys of the window still work"
     );
-}
-
-#[gpui::test]
-async fn a_wide_panels_file_tree_hides_and_shows_again(cx: &mut TestAppContext) {
-    let (view, cx) = open_review(1600., cx).await;
-    assert_bounds(cx, "inspector-tree-a.rs");
-    click_at(cx, "inspector-find-file");
-    view.update_in(cx, |view, window, cx| view.browse_files(window, cx));
-    draw(cx);
-    assert!(!has_bounds(cx, "inspector-filter"));
-    assert!(!has_bounds(cx, "inspector-tree-a.rs"));
-    view.update_in(cx, |view, window, cx| view.browse_files(window, cx));
-    draw(cx);
-    assert_bounds(cx, "inspector-tree-a.rs");
-    cx.simulate_keystrokes("cmd-shift-r");
-    assert!(
-        view.read_with(cx, |view, _| view.review_panel().is_none()),
-        "the keys of the window still work"
-    );
-}
-
-fn send_now(cx: &mut VisualTestContext, row: &str) {
-    draw(cx);
-    right_click(cx, row);
-    click_at(cx, "MENU_ITEM-Send Now");
 }
