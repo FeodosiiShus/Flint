@@ -10,11 +10,12 @@ use super::*;
 /// Tells when the files of the panel change in an editor.
 #[derive(Default)]
 pub(super) struct EditorFiles {
+    workspaces: HashMap<EntityId, Subscription>,
     projects: HashMap<EntityId, Subscription>,
     buffers: HashMap<(PathBuf, EntityId), [Subscription; 2]>,
 }
 
-fn editor_projects(cx: &App) -> Vec<Entity<Project>> {
+fn editor_workspaces(cx: &App) -> Vec<Entity<Workspace>> {
     let Some(app_state) = AppState::try_global(cx) else {
         return Vec::new();
     };
@@ -23,7 +24,6 @@ fn editor_projects(cx: &App) -> Vec<Entity<Project>> {
         .read(cx)
         .workspaces()
         .filter_map(WeakEntity::upgrade)
-        .map(|workspace| workspace.read(cx).project().clone())
         .collect()
 }
 
@@ -36,9 +36,9 @@ fn buffer_of(project: &Entity<Project>, path: &Path, cx: &App) -> Option<Entity<
 /// The text of a file with changes that an editor has not saved. Every other file is on disk as
 /// the editor has it.
 pub(super) fn unsaved_text(path: &Path, cx: &App) -> Option<Rope> {
-    editor_projects(cx)
+    editor_workspaces(cx)
         .iter()
-        .filter_map(|project| buffer_of(project, path, cx))
+        .filter_map(|workspace| buffer_of(workspace.read(cx).project(), path, cx))
         .map(|buffer| buffer.read(cx))
         .find(|buffer| buffer.is_dirty() && buffer.len() as u64 <= MAX_FILE_BYTES)
         .map(|buffer| buffer.as_rope().clone())
@@ -60,7 +60,18 @@ impl Inspector {
         }
         let mut previous = std::mem::take(&mut self.disk_sync.editor_files);
         let mut current = EditorFiles::default();
-        for project in editor_projects(cx) {
+        for workspace in editor_workspaces(cx) {
+            let project = workspace.read(cx).project().clone();
+            let id = workspace.entity_id();
+            let closing = previous.workspaces.remove(&id).unwrap_or_else(|| {
+                // Something else can keep its buffers for longer.
+                cx.observe_release(&workspace, |this, _, _| {
+                    for tab in &this.tabs {
+                        this.file_changed_in_editor(tab.path.clone());
+                    }
+                })
+            });
+            current.workspaces.insert(id, closing);
             let store = project.read(cx).buffer_store().clone();
             let subscription = previous
                 .projects
