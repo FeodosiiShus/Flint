@@ -6,7 +6,7 @@ mod bracket_ranges;
 mod decode;
 mod language_choice;
 mod replaced_edits;
-pub use replaced_edits::ReplacedEdits;
+pub use replaced_edits::{ReplacedEdits, note_user_restore};
 pub mod row_chunk;
 
 pub use bracket_ranges::BracketMatch;

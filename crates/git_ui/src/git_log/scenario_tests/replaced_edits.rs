@@ -176,3 +176,28 @@ async fn pulling_in_flint_offers_nothing(cx: &mut TestAppContext) {
 
     scenario.expect_reload_without_an_offer(&editor).await;
 }
+
+#[gpui::test]
+async fn checking_out_a_branch_into_the_worktree_offers_nothing(cx: &mut TestAppContext) {
+    let (mut scenario, repository, editor) = edited_file(cx).await;
+    git(&repository, &["branch", "old"]);
+    git(&repository, &["commit", "-q", "-a", "-m", "mine"]);
+    scenario.cx.run_until_parked();
+
+    let switched =
+        scenario
+            .repository_at(&repository)
+            .update(&mut scenario.cx, |git_repository, _| {
+                git_repository.checkout_branch_in_worktree(
+                    "old".to_string(),
+                    repository.clone(),
+                    false,
+                )
+            });
+    switched
+        .await
+        .expect("the switch job runs")
+        .expect("the branch is checked out");
+
+    scenario.expect_reload_without_an_offer(&editor).await;
+}

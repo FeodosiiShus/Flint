@@ -30,23 +30,33 @@ pub struct ReplacedEdits {
     base: Rope,
     ours: Rope,
     theirs: Rope,
+    line_ending: LineEnding,
+}
+
+/// The folders whose files the user just had put back, outside of any buffer.
+#[derive(Default)]
+struct UserRestores(Vec<(PathBuf, Instant)>);
+
+impl gpui::Global for UserRestores {}
+
+/// For a restore that the user asked for, such as of a checkpoint: it takes edits out of files
+/// without a surprise.
+pub fn note_user_restore(folder: PathBuf, cx: &mut App) {
+    let now = cx.background_executor().now();
+    cx.default_global::<UserRestores>().0.push((folder, now));
 }
 
 impl ReplacedEdits {
-    /// `current` with the edits that it lost. It is an `Err` where both changed the same lines,
-    /// with both versions between conflict markers.
+    /// `current` with the edits that it lost. Changes of the same or of neighbouring lines
+    /// overlap: then the user's version of the whole file is the `Err`, and nothing is mixed.
     pub fn restored_into(&self, current: &str) -> Result<String, String> {
-        // Changes of neighbouring lines conflict line by line, and often not word by word.
-        let (base, ours) = (self.base.to_string(), self.ours.to_string());
-        diffy::merge(&base, &ours, current).or_else(|conflicted| {
-            diffy::merge(
-                &one_token_a_line(&base),
-                &one_token_a_line(&ours),
-                &one_token_a_line(current),
-            )
-            .map(|merged| from_token_lines(&merged))
-            .map_err(|_| conflicted)
-        })
+        let ours = self.ours.to_string();
+        diffy::merge(&self.base.to_string(), &ours, current).map_err(|_| ours)
+    }
+
+    /// The line breaks that the user's version is saved with.
+    pub fn line_ending(&self) -> LineEnding {
+        self.line_ending
     }
 
     /// Whether `text` has the user's edits, apart from how it is laid out: every line that they
@@ -64,32 +74,6 @@ impl ReplacedEdits {
                 kept >= before || count(&now, line) <= kept
             })
     }
-}
-
-/// Words and single other characters, each on a line of its own. A line break is written as an
-/// empty line, which keeps it apart from the end of a line.
-fn one_token_a_line(text: &str) -> String {
-    let mut lines = String::new();
-    let mut in_word = false;
-    for character in text.chars() {
-        let is_word = character.is_alphanumeric() || character == '_';
-        if !(in_word && is_word) && !lines.is_empty() {
-            lines.push('\n');
-        }
-        if character != '\n' {
-            lines.push(character);
-        }
-        in_word = is_word;
-    }
-    lines.push('\n');
-    lines
-}
-
-fn from_token_lines(lines: &str) -> String {
-    lines
-        .split_terminator('\n')
-        .map(|token| if token.is_empty() { "\n" } else { token })
-        .collect()
 }
 
 fn line_counts(text: &str) -> HashMap<String, usize> {
@@ -138,10 +122,27 @@ impl Buffer {
         let saved = self.own_edits.saved.as_ref()?;
         let is_recent = cx.background_executor().now() - saved.at < RECENT;
         let is_small = saved.before_edits.len() <= LARGEST_FILE && saved.text.len() <= LARGEST_FILE;
-        (is_recent && is_small).then(|| ReplacedEdits {
+        (is_recent && is_small && !self.was_restored_since(saved.at, cx)).then(|| ReplacedEdits {
+            line_ending: self.line_ending(),
             base: saved.before_edits.clone(),
             ours: saved.text.clone(),
             theirs: Rope::new(),
+        })
+    }
+
+    fn was_restored_since(&self, saved_at: Instant, cx: &App) -> bool {
+        let Some(path) = self
+            .file()
+            .and_then(|file| file.as_local())
+            .map(|file| file.abs_path(cx))
+        else {
+            return false;
+        };
+        cx.try_global::<UserRestores>().is_some_and(|restores| {
+            restores
+                .0
+                .iter()
+                .any(|(folder, at)| *at >= saved_at && path.starts_with(folder))
         })
     }
 

@@ -60,22 +60,17 @@ async fn type_and_save(fs: &FakeFs, cx: &mut VisualTestContext) {
 async fn the_edit_that_an_agent_write_removed_can_be_restored_next_to_the_agents(
     cx: &mut gpui::TestAppContext,
 ) {
-    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
-    fs.unpause_events_and_flush();
-    type_and_save(&fs, cx).await;
+    let (fs, editor, cx) = open_with_room(cx).await;
+    type_and_save_at_the_top(&fs, cx).await;
 
-    agent_writes(&fs, "original\nagent\n").await;
+    agent_writes(&fs, "original\n\nend\nagent\n").await;
     cx.run_until_parked();
-    agent_writes(&fs, "original\nagent\nmore\n").await;
+    agent_writes(&fs, "original\n\nend\nagent\nmore\n").await;
     cx.run_until_parked();
-    let restore = cx
-        .debug_bounds("BALLOON_ACTION_0")
-        .expect("the lost edit is offered back");
-    cx.simulate_click(restore.center(), gpui::Modifiers::none());
-    cx.run_until_parked();
+    restore_edits(cx);
 
     editor.read_with(cx, |editor, cx| {
-        assert_eq!(editor.text(cx), "mine original\nagent\nmore\n");
+        assert_eq!(editor.text(cx), "mine original\n\nend\nagent\nmore\n");
     });
 }
 
@@ -108,30 +103,37 @@ async fn a_write_long_after_the_edit_says_nothing(cx: &mut gpui::TestAppContext)
 }
 
 #[gpui::test]
-async fn restoring_keeps_both_versions_of_a_line_that_both_changed(cx: &mut gpui::TestAppContext) {
+async fn an_overlapping_restore_leaves_the_file_and_opens_the_users_version(
+    cx: &mut gpui::TestAppContext,
+) {
     let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
     fs.unpause_events_and_flush();
+    let workspace = editor
+        .read_with(cx, |editor, _| editor.workspace())
+        .expect("the editor is in a workspace");
     type_and_save(&fs, cx).await;
 
     agent_writes(&fs, "agent original\n").await;
     cx.run_until_parked();
-    assert!(!restore_edits(cx));
-
-    editor.read_with(cx, |editor, cx| {
-        let text = editor.text(cx);
-        assert!(text.contains("mine original\n"), "{text}");
-        assert!(text.contains("agent original\n"), "{text}");
-        assert!(editor.has_conflict(cx));
-    });
-    // The markers stay off the disk, where an agent or a build would read them.
+    restore_edits(cx);
     cx.executor().advance_clock(Duration::from_secs(5));
     cx.run_until_parked();
+
     assert_eq!(fs.load(PATH.as_ref()).await.unwrap(), "agent original\n");
-    let workspace = editor
-        .read_with(cx, |editor, _| editor.workspace())
-        .expect("the editor is in a workspace");
-    let shown = workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
-    assert_eq!(shown, 1, "the conflict is reported");
+    editor.read_with(cx, |editor, cx| {
+        assert_eq!(editor.text(cx), "agent original\n");
+        assert!(!editor.is_dirty(cx));
+    });
+    let draft = workspace
+        .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+        .expect("a tab with the user's version");
+    draft.read_with(cx, |draft, cx| {
+        assert_eq!(draft.text(cx), "mine original\n");
+        assert!(draft.is_dirty(cx));
+    });
+    cx.dispatch_action(workspace::CloseActiveItem::default());
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "closing the draft asks");
 }
 
 /// Clicks the offer, and says whether it is still shown.
@@ -276,8 +278,7 @@ async fn a_commit_without_the_edit_does_not_settle_it(cx: &mut gpui::TestAppCont
 
 #[gpui::test]
 async fn a_file_in_two_panes_gets_one_offer_that_restores_once(cx: &mut gpui::TestAppContext) {
-    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
-    fs.unpause_events_and_flush();
+    let (fs, editor, cx) = open_with_room(cx).await;
     let workspace = editor
         .read_with(cx, |editor, _| editor.workspace())
         .expect("the editor is in a workspace");
@@ -289,16 +290,16 @@ async fn a_file_in_two_panes_gets_one_offer_that_restores_once(cx: &mut gpui::Te
             .count()),
         2
     );
-    type_and_save(&fs, cx).await;
+    type_and_save_at_the_top(&fs, cx).await;
 
-    agent_writes(&fs, "original\nagent\n").await;
+    agent_writes(&fs, "original\n\nend\nagent\n").await;
     cx.run_until_parked();
     let shown = workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
     assert_eq!(shown, 1);
     assert!(!restore_edits(cx));
 
     editor.read_with(cx, |editor, cx| {
-        assert_eq!(editor.text(cx), "mine original\nagent\n");
+        assert_eq!(editor.text(cx), "mine original\n\nend\nagent\n");
     });
 }
 
@@ -343,4 +344,85 @@ async fn an_older_write_after_one_that_kept_the_edit_is_still_offered_back(
     cx.run_until_parked();
 
     assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+}
+
+/// An editor on a file with an empty line between its first and its last, so that changes of
+/// both don't overlap.
+async fn open_with_room(
+    cx: &mut gpui::TestAppContext,
+) -> (Arc<FakeFs>, Entity<Editor>, &mut VisualTestContext) {
+    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+    fs.unpause_events_and_flush();
+    agent_writes(&fs, "original\n\nend\n").await;
+    cx.run_until_parked();
+    (fs, editor, cx)
+}
+
+async fn type_and_save_at_the_top(fs: &FakeFs, cx: &mut VisualTestContext) {
+    cx.dispatch_action(crate::actions::MoveToBeginning);
+    cx.simulate_input("mine ");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(
+        fs.load(PATH.as_ref()).await.unwrap(),
+        "mine original\n\nend\n"
+    );
+}
+
+#[gpui::test]
+async fn a_second_loss_leaves_the_first_one_on_offer(cx: &mut gpui::TestAppContext) {
+    let (fs, editor, cx) = open_with_room(cx).await;
+    type_and_save_at_the_top(&fs, cx).await;
+    agent_writes(&fs, "original\n\nend\n").await;
+    cx.run_until_parked();
+
+    cx.dispatch_action(crate::actions::MoveToEnd);
+    cx.simulate_input("tail\n");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    agent_writes(&fs, "original\n\nend\n").await;
+    cx.run_until_parked();
+
+    let workspace = editor
+        .read_with(cx, |editor, _| editor.workspace())
+        .expect("the editor is in a workspace");
+    let shown = workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
+    assert_eq!(shown, 2);
+    assert!(restore_edits(cx), "the other offer stays");
+    restore_edits(cx);
+
+    editor.read_with(cx, |editor, cx| {
+        assert_eq!(editor.text(cx), "mine original\n\nend\ntail\n");
+    });
+}
+
+#[gpui::test]
+async fn restoring_keeps_blank_lines_at_the_start_and_the_end(cx: &mut gpui::TestAppContext) {
+    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+    fs.unpause_events_and_flush();
+    cx.simulate_input("\n\nmine ");
+    cx.dispatch_action(crate::actions::MoveToEnd);
+    cx.simulate_input("\n\n");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    let saved = fs.load(PATH.as_ref()).await.unwrap();
+
+    agent_writes(&fs, "original\n").await;
+    cx.run_until_parked();
+    restore_edits(cx);
+
+    editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), saved));
+}
+
+#[gpui::test]
+async fn a_restore_that_the_user_asked_for_says_nothing(cx: &mut gpui::TestAppContext) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    fs.unpause_events_and_flush();
+    type_and_save(&fs, cx).await;
+
+    cx.update(|_, cx| language::note_user_restore(PathBuf::from(path!("/dir")), cx));
+    agent_writes(&fs, "original\n").await;
+    cx.run_until_parked();
+
+    assert_eq!(cx.debug_bounds("BALLOON_ACTION_0"), None);
 }
