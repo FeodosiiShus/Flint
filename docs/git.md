@@ -27,6 +27,7 @@ Click the branch name at the right end of the title bar. From this popup you can
 - **Files that aren't in Git**: checkout, merge, rebase, pull, cherry-pick, revert, reset and unstash never replace an untracked or ignored file, such as your own `.env`. Flint stops before anything changes and lists the files. Move or rename them, then repeat the operation.
 - **Checkout and merge**: if your local changes are in the way, Flint offers to stash them, run the operation and bring them back.
 - **Rebase and update**: Flint stashes local changes when it needs to, without asking, and restores them afterwards.
+- **Updating a branch of another worktree**: a branch that another worktree has checked out is fast-forwarded there, together with its files. A branch with commits of its own is left as it is.
 - **Unfinished merge, cherry-pick or revert**: Flint doesn't stash until you complete or abort it, because stashing would make Git forget it.
 - **Merge without a commit**: if `branch.<name>.mergeOptions` contains `--no-commit`, Flint says that the merge isn't committed yet and keeps your stashed changes. Abort Merge brings them back; after a commit, restore them from the stash.
 - **Stash**: `git: stash tracked` takes only the changes to files that are already in Git. New files that you staged stay staged and don't get into the stash.
@@ -59,6 +60,8 @@ If the remote has commits that you don't, Flint offers to merge or rebase and th
 A worktree is a second folder with another branch of the same repository checked out. New Worktree… in the branches popup creates one and opens it as a [project tab](tool-windows.md#several-projects-in-one-window). `⌘Enter` opens it in a new window.
 
 By default the folder goes into `../worktrees` next to the repository. `git.worktree_directory` changes that, and the dialog remembers the last place you chose for each repository.
+
+The **Git: Worktree** picker also lists, opens and deletes worktrees. Creating one right away with `⌘Enter` (**Create Now**) makes no branch: the worktree starts with a detached HEAD, and the row shows its folder. Deleting a worktree closes the project that shows it. A locked worktree (`git worktree lock`) is not deleted, and Flint shows the reason; unlock it first.
 
 ## The Git tool window
 

@@ -2,8 +2,8 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 2263 lines")
 )]
+mod diff_baseline;
 mod fetching;
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};

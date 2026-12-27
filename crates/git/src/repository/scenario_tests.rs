@@ -3,6 +3,7 @@
     expect(file_too_long, reason = "at most 3098 lines")
 )]
 mod contract_tests;
+mod fast_forward;
 
 use super::*;
 use crate::status::DiffStat;
@@ -1479,29 +1480,6 @@ async fn fetching_a_branch_outside_the_refspec_reports_that_it_was_not_updated(
             &["symbolic-ref", "refs/remotes/origin/HEAD"]
         ),
         "refs/remotes/origin/main"
-    );
-}
-
-#[gpui::test]
-async fn a_linked_worktree_checks_its_own_fetch_result(cx: &mut TestAppContext) {
-    let sandbox = Sandbox::new(cx);
-    let remotes = sandbox.remotes();
-    let linked = sandbox.path("linked");
-    add_worktree(&remotes.local, &linked, "topic");
-    let theirs = commit_file(&remotes.teammate, "theirs.txt", "theirs\n", "theirs");
-    git(&remotes.teammate, &["push", "origin", "main"]);
-    let repository = open(&linked, cx);
-
-    fetch_branch(&repository, "main", cx).await.unwrap();
-    assert_eq!(tip(&remotes.local, "refs/remotes/origin/main"), theirs);
-
-    rename_on_the_remote(&remotes, "main", "trunk");
-    assert_eq!(
-        fetch_branch(&repository, "main", cx)
-            .await
-            .unwrap_err()
-            .to_string(),
-        "origin no longer has a branch named main"
     );
 }
 

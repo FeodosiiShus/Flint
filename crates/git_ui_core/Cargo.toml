@@ -57,5 +57,6 @@ settings = { workspace = true, features = ["test-support"] }
 theme.workspace = true
 theme_settings.workspace = true
 unindent.workspace = true
+util = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }
 zlog.workspace = true

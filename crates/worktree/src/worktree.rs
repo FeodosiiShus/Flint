@@ -3270,6 +3270,16 @@ impl Snapshot {
 }
 
 impl LocalSnapshot {
+    fn add_git_dirs_containing(&self, path: &RelPath, git_dirs: &mut Vec<PathBuf>) {
+        for repository in self.git_repositories.values() {
+            let git_dir = repository.common_dir_abs_path.as_ref();
+            if repository.directory_contains(path) && !git_dirs.iter().any(|added| added == git_dir)
+            {
+                git_dirs.push(git_dir.to_path_buf());
+            }
+        }
+    }
+
     /// Maps an absolute path inside a scanned external (symlinked) directory,
     /// given by its canonical form, to its path within this worktree.
     pub fn relative_path_for_external_abs_path(&self, abs_path: &Path) -> Option<RelPathBuf> {
@@ -5542,20 +5552,8 @@ impl BackgroundScanner {
                     continue;
                 };
 
-                if self.track_git_repositories
-                    && abs_path.file_name() == Some(OsStr::new(GITIGNORE))
-                {
-                    for (_, repo) in snapshot
-                        .git_repositories
-                        .iter()
-                        .filter(|(_, repo)| repo.directory_contains(&relative_path))
-                    {
-                        if !dot_git_abs_paths.iter().any(|dot_git_abs_path| {
-                            dot_git_abs_path == repo.common_dir_abs_path.as_ref()
-                        }) {
-                            dot_git_abs_paths.push(repo.common_dir_abs_path.to_path_buf());
-                        }
-                    }
+                if abs_path.file_name() == Some(OsStr::new(GITIGNORE)) {
+                    snapshot.add_git_dirs_containing(&relative_path, &mut dot_git_abs_paths);
                 }
 
                 let parent_dir_is_loaded = relative_path.parent().is_none_or(|parent| {
@@ -5570,6 +5568,8 @@ impl BackgroundScanner {
                 }
 
                 if self.settings.is_path_excluded(&relative_path) {
+                    // Git still lists a file that the scan excludes, so read the status again.
+                    snapshot.add_git_dirs_containing(&relative_path, &mut dot_git_abs_paths);
                     skip_ix(&mut ranges_to_drop, ix);
                     continue;
                 }

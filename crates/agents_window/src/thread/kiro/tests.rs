@@ -33,7 +33,7 @@ fn fixture(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
 }
 
-fn session_id() -> String {
+pub(super) fn session_id() -> String {
     fixture(fixtures::SESSION_NEW)["sessionId"]
         .as_str()
         .unwrap()
@@ -58,7 +58,7 @@ fn fail_with(agent: &FakeAgentHandle, id: &Value, error: &str) {
 
 /// A Kiro that answers setup with what Kiro CLI 3.13.0 sent, then the
 /// notifications that followed, and hands every other message to `script`.
-fn kiro_agent(
+pub(super) fn kiro_agent(
     script: impl Fn(&Value, &FakeAgentHandle) + Send + Sync + 'static,
 ) -> Arc<FakeLauncher> {
     Arc::new(FakeLauncher::new(move |message, agent| {
@@ -74,7 +74,7 @@ fn kiro_agent(
     }))
 }
 
-fn start(launcher: &Arc<FakeLauncher>, cx: &mut TestAppContext) -> Entity<AgentThread> {
+pub(super) fn start(launcher: &Arc<FakeLauncher>, cx: &mut TestAppContext) -> Entity<AgentThread> {
     start_with_prompt(launcher, None, cx)
 }
 

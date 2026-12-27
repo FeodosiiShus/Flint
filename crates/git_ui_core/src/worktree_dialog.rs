@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 6725 lines")
+    expect(file_too_long, reason = "at most 6719 lines")
 )]
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -5474,16 +5474,10 @@ mod tests {
                 taken.display()
             )))
             .expect("the receiver waits");
-        let fs_for_rollback: Arc<dyn Fs> = fs.clone();
         let task = workspace.update_in(cx, |_, window, cx| {
             let creation = vec![(repository.clone(), taken.clone(), receiver)];
             cx.spawn_in(window, async move |_, cx| {
-                crate::worktree_service::await_and_rollback_on_failure(
-                    creation,
-                    fs_for_rollback,
-                    cx,
-                )
-                .await
+                crate::worktree_service::await_and_rollback_on_failure(creation, cx).await
             })
         });
         cx.run_until_parked();

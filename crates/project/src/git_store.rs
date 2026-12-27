@@ -7949,11 +7949,11 @@ impl Repository {
         commit: String,
         reset_mode: ResetMode,
         confirmed_head: Option<Option<String>>,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> oneshot::Receiver<Result<()>> {
         let id = self.id;
 
-        let receiver = self.send_job("reset", None, move |git_repo, _| async move {
+        self.send_git_operation("reset", None, move |git_repo, _| async move {
             match git_repo {
                 RepositoryState::Local(LocalRepositoryState {
                     backend,
@@ -7974,11 +7974,7 @@ impl Repository {
                         .await
                 }
             }
-        });
-
-        self.rescan(cx);
-
-        receiver
+        })
     }
 
     pub fn undo_commit(&mut self, commit: String, parent: String) -> oneshot::Receiver<Result<()>> {
@@ -9315,7 +9311,7 @@ impl Repository {
             "stage_or_unstage_entries",
             Some(job_key),
             Some(status.into()),
-            false,
+            true,
             move |git_repo, mut cx| async move {
                 if let Some(saved) = saved
                     && let Err(error) = saved
@@ -10395,7 +10391,7 @@ impl Repository {
     ) -> oneshot::Receiver<anyhow::Result<()>> {
         let job_key = GitJobKey::WriteIndex(vec![write.path.clone()]);
         let job = self.index_text_write_job(write, cx);
-        self.send_keyed_job("spawn_set_index_text_job", Some(job_key), None, false, job)
+        self.send_keyed_job("spawn_set_index_text_job", Some(job_key), None, true, job)
     }
 
     fn index_text_write_job(
@@ -15473,6 +15469,8 @@ async fn compute_snapshot(
 
         if head_changed {
             cx.emit(RepositoryEvent::HeadChanged);
+            // File events that would move the diff bases can arrive late or not at all.
+            this.reload_buffer_diff_bases(cx);
         }
 
         if branch_list_changed || branch_list_error_changed || tags_changed {
