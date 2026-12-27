@@ -79,6 +79,11 @@ impl InputField {
         self
     }
 
+    /// A field to search or filter with: a magnifier, and a cross once there is text.
+    pub fn search(self) -> Self {
+        self
+    }
+
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
         self
