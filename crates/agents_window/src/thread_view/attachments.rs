@@ -24,7 +24,12 @@ use ui::{CloseButton, CloseButtonSize, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{AppState, notifications::DetachAndPromptErr as _};
 
-use super::{composer::ComposerArea, named, pictures::Thumbnail};
+use super::{
+    composer::ComposerArea,
+    named,
+    picture_viewer::{ViewedPicture, viewable},
+    pictures::Thumbnail,
+};
 use crate::thread::mentions::mention_text;
 
 const ATTACH_FAILED: &str = "Could not attach the files";
@@ -427,6 +432,11 @@ pub(crate) fn hide_image_markers(
     });
 }
 
+mod thumbnails;
+
+pub(in crate::thread_view) use thumbnails::sent_images;
+use thumbnails::{thumbnail, viewed};
+
 pub(crate) fn attach_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
@@ -468,57 +478,20 @@ pub(crate) fn attached_images_strip(
         .colors()
         .elevated_surface_background
         .opacity(0.85);
-    let thumbnails = pasted
+    let shown = pasted
         .iter()
         .filter(|pasted| text.contains(&image_marker(pasted.number)))
-        .map(|pasted| thumbnail(pasted, editor.clone(), backdrop))
+        .collect::<Vec<_>>();
+    let pictures = viewed(shown.iter().map(|pasted| &pasted.image));
+    let thumbnails = shown
+        .iter()
+        .enumerate()
+        .map(|(index, pasted)| {
+            let pictures = pictures.clone();
+            thumbnail(pasted, pictures, index, editor.clone(), backdrop)
+        })
         .collect::<Vec<_>>();
     (!thumbnails.is_empty()).then(|| h_flex().flex_wrap().gap_2().children(thumbnails))
-}
-
-pub(super) fn sent_images(row: usize, images: &[Arc<Image>]) -> Div {
-    h_flex()
-        .flex_wrap()
-        .justify_end()
-        .gap_2()
-        .children(images.iter().enumerate().map(|(index, image)| {
-            let number = index + 1;
-            div()
-                .debug_selector(move || format!("sent-image-{row}-{number}"))
-                .flex_none()
-                .child(Thumbnail::new(image.clone()))
-        }))
-}
-
-fn thumbnail(pasted: &PastedImage, editor: Entity<Editor>, backdrop: Hsla) -> Div {
-    let number = pasted.number;
-    div()
-        .debug_selector(move || format!("attached-image-{number}"))
-        .relative()
-        .flex_none()
-        .child(Thumbnail::new(pasted.image.clone()))
-        .child(
-            named(
-                format!("remove-attached-image-{number}"),
-                CloseButton::new(("remove-attached-image", number), CloseButtonSize::Inline)
-                    .icon_color(Color::Default)
-                    .aria_label(format!("Remove Image #{number}"))
-                    .tooltip(Tooltip::text("Remove Image"))
-                    .on_click(move |_, window, cx| {
-                        remove_marker(&editor, number, cx);
-                        window.focus(&editor.focus_handle(cx), cx);
-                    }),
-            )
-            .absolute()
-            .top(REMOVE_INSET)
-            .right(REMOVE_INSET)
-            .size(REMOVE_BACKDROP_SIZE)
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(backdrop),
-        )
 }
 
 fn remove_marker(editor: &Entity<Editor>, number: usize, cx: &mut App) {
