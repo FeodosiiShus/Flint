@@ -16,10 +16,14 @@ pub(crate) fn keys_color(cx: &App) -> Color {
     let in_selected_row = cx
         .try_global::<InSelectedRow>()
         .is_some_and(|in_selected_row| in_selected_row.0.get());
-    match (in_selected_row, bar_is_glass(cx)) {
-        (false, _) => Color::Placeholder,
-        (true, true) => Color::Muted,
-        (true, false) => Color::Default,
+    match (
+        in_selected_row,
+        bar_is_glass(cx),
+        cx.theme().appearance().is_light(),
+    ) {
+        (false, _, _) => Color::Placeholder,
+        (true, true, true) => Color::Muted,
+        _ => Color::Default,
     }
 }
 

@@ -1,5 +1,5 @@
-use crate::KeyBinding;
 use crate::prelude::*;
+use crate::{KeyBinding, keys_color};
 use gpui::{AnyElement, App, IntoElement, Window};
 
 /// The keys of an action with words around them, such as "Esc Cancel".
@@ -53,7 +53,7 @@ impl RenderOnce for KeybindingHint {
             .gap_1()
             .font_ui(cx)
             .text_ui_sm(cx)
-            .text_color(cx.theme().colors().text_placeholder)
+            .text_color(keys_color(cx).color(cx))
             .children(self.prefix)
             .child(self.keybinding)
             .children(self.suffix)
