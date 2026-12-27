@@ -94,6 +94,10 @@ impl AgentThread {
         is_done
     }
 
+    pub(crate) fn is_on_screen(&self) -> bool {
+        self.on_screen
+    }
+
     /// Tells whether the session is shown and its window is visible.
     pub(crate) fn set_on_screen(&mut self, on_screen: bool, cx: &mut Context<Self>) {
         if self.on_screen == on_screen {
