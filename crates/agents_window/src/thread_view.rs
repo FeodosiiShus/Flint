@@ -8,9 +8,9 @@ use agent_client_protocol_schema::v1::PermissionOptionKind;
 use editor::Editor;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Context, DismissEvent, Element, ElementId, Entity,
-    FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement, KeyDownEvent,
-    LayoutId, Pixels, SharedString, Style, StyleRefinement, Subscription, Task, WeakEntity, Window,
-    actions, canvas, point, px, relative, size,
+    ExternalPaths, FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement,
+    KeyDownEvent, LayoutId, Pixels, SharedString, Style, StyleRefinement, Subscription, Task,
+    WeakEntity, Window, actions, canvas, point, px, relative, size,
 };
 use settings::{Settings as _, SettingsStore};
 use theme_settings::ThemeSettings;
@@ -428,6 +428,18 @@ impl ThreadView {
         self.composer
             .update(cx, |editor, cx| editor.handle_input(typed, window, cx));
         cx.stop_propagation();
+    }
+
+    /// A drop on the conversation is a drop on the message field.
+    fn attach_dropped(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let incoming = attachments::Incoming::Files(paths.paths().to_vec());
+        self.composer_area
+            .update(cx, |composer, cx| composer.attach(incoming, window, cx));
     }
 
     fn transcript_paste(
@@ -887,7 +899,7 @@ impl Render for ThreadView {
             .gap(column_gap)
             .child(self.measure_room(cx))
             .when(!covered, |this| {
-                this.child(
+                this.child(attachments::accept_file_drops(
                     self.with_scroll_actions(div())
                         .on_action(|_: &menu::SelectNext, window, cx| window.focus_next(cx))
                         .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
@@ -904,7 +916,8 @@ impl Render for ThreadView {
                         .min_h_0()
                         .h_full()
                         .child(ui::island(conversation, cx)),
-                )
+                    cx.listener(Self::attach_dropped),
+                ))
             })
             .children(review)
     }

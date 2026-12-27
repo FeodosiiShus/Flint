@@ -518,17 +518,16 @@ impl ComposerArea {
         cx: &mut Context<Self>,
     ) -> bool {
         // One that the agent does not take is kept in sight, and holds the message back.
-        let takes_images = self.thread.read(cx).may_accept_images();
-        let Some(incoming) = self.copied_attachments(takes_images, cx) else {
+        let Some(incoming) = self.copied_attachments(cx) else {
             return false;
         };
         self.attach(incoming, window, cx);
         true
     }
 
-    fn copied_attachments(&self, takes_images: bool, cx: &Context<Self>) -> Option<Incoming> {
+    fn copied_attachments(&self, cx: &Context<Self>) -> Option<Incoming> {
         let item = cx.read_from_clipboard()?;
-        Incoming::from_clipboard(item, takes_images)
+        Incoming::from_clipboard(item, true)
     }
 
     /// Pastes into the box a waiting message is changed in.
@@ -542,7 +541,7 @@ impl ComposerArea {
         };
         let editor = editor.clone();
         let takes_images = self.thread.read(cx).may_accept_images();
-        let Some(incoming) = self.copied_attachments(takes_images, cx) else {
+        let Some(incoming) = self.copied_attachments(cx) else {
             return false;
         };
         let fs = AppState::try_global(cx).map(|app_state| app_state.fs.clone());

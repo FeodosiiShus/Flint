@@ -765,7 +765,9 @@ impl ComposerArea {
                             match (row.is_edited, &self.queued_edit) {
                                 (true, Some((editor, _))) => {
                                     let images = &self.queued_edit_images;
-                                    render_queued_edit(index, editor, images, cx).into_any_element()
+                                    let note = self.refused_queued_pictures_note(cx);
+                                    render_queued_edit(index, editor, images, note, cx)
+                                        .into_any_element()
                                 }
                                 _ => {
                                     let waits = |row: &QueuedRow| row.id.is_some();
@@ -840,13 +842,6 @@ impl ComposerArea {
         })
     }
 
-    fn save_queued_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(changed) = self.changed_message(cx) {
-            self.queued_edit = None;
-            self.finish_queued_edit(Some(changed), window, cx);
-        }
-    }
-
     /// Keeps the text of an open box in its message, as the box goes with this view.
     pub(crate) fn suspend_queued_edit(&mut self, cx: &mut Context<Self>) {
         if let Some(changed) = self.changed_message(cx) {
@@ -861,7 +856,7 @@ impl ComposerArea {
         self.finish_queued_edit(None, window, cx);
     }
 
-    fn finish_queued_edit(
+    pub(super) fn finish_queued_edit(
         &mut self,
         changed: Option<UserMessage>,
         window: &mut Window,
@@ -932,6 +927,7 @@ fn render_queued_edit(
     index: usize,
     editor: &Entity<Editor>,
     images: &[PastedImage],
+    note: Option<Div>,
     cx: &Context<ComposerArea>,
 ) -> impl IntoElement {
     h_flex()
@@ -961,6 +957,7 @@ fn render_queued_edit(
                 .min_w_0()
                 .gap_1()
                 .children(attached_images_strip(images, editor, cx))
+                .children(note)
                 .child(text_field(editor, AgentText::Body, cx)),
         )
         .child(named(
