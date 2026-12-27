@@ -11,7 +11,7 @@
 mod agents;
 mod editor_window;
 
-use std::{cell::RefCell, fmt::Write as _, rc::Rc, sync::Arc};
+use std::{cell::RefCell, fmt::Write as _, rc::Rc, sync::Arc, time::Duration};
 
 use buffer_diff::BufferDiff;
 use editor::Editor;
@@ -30,6 +30,7 @@ const LINES_PER_FUNCTION: usize = 8;
 const LINES_PER_CHANGE: usize = 40;
 const CONTEXT_LINE_COUNT: u32 = 3;
 const MAXIMUM_FRAMES_PER_ACTION: usize = 10;
+const TIMERS_OF_EDITOR_TIMEOUT: Duration = Duration::from_secs(30);
 
 type AppContext = BenchAppContext<'static, 'static>;
 type WindowContext = BenchWindowContext<'static, 'static>;
@@ -98,6 +99,14 @@ impl ClosedEditor {
             window,
             content,
         }
+    }
+
+    /// Waits until the timers of the closed editors are over, which keep memory until then.
+    pub fn wait_for_timers(&mut self) {
+        assert!(
+            self.app.settle_with_timers(TIMERS_OF_EDITOR_TIMEOUT),
+            "a closed editor keeps timers for more than {TIMERS_OF_EDITOR_TIMEOUT:?}"
+        );
     }
 
     pub fn open(mut self) -> OpenEditor {

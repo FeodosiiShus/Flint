@@ -667,6 +667,30 @@ impl<'a, 'measurement> BenchAppContext<'a, 'measurement> {
         }
     }
 
+    /// Finishes the work that is there and what the armed timers start when they are due. Returns
+    /// whether no timer was left at the end of `timeout`.
+    ///
+    /// A timer that nobody waits for anymore is kept until it is due, with all that belongs to it.
+    pub fn settle_with_timers(&mut self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.settle();
+            let last_timer_due = self
+                .background_executor
+                .dispatcher()
+                .as_threaded()
+                .expect("validated in BenchAppContext::build")
+                .last_timer_due();
+            let Some(due) = last_timer_due else {
+                return true;
+            };
+            if due > deadline {
+                return false;
+            }
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        }
+    }
+
     /// Finishes the work that is there and keeps timers from firing after it, for benchmarks that
     /// count instructions: clocks and delays would draw more frames the slower the machine is.
     pub fn settle_and_hold_timers(&mut self) {
