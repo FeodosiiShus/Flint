@@ -46,6 +46,17 @@ impl Attached {
     }
 }
 
+pub(super) fn text_box(editor: Entity<Editor>, cx: &App) -> impl IntoElement {
+    ui::field(cx)
+        .w_full()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(text_field(&editor, AgentText::Body, cx)),
+        )
+}
+
 struct PictureFile {
     path: PathBuf,
     image: Arc<Image>,
@@ -136,8 +147,10 @@ impl ElicitationCard {
     }
 
     /// Takes the files of a field away, as a picked option takes the place of an own answer.
-    pub(super) fn drop_files(&mut self, field_index: usize) {
-        if let Some(files) = self.attached.files.get_mut(field_index) {
+    pub(super) fn drop_files_for_option(&mut self, is_picked: bool, field_index: usize) {
+        if let Some(files) = self.attached.files.get_mut(field_index)
+            && is_picked
+        {
             files.clear();
         }
     }
