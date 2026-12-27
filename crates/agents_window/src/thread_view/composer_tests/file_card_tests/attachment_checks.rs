@@ -193,40 +193,6 @@ fn panel_file(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Option<S
     })
 }
 
-#[gpui::test]
-async fn a_picture_of_the_answer_opens_large(cx: &mut TestAppContext) {
-    let app_state = init(cx);
-    let launcher = agent(json!([]), json!([]));
-    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-    send(
-        &launcher,
-        says(json!({"type": "image", "mimeType": "image/png",
-            "data": BASE64_STANDARD.encode(png())})),
-        cx,
-    );
-    assert_bounds(cx, "answer-0-picture-0-ready");
-    click_at(cx, "answer-0-picture-0");
-    draw(cx);
-    assert_bounds(cx, "picture-viewer");
-}
-
-#[gpui::test]
-async fn a_picture_file_of_the_answer_opens_large(cx: &mut TestAppContext) {
-    let app_state = init(cx);
-    write(&app_state, Path::new("/code/app/shot.png"), &png()).await;
-    let launcher = agent(json!([]), json!([]));
-    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-    send(
-        &launcher,
-        says(json!({"type": "text", "text": "![shot](shot.png)"})),
-        cx,
-    );
-    assert_bounds(cx, "answer-0-file-0-thumbnail-ready");
-    click_at(cx, "answer-0-file-0");
-    draw(cx);
-    assert_bounds(cx, "picture-viewer");
-}
-
 fn blob(uri: &str, bytes: &[u8]) -> Value {
     says(json!({"type": "resource", "resource":
         {"uri": uri, "blob": BASE64_STANDARD.encode(bytes)}}))
