@@ -9,6 +9,10 @@ const GUTTER_SEPARATOR_WIDTH: Pixels = px(1.);
 const LINE_NUMBER_FONT_SIZE_DELTA: Pixels = px(-1.);
 const MINIMUM_LINE_NUMBER_FONT_SIZE: Pixels = px(1.);
 
+/// Puts the numbers and the code where the design has them.
+const NUMBERS_SHIFT_IN_DESIGN: Pixels = px(3.);
+/// The fold arrows reach this far into the side bearing of the digits.
+const FOLDS_OVER_SIDE_BEARING: Pixels = px(2.);
 const LINE_NUMBER_AREA_MINIMUM_WIDTH: Pixels = px(14.);
 const GAP_AFTER_ANNOTATIONS: Pixels = px(5.);
 const GUTTER_ICON_WIDTH: Pixels = px(14.);
@@ -33,6 +37,7 @@ pub(crate) struct GutterGaps {
     before_line_numbers: Pixels,
     after_line_numbers: Pixels,
     after_icons: Pixels,
+    pub(crate) icons_before_numbers: bool,
 }
 
 impl GutterGaps {
@@ -43,12 +48,14 @@ impl GutterGaps {
                 before_line_numbers: px(2.),
                 after_line_numbers: px(2.),
                 after_icons: px(2.),
+                icons_before_numbers: false,
             },
             UiDensity::Default | UiDensity::Comfortable => Self {
                 empty_annotation_area: px(4.),
                 before_line_numbers: px(4.),
-                after_line_numbers: px(4.),
+                after_line_numbers: Pixels::ZERO,
                 after_icons: px(4.),
+                icons_before_numbers: true,
             },
         }
     }
@@ -94,23 +101,34 @@ impl GutterContent {
         let leading_area_end = self
             .leading_area_width
             .unwrap_or(self.gaps.empty_annotation_area);
-        let (line_numbers_x, line_numbers_end, icon_area_x) = match self.line_numbers_width {
-            Some(line_numbers_width) => {
-                let line_numbers_x = leading_area_end + self.gaps.before_line_numbers;
-                let line_numbers_end = line_numbers_x + line_numbers_width;
-                (
-                    line_numbers_x,
-                    line_numbers_end,
-                    line_numbers_end + self.gaps.after_line_numbers,
-                )
-            }
-            None => (leading_area_end, leading_area_end, leading_area_end),
-        };
-        let fold_area_x = if self.icons {
-            icon_area_x + self.icon_area_width + self.gaps.after_icons
+        // In the design, breakpoints and run buttons stand before the numbers, so that the code
+        // follows close behind them. The compact gutter keeps them after the numbers.
+        let numbers_start = leading_area_end + self.gaps.before_line_numbers;
+        let icon_width = if self.icons {
+            self.icon_area_width + self.gaps.after_icons
         } else {
-            icon_area_x
+            Pixels::ZERO
         };
+        let (line_numbers_x, line_numbers_end, icon_area_x, fold_area_x) =
+            match self.line_numbers_width {
+                Some(width) if self.gaps.icons_before_numbers && self.icons => {
+                    let x = numbers_start + icon_width + NUMBERS_SHIFT_IN_DESIGN;
+                    let end = x + width;
+                    let folds = end + self.gaps.after_line_numbers - FOLDS_OVER_SIDE_BEARING;
+                    (x, end, numbers_start, folds)
+                }
+                Some(width) => {
+                    let end = numbers_start + width;
+                    let icon_area_x = end + self.gaps.after_line_numbers;
+                    (numbers_start, end, icon_area_x, icon_area_x + icon_width)
+                }
+                None => (
+                    leading_area_end,
+                    leading_area_end,
+                    leading_area_end,
+                    leading_area_end + icon_width,
+                ),
+            };
         let vcs_area_x = if self.folds {
             fold_area_x + FOLD_AREA_WIDTH
         } else {
@@ -283,16 +301,6 @@ fn left_edge_deleted_marker_width(setting: GitGutterWidth, line_height: Pixels) 
     }
 }
 
-pub(super) fn gutter_separator_bounds(gutter_bounds: Bounds<Pixels>) -> Bounds<Pixels> {
-    Bounds::new(
-        point(
-            gutter_bounds.right() - GUTTER_SEPARATOR_WIDTH,
-            gutter_bounds.top(),
-        ),
-        size(GUTTER_SEPARATOR_WIDTH, gutter_bounds.size.height),
-    )
-}
-
 pub(crate) fn line_number_font_size(buffer_font_size: Pixels) -> Pixels {
     (buffer_font_size + LINE_NUMBER_FONT_SIZE_DELTA).max(MINIMUM_LINE_NUMBER_FONT_SIZE)
 }
@@ -333,7 +341,6 @@ mod tests {
     use settings::PixelSetting;
 
     const LINE_HEIGHT: Pixels = px(20.);
-    const GUTTER_WIDTH: Pixels = px(60.);
     const MARKER_X: Pixels = px(54.);
     const JETBRAINS_MONO_12_DIGIT_ADVANCE: Pixels = px(7.2);
 
@@ -406,12 +413,12 @@ mod tests {
         assert_eq!(
             areas,
             GutterAreas {
-                line_numbers_x: px(8.),
-                line_numbers_end: px(30.),
-                icon_area_x: px(34.),
-                fold_area_x: px(54.),
-                vcs_marker_x: Some(px(68.)),
-                width: px(72.),
+                line_numbers_x: px(31.),
+                line_numbers_end: px(53.),
+                icon_area_x: px(8.),
+                fold_area_x: px(51.),
+                vcs_marker_x: Some(px(65.)),
+                width: px(69.),
                 text_margin: Some(px(2.)),
             }
         );
@@ -499,8 +506,8 @@ mod tests {
 
         assert_eq!(
             areas.line_numbers_x,
-            px(49.),
-            "the 5 px gap after the annotations and the 4 px gap before the line numbers"
+            px(72.),
+            "the annotations, their 5 px gap, a 4 px gap, the icon area and its 7 px gap come before the numbers"
         );
     }
 
@@ -723,16 +730,6 @@ mod tests {
     }
 
     #[test]
-    fn intellij_gutter_separator_is_one_pixel_at_the_gutter_edge() {
-        let gutter_bounds = Bounds::new(gutter_origin(), size(GUTTER_WIDTH, px(300.)));
-
-        assert_eq!(
-            gutter_separator_bounds(gutter_bounds),
-            Bounds::new(point(px(69.), px(5.)), size(px(1.), px(300.))),
-        );
-    }
-
-    #[test]
     fn intellij_gutter_line_numbers_are_one_pixel_smaller_than_the_buffer_font() {
         assert_eq!(line_number_font_size(px(14.)), px(13.));
         assert_eq!(line_number_font_size(px(0.5)), px(1.));
@@ -757,15 +754,15 @@ mod tests {
     }
 
     #[test]
-    fn intellij_gutter_default_density_file_without_icons_keeps_eight_pixels_before_the_folds() {
+    fn default_density_folds_start_in_the_side_bearing_of_the_numbers() {
         let areas = GutterContent {
             icon_area_width: icon_area_width(false),
             ..full_gutter(UiDensity::Default, 3)
         }
         .layout();
 
-        assert_eq!(areas.line_numbers_end, px(30.));
-        assert_eq!(areas.fold_area_x - areas.line_numbers_end, px(8.));
+        assert_eq!(areas.line_numbers_end, px(37.));
+        assert_eq!(areas.fold_area_x - areas.line_numbers_end, px(-2.));
     }
 
     #[test]

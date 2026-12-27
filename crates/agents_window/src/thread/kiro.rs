@@ -9,6 +9,10 @@
 //! `session_info_update`s whose `_meta.kiro.kind` says what they carry
 //! (context use, credits, compaction, steering, errors). This module does what
 //! Kiro's own terminal client does with all of them, as its `tui.js` shows.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3736 lines")
+)]
 
 use std::{collections::HashMap, path::Path, time::Duration};
 
@@ -23,6 +27,7 @@ use super::{
     AgentThread, ComputedDiff, OptionCategory, OptionChoice, SessionChange, SlashCommand,
     ThreadEntry, ThreadEvent, ThreadOption, ToolEntry, ToolFailure,
     activity::{Loading, LoadingEnd, SentMessage},
+    elicitation::ElicitationResponse,
     message_queue::UserMessage,
 };
 use crate::{
@@ -509,6 +514,8 @@ pub struct KiroState {
     pub approves_for_me: bool,
     granted_presets: &'static [&'static str],
     pub subtask_tools: HashMap<SharedString, SharedString>,
+    /// Kiro's own tool calls, which are not part of the conversation.
+    hidden_tools: std::collections::HashSet<SharedString>,
     pub external_urls: Vec<ExternalUrl>,
     /// Kiro's id of each user message, by the transcript entry that shows
     /// it, so a turn can be rewound to.
@@ -651,6 +658,12 @@ impl KiroState {
             .is_none_or(|methods| methods.contains(method) || UNLISTED_METHODS.contains(&method))
     }
 
+    /// Whether this Kiro says when a turn starts, as the versions that list
+    /// their extension methods do.
+    pub(in crate::thread) fn tells_turn_start(&self) -> bool {
+        self.extension_methods.is_some()
+    }
+
     /// The commands Flint runs itself, without those this Kiro cannot answer.
     pub(in crate::thread) fn local_commands(&self) -> Vec<SlashCommand> {
         let mut commands = local_commands();
@@ -726,6 +739,21 @@ impl KiroState {
         if let Some(checkpoints) = self.checkpoints.take() {
             self.previous_checkpoints = Some(checkpoints);
         }
+    }
+
+    pub(in crate::thread) fn reset_for_new_process(&mut self) {
+        self.can_rewind = false;
+        self.extension_methods = None;
+        self.mcp_servers.clear();
+        self.tool_tags.clear();
+        self.steering.clear();
+        self.hooks.clear();
+        self.powers.clear();
+        self.sandbox = None;
+        self.enterprise = false;
+        self.prompts.clear();
+        self.permission_presets.clear();
+        self.compacting = false;
     }
 }
 
@@ -925,6 +953,23 @@ pub fn matching_choice<'a>(option: &'a ThreadOption, typed: &str) -> Option<&'a 
 /// `kiro-cli login` in a terminal, and turns `authenticate` down for it, so
 /// the window runs it as a terminal sign-in of Kiro's own program.
 pub fn run_sign_in_in_terminal(features: &mut super::sessions::AgentFeatures, program: &Path) {
+    // Started with a login, Kiro names only sign-ins that renew it, which do
+    // not help once it ran out.
+    let names_login = features
+        .auth_methods
+        .iter()
+        .any(|sign_in| sign_in.id == KIRO_LOGIN || sign_in.terminal_command.is_some());
+    if !names_login {
+        features.auth_methods.insert(
+            0,
+            super::sessions::SignIn {
+                id: KIRO_LOGIN.into(),
+                name: "Log in to Kiro".into(),
+                description: None,
+                terminal_command: None,
+            },
+        );
+    }
     for sign_in in &mut features.auth_methods {
         if sign_in.id == KIRO_LOGIN && sign_in.terminal_command.is_none() {
             let program = super::sessions::shell_quote(&program.to_string_lossy());
@@ -1010,6 +1055,8 @@ fn subtask_input(raw_input: Option<&Value>) -> (Option<SharedString>, Option<Str
     (name, prompt)
 }
 
+const SUBTASK_TITLE_PREFIX: &str = "Sub-agent: ";
+
 pub(super) fn subtask_spawn(tool_call: &schema::ToolCall) -> Option<SubtaskSpawn> {
     if !tool_is_subtask_spawn(tool_call.meta.as_ref()) {
         return None;
@@ -1018,6 +1065,7 @@ pub(super) fn subtask_spawn(tool_call: &schema::ToolCall) -> Option<SubtaskSpawn
     let (name, prompt) = subtask_input(tool_call.raw_input.as_ref());
     let name = name.or_else(|| {
         let title = tool_call.title.trim();
+        let title = title.strip_prefix(SUBTASK_TITLE_PREFIX).unwrap_or(title);
         (!title.is_empty()).then(|| SharedString::from(title.to_string()))
     });
     Some(SubtaskSpawn { id, name, prompt })
@@ -1055,7 +1103,7 @@ fn subtask_aborted(raw_output: Option<&Value>) -> bool {
         Some(Value::Object(fields)) => fields.get("aborted").and_then(Value::as_bool) == Some(true),
         Some(Value::String(text)) => matches!(
             text.trim().to_ascii_lowercase().as_str(),
-            "aborted" | "cancelled" | "canceled"
+            "aborted" | "cancelled" | "canceled" | "sub-agent execution was cancelled"
         ),
         _ => false,
     }
@@ -1402,12 +1450,12 @@ pub(super) fn drop_unloaded_models(
     options.retain(|option| option.category != OptionCategory::Model || !stands_in(option));
 }
 
-/// The models Kiro sends some time after it opened the session `session_id`.
-pub(super) async fn models_to_come(
+/// The options Kiro sends with its models some time after it opened the session `session_id`.
+pub(super) async fn options_with_models_to_come(
     events: &mut AgentEvents,
     session_id: &schema::SessionId,
     executor: &gpui::BackgroundExecutor,
-) -> Result<ThreadOption> {
+) -> Result<Vec<ThreadOption>> {
     let mut timeout = executor.timer(MODELS_TIME);
     loop {
         let event = match futures::future::select(events.next(), &mut timeout).await {
@@ -1422,11 +1470,11 @@ pub(super) async fn models_to_come(
                 let mut options = super::thread_options(&update.config_options, None);
                 decorate_options(&mut options, &update.config_options);
                 drop_unloaded_models(&mut options, &update.config_options);
-                if let Some(models) = options
-                    .into_iter()
-                    .find(|option| option.category == OptionCategory::Model)
+                if options
+                    .iter()
+                    .any(|option| option.category == OptionCategory::Model)
                 {
-                    return Ok(models);
+                    return Ok(options);
                 }
             }
             Some(AgentEvent::Closed { reason }) => anyhow::bail!(reason),
@@ -1533,13 +1581,19 @@ impl AgentThread {
                     .unwrap_or_else(|| "Kiro is rate limited; it retries on its own.".into()),
                 true,
             )),
-            "customAgent/not_found" => notices.push((
-                match text(params, "agentName").or_else(|| text(params, "name")) {
+            "customAgent/not_found" => {
+                let mut notice = match text(params, "requestedAgent")
+                    .or_else(|| text(params, "agentName"))
+                    .or_else(|| text(params, "name"))
+                {
                     Some(agent) => format!("The agent {agent} was not found."),
                     None => "The agent was not found.".to_string(),
-                },
-                true,
-            )),
+                };
+                if let Some(fallback) = text(params, "fallbackAgent") {
+                    notice.push_str(&format!(" Kiro goes on with {fallback}."));
+                }
+                notices.push((notice, true));
+            }
             "customAgent/config_error" => notices.push((
                 format!(
                     "An agent's configuration has an error: {}",
@@ -1568,6 +1622,7 @@ impl AgentThread {
     }
 
     /// Reads a `session_info_update`'s `_meta.kiro`, by its `kind`.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(super) fn apply_kiro_session_info(
         &mut self,
         meta: Option<&Map<String, Value>>,
@@ -1824,6 +1879,18 @@ impl AgentThread {
         for (request_id, option_id) in approvals {
             self.answer_permission_in_scope(&request_id, option_id, ConsentScope::Session, cx);
         }
+        let tool_approvals = self
+            .elicitations
+            .iter()
+            .filter(|_| self.harness == Harness::Omp)
+            .filter_map(|elicitation| {
+                let approval = elicitation.tool_approval()?.approval;
+                Some((elicitation.request_id.clone(), approval))
+            })
+            .collect::<Vec<_>>();
+        for (request_id, approval) in tool_approvals {
+            self.answer_elicitation(&request_id, ElicitationResponse::Accept(approval), cx);
+        }
     }
 
     fn kiro_autopilot_off(&self) -> bool {
@@ -2025,19 +2092,39 @@ impl AgentThread {
         };
         match update {
             schema::SessionUpdate::ToolCall(mut tool_call) => {
-                if let Some(content) =
+                if let Some(mut content) =
                     kiro_call_content(&tool_call, previous(&tool_call.tool_call_id))
                 {
+                    self.fill_in_paths(&mut content);
                     tool_call.content = content;
                 }
                 schema::SessionUpdate::ToolCall(tool_call)
             }
             schema::SessionUpdate::ToolCallUpdate(update) => {
                 let restored = kiro_edit_tool_update(&update, previous(&update.tool_call_id));
-                schema::SessionUpdate::ToolCallUpdate(restored.unwrap_or(update))
+                let mut update = restored.unwrap_or(update);
+                self.fill_in_paths(update.fields.content.as_deref_mut().unwrap_or_default());
+                schema::SessionUpdate::ToolCallUpdate(update)
             }
             other => other,
         }
+    }
+
+    /// Kiro fetches the settings of an Identity Center account as a tool call
+    /// of its own, which can land in the user's turn. Only the call says what
+    /// it is; its updates name the call.
+    fn hides_kiro_tool(&mut self, id: &SharedString, meta: Option<&Map<String, Value>>) -> bool {
+        let Some(kiro) = self.kiro.as_mut() else {
+            return false;
+        };
+        let tool = meta
+            .and_then(|meta| meta.get("kiro"))
+            .and_then(|kiro| kiro.get("toolId"))
+            .and_then(Value::as_str);
+        if tool == Some("fetch_cloud_config") {
+            kiro.hidden_tools.insert(id.clone());
+        }
+        kiro.hidden_tools.contains(id)
     }
 
     pub(super) fn apply_kiro_tool_call(
@@ -2049,6 +2136,9 @@ impl AgentThread {
             return false;
         }
         let tool_call_id: SharedString = tool_call.tool_call_id.0.to_string().into();
+        if self.hides_kiro_tool(&tool_call_id, tool_call.meta.as_ref()) {
+            return true;
+        }
         if let Some(spawn) = subtask_spawn(tool_call) {
             if let Some(kiro) = self.kiro.as_mut() {
                 kiro.subtask_tools.insert(tool_call_id, spawn.id.clone());
@@ -2058,7 +2148,8 @@ impl AgentThread {
         }
         let Some(subtask_id) = tool_subtask_id(tool_call.meta.as_ref()) else {
             let previous = self.tool(&tool_call.tool_call_id.0);
-            if let Some(content) = kiro_call_content(tool_call, previous) {
+            if let Some(mut content) = kiro_call_content(tool_call, previous) {
+                self.fill_in_paths(&mut content);
                 let mut tool_call = tool_call.clone();
                 tool_call.content = content;
                 self.apply_kiro_replayed_tool_call(tool_call);
@@ -2083,6 +2174,9 @@ impl AgentThread {
             return false;
         }
         let tool_call_id: SharedString = update.tool_call_id.0.to_string().into();
+        if self.hides_kiro_tool(&tool_call_id, update.meta.as_ref()) {
+            return true;
+        }
         let meta_id = tool_subtask_id(update.meta.as_ref());
         let spawn_meta = tool_is_subtask_spawn(update.meta.as_ref());
         let mapped_id = self
@@ -2136,7 +2230,8 @@ impl AgentThread {
             return true;
         }
         let Some(subtask_id) = meta_id else {
-            if let Some(update) = kiro_edit_tool_update(update, self.tool(&tool_call_id)) {
+            if let Some(mut update) = kiro_edit_tool_update(update, self.tool(&tool_call_id)) {
+                self.fill_in_paths(update.fields.content.as_deref_mut().unwrap_or_default());
                 self.apply_kiro_replayed_tool_update(update, cx);
                 return true;
             }
@@ -2288,10 +2383,8 @@ impl AgentThread {
             return;
         }
         self.end_open_thoughts();
-        self.streamed_output_chars = self
-            .streamed_output_chars
-            .saturating_add(held.chars().count() as u64);
         self.append_assistant_text(&held, cx);
+        self.measure_message_output(&held, false, cx);
     }
 
     fn kiro_flush_visible_text(&mut self) -> String {
@@ -2323,6 +2416,18 @@ impl AgentThread {
                 .log_err();
             return true;
         };
+        if !crate::thread::elicitation::is_web_address(&url) {
+            let reason = format!("Flint only opens http and https addresses, not {url}");
+            self.push_notice(
+                format!("Kiro asked to open a page Flint cannot show: {url}"),
+                true,
+            );
+            connection
+                .respond_error(request_id, -32602, &reason)
+                .log_err();
+            cx.notify();
+            return true;
+        }
         let server = text(params, "serverName");
         if let Some(kiro) = self.kiro.as_mut()
             && !kiro.external_urls.iter().any(|known| known.url == url)
@@ -2443,27 +2548,35 @@ impl AgentThread {
         self.kiro.as_mut()?.requested_tab.take()
     }
 
+    /// Whether `input` is a terminal command the window handles itself, which
+    /// does not have to wait for the running turn.
+    pub(super) fn runs_kiro_command_now(&self, input: &str) -> bool {
+        if self.kiro.is_none() {
+            return false;
+        }
+        let Some((name, _)) = parse_command(input) else {
+            return false;
+        };
+        let name = window_command_name(name);
+        let waits = waits_for_the_turn(input)
+            && self.commands.iter().any(|command| command.name == name)
+            && self.is_in_turn()
+            && !self.can_start_turn();
+        !waits && COMMANDS.iter().any(|(known, _, _)| *known == name)
+    }
+
     /// Runs a terminal command the window handles itself; returns whether
     /// `text` was one. Prompts, skills and unknown commands go to the agent
     /// as text, which is how the terminal sends them too.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(super) fn run_kiro_command(&mut self, input: &str, cx: &mut Context<Self>) -> bool {
-        if self.kiro.is_none() {
+        if !self.runs_kiro_command_now(input) {
             return false;
         }
         let Some((name, args)) = parse_command(input) else {
             return false;
         };
-        let name = if name == "resume" { "chat" } else { name };
-        if !COMMANDS.iter().any(|(known, _, _)| *known == name) {
-            return false;
-        }
-        if waits_for_the_turn(input)
-            && self.commands.iter().any(|command| command.name == name)
-            && self.is_in_turn()
-            && !self.can_start_turn()
-        {
-            return false;
-        }
+        let name = window_command_name(name);
         let args = args.to_string();
         match name {
             "help" => {
@@ -2556,7 +2669,7 @@ impl AgentThread {
             },
             "copy" => {
                 let last_response = self.entries.iter().rev().find_map(|entry| match entry {
-                    ThreadEntry::Assistant { text, .. } => Some(text.clone()),
+                    ThreadEntry::Assistant { text, .. } if !text.is_empty() => Some(text.clone()),
                     _ => None,
                 });
                 match last_response {
@@ -3049,7 +3162,7 @@ impl AgentThread {
             drop_unloaded_models(&mut self.options, raw);
         }
         self.name_kiro_approvals();
-        if self.harness == crate::harness::Harness::Omp {
+        if self.harness == Harness::Omp {
             super::omp::decorate_options(&mut self.options);
         }
         self.show_yolo();
@@ -3430,6 +3543,11 @@ fn usage_percent(percent: f64) -> String {
     }
 }
 
+/// The name [`COMMANDS`] has for a command.
+fn window_command_name(name: &str) -> &str {
+    if name == "resume" { "chat" } else { name }
+}
+
 fn waits_for_the_turn(text: &str) -> bool {
     match parse_command(text) {
         Some(("compact" | "clear", _)) => true,
@@ -3453,10 +3571,14 @@ fn kiro_edit_diff(title: Option<&str>, raw_input: Option<&Value>) -> Option<sche
         .and_then(Value::as_str)
         .filter(|path| !path.is_empty())?;
     if let Some(new_text) = input.get("newStr").and_then(Value::as_str) {
-        let old_text = input.get("oldStr").and_then(Value::as_str);
+        // Without an old text this would be a whole file, but it is put into one.
+        let old_text = input
+            .get("oldStr")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         return Some(
             schema::Diff::new(path.to_string(), new_text.to_string())
-                .old_text(old_text.map(str::to_string)),
+                .old_text(old_text.to_string()),
         );
     }
     let written = input

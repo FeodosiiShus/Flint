@@ -31,11 +31,13 @@ pub(crate) fn search(
         .await;
         picker
             .update(cx, |picker, cx| {
-                picker
-                    .delegate
-                    .apply_results(search_id, Source::Actions, cx, |results| {
-                        results.actions = matches
-                    });
+                picker.delegate.apply_results(
+                    search_id,
+                    Source::Actions,
+                    matches.is_empty(),
+                    cx,
+                    |results| results.actions = matches,
+                );
             })
             .ok();
     })

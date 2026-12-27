@@ -1,0 +1,353 @@
+name: Run checks
+
+# The jobs that checks.yml planned. They are a workflow of their own so that checks.yml can let the
+# whole group wait for its turn, which takes no runner.
+on:
+  workflow_call:
+    inputs:
+      format:
+        type: boolean
+        required: true
+      check-app:
+        type: boolean
+        required: true
+      clippy:
+        type: boolean
+        required: true
+      clippy-macos:
+        type: boolean
+        required: true
+      unused-dependencies:
+        type: boolean
+        required: true
+      dylint:
+        type: boolean
+        required: true
+      lint-tests:
+        type: boolean
+        required: true
+      audit:
+        type: boolean
+        required: true
+      shards:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  format:
+    name: Format and dependencies
+    if: inputs.format || inputs.audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Check formatting
+        if: inputs.format
+        background: true
+        run: |
+          toolchain="$(awk -F'"' '/^channel/ {print $2}' rust-toolchain.toml)"
+          rustup toolchain install "$toolchain" --profile minimal --component rustfmt
+          cargo "+$toolchain" fmt --all -- --check
+
+      # The limits are in loq.toml. Nothing is compiled.
+      - name: Check that no file is too long
+        if: inputs.format
+        background: true
+        run: pipx run loq==0.2.0 check
+
+      - name: Install cargo-audit
+        if: ${{ !cancelled() && inputs.audit }}
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        with:
+          tool: cargo-audit
+
+      # RustSec's database of vulnerable, unsound and unmaintained crates, checked against the
+      # locked versions; unmaintained crates only warn. audit.yml finds new entries of the database.
+      - name: Check Cargo.lock against the RustSec advisory database
+        if: ${{ !cancelled() && inputs.audit }}
+        run: cargo audit
+
+  clippy:
+    name: Clippy
+    if: inputs.clippy || inputs.check-app || inputs.unused-dependencies
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        id: setup
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-check
+
+      # Clippy sees the crates with the features that the tests turn on. The app has to compile
+      # without them too.
+      - name: Check app crates compile
+        if: inputs.check-app
+        run: cargo check --locked --package zed --package cli
+
+      # The workspace lints in Cargo.toml only hold if something checks them.
+      - name: Run clippy
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.clippy }}
+        run: cargo clippy --locked --workspace --all-targets -- --deny warnings
+
+      - name: Install cargo-shear
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.unused-dependencies }}
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        with:
+          tool: cargo-shear
+
+      - name: Check for unused dependencies
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && inputs.unused-dependencies }}
+        run: cargo shear --locked --deny-warnings
+
+  clippy-macos:
+    name: Clippy for macOS
+    if: inputs.clippy-macos
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: macos-check
+
+      - name: Run clippy on the code for macOS
+        run: script/clippy-for-macos
+
+  dylint:
+    name: Dylint
+    if: inputs.dylint || inputs.lint-tests
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      # Restored before the install, so the install can skip the cached dylint binaries.
+      - name: Set up Rust
+        id: setup
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-dylint
+          lint-toolchain: "true"
+
+      - name: Install dylint tools and pinned nightly
+        id: install
+        run: script/install-dylint
+
+      - name: Run our lints on every crate
+        if: inputs.dylint
+        run: |
+          set -o pipefail
+          script/lint-own-rules 2>&1 | tee "${RUNNER_TEMP}/dylint.log"
+
+      - name: Run custom lint UI tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.lint-tests }}
+        working-directory: tooling/lints
+        run: |
+          set -o pipefail
+          cargo test 2>&1 | tee -a "${RUNNER_TEMP}/dylint.log"
+
+      - name: Failure summary
+        if: always()
+        env:
+          SUMMARY_TITLE: Dylint
+          SUMMARY_LOG_NAME: dylint.log
+        run: python3 script/ci-failure-summary.py
+
+  test:
+    name: Tests (${{ matrix.shard.name }})
+    if: inputs.shards != '[]'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        id: setup
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-tests
+          test-environment: "true"
+
+      - name: Configure git identity
+        run: |
+          git config --global user.name "Flint CI"
+          git config --global user.email "flint-ci@users.noreply.github.com"
+
+      - name: Run tests
+        env:
+          SHARD_PACKAGES: ${{ matrix.shard.packages }}
+          SHARD_FEATURES: ${{ matrix.shard.features }}
+          SHARD_PARTITION: ${{ matrix.shard.partition }}
+        run: |
+          set -o pipefail
+          arguments=(nextest run --locked --profile ci --tests --no-tests=warn)
+          for package in ${SHARD_PACKAGES}; do
+            arguments+=(--package "${package}")
+          done
+          if [ -n "${SHARD_FEATURES}" ]; then
+            arguments+=(--features "${SHARD_FEATURES}")
+          fi
+          if [ -n "${SHARD_PARTITION}" ]; then
+            arguments+=(--partition "${SHARD_PARTITION}")
+          fi
+          mkdir -p target/nextest/ci
+          exit_code=0
+          cargo "${arguments[@]}" 2>&1 | tee "${RUNNER_TEMP}/nextest.log" || exit_code=$?
+          echo "$exit_code" > target/nextest/ci/exit-code
+          exit "$exit_code"
+
+      - name: Run gpui doctests
+        if: >-
+          !cancelled() && steps.setup.outcome == 'success'
+          && contains(format(' {0} ', matrix.shard.packages), ' gpui ')
+          && (matrix.shard.partition == '' || startsWith(matrix.shard.partition, 'slice:1/'))
+        run: |
+          set -o pipefail
+          exit_code=0
+          cargo test --locked --doc --package gpui 2>&1 | tee -a "${RUNNER_TEMP}/nextest.log" || exit_code=$?
+          if [ "$exit_code" -ne 0 ]; then
+            echo "$exit_code" > target/nextest/ci/exit-code
+          fi
+          exit "$exit_code"
+
+      - name: Failure summary
+        if: always()
+        env:
+          SUMMARY_TITLE: Tests (${{ matrix.shard.name }})
+          SUMMARY_LOG_NAME: nextest.log
+        run: python3 script/ci-failure-summary.py
+
+      # A report that is downloaded alone gets no folder, so its files have to name the shard.
+      - name: Number the test report
+        if: ${{ !cancelled() }}
+        env:
+          SHARD_INDEX: ${{ strategy.job-index }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/report"
+          if [ -f target/nextest/ci/junit.xml ]; then
+            cp target/nextest/ci/junit.xml "${RUNNER_TEMP}/report/junit-${SHARD_INDEX}.xml"
+          fi
+          if [ -f target/nextest/ci/exit-code ]; then
+            cp target/nextest/ci/exit-code "${RUNNER_TEMP}/report/exit-code-${SHARD_INDEX}"
+          fi
+
+      - name: Upload test report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: junit-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/report
+          retention-days: 1
+          overwrite: true
+
+  record:
+    name: Record what passed
+    needs:
+      - format
+      - clippy
+      - clippy-macos
+      - dylint
+      - test
+    # Also after a failure or a newer push, so that the next run only repeats what has not passed yet.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        if: always()
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Download the plan
+        if: always()
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+
+      - name: Download test reports
+        if: always()
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: junit-*
+          path: ${{ runner.temp }}/reports
+
+      - name: Restore what already passed in this pull request
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/passed-checks.json
+          key: passed-checks-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: passed-checks-
+
+      - name: Record what passed
+        id: record
+        if: always() && github.event_name == 'pull_request'
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/reports"
+          script/ci-plan record \
+            --plan "${RUNNER_TEMP}/plan/plan.json" \
+            --reports "${RUNNER_TEMP}/reports" \
+            --job-results "$JOB_RESULTS" \
+            --passed "${RUNNER_TEMP}/passed-checks.json"
+
+      - name: Save what passed
+        if: always() && steps.record.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/passed-checks.json
+          key: passed-checks-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Merge test timings
+        if: ${{ !cancelled() && needs.test.result == 'success' }}
+        run: |
+          script/ci-plan timings \
+            --junit "${RUNNER_TEMP}/reports" \
+            --previous "${RUNNER_TEMP}/plan/test-timings.json" \
+            --output "${RUNNER_TEMP}/test-timings.json"
+
+      - name: Upload test timings
+        if: ${{ !cancelled() && needs.test.result == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: test-timings
+          path: ${{ runner.temp }}/test-timings.json
+          retention-days: 90
+          overwrite: true

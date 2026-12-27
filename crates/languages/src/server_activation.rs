@@ -115,17 +115,21 @@ fn rule(activation: &ServerActivation) -> ServerActivationRule {
 /// hold memory and report that it cannot lint.
 pub(crate) struct InstalledToolFit {
     package: &'static str,
-    /// Whether folders share a server only when they install the same version, for a server
-    /// that is the project's own binary rather than one loading each project's library.
-    pins_version: bool,
+    sharing: ServerSharing,
+}
+
+/// Which folders of a window one server may serve.
+#[derive(Clone, Copy)]
+pub(crate) enum ServerSharing {
+    /// Folders that install the same version, for a server that is the project's own binary.
+    SameVersion,
+    /// Every folder runs its own server.
+    Never,
 }
 
 impl InstalledToolFit {
-    pub(crate) fn new(package: &'static str, pins_version: bool) -> Self {
-        Self {
-            package,
-            pins_version,
-        }
+    pub(crate) fn new(package: &'static str, sharing: ServerSharing) -> Self {
+        Self { package, sharing }
     }
 }
 
@@ -135,7 +139,15 @@ impl ServerProjectFit for InstalledToolFit {
         match language::find_installed_package(fs, worktree_root, self.package).await {
             Some(installed) => ProjectFit {
                 serves: true,
-                installation: self.pins_version.then(|| installed.installation()),
+                installation: Some(match self.sharing {
+                    ServerSharing::SameVersion => installed.installation(),
+                    ServerSharing::Never => format!(
+                        "{} for {}",
+                        installed.installation(),
+                        worktree_root.display()
+                    )
+                    .into(),
+                }),
             },
             None => ProjectFit {
                 serves: false,
@@ -193,7 +205,7 @@ mod server_activation_tests {
         };
         assert_eq!(
             probe(
-                InstalledToolFit::new("oxlint", true),
+                InstalledToolFit::new("oxlint", ServerSharing::SameVersion),
                 util::path!("/projects/monorepo/packages/web")
             )
             .await,
@@ -205,19 +217,21 @@ mod server_activation_tests {
         );
         assert_eq!(
             probe(
-                InstalledToolFit::new("oxlint", false),
+                InstalledToolFit::new("oxlint", ServerSharing::Never),
                 util::path!("/projects/monorepo")
             )
             .await,
             ProjectFit {
                 serves: true,
-                installation: None,
+                installation: Some(
+                    concat!("oxlint@1.20.0 for ", util::path!("/projects/monorepo")).into()
+                ),
             },
-            "a server loading each project's library is shared by every version"
+            "a server that is never shared is tied to its folder"
         );
         assert_eq!(
             probe(
-                InstalledToolFit::new("oxlint", true),
+                InstalledToolFit::new("oxlint", ServerSharing::SameVersion),
                 util::path!("/projects/uninstalled")
             )
             .await,
@@ -269,7 +283,7 @@ mod server_activation_tests {
         let probe = |root: &'static str| {
             let fs = fs.clone();
             async move {
-                InstalledToolFit::new("oxlint", true)
+                InstalledToolFit::new("oxlint", ServerSharing::SameVersion)
                     .probe(Path::new(root), &[], fs.as_ref())
                     .await
             }

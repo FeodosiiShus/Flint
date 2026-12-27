@@ -333,8 +333,27 @@
     "use_key_equivalents": true,
     "bindings": {
       "enter": "menu::Confirm",
+      "escape": "agents_window::DismissElicitation",
       "tab": "menu::SelectNext",
       "shift-tab": "menu::SelectPrevious",
+      "1": "agents_window::PickOption1",
+      "2": "agents_window::PickOption2",
+      "3": "agents_window::PickOption3",
+      "4": "agents_window::PickOption4",
+      "5": "agents_window::PickOption5",
+      "6": "agents_window::PickOption6",
+      "7": "agents_window::PickOption7",
+      "8": "agents_window::PickOption8",
+      "9": "agents_window::PickOption9",
+      "alt-1": "agents_window::AltPickOption1",
+      "alt-2": "agents_window::AltPickOption2",
+      "alt-3": "agents_window::AltPickOption3",
+      "alt-4": "agents_window::AltPickOption4",
+      "alt-5": "agents_window::AltPickOption5",
+      "alt-6": "agents_window::AltPickOption6",
+      "alt-7": "agents_window::AltPickOption7",
+      "alt-8": "agents_window::AltPickOption8",
+      "alt-9": "agents_window::AltPickOption9",
     },
   },
   {
@@ -1744,6 +1763,14 @@
     }
   },
   {
+    "context": "AgentsWindow > AgentPrompt > Editor && !showing_completions",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "agents_window::StartSession",
+      "shift-enter": "editor::Newline"
+    }
+  },
+  {
     "context": "AgentPrompt > Editor && !showing_completions",
     "use_key_equivalents": true,
     "bindings": {
@@ -1817,9 +1844,31 @@
     "context": "AgentThread",
     "use_key_equivalents": true,
     "bindings": {
+      "cmd-f": "agents_window::FindInConversation",
+      "cmd-g": "agents_window::FindNextMatch",
+      "cmd-shift-g": "agents_window::FindPreviousMatch",
+      "cmd-v": "editor::Paste",
       "cmd-y": "agents_window::AllowOnce",
       "cmd-alt-y": "agents_window::AllowAlways",
       "cmd-alt-z": "agents_window::RejectOnce",
+      "1": "agents_window::PickOption1",
+      "2": "agents_window::PickOption2",
+      "3": "agents_window::PickOption3",
+      "4": "agents_window::PickOption4",
+      "5": "agents_window::PickOption5",
+      "6": "agents_window::PickOption6",
+      "7": "agents_window::PickOption7",
+      "8": "agents_window::PickOption8",
+      "9": "agents_window::PickOption9",
+      "alt-1": "agents_window::AltPickOption1",
+      "alt-2": "agents_window::AltPickOption2",
+      "alt-3": "agents_window::AltPickOption3",
+      "alt-4": "agents_window::AltPickOption4",
+      "alt-5": "agents_window::AltPickOption5",
+      "alt-6": "agents_window::AltPickOption6",
+      "alt-7": "agents_window::AltPickOption7",
+      "alt-8": "agents_window::AltPickOption8",
+      "alt-9": "agents_window::AltPickOption9",
       "pageup": "agents_window::ScrollPageUp",
       "pagedown": "agents_window::ScrollPageDown",
       "home": "agents_window::ScrollToTop",
@@ -1838,6 +1887,15 @@
     }
   },
   {
+    "context": "AgentFind > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "agents_window::FindNextMatch",
+      "shift-enter": "agents_window::FindPreviousMatch",
+      "escape": "menu::Cancel"
+    }
+  },
+  {
     // The composer is too low to need its own page keys.
     "context": "AgentComposer > Editor",
     "use_key_equivalents": true,
@@ -1845,6 +1903,24 @@
       "cmd-y": "agents_window::AllowOnce",
       "cmd-alt-y": "agents_window::AllowAlways",
       "cmd-alt-z": "agents_window::RejectOnce",
+      "1": "agents_window::PickOption1",
+      "2": "agents_window::PickOption2",
+      "3": "agents_window::PickOption3",
+      "4": "agents_window::PickOption4",
+      "5": "agents_window::PickOption5",
+      "6": "agents_window::PickOption6",
+      "7": "agents_window::PickOption7",
+      "8": "agents_window::PickOption8",
+      "9": "agents_window::PickOption9",
+      "alt-1": "agents_window::AltPickOption1",
+      "alt-2": "agents_window::AltPickOption2",
+      "alt-3": "agents_window::AltPickOption3",
+      "alt-4": "agents_window::AltPickOption4",
+      "alt-5": "agents_window::AltPickOption5",
+      "alt-6": "agents_window::AltPickOption6",
+      "alt-7": "agents_window::AltPickOption7",
+      "alt-8": "agents_window::AltPickOption8",
+      "alt-9": "agents_window::AltPickOption9",
       "pageup": "agents_window::ScrollPageUp",
       "pagedown": "agents_window::ScrollPageDown",
       "shift-pageup": "agents_window::ScrollToPreviousPrompt",
@@ -1869,6 +1945,25 @@
       "pagedown": "menu::SelectLast",
       "shift-pageup": "menu::SelectFirst",
       "shift-pagedown": "menu::SelectLast"
+    }
+  },
+  {
+    "context": "AgentModelHub > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "menu::Confirm",
+      "escape": "menu::Cancel",
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+      "home": "menu::SelectFirst",
+      "end": "menu::SelectLast",
+      "pageup": "agents_window::ModelHubPageUp",
+      "pagedown": "agents_window::ModelHubPageDown",
+      "left": "agents_window::ModelHubPreviousProvider",
+      "right": "agents_window::ModelHubNextProvider",
+      "tab": "agents_window::ModelHubNextTab",
+      "shift-tab": "agents_window::ModelHubNextTab",
+      "cmd-e": "agents_window::ModelHubEffort"
     }
   }
 ]

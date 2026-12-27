@@ -18,6 +18,10 @@ fn blank_tool(kind: ToolKind, status: ToolCallStatus) -> ToolEntry {
         raw_input: None,
         tool_name: None,
         failure: None,
+        background: false,
+        line: None,
+        images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     }
 }
@@ -442,41 +446,6 @@ fn kiro_file_name_empty_is_empty() {
 }
 
 #[test]
-fn kiro_truncate_short_text_unchanged() {
-    assert_eq!(kiro_truncate("hello", 10), "hello");
-}
-
-#[test]
-fn kiro_truncate_exact_length_unchanged() {
-    assert_eq!(kiro_truncate("hello", 5), "hello");
-}
-
-#[test]
-fn kiro_truncate_long_text_adds_ellipsis() {
-    assert_eq!(kiro_truncate("hello world", 5), "hell…");
-}
-
-#[test]
-fn kiro_truncate_one_char_limit() {
-    assert_eq!(kiro_truncate("hello", 1), "…");
-}
-
-#[test]
-fn kiro_truncate_zero_limit_still_yields_ellipsis() {
-    assert_eq!(kiro_truncate("hello", 0), "…");
-}
-
-#[test]
-fn kiro_truncate_counts_unicode_chars() {
-    assert_eq!(kiro_truncate("привет мир", 6), "приве…");
-}
-
-#[test]
-fn kiro_truncate_emoji_not_split() {
-    assert_eq!(kiro_truncate("a🎉b🎉c", 3), "a🎉…");
-}
-
-#[test]
 fn kiro_range_summary_offset_and_limit() {
     assert_eq!(
         kiro_range_summary(&json!({"offset": 10, "limit": 5})).as_deref(),
@@ -555,7 +524,7 @@ fn kiro_tool_view_reads_simple_command() {
     let tool = kiro_tool_input(json!({"command": "ls -la"}));
     let view = kiro_tool_view(&tool).expect("a command view");
     assert_eq!(view.kind, KiroToolKind::Command);
-    assert_eq!(view.label.as_ref(), "$ ls -la");
+    assert_eq!(view.label.as_ref(), "Listed files");
     assert_eq!(view.command.as_deref(), Some("ls -la"));
     assert_eq!(view.summary, None);
 }
@@ -564,7 +533,7 @@ fn kiro_tool_view_reads_simple_command() {
 fn kiro_tool_view_command_label_uses_first_line() {
     let tool = kiro_tool_input(json!({"command": "first\nsecond"}));
     let view = kiro_tool_view(&tool).expect("a command view");
-    assert_eq!(view.label.as_ref(), "$ first");
+    assert_eq!(view.label.as_ref(), "$ first +1 more");
     assert_eq!(view.command.as_deref(), Some("first\nsecond"));
 }
 
@@ -900,6 +869,10 @@ fn kiro_tool_view_offset_zero_summary_matches_numbered_lines() {
         raw_input: Some(json!({"path": "/code/app/a.rs", "offset": 0, "limit": 2})),
         tool_name: Some("read_file".into()),
         failure: None,
+        background: false,
+        line: None,
+        images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     };
     let view = kiro_tool_view(&tool).expect("a read view");
@@ -933,6 +906,10 @@ fn kiro_tool_view_command_output_keeps_full_text() {
         raw_input: Some(json!({"command": "run"})),
         tool_name: Some("run_command".into()),
         failure: None,
+        background: false,
+        line: None,
+        images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     };
     let view = kiro_tool_view(&tool).expect("a command view");

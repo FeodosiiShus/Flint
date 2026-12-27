@@ -1,3 +1,8 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3057 lines")
+)]
+use crate::backdrop_blur::BackdropBlur;
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -225,6 +230,9 @@ struct WgpuRendererCore {
     adapter_info: wgpu::AdapterInfo,
     target_format: wgpu::TextureFormat,
     max_texture_size: u32,
+    /// Set by the headless renderer, whose render target can be sampled. A window's surface
+    /// can't, so there the surfaces over a backdrop keep their own fill.
+    backdrop_blur: Option<BackdropBlur>,
 }
 
 /// GPU resources of a windowed renderer. A surface is only ever configured against the
@@ -388,7 +396,13 @@ impl WgpuRenderer {
             .iter()
             .find(|f| surface_caps.formats.contains(f))
             .copied()
-            .or_else(|| surface_caps.formats.iter().find(|f| !f.is_srgb()).copied())
+            .or_else(|| {
+                surface_caps
+                    .formats
+                    .iter()
+                    .find(|f| !f.has_srgb_suffix())
+                    .copied()
+            })
             .or_else(|| surface_caps.formats.first().copied())
             .ok_or_else(|| {
                 anyhow::anyhow!(
@@ -456,6 +470,7 @@ impl WgpuRenderer {
             desired_maximum_frame_latency: 2,
             alpha_mode,
             view_formats: vec![],
+            color_space: wgpu::SurfaceColorSpace::Auto,
         };
         // Configure the surface immediately. The adapter selection process already validated
         // that this adapter can successfully configure this surface.
@@ -640,6 +655,7 @@ impl WgpuRendererCore {
             format: wgpu::TextureFormat::Rgba32Uint,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let capacity = u64::from(width) * u64::from(height) * INSTANCE_TEXTURE_TEXEL_SIZE;
@@ -654,6 +670,7 @@ impl WgpuRendererCore {
         )
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn create_pipelines(
         device: &wgpu::Device,
         layouts: &WgpuBindGroupLayouts,
@@ -962,6 +979,7 @@ impl WgpuRendererCore {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         (texture, view)
@@ -990,6 +1008,7 @@ impl WgpuRendererCore {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Some((texture, view))
@@ -1207,7 +1226,7 @@ impl WgpuRenderer {
             return false;
         }
 
-        frame.present();
+        core.resources.queue.present(frame);
         true
     }
 
@@ -1241,6 +1260,7 @@ impl WgpuRenderer {
                 format: core.target_format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         core.render_frame(scene, &view, size, premultiplied_alpha, wgpu::Color::BLACK)?;
@@ -1403,6 +1423,7 @@ impl WgpuRendererCore {
             adapter_info: context.adapter.get_info(),
             target_format,
             max_texture_size,
+            backdrop_blur: None,
         }
     }
 
@@ -1504,17 +1525,19 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&gamma_params),
         );
 
-        self.record_frame(scene, target_view, clear_color)
+        self.record_frame(scene, target_view, size, clear_color)
             .inspect_err(|_| {
                 // Queue writes are staged before encoding; flush them even if the frame fails.
                 self.resources.queue.submit(std::iter::empty());
             })
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn record_frame(
         &mut self,
         scene: &Scene,
         frame_view: &wgpu::TextureView,
+        size: Size<DevicePixels>,
         clear_color: wgpu::Color,
     ) -> Result<wgpu::SubmissionIndex> {
         let mut instance_offset = 0;
@@ -1559,9 +1582,38 @@ impl WgpuRendererCore {
 
             for batch in scene.batches() {
                 match batch {
-                    // The Linux development build does not emulate glass; surfaces
-                    // over a backdrop keep their own fill.
-                    PrimitiveBatch::Backdrops(_) => {}
+                    PrimitiveBatch::Backdrops(range) => {
+                        if self.backdrop_blur.is_none() {
+                            continue;
+                        }
+                        drop(pass);
+                        if let (Some(blur), Some(backdrops)) =
+                            (&self.backdrop_blur, scene.backdrops.get(range))
+                        {
+                            blur.draw(
+                                &self.resources.device,
+                                &self.resources.queue,
+                                &mut encoder,
+                                frame_view,
+                                size,
+                                backdrops,
+                            );
+                        }
+                        pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("main_pass_continued"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: frame_view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                                depth_slice: None,
+                            })],
+                            depth_stencil_attachment: None,
+                            ..Default::default()
+                        });
+                    }
                     PrimitiveBatch::Quads(range) => self.draw_instances(
                         &instance_bindings.quads,
                         &self.resources().pipelines.quads,
@@ -1658,7 +1710,8 @@ impl WgpuRendererCore {
         let submission = self
             .resources()
             .queue
-            .submit(std::iter::once(encoder.finish()));
+            .submit(std::iter::once(encoder.finish()))
+            .context("Failed to submit the frame to the GPU")?;
         Ok(submission)
     }
 
@@ -2251,6 +2304,7 @@ impl WgpuRenderer {
     /// - The first window to call this will recreate the shared context
     /// - Subsequent windows will adopt the already-recovered context
     #[cfg(not(target_family = "wasm"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn recover<W>(&mut self, window: &W) -> anyhow::Result<()>
     where
         W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
@@ -2367,12 +2421,13 @@ impl WgpuHeadlessRenderer {
         // here on, including any while this renderer builds its pipelines.
         let observed_error_generation = context.errors().current_generation();
         let atlas = Arc::new(WgpuAtlas::from_context(&context));
-        let core = WgpuRendererCore::new(
+        let mut core = WgpuRendererCore::new(
             &context,
             atlas,
             target_format,
             wgpu::CompositeAlphaMode::Opaque,
         );
+        core.backdrop_blur = Some(BackdropBlur::new(&context.device, target_format));
 
         Ok(Self {
             context,
@@ -2416,8 +2471,11 @@ impl WgpuHeadlessRenderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: self.core.target_format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.render_target = Some(HeadlessRenderTarget { texture, view });
@@ -2550,6 +2608,10 @@ fn read_texture(
         .resources
         .queue
         .submit(std::iter::once(encoder.finish()));
+    anyhow::ensure!(
+        submission.is_some(),
+        "Failed to submit the readback to the GPU"
+    );
     let (sender, receiver) = std::sync::mpsc::channel();
     readback_buffer
         .slice(..)
@@ -2561,7 +2623,7 @@ fn read_texture(
     core.resources
         .device
         .poll(wgpu::PollType::Wait {
-            submission_index: Some(submission),
+            submission_index: submission,
             timeout: Some(std::time::Duration::from_secs(30)),
         })
         .map_err(|error| anyhow::anyhow!("Failed to wait for rendering: {error}"))?;
@@ -2570,7 +2632,10 @@ fn read_texture(
         .map_err(|error| anyhow::anyhow!("Failed to receive headless mapping result: {error}"))?
         .map_err(|error| anyhow::anyhow!("Failed to map headless readback buffer: {error}"))?;
 
-    let mapped_data = readback_buffer.slice(..).get_mapped_range();
+    let mapped_data = readback_buffer
+        .slice(..)
+        .get_mapped_range()
+        .map_err(|error| anyhow::anyhow!("Failed to read headless readback buffer: {error}"))?;
     let pixel_capacity = usize::try_from(u64::from(bytes_per_row) * u64::from(height))
         .map_err(|_| anyhow::anyhow!("Readback image size exceeds addressable memory"))?;
     let mut pixels = Vec::with_capacity(pixel_capacity);

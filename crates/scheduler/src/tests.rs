@@ -922,6 +922,10 @@ fn test_spawn_dedicated_dropping_task_cancels_future() {
                     // Park here until the test resumes us. If the task is
                     // dropped before this resolves, the second assignment
                     // below must never happen.
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = resume_rx.await;
                     *counter.lock() = 2;
                 })
@@ -934,6 +938,10 @@ fn test_spawn_dedicated_dropping_task_cancels_future() {
         // Cancel by dropping the root task, then unblock the parked oneshot.
         // The future must not advance past the await: counter stays at 1.
         drop(task);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = resume_tx.send(());
         scheduler.run();
 

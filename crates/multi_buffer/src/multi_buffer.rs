@@ -1,4 +1,19 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 8514 lines")
+)]
 mod anchor;
+#[cfg(test)]
+thread_local! {
+    /// How many excerpts [`MultiBufferSnapshot::excerpt_boundaries_in_range`] looked at.
+    static VISITED_BOUNDARIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[cfg(test)]
 mod multi_buffer_tests;
 mod path_key;
@@ -2281,6 +2296,7 @@ impl MultiBuffer {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn is_parsing(&self, cx: &App) -> bool {
         self.as_singleton().unwrap().read(cx).is_parsing()
     }
@@ -2842,6 +2858,7 @@ impl MultiBuffer {
         output_edits
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn recompute_diff_transforms_for_edit(
         edit: &Edit<ExcerptOffset>,
         excerpts: &mut Cursor<Excerpt, ExcerptOffset>,
@@ -3268,6 +3285,7 @@ impl MultiBuffer {
         self.edit(edits, None, cx);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn randomly_edit_excerpts(
         &mut self,
         rng: &mut impl rand::Rng,
@@ -4362,6 +4380,7 @@ impl MultiBufferSnapshot {
     }
 
     #[instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn convert_dimension<MBR1, MBR2, BR1, BR2>(
         &self,
         key: MBR1,
@@ -5191,6 +5210,7 @@ impl MultiBufferSnapshot {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn dimensions_from_points<'a, MBD>(
         &'a self,
         points: impl 'a + IntoIterator<Item = Point>,
@@ -5598,6 +5618,7 @@ impl MultiBufferSnapshot {
         Some(excerpts.item()?.range.clone())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn excerpt_boundaries_in_range<R, T>(
         &self,
         range: R,
@@ -5653,8 +5674,14 @@ impl MultiBufferSnapshot {
                 }
 
                 let (next_excerpt, next_range) = cursor.fetch_excerpt_with_range()?;
+                #[cfg(test)]
+                VISITED_BOUNDARIES.with(|count| count.set(count.get() + 1));
                 cursor.next_excerpt_forwards();
                 if !bounds.contains(&next_range.start.key) {
+                    // Every later excerpt starts after the range too, and there can be thousands.
+                    if next_range.start.key >= start_offset {
+                        return None;
+                    }
                     prev_excerpt = Some(next_excerpt);
                     continue;
                 }
@@ -6160,6 +6187,7 @@ impl MultiBufferSnapshot {
         Some((start_row..end_row, indent))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn indent_guides_in_range<T: ToPoint>(
         &self,
         range: Range<T>,
@@ -6170,10 +6198,13 @@ impl MultiBufferSnapshot {
         let start_row = MultiBufferRow(range.start.row);
         let end_row = MultiBufferRow(range.end.row);
 
-        let mut row_indents = self.line_indents(start_row, |buffer| {
-            let settings = LanguageSettings::for_buffer_snapshot(buffer, None, cx);
+        // Rows of buffers without guides are skipped here and not by `line_indents`: filtered
+        // out there, they would never reach `end_row`, and every frame would walk all of a long
+        // multibuffer below the screen.
+        let mut row_indents = self.line_indents(start_row, |_| true);
+        let has_guides = |settings: &LanguageSettings| {
             settings.indent_guides.enabled || ignore_disabled_for_language
-        });
+        };
 
         let mut result = Vec::new();
         let mut indent_stack = SmallVec::<[IndentGuide; 8]>::new();
@@ -6199,6 +6230,9 @@ impl MultiBufferSnapshot {
                     )
                 })
                 .1;
+            if !has_guides(settings) {
+                continue;
+            }
             let tab_size = settings.tab_size.get();
 
             // When encountering empty, continue until found useful line indent
@@ -6207,12 +6241,23 @@ impl MultiBufferSnapshot {
             let mut last_row = first_row;
             if line_indent.is_line_blank() {
                 while !found_indent {
-                    let Some((target_row, new_line_indent, _)) = row_indents.next() else {
+                    let Some((target_row, new_line_indent, target_buffer)) = row_indents.next()
+                    else {
                         break;
                     };
                     const TRAILING_ROW_SEARCH_LIMIT: u32 = 25;
                     if target_row > MultiBufferRow(end_row.0 + TRAILING_ROW_SEARCH_LIMIT) {
                         break;
+                    }
+
+                    if target_buffer.remote_id() != buffer.remote_id()
+                        && !has_guides(&LanguageSettings::for_buffer_snapshot(
+                            target_buffer,
+                            None,
+                            cx,
+                        ))
+                    {
+                        continue;
                     }
 
                     if new_line_indent.is_line_blank() {
@@ -8077,6 +8122,7 @@ impl<'a> MultiBufferChunks<'a> {
 impl<'a> Iterator for ReversedMultiBufferChunks<'a> {
     type Item = &'a str;
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn next(&mut self) -> Option<Self::Item> {
         let mut region = self.cursor.region()?;
         if self.offset == region.range.start {
@@ -8103,6 +8149,7 @@ impl<'a> Iterator for MultiBufferChunks<'a> {
     type Item = Chunk<'a>;
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn next(&mut self) -> Option<Chunk<'a>> {
         if self.range.start >= self.range.end {
             return None;

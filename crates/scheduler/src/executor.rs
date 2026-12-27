@@ -275,6 +275,10 @@ impl BackgroundExecutor {
             .spawn(
                 move |_| future,
                 move |runnable| {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = tx.send(runnable);
                 },
             );
@@ -384,6 +388,10 @@ impl DedicatedExecutor {
             .spawn(
                 move |_| future,
                 move |runnable| {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = sender.send(runnable);
                 },
             );
@@ -714,6 +722,7 @@ impl<T> std::fmt::Debug for FallibleTask<T> {
 impl<T: 'static> Future for Task<T> {
     type Output = T;
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
         // SAFETY: `Task` never pins its contents: the inner handles are `Unpin` and
         // re-pinned with `Pin::new`, and the `T` in `Ready` is a finished output that

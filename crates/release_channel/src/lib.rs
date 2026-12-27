@@ -1,5 +1,12 @@
 //! Provides constructs for the Zed app version and release channel.
-
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 #![deny(missing_docs)]
 
 use std::{env, str::FromStr, sync::LazyLock};

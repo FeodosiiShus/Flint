@@ -139,6 +139,7 @@ impl Render for BottomListDemo {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_example() {
     application().run(|cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(400.), px(500.)), cx);

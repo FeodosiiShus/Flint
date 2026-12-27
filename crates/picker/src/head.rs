@@ -14,6 +14,7 @@ pub(crate) enum Head {
 }
 
 impl Head {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn editor<V: 'static>(
         placeholder_text: Arc<str>,
         edit_handler: impl FnMut(&mut V, &ErasedEditorEvent, &mut Window, &mut Context<V>) + 'static,

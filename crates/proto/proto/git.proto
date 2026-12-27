@@ -329,6 +329,15 @@ message GitReset {
   }
 }
 
+message GitResetConfirmed {
+  uint64 project_id = 1;
+  uint64 repository_id = 2;
+  string commit = 3;
+  GitReset.ResetMode mode = 4;
+  // Absent when the user confirmed the reset on a detached HEAD.
+  optional string confirmed_branch = 5;
+}
+
 message GitCheckoutFiles {
   uint64 project_id = 1;
   reserved 2;

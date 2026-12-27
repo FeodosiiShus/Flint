@@ -1,3 +1,11 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +18,7 @@ use strum::{EnumIter, EnumString, IntoStaticStr};
 pub enum IconName {
     AiClaude,
     AiGemini,
+    AiKiro,
     AiOpenAi,
     AiOpenCode,
     AiZed,
@@ -257,6 +266,7 @@ pub enum IconName {
     ToolWindowTerminalCompact,
     ToolWindowVcs,
     ToolWindowVcsCompact,
+    ToolWindows,
     Trash,
     Triangle,
     Undo,

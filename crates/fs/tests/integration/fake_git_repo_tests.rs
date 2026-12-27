@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2475 lines")
+)]
 use collections::HashMap;
 use fs::{FakeFs, FakeGitOperation, Fs};
 use git::{
@@ -566,6 +570,7 @@ fn failure(error: &anyhow::Error) -> &GitFailure {
         .expect("error should be a GitFailure")
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn open_fake_repository(
     executor: BackgroundExecutor,
 ) -> (Arc<FakeFs>, Arc<dyn GitRepository>) {
@@ -583,6 +588,7 @@ async fn open_fake_repository(
     (fs, repository)
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn branch_list(repository: &Arc<dyn GitRepository>) -> Vec<Branch> {
     repository.branches().await.unwrap().branches
 }
@@ -610,6 +616,7 @@ async fn current_branch_name(repository: &Arc<dyn GitRepository>) -> Option<Stri
         .map(|branch| branch.name().to_string())
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn has_conflicts(repository: &Arc<dyn GitRepository>) -> bool {
     let status = repository.status(&[repo_path("")]).await.unwrap();
     status
@@ -618,6 +625,7 @@ async fn has_conflicts(repository: &Arc<dyn GitRepository>) -> bool {
         .any(|(_, status)| status.is_conflicted())
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn tag_entries(repository: &Arc<dyn GitRepository>) -> Vec<String> {
     repository
         .tags()
@@ -628,6 +636,7 @@ async fn tag_entries(repository: &Arc<dyn GitRepository>) -> Vec<String> {
         .collect()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn recent(repository: &Arc<dyn GitRepository>, limit: usize) -> Vec<String> {
     repository
         .recent_branches(limit)
@@ -638,6 +647,7 @@ async fn recent(repository: &Arc<dyn GitRepository>, limit: usize) -> Vec<String
         .collect()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn tip_of(repository: &Arc<dyn GitRepository>, revision: &str) -> Option<String> {
     repository
         .revparse_batch(vec![revision.to_string()])
@@ -648,6 +658,7 @@ async fn tip_of(repository: &Arc<dyn GitRepository>, revision: &str) -> Option<S
         .flatten()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn commits_between(
     repository: &Arc<dyn GitRepository>,
     base: &str,
@@ -1914,6 +1925,7 @@ async fn test_fake_push_tag_records_pushed_tags(cx: &mut TestAppContext) {
     assert!(error.to_string().contains("unable to access remote"));
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn unmerged_presence(
     repository: &Arc<dyn GitRepository>,
 ) -> BTreeMap<String, (bool, bool, bool)> {
@@ -1931,6 +1943,7 @@ async fn unmerged_presence(
         .collect()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn open_repository_in_conflicted_merge(
     executor: BackgroundExecutor,
 ) -> (Arc<FakeFs>, Arc<dyn GitRepository>) {

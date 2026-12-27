@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1512 lines")
+)]
 mod font_fallbacks;
 mod font_features;
 mod line;
@@ -1094,6 +1098,7 @@ pub struct LineWrapperHandle {
 }
 
 impl Drop for LineWrapperHandle {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn drop(&mut self) {
         let mut state = self.text_system.wrapper_pool.lock();
         let wrapper = self.wrapper.take().unwrap();
@@ -1110,12 +1115,14 @@ impl Drop for LineWrapperHandle {
 impl Deref for LineWrapperHandle {
     type Target = LineWrapper;
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn deref(&self) -> &Self::Target {
         self.wrapper.as_ref().unwrap()
     }
 }
 
 impl DerefMut for LineWrapperHandle {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.wrapper.as_mut().unwrap()
     }

@@ -1,5 +1,7 @@
-use std::path::Path;
-
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4419 lines")
+)]
 use crate::{FakeFs, FakeFsEntry, Fs, RemoveOptions, RenameOptions};
 use anyhow::{Context as _, Result, bail};
 use async_channel::Sender;
@@ -30,14 +32,20 @@ use git::{
     },
 };
 use gpui::{AsyncApp, BackgroundExecutor, SharedString, Task};
-use ignore::gitignore::GitignoreBuilder;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use parking_lot::Mutex;
 use rope::Rope;
 use std::{
-    collections::BTreeSet, path::PathBuf, sync::Arc, sync::atomic::AtomicBool, time::SystemTime,
+    collections::BTreeSet, path::Path, path::PathBuf, sync::Arc, sync::atomic::AtomicBool,
+    time::SystemTime,
 };
 use text::LineEnding;
 use util::{ResultExt, paths::PathStyle, rel_path::RelPath};
+mod forced_checkout;
+
+mod line_stats;
+
+use line_stats::{gitignores, is_ignored};
 
 #[derive(Clone)]
 pub struct FakeGitRepository {
@@ -97,6 +105,8 @@ pub struct FakeGitRepositoryState {
     pub tags: Vec<Tag>,
     pub upstreams: HashMap<String, Upstream>,
     pub recent_branches: Vec<String>,
+    /// Line counts to report instead of the fake's own, which count whole files.
+    pub diff_stat_overrides: HashMap<RepoPath, git::status::DiffStat>,
     pub ref_histories: HashMap<String, Vec<CommitSummary>>,
     pub merge_conflicts: HashMap<String, Vec<(RepoPath, FakeConflictStages)>>,
     pub rebase_conflicts: HashMap<String, Vec<(RepoPath, FakeConflictStages)>>,
@@ -151,6 +161,7 @@ impl FakeGitRepositoryState {
             tags: Vec::new(),
             upstreams: Default::default(),
             recent_branches: Vec::new(),
+            diff_stat_overrides: HashMap::default(),
             ref_histories: Default::default(),
             merge_conflicts: Default::default(),
             rebase_conflicts: Default::default(),
@@ -1735,6 +1746,7 @@ impl GitRepository for FakeGitRepository {
         async move { fut.await.unwrap_or_default() }.boxed()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn diff_tree(&self, request: DiffTreeType) -> BoxFuture<'_, Result<TreeDiff>> {
         let worktree_contents =
             matches!(request, DiffTreeType::MergeBaseWithWorktree { .. }).then(|| {
@@ -1994,23 +2006,30 @@ impl GitRepository for FakeGitRepository {
         async move { merge_message.await.ok().flatten() }.boxed()
     }
 
+    fn untracked_repositories(&self, path_prefixes: &[RepoPath]) -> Task<Result<Vec<RepoPath>>> {
+        let Some(workdir_path) = self.dot_git_path.parent() else {
+            return Task::ready(Ok(Vec::new()));
+        };
+        let repositories = self
+            .fs
+            .directories(true)
+            .iter()
+            .filter(|path| path.file_name() == Some(std::ffi::OsStr::new(".git")))
+            .filter_map(|path| path.parent()?.strip_prefix(workdir_path).ok())
+            .filter_map(|path| RelPath::new(path, PathStyle::local()).ok())
+            .map(|path| RepoPath::from_rel_path(&path))
+            .filter(|path| {
+                !path.is_empty() && path_prefixes.iter().any(|prefix| path.starts_with(prefix))
+            })
+            .collect();
+        Task::ready(Ok(repositories))
+    }
+
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn status(&self, path_prefixes: &[RepoPath]) -> Task<Result<GitStatus>> {
         let workdir_path = self.dot_git_path.parent().unwrap();
 
-        // Load gitignores
-        let ignores = workdir_path
-            .ancestors()
-            .filter_map(|dir| {
-                let ignore_path = dir.join(".gitignore");
-                let content = self.fs.read_file_sync(ignore_path).ok()?;
-                let content = String::from_utf8(content).ok()?;
-                let mut builder = GitignoreBuilder::new(dir);
-                for line in content.lines() {
-                    builder.add_line(Some(dir.into()), line).ok()?;
-                }
-                builder.build().ok()
-            })
-            .collect::<Vec<_>>();
+        let ignores = gitignores(&self.fs, workdir_path);
 
         // Load working copy files.
         let git_files: HashMap<RepoPath, (Vec<u8>, bool)> = self
@@ -2020,14 +2039,7 @@ impl GitRepository for FakeGitRepository {
             .filter_map(|path| {
                 // TODO better simulate git status output in the case of submodules and worktrees
                 let repo_path = path.strip_prefix(workdir_path).ok()?;
-                let mut is_ignored = repo_path.starts_with(".git");
-                for ignore in &ignores {
-                    match ignore.matched_path_or_any_parents(path, false) {
-                        ignore::Match::None => {}
-                        ignore::Match::Ignore(_) => is_ignored = true,
-                        ignore::Match::Whitelist(_) => break,
-                    }
-                }
+                let is_ignored = repo_path.starts_with(".git") || is_ignored(&ignores, path);
                 let content = self.fs.read_file_sync(path).ok()?;
                 let repo_path = RelPath::new(repo_path, PathStyle::local()).ok()?;
                 Some((RepoPath::from_rel_path(&repo_path), (content, is_ignored)))
@@ -3515,6 +3527,7 @@ impl GitRepository for FakeGitRepository {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn stage_paths(
         &self,
         paths: Vec<RepoPath>,
@@ -4038,125 +4051,10 @@ impl GitRepository for FakeGitRepository {
         diff: git::repository::DiffStatType,
         path_prefixes: &[RepoPath],
     ) -> BoxFuture<'static, Result<git::status::GitDiffStat>> {
-        fn count_lines(bytes: &[u8]) -> u32 {
-            if bytes.is_empty() {
-                0
-            } else {
-                String::from_utf8_lossy(bytes).lines().count() as u32
-            }
-        }
-
-        fn matches_prefixes(path: &RepoPath, prefixes: &[RepoPath]) -> bool {
-            if prefixes.is_empty() {
-                return true;
-            }
-            prefixes.iter().any(|prefix| {
-                let prefix_str = prefix.as_unix_str();
-                if prefix_str == "." {
-                    return true;
-                }
-                path == prefix || path.starts_with(&prefix)
-            })
-        }
-
-        let path_prefixes = path_prefixes.to_vec();
-
-        let workdir_path = self.dot_git_path.parent().unwrap().to_path_buf();
-        let worktree_files: HashMap<RepoPath, Vec<u8>> = self
-            .fs
-            .files()
-            .iter()
-            .filter_map(|path| {
-                let repo_path = path.strip_prefix(&workdir_path).ok()?;
-                if repo_path.starts_with(".git") {
-                    return None;
-                }
-                let content = self.fs.read_file_sync(path).ok()?;
-                let repo_path = RelPath::new(repo_path, PathStyle::local()).ok()?;
-                Some((RepoPath::from_rel_path(&repo_path), content))
-            })
-            .collect();
-
-        self.with_state_async(false, move |state| {
-            let mut entries = Vec::new();
-            let (old_files, new_files) = match diff {
-                git::repository::DiffStatType::HeadToIndex => {
-                    (&state.head_contents, &state.index_contents)
-                }
-                git::repository::DiffStatType::HeadToWorktree => {
-                    (&state.head_contents, &worktree_files)
-                }
-                git::repository::DiffStatType::IndexToWorktree => {
-                    (&state.index_contents, &worktree_files)
-                }
-            };
-            let all_paths: HashSet<&RepoPath> = match diff {
-                git::repository::DiffStatType::HeadToIndex => state
-                    .head_contents
-                    .keys()
-                    .chain(state.index_contents.keys())
-                    .collect(),
-                git::repository::DiffStatType::HeadToWorktree => state
-                    .head_contents
-                    .keys()
-                    .chain(
-                        worktree_files
-                            .keys()
-                            .filter(|path| state.index_contents.contains_key(*path)),
-                    )
-                    .collect(),
-                git::repository::DiffStatType::IndexToWorktree => {
-                    state.index_contents.keys().collect()
-                }
-            };
-            for path in all_paths {
-                if !matches_prefixes(path, &path_prefixes) {
-                    continue;
-                }
-                let old_file = old_files.get(path);
-                // Git compares only tracked files: one that left the index counts as deleted.
-                let new_file = new_files
-                    .get(path)
-                    .filter(|_| state.index_contents.contains_key(path));
-                match (old_file, new_file) {
-                    (Some(old), Some(new)) if old != new => {
-                        entries.push((
-                            path.clone(),
-                            git::status::DiffStat {
-                                added: count_lines(new),
-                                deleted: count_lines(old),
-                            },
-                        ));
-                    }
-                    (Some(old), None) => {
-                        entries.push((
-                            path.clone(),
-                            git::status::DiffStat {
-                                added: 0,
-                                deleted: count_lines(old),
-                            },
-                        ));
-                    }
-                    (None, Some(new)) => {
-                        entries.push((
-                            path.clone(),
-                            git::status::DiffStat {
-                                added: count_lines(new),
-                                deleted: 0,
-                            },
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-            entries.sort_by(|(a, _), (b, _)| a.cmp(b));
-            Ok(git::status::GitDiffStat {
-                entries: entries.into(),
-            })
-        })
-        .boxed()
+        self.line_stats(diff, path_prefixes)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn checkpoint(&self) -> BoxFuture<'static, Result<GitRepositoryCheckpoint>> {
         let executor = self.executor.clone();
         let fs = self.fs.clone();
@@ -4172,6 +4070,7 @@ impl GitRepository for FakeGitRepository {
         .boxed()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn restore_checkpoint(&self, checkpoint: GitRepositoryCheckpoint) -> BoxFuture<'_, Result<()>> {
         let executor = self.executor.clone();
         let fs = self.fs.clone();
@@ -4189,6 +4088,7 @@ impl GitRepository for FakeGitRepository {
         .boxed()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn create_archive_checkpoint(&self) -> BoxFuture<'_, Result<(String, String)>> {
         let executor = self.executor.clone();
         let fs = self.fs.clone();

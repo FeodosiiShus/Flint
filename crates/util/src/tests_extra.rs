@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2540 lines")
+)]
 use std::{
     borrow::Cow,
     cmp::Ordering,

@@ -8,7 +8,12 @@
 //! question of its own. Claude Code's AskUserQuestion does the same with a
 //! `<question>_custom` property that names its question in `_meta`, or by its
 //! key when the marker is absent, and gives its options a preview there.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2849 lines")
+)]
 
+use agent_client_protocol_schema::v1::PermissionOptionKind;
 use gpui::{Context, SharedString};
 use serde_json::{Map, Value};
 use util::ResultExt as _;
@@ -22,6 +27,29 @@ const CUSTOM_ANSWER_SUFFIX: &str = "_custom";
 const CUSTOM_ANSWER_META: &str = "_askUserQuestionCustomAnswer";
 /// Where Claude Code puts an option's preview.
 const OPTION_META: &str = "_claude/askUserQuestionOption";
+const TOOL_APPROVAL_PREFIX: &str = "Allow tool: ";
+const TOOL_APPROVAL_FIELD: &str = "value";
+const APPROVE_ONCE_VALUES: [&str; 2] = ["Approve", "Approve Once"];
+const DENY_VALUE: &str = "Deny";
+const PLAN_APPROVE_VALUE: &str = "Approve and execute";
+const PLAN_REFINE_VALUE: &str = "Refine plan";
+const UNNAMED_OMP_FORM: &str = "Fill in the form";
+
+pub(crate) fn is_web_address(address: &str) -> bool {
+    let lower = address.trim().to_ascii_lowercase();
+    ["http://", "https://"].iter().any(|scheme| {
+        lower
+            .strip_prefix(scheme)
+            .is_some_and(|rest| !rest.trim().is_empty() && !rest.starts_with('/'))
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolApproval {
+    pub tool: SharedString,
+    pub details: SharedString,
+    pub approval: Map<String, Value>,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Elicitation {
@@ -56,6 +84,12 @@ pub struct ElicitationField {
     pub input: FieldInput,
     /// The text property that holds a typed answer for this choice.
     pub other_key: Option<String>,
+}
+
+impl ElicitationField {
+    fn has_title(&self) -> bool {
+        self.title != self.key.as_str()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -151,11 +185,17 @@ impl Elicitation {
                 .and_then(Value::as_str)
                 .filter(|url| !url.trim().is_empty())
                 .ok_or_else(|| "the elicitation has no url".to_string())?;
+            let url = url.trim();
+            if !is_web_address(url) {
+                return Err(format!(
+                    "Flint only opens http and https addresses, not {url}"
+                ));
+            }
             return Ok(Self {
                 request_id,
                 message: message.into(),
                 kind: ElicitationKind::Url {
-                    url: url.trim().to_string().into(),
+                    url: url.to_string().into(),
                     elicitation_id: id_of("elicitationId"),
                 },
                 session_id,
@@ -199,6 +239,96 @@ impl Elicitation {
         }
     }
 
+    pub fn tool_approval(&self) -> Option<ToolApproval> {
+        let asked = self.message.strip_prefix(TOOL_APPROVAL_PREFIX)?;
+        let (tool, details) = asked.split_once('\n').unwrap_or((asked, ""));
+        let (field, options) = self.single_pick()?;
+        let has_deny = options.iter().any(|option| option.value == DENY_VALUE);
+        let approve = options
+            .iter()
+            .find(|option| APPROVE_ONCE_VALUES.contains(&option.value.as_str()))
+            .filter(|_| has_deny && field.key == TOOL_APPROVAL_FIELD)?;
+        Some(ToolApproval {
+            tool: tool.trim().to_string().into(),
+            details: details.trim().to_string().into(),
+            approval: Map::from_iter([(field.key.clone(), Value::String(approve.value.clone()))]),
+        })
+    }
+
+    pub fn approval_option(
+        &self,
+        kind: PermissionOptionKind,
+    ) -> Option<(&ElicitationField, &ChoiceOption)> {
+        self.tool_approval()?;
+        let (field, options) = self.single_pick()?;
+        let option = match kind {
+            PermissionOptionKind::AllowOnce => options
+                .iter()
+                .find(|option| APPROVE_ONCE_VALUES.contains(&option.value.as_str())),
+            PermissionOptionKind::AllowAlways => options.iter().find(|option| {
+                !APPROVE_ONCE_VALUES.contains(&option.value.as_str()) && option.value != DENY_VALUE
+            }),
+            PermissionOptionKind::RejectOnce => {
+                options.iter().find(|option| option.value == DENY_VALUE)
+            }
+            _ => None,
+        }?;
+        Some((field, option))
+    }
+
+    pub fn refusal_option(&self) -> Option<(&ElicitationField, &ChoiceOption)> {
+        if self.tool_approval().is_some() {
+            self.approval_option(PermissionOptionKind::RejectOnce)
+        } else {
+            let (field, options) = self.single_pick()?;
+            options
+                .iter()
+                .find(|option| option.value == PLAN_APPROVE_VALUE)?;
+            let option = options
+                .iter()
+                .find(|option| option.value == PLAN_REFINE_VALUE)?;
+            Some((field, option))
+        }
+    }
+
+    pub fn refusal_content(&self) -> Option<Map<String, Value>> {
+        let (field, option) = self.refusal_option()?;
+        Some(Map::from_iter([(
+            field.key.clone(),
+            Value::String(option.value.clone()),
+        )]))
+    }
+
+    pub fn takes_text_answer(&self) -> bool {
+        let [field] = self.fields() else {
+            return false;
+        };
+        match &field.input {
+            FieldInput::Text { .. } | FieldInput::Number { .. } => true,
+            FieldInput::Choice { .. } | FieldInput::MultiChoice { .. } => field.other_key.is_some(),
+            FieldInput::Boolean { .. } => false,
+        }
+    }
+
+    pub fn text_answer(&self, text: &str) -> Result<Map<String, Value>, String> {
+        let [field] = self.fields() else {
+            return Err("the form asks more than one question".to_string());
+        };
+        let (values, other) = match &field.input {
+            FieldInput::Text { .. } | FieldInput::Number { .. } => {
+                (vec![FieldValue::Text(text.to_string())], String::new())
+            }
+            FieldInput::Choice { .. } if field.other_key.is_some() => {
+                (vec![FieldValue::Choice(None)], text.to_string())
+            }
+            FieldInput::MultiChoice { .. } if field.other_key.is_some() => {
+                (vec![FieldValue::MultiChoice(Vec::new())], text.to_string())
+            }
+            _ => return Err("the question cannot be answered with text".to_string()),
+        };
+        self.content(&values, &[other])
+    }
+
     /// A form that is one yes-or-no question, such as an extension's
     /// `confirm`.
     pub fn single_confirmation(&self) -> Option<&ElicitationField> {
@@ -224,6 +354,20 @@ impl Elicitation {
                 }
             })
             .collect()
+    }
+
+    pub fn question(&self) -> SharedString {
+        let is_unnamed = self.message.is_empty() || self.message == UNNAMED_OMP_FORM;
+        match self.fields() {
+            [field] if is_unnamed && field.has_title() => field.title.clone(),
+            _ if self.message.is_empty() => "The agent asks".into(),
+            _ => self.message.clone(),
+        }
+    }
+
+    pub fn needs_title(&self, field: &ElicitationField) -> bool {
+        self.fields().len() > 1
+            || field.has_title() && !self.question().contains(field.title.as_ref())
     }
 
     /// The `content` to accept the form with, or why it cannot be sent yet.
@@ -341,6 +485,15 @@ fn format_number(number: f64) -> String {
     }
 }
 
+/// The question that Codex's note field adds to or answers instead.
+fn codex_note_question(property: &Value) -> Option<&str> {
+    let meta = property.get("_meta")?.get("codex")?;
+    if meta.get("role")?.as_str()? != "user_note" {
+        return None;
+    }
+    meta.get("questionId")?.as_str()
+}
+
 fn parse_fields(schema: &Value) -> Result<Vec<ElicitationField>, String> {
     let properties = schema
         .get("properties")
@@ -424,6 +577,7 @@ fn parse_fields(schema: &Value) -> Result<Vec<ElicitationField>, String> {
                 .and_then(|meta| meta.get(CUSTOM_ANSWER_META))
                 .and_then(|answer| answer.get("questionId"))
                 .and_then(Value::as_str)
+                .or_else(|| codex_note_question(property))
                 .or_else(|| key.strip_suffix(OTHER_SUFFIX))
                 .or_else(|| key.strip_suffix(CUSTOM_ANSWER_SUFFIX))
                 .filter(|_| matches!(input, FieldInput::Text { .. }))
@@ -546,6 +700,7 @@ impl AgentThread {
             Ok(elicitation) => {
                 self.note_elicitation_update(&elicitation);
                 self.elicitations.push(elicitation);
+                self.auto_approve(cx);
                 self.settle_status(cx);
             }
             Err(reason) => {
@@ -691,6 +846,58 @@ mod tests {
         assert_eq!(
             Value::Object(empty_text),
             json!({"db__other": "Mongo", "features": []})
+        );
+    }
+
+    #[test]
+    fn the_question_is_shown_once_wherever_the_agent_puts_it() {
+        let shown = |message: &str, properties: Value| {
+            let params = json!({"mode": "form", "message": message,
+                "requestedSchema": {"type": "object", "properties": properties}});
+            let form = Elicitation::parse(json!("r1"), &params).unwrap();
+            let titles = form
+                .fields()
+                .iter()
+                .filter(|field| form.needs_title(field))
+                .map(|field| field.title.to_string())
+                .collect::<Vec<_>>();
+            (form.question().to_string(), titles)
+        };
+        let file = json!({"file": {"type": "string", "title": "Which file?", "enum": ["a", "b"]}});
+        let expected = |question: &str, titles: &[&str]| {
+            (
+                question.to_string(),
+                titles
+                    .iter()
+                    .map(|title| title.to_string())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            shown("Fill in the form", file.clone()),
+            expected("Which file?", &[])
+        );
+        assert_eq!(shown("", file.clone()), expected("Which file?", &[]));
+        assert_eq!(
+            shown("Which file? It is deleted.", file.clone()),
+            expected("Which file? It is deleted.", &[])
+        );
+        assert_eq!(
+            shown("Two files are alike.", file),
+            expected("Two files are alike.", &["Which file?"])
+        );
+        let value = json!({"value": {"type": "string", "enum": ["a", "b"]}});
+        assert_eq!(
+            shown("Approve plan?", value.clone()),
+            expected("Approve plan?", &[])
+        );
+        assert_eq!(shown("", value), expected("The agent asks", &[]));
+        assert_eq!(
+            shown(
+                "Fill in the form",
+                json!({"a": {"type": "string", "title": "A"}, "b": {"type": "boolean", "title": "B"}})
+            ),
+            expected("Fill in the form", &["A", "B"])
         );
     }
 
@@ -2603,5 +2810,40 @@ mod tests {
         );
         assert_eq!(parsed.fields()[0].other_key.as_deref(), Some("pick__other"));
         assert_eq!(parsed.fields()[2].title.as_ref(), "Loose");
+    }
+
+    #[test]
+    fn codexs_note_answers_its_question_instead_of_or_beside_a_choice() {
+        let params = json!({
+            "toolCallId": "exec-1",
+            "mode": "form",
+            "message": "Codex needs your input to continue.",
+            "requestedSchema": {"type": "object", "properties": {
+                "color": {"title": "Which color?", "type": "string",
+                    "_meta": {"codex": {"isOther": true, "isSecret": false}},
+                    "oneOf": [
+                        {"const": "Red", "title": "Red"},
+                        {"const": "None of the above", "title": "None of the above"}
+                    ]},
+                "color_note": {"type": "string", "title": "Additional answer or note",
+                    "_meta": {"codex": {"questionId": "color", "role": "user_note",
+                        "isSecret": false}}}
+            }, "required": ["color"]}
+        });
+        let form = Elicitation::parse(json!("r1"), &params).unwrap();
+        let fields = form.fields();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].other_key.as_deref(), Some("color_note"));
+        let note_alone = form
+            .content(&[FieldValue::Choice(None)], &["Blue".into()])
+            .unwrap();
+        assert_eq!(Value::Object(note_alone), json!({"color_note": "Blue"}));
+        let both = form
+            .content(&[FieldValue::Choice(Some("Red".into()))], &["dark".into()])
+            .unwrap();
+        assert_eq!(
+            Value::Object(both),
+            json!({"color": "Red", "color_note": "dark"})
+        );
     }
 }

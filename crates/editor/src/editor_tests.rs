@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 50383 lines")
+)]
 use super::*;
 use crate::{
     JoinLines,
@@ -1192,6 +1196,43 @@ fn test_toggle_breadcrumb_does_not_change_settings(cx: &mut TestAppContext) {
     });
 }
 
+struct BreadcrumbStripProbe(Entity<Editor>);
+
+impl Render for BreadcrumbStripProbe {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let segments = vec![HighlightedText {
+            text: "main".into(),
+            highlights: Vec::new(),
+        }];
+        ui::prelude::div().child(render_breadcrumb_text(
+            segments, None, None, &self.0, false, window, cx,
+        ))
+    }
+}
+
+#[gpui::test]
+fn test_the_bottom_breadcrumbs_end_2_px_above_their_strip(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    update_test_editor_settings(cx, &|settings| {
+        settings.toolbar.get_or_insert_default().breadcrumbs = Some(true);
+    });
+    let editor = cx.add_window(|window, cx| {
+        let buffer = MultiBuffer::build_simple("hello", cx);
+        build_editor(buffer, window, cx)
+    });
+    let editor = editor.root(cx).expect("the editor's window is open");
+    let (_, cx) = cx.add_window_view(|_, _| BreadcrumbStripProbe(editor));
+    cx.run_until_parked();
+
+    let strip = cx
+        .debug_bounds("breadcrumb_strip")
+        .expect("the strip is painted");
+    let row = cx
+        .debug_bounds("breadcrumb_row")
+        .expect("the names are painted");
+    assert_eq!(strip.bottom() - row.bottom(), px(2.));
+}
+
 fn breadcrumb_segment_texts(editor: &Editor, cx: &App) -> Option<Vec<String>> {
     editor.breadcrumbs(cx).map(|(segments, _)| {
         segments
@@ -1301,7 +1342,7 @@ async fn test_breadcrumb_segments_show_file_path_only_when_enabled(cx: &mut Test
     cx.update_editor(|editor, _window, cx| {
         assert_eq!(
             breadcrumb_segment_texts(editor, cx),
-            Some(vec!["fn main".to_string()]),
+            Some(vec!["main".to_string()]),
             "Without the file path setting, breadcrumbs show only the code structure"
         );
     });
@@ -1317,10 +1358,7 @@ async fn test_breadcrumb_segments_show_file_path_only_when_enabled(cx: &mut Test
     cx.update_editor(|editor, _window, cx| {
         assert_eq!(
             breadcrumb_segment_texts(editor, cx),
-            Some(vec![
-                path!("dir/file.rs").to_string(),
-                "fn main".to_string()
-            ]),
+            Some(vec![path!("dir/file.rs").to_string(), "main".to_string()]),
             "With the file path setting, the path leads the code structure"
         );
     });
@@ -3004,6 +3042,7 @@ fn test_move_cursor_different_line_lengths(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn test_beginning_end_of_line(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     let move_to_beg = MoveToBeginningOfLine {
@@ -4318,6 +4357,10 @@ async fn test_cursor_animation_remains_active_during_keyboard_autoscroll(cx: &mu
     cx.set_state(&format!("ˇ{text}"));
     cx.update(|window, cx| {
         window.refresh();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = window.draw(cx);
     });
 
@@ -4329,6 +4372,10 @@ async fn test_cursor_animation_remains_active_during_keyboard_autoscroll(cx: &mu
         });
         cx.update(|window, cx| {
             window.refresh();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
         });
 
@@ -4841,6 +4888,7 @@ async fn test_delete_to_word_boundary(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_delete_whitespaces(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -6873,6 +6921,7 @@ async fn test_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_tab_in_leading_whitespace_auto_indents_lines(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -9120,6 +9169,7 @@ fn test_manipulate_text_handles_cross_excerpt_edit_that_applies_differently(
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_manipulate_text(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -9999,6 +10049,7 @@ fn test_transpose(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_rewrap(cx: &mut TestAppContext) {
     init_test(cx, |settings| {
         settings.languages.0.extend([
@@ -10444,6 +10495,7 @@ async fn test_rewrap(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_rewrap_block_comments(cx: &mut TestAppContext) {
     init_test(cx, |settings| {
         settings.languages.0.extend([(
@@ -11424,6 +11476,7 @@ async fn test_copy_and_paste_non_empty_selection_followed_by_empty_selection(
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_copy_trim(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -14718,6 +14771,7 @@ async fn test_add_selection_above_below_with_fold(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_add_selection_above_below(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -15917,6 +15971,7 @@ async fn test_select_previous_with_single_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_select_larger_smaller_syntax_node(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -16196,6 +16251,7 @@ async fn test_select_larger_syntax_node_for_cursor_at_end(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_select_larger_syntax_node_for_cursor_at_symbol(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -16374,6 +16430,7 @@ async fn test_select_larger_syntax_node_for_cursor_at_symbol(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_select_larger_smaller_syntax_node_for_string(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -17331,6 +17388,7 @@ async fn test_autoclose_nested_brackets_in_plain_text(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_autoclose_and_auto_surround_pairs(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -17641,6 +17699,7 @@ async fn test_always_treat_brackets_as_autoclosed_skip_over(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_autoclose_with_embedded_language(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -19624,6 +19683,7 @@ async fn test_redo_after_noop_format(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_multibuffer_format_during_save(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -21769,6 +21829,7 @@ async fn test_document_format_manual_trigger(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_multiple_formatters(cx: &mut TestAppContext) {
     init_test(cx, |settings| {
         settings.defaults.remove_trailing_whitespace_on_save = Some(true);
@@ -23144,6 +23205,7 @@ async fn test_signature_help_after_edits_no_delay(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_handle_input_with_different_show_signature_settings(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -23358,6 +23420,7 @@ async fn test_handle_input_with_different_show_signature_settings(cx: &mut TestA
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_signature_help(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     cx.update(|cx| {
@@ -23749,6 +23812,7 @@ async fn test_signature_help_multiple_signatures(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_completion_mode(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     let mut cx = EditorLspTestContext::new_rust(
@@ -24002,6 +24066,7 @@ async fn test_completion_mode(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_completion_without_text_edit(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     let mut cx = EditorTestContext::new(cx).await;
@@ -24482,6 +24547,7 @@ async fn test_completion_with_mode_specified_by_action(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_completion_replacing_surrounding_text_with_multicursors(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     let mut cx = EditorLspTestContext::new_rust(
@@ -24841,6 +24907,7 @@ async fn test_completion_in_multibuffer_with_replace_range(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_completion_in_multibuffer_with_newest_selection_in_other_buffer(
     cx: &mut TestAppContext,
 ) {
@@ -25099,6 +25166,7 @@ async fn test_completion_filter_text_need_not_be_label_substring(cx: &mut TestAp
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_completion(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -25316,6 +25384,7 @@ async fn test_completion(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_completion_can_run_commands(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -26117,6 +26186,7 @@ fn gen_text_edit(params: &CompletionParams, text: &str) -> Option<lsp::Completio
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_multiline_completion(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -26413,6 +26483,7 @@ async fn test_as_is_completions(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_panic_during_c_completions(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     let language =
@@ -27861,6 +27932,7 @@ async fn test_copy_highlight_json_single_line(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_following(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -29996,6 +30068,10 @@ async fn test_completions_resolve_shortens_label(cx: &mut TestAppContext) {
     .await;
     cx.update(|window, cx| {
         window.refresh();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = window.draw(cx);
     });
 }
@@ -30278,6 +30354,7 @@ async fn test_context_menus_hide_hover_popover(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_completions_resolve_happens_once(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -31818,6 +31895,7 @@ async fn test_multibuffer_reverts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_multibuffer_in_navigation_history(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -34767,6 +34845,74 @@ async fn test_restore_hunk_keeps_other_lines_in_index(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_restore_twice_before_diff_is_recalculated(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let head_text = indoc! {"
+        one
+        two
+        three
+        four
+        five
+    "};
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text(head_text);
+    cx.set_index_text(head_text);
+    cx.set_state(indoc! {"
+        ˇone
+        three
+        FOUR
+        five
+        added
+    "});
+    cx.run_until_parked();
+
+    cx.update_editor(|editor, window, cx| {
+        editor.select_all(&SelectAll, window, cx);
+        editor.git_restore(&Default::default(), window, cx);
+        assert_eq!(editor.text(cx), head_text);
+        editor.git_restore(&Default::default(), window, cx);
+        assert_eq!(editor.text(cx), head_text);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.buffer_text(), head_text);
+    cx.assert_index_text(Some(head_text));
+}
+
+#[gpui::test]
+async fn test_restore_hunk_right_after_joining_it_with_next_line(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let head_text = indoc! {"
+        one
+        two
+        three
+        four
+    "};
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_head_text(head_text);
+    cx.set_index_text(head_text);
+
+    for (state, expected_text) in [
+        ("one\nTWO\nˇthree\nfour\n", head_text),
+        // Joining the lines around a deleted hunk hides it until the diff is recalculated, so
+        // there is nothing to restore yet.
+        ("one\nˇthree\nfour\n", "onethree\nfour\n"),
+    ] {
+        cx.set_state(state);
+        cx.run_until_parked();
+        cx.update_editor(|editor, window, cx| {
+            editor.backspace(&Backspace, window, cx);
+            editor.git_restore(&Default::default(), window, cx);
+            assert_eq!(editor.text(cx), expected_text);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.buffer_text(), expected_text);
+        cx.assert_index_text(Some(head_text));
+    }
+}
+
+#[gpui::test]
 fn test_crease_insertion_and_rendering(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -35952,6 +36098,7 @@ async fn test_find_all_references_preserves_preview_tab(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_folding_buffers(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -36420,6 +36567,7 @@ async fn test_folding_buffer_when_multibuffer_has_only_one_excerpt(cx: &mut Test
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_multi_buffer_navigation_with_folded_buffers(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     cx.update(|cx| {
@@ -36926,6 +37074,10 @@ async fn build_gutter_hover_test_editor(saved: bool, cx: &mut TestAppContext) ->
 fn hover_over_gutter_row_zero(cx: &mut EditorTestContext) {
     cx.update(|window, cx| {
         window.refresh();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = window.draw(cx);
     });
 
@@ -36995,6 +37147,10 @@ async fn test_gutter_hover_button_hidden_for_unsaved_buffer(cx: &mut TestAppCont
 fn right_click_gutter_row_zero(cx: &mut EditorTestContext) {
     cx.update(|window, cx| {
         window.refresh();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = window.draw(cx);
     });
 
@@ -37725,6 +37881,10 @@ impl BookmarkTestContext {
     fn draw_window(&mut self) {
         self.cx.update(|window, cx| {
             window.refresh();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
         });
     }
@@ -39753,6 +39913,7 @@ async fn test_tree_sitter_brackets_newline_insertion(cx: &mut TestAppContext) {
 }
 
 #[gpui::test(iterations = 10)]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_apply_code_lens_actions_with_commands(cx: &mut gpui::TestAppContext) {
     init_test(cx, |_| {});
     update_test_editor_settings(cx, &|settings| {
@@ -40046,6 +40207,7 @@ async fn test_reveal_if_open_uses_user_setting_for_loaded_editor(cx: &mut TestAp
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_editor_restore_data_different_in_panes(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -41173,6 +41335,7 @@ async fn test_tab_in_leading_whitespace_auto_indents_for_python(cx: &mut TestApp
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_outdent_after_input_for_python(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -42045,6 +42208,7 @@ pub fn check_displayed_completions(expected: Vec<&'static str>, cx: &mut EditorL
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_mixed_completions_with_multi_word_snippet(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     let mut cx = EditorLspTestContext::new_rust(
@@ -42896,6 +43060,8 @@ async fn test_inlay_hints_request_timeout(cx: &mut TestAppContext) {
                 settings.global_lsp_settings = Some(GlobalLspSettingsContent {
                     request_timeout: Some(BASE_TIMEOUT.as_secs()),
                     max_buffer_line_length: None,
+                    stop_in_background_after_minutes: None,
+                    max_slow_servers_in_background: None,
                     notifications: None,
                     semantic_token_rules: None,
                 });
@@ -42998,6 +43164,8 @@ async fn test_inlay_hints_request_timeout(cx: &mut TestAppContext) {
                 settings.global_lsp_settings = Some(GlobalLspSettingsContent {
                     request_timeout: Some(BASE_TIMEOUT.as_secs() * 4),
                     max_buffer_line_length: None,
+                    stop_in_background_after_minutes: None,
+                    max_slow_servers_in_background: None,
                     notifications: None,
                     semantic_token_rules: None,
                 });
@@ -44395,6 +44563,97 @@ async fn test_end_of_editor_context(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_enter_at_the_end_of_lines_does_not_search_for_brackets(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(rust_lang()), cx));
+    cx.set_state(&"fn foo() {ˇ\n    bar();ˇ\n}ˇ\n".repeat(100));
+    cx.run_until_parked();
+
+    let searches_before = crate::input::BRACKET_SEARCHES.get();
+    cx.update_editor(|editor, window, cx| editor.newline(&Newline, window, cx));
+    cx.run_until_parked();
+    assert_eq!(crate::input::BRACKET_SEARCHES.get(), searches_before);
+    assert_eq!(cx.buffer_text().matches('\n').count(), 600);
+}
+
+#[gpui::test]
+async fn test_enter_between_tags_puts_the_closing_tag_on_its_own_line(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    let tsx = languages::language("tsx", tree_sitter_typescript::LANGUAGE_TSX.into());
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(tsx), cx));
+
+    for (before, after) in [
+        ("let a = <div>ˇ</div>;", "let a = <div>\n    ˇ\n</div>;"),
+        ("let a = <div> ˇ </div>;", "let a = <div> \n    ˇ\n</div>;"),
+    ] {
+        cx.set_state(before);
+        cx.run_until_parked();
+        cx.update_editor(|editor, window, cx| editor.newline(&Newline, window, cx));
+        cx.run_until_parked();
+        cx.assert_editor_state(after);
+    }
+}
+
+#[gpui::test]
+async fn test_no_sticky_header_for_a_wrapped_first_line(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    let calls = "call(); ".repeat(100);
+    cx.set_state(&format!("fn foo() {{ {calls}ˇ{calls}}}\n"));
+    cx.update_buffer(|buffer, cx| buffer.set_language(Some(rust_lang()), cx));
+    cx.update_editor(|editor, _, cx| {
+        editor.set_soft_wrap_mode(language_settings::SoftWrap::EditorWidth, cx)
+    });
+    cx.run_until_parked();
+
+    cx.update_editor(|editor, window, cx| {
+        let snapshot = editor.snapshot(window, cx);
+        let caret = editor.selections.newest_display(&snapshot).head();
+        assert!(caret.row() > DisplayRow(0), "the line wraps");
+        assert!(EditorElement::sticky_headers(editor, &snapshot).is_empty());
+        assert_eq!(
+            editor.visible_sticky_header_count_for_point(&snapshot, caret, cx),
+            0
+        );
+    });
+}
+
+#[gpui::test]
+async fn test_typing_places_only_the_blocks_around_the_edit(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.set_state(&format!("ˇ{}", "line\n".repeat(1_000)));
+    cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let blocks = (0..1_000).map(|row| BlockProperties {
+            style: BlockStyle::Fixed,
+            placement: BlockPlacement::Below(snapshot.anchor_before(Point::new(row, 0))),
+            height: Some(1),
+            render: Arc::new(|_| div().into_any()),
+            priority: 0,
+        });
+        editor.insert_blocks(blocks, None, cx);
+    });
+    cx.run_until_parked();
+
+    let placed_blocks =
+        |editor: &Editor, cx: &App| editor.display_map.read(cx).placed_block_count();
+    let before = cx.update_editor(|editor, _, cx| placed_blocks(editor, cx));
+    cx.simulate_keystroke("x");
+    cx.run_until_parked();
+    let after = cx.update_editor(|editor, _, cx| placed_blocks(editor, cx));
+
+    assert!(cx.buffer_text().starts_with("xline\n"));
+    assert!(
+        after - before <= 10,
+        "one letter placed {} of 1000 blocks again",
+        after - before
+    );
+}
+
+#[gpui::test]
 async fn test_sticky_scroll(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     let mut cx = EditorTestContext::new(cx).await;
@@ -45468,6 +45727,7 @@ async fn test_next_prev_reference(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_multibuffer_selections_with_folding(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -46504,6 +46764,7 @@ async fn test_tab_list_indent(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_local_worktree_trust(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     cx.update(|cx| {
@@ -46722,6 +46983,7 @@ fn test_editor_rendering_when_positioned_above_viewport(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_move_to_start_end_of_larger_syntax_node_single_cursor(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -47194,6 +47456,7 @@ async fn test_move_to_start_end_of_larger_syntax_node_with_selections_and_string
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_select_to_start_end_of_larger_syntax_node(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
@@ -48814,6 +49077,10 @@ async fn setup_range_format_test_with_git<'a>(
 fn refresh_editor_actions(cx: &mut VisualTestContext) {
     cx.executor().run_until_parked();
     cx.update(|window, cx| {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = window.draw(cx);
     });
 }
@@ -50054,4 +50321,63 @@ async fn test_newline_above_from_the_closing_line_of_a_folded_block(cx: &mut Tes
     });
     cx.update_editor(|editor, window, cx| editor.newline_above(&NewlineAbove, window, cx));
     assert_eq!(cx.buffer_text(), "\nfn a() {\n    body();\n}\nnext\n");
+}
+
+#[gpui::test]
+async fn test_typing_on_cancels_a_completion_that_the_server_does_not_answer(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx, |_| {});
+    let mut cx = EditorLspTestContext::new_rust(
+        lsp::ServerCapabilities {
+            completion_provider: Some(lsp::CompletionOptions::default()),
+            ..lsp::ServerCapabilities::default()
+        },
+        cx,
+    )
+    .await;
+    cx.set_state("fn main() { ˇ }");
+    let request_count = Arc::new(AtomicUsize::new(0));
+    let is_cancelled = Arc::new(AtomicBool::new(false));
+    cx.lsp
+        .set_request_handler::<lsp::request::Completion, _, _>({
+            let request_count = request_count.clone();
+            let is_cancelled = is_cancelled.clone();
+            move |_, _| {
+                let is_first = request_count.fetch_add(1, atomic::Ordering::SeqCst) == 0;
+                let is_cancelled = is_cancelled.clone();
+                async move {
+                    if is_first {
+                        // The fake server drops the work on a request that is cancelled.
+                        let _on_cancel = util::defer(move || {
+                            is_cancelled.store(true, atomic::Ordering::SeqCst);
+                        });
+                        futures::future::pending::<()>().await;
+                    }
+                    Ok(Some(lsp::CompletionResponse::Array(vec![
+                        lsp::CompletionItem {
+                            label: "abacus".to_string(),
+                            ..lsp::CompletionItem::default()
+                        },
+                    ])))
+                }
+            }
+        });
+
+    cx.simulate_keystroke("a");
+    cx.run_until_parked();
+    assert_eq!(request_count.load(atomic::Ordering::SeqCst), 1);
+    assert!(!is_cancelled.load(atomic::Ordering::SeqCst));
+
+    cx.simulate_keystroke("b");
+    cx.run_until_parked();
+    cx.assert_editor_state("fn main() { abˇ }");
+    assert!(is_cancelled.load(atomic::Ordering::SeqCst));
+    assert_eq!(request_count.load(atomic::Ordering::SeqCst), 2);
+    cx.update_editor(|editor, _, _| {
+        assert!(
+            editor.context_menu_visible(),
+            "the answer to the second letter is shown"
+        );
+    });
 }

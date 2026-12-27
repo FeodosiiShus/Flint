@@ -184,7 +184,7 @@ impl Pulses {
                 }
             });
         }
-        if !cx.reduce_motion() && !self.0.step_pending.replace(true) {
+        if window.is_visible() && !cx.reduce_motion() && !self.0.step_pending.replace(true) {
             let state = self.0.clone();
             window
                 .spawn(cx, async move |cx| {

@@ -1,7 +1,7 @@
 use std::{path::Path, sync::Arc};
 
 use anyhow::{Context as _, Result, ensure};
-use collections::HashMap;
+use collections::{HashMap, hash_map::Entry};
 use fs::*;
 use git::{
     repository::{
@@ -82,13 +82,37 @@ async fn set_index(directory: &Path, content: Option<&str>) -> Result<()> {
     }
 }
 
-async fn prepare_real(directory: &Path, state: FileState) -> Result<()> {
-    run_git(directory, &["init", "--quiet", "--initial-branch=main"]).await?;
-    std::fs::write(directory.join(OTHER), "other\n")?;
-    run_git(directory, &["add", OTHER]).await?;
-    set_index(directory, state.head).await?;
-    run_git(directory, &["commit", "--quiet", "--message=initial"]).await?;
-    run_git(directory, &["branch", "feature"]).await?;
+async fn prepare_real_template(head: Option<&str>) -> Result<TempDir> {
+    let directory = TempDir::new()?;
+    let root = directory.path();
+    run_git(root, &["init", "--quiet", "--initial-branch=main"]).await?;
+    std::fs::write(root.join(OTHER), "other\n")?;
+    run_git(root, &["add", OTHER]).await?;
+    if let Some(content) = head {
+        std::fs::write(root.join(FILE), content)?;
+        run_git(root, &["add", FILE]).await?;
+    }
+    run_git(root, &["commit", "--quiet", "--message=initial"]).await?;
+    run_git(root, &["branch", "feature"]).await?;
+    Ok(directory)
+}
+
+fn copy_directory(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_directory(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+async fn prepare_real(directory: &Path, template: &Path, state: FileState) -> Result<()> {
+    copy_directory(template, directory)?;
     set_index(directory, state.index).await?;
     match state.worktree {
         Some(content) => std::fs::write(directory.join(FILE), content)?,
@@ -414,12 +438,21 @@ fn outcome(result: Result<()>) -> String {
 async fn differences_of(
     operation: Operation,
     state: FileState,
+    templates: &mut HashMap<Option<&'static str>, TempDir>,
     executor: &BackgroundExecutor,
     cx: &TestAppContext,
 ) -> Result<Vec<String>> {
+    let template = match templates.entry(state.head) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => entry.insert(
+            prepare_real_template(state.head)
+                .await
+                .context("preparing the real repository template")?,
+        ),
+    };
     let directory = TempDir::new()?;
     let root = directory.path().canonicalize()?;
-    prepare_real(&root, state)
+    prepare_real(&root, template.path(), state)
         .await
         .context("preparing the real repository")?;
     let fake = FakeFs::new(executor.clone());
@@ -452,8 +485,9 @@ async fn assert_same(cases: Vec<(Operation, FileState)>, cx: &mut TestAppContext
     cx.executor().allow_parking();
     let executor = cx.executor();
     let mut differences = Vec::new();
+    let mut templates = HashMap::default();
     for (operation, state) in cases {
-        match differences_of(operation, state, &executor, cx).await {
+        match differences_of(operation, state, &mut templates, &executor, cx).await {
             Ok(found) if found.is_empty() => {}
             Ok(found) => differences.push(format!("{operation:?} {state:?}\n{}", found.join("\n"))),
             Err(error) => differences.push(format!("{operation:?} {state:?}\n    {error:#}")),

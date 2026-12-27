@@ -8,9 +8,9 @@ use gpui::{
     Subscription, Task, WeakEntity,
 };
 use language::Buffer;
-use project::{DiagnosticSummary, Project, ProjectPath};
+use project::{DiagnosticSummary, Project, ProjectPath, lsp_store::StaleDiagnostics};
 use settings::{IntoGpui, RegisterSetting, Settings};
-use ui::prelude::*;
+use ui::{PillTab, Tooltip, prelude::*};
 use util::ResultExt;
 use workspace::{
     HideButtonSetting, Workspace,
@@ -26,8 +26,6 @@ use crate::{
 
 const PROJECT_DIAGNOSTICS_PANEL_KEY: &str = "ProjectDiagnosticsPanel";
 const PROJECT_DIAGNOSTICS_PANEL_ACTIVATION_PRIORITY: u32 = 3;
-const TAB_PROBLEM_COUNT_GAP: Pixels = px(8.);
-const TAB_HORIZONTAL_PADDING: Pixels = px(11.);
 const NO_SELECTED_FILE_TEXT: &str = "Open file in editor to see problems";
 const PROBLEMS_FILTERED_OUT_TEXT: &str = "Problems could be filtered out";
 
@@ -44,6 +42,7 @@ pub struct ProjectDiagnosticsPanelSettings {
 }
 
 impl Settings for ProjectDiagnosticsPanelSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let project_diagnostics_panel = content.project_diagnostics_panel.clone().unwrap();
         Self {
@@ -307,7 +306,11 @@ impl ProjectDiagnosticsPanel {
         let error_count = project.read(cx).diagnostic_summary(false, cx).error_count;
         let header_tabs = cx.new({
             let panel = cx.weak_entity();
-            |_| ProblemsHeaderTabs { panel }
+            let lsp_store = project.read(cx).lsp_store();
+            move |cx: &mut Context<ProblemsHeaderTabs>| ProblemsHeaderTabs {
+                panel,
+                _lsp_store_observation: cx.observe(&lsp_store, |_, _, cx| cx.notify()),
+            }
         });
         Self {
             focus_handle: cx.focus_handle(),
@@ -559,36 +562,19 @@ impl ProjectDiagnosticsPanel {
         &self,
         tab: ProblemsTab,
         panel: WeakEntity<Self>,
-        focused: bool,
         cx: &App,
     ) -> impl IntoElement + use<> {
         let problem_count = self.problem_count(tab, cx);
-        let selected = self.selected_tab == tab;
-        let metrics = ui::island_tab_metrics(cx);
-        let (pill, fills) = ui::island_tab_colors(selected, focused, None, cx);
-        let border = if selected {
-            pill.border
-        } else {
-            cx.theme().colors().border_transparent
-        };
-        h_flex()
-            .id(tab.element_id())
+        PillTab::new(tab.element_id())
             .debug_selector(move || tab.element_id().into())
-            .relative()
-            .h(metrics.pill_height)
-            .px(TAB_HORIZONTAL_PADDING)
-            .gap(TAB_PROBLEM_COUNT_GAP)
-            .rounded(metrics.pill_radius)
-            .border_1()
-            .border_color(border)
-            .cursor_pointer()
-            .when_some(fills.pill, |this, pill_background| this.bg(pill_background))
-            .when_some(fills.hover, |this, hover_background| {
-                this.hover(move |style| style.bg(hover_background))
-            })
+            .toggle_state(self.selected_tab == tab)
             .child(Label::new(tab.title()))
             .when(problem_count > 0, |this| {
-                this.child(Label::new(problem_count.to_string()).color(Color::Muted))
+                this.child(
+                    Label::new(problem_count.to_string())
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
             })
             .on_click(move |_, window, cx| {
                 panel
@@ -660,20 +646,48 @@ impl Render for ProjectDiagnosticsPanel {
 /// The File and Project tabs, which the tool window header shows after the panel name.
 struct ProblemsHeaderTabs {
     panel: WeakEntity<ProjectDiagnosticsPanel>,
+    _lsp_store_observation: Subscription,
 }
 
 impl Render for ProblemsHeaderTabs {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(panel) = self.panel.upgrade() else {
             return div();
         };
         let panel = panel.read(cx);
-        // In the panel's first frame `contains_focused` doesn't know its elements yet.
-        let focused = panel.focus_handle.contains_focused(window, cx)
-            || panel.activation_focus_handle(cx).is_focused(window);
-        h_flex().h_full().gap_0p5().children(
-            ProblemsTab::ALL.map(|tab| panel.render_tab(tab, self.panel.clone(), focused, cx)),
-        )
+        let stale_diagnostics = panel
+            .project
+            .read(cx)
+            .lsp_store()
+            .read(cx)
+            .stale_diagnostics();
+        h_flex()
+            .h_full()
+            .items_center()
+            .gap(ui::PILL_TAB_GAP)
+            .children(ProblemsTab::ALL.map(|tab| panel.render_tab(tab, self.panel.clone(), cx)))
+            .when_some(stale_diagnostics, |this, stale_diagnostics| {
+                let (label, color, tooltip) = match stale_diagnostics {
+                    StaleDiagnostics::Checking => (
+                        "Checking again…",
+                        Color::Muted,
+                        "These problems were found before the project went to the background",
+                    ),
+                    StaleDiagnostics::Unanswered => (
+                        "May be outdated",
+                        Color::Warning,
+                        "A language server did not check this project again. Restart it in Language Services",
+                    ),
+                };
+                this.child(
+                    div()
+                        .id("stale-diagnostics")
+                        .debug_selector(|| "stale-diagnostics".into())
+                        .px_1()
+                        .child(Label::new(label).color(color))
+                        .tooltip(Tooltip::text(tooltip)),
+                )
+            })
     }
 }
 

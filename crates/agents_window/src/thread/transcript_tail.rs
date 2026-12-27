@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    ComputedDiff, DiffLine, FileDiff, ThreadEntry, ToolEntry, ToolFailure, ToolReadings, TurnStats,
+    ComputedDiff, DiffLine, FileDiff, ThreadEntry, ToolEntry, ToolFailure, ToolOutput,
+    ToolReadings, TurnStats,
 };
 
 /// To be raised when a tail that is already stored no longer reads as what it was.
@@ -64,6 +65,7 @@ struct TailTool {
     raw_input: Option<Value>,
     tool_name: Option<SharedString>,
     failure: Option<ToolFailure>,
+    line: Option<u32>,
 }
 
 /// A diff whose lines are worked out again where it is read, in the background.
@@ -151,6 +153,17 @@ impl TranscriptTail {
         self.0.is_empty()
     }
 
+    /// What the user and the agent said, the earliest first.
+    pub(crate) fn messages(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().filter_map(|entry| match entry {
+            TailEntry::User { text } | TailEntry::Assistant { text } => Some(text.as_ref()),
+            TailEntry::Thought { .. }
+            | TailEntry::Tool(_)
+            | TailEntry::Notice { .. }
+            | TailEntry::TurnEnd(_) => None,
+        })
+    }
+
     pub(crate) fn encode(&self) -> Result<Vec<u8>> {
         let json = serde_json::to_vec(self).context("writing the end of a conversation")?;
         zstd::encode_all(json.as_slice(), COMPRESSION_LEVEL)
@@ -193,6 +206,8 @@ impl TailEntry {
     fn of(entry: &ThreadEntry) -> Option<Self> {
         Some(match entry {
             ThreadEntry::User { text } => Self::User { text: text.clone() },
+            // It is only pictures, which are not stored.
+            ThreadEntry::Assistant { text, .. } if text.is_empty() => return None,
             ThreadEntry::Assistant { text, .. } => Self::Assistant {
                 text: end_of(text, MAX_BYTES).to_string().into(),
             },
@@ -273,16 +288,19 @@ impl TailTool {
                 .filter(|diff| diff.file.size() <= MAX_DIFF_BYTES)
                 .map(|diff| TailDiff(diff.clone()))
                 .collect(),
-            output: tool.output.as_ref().map(|output| {
-                match end_of(output, MAX_TOOL_OUTPUT_BYTES) {
+            output: tool
+                .output
+                .as_ref()
+                .and_then(ToolOutput::as_ref)
+                .map(|output| match end_of(output, MAX_TOOL_OUTPUT_BYTES) {
                     end if end.len() == output.len() => output.clone(),
                     end => end.to_string().into(),
-                }
-            }),
+                }),
             raw_output: small(&tool.raw_output),
             raw_input: small(&tool.raw_input),
             tool_name: tool.tool_name.clone(),
             failure: tool.failure,
+            line: tool.line,
         }
     }
 
@@ -310,11 +328,15 @@ impl TailTool {
             status: self.status,
             paths: self.paths,
             diffs: self.diffs.into_iter().map(|TailDiff(diff)| diff).collect(),
-            output: self.output,
+            output: self.output.map(ToolOutput::from),
             raw_output: self.raw_output,
             raw_input: self.raw_input,
             tool_name: self.tool_name,
             failure: self.failure,
+            background: false,
+            line: self.line,
+            images: Vec::new(),
+            files: Vec::new(),
             readings: ToolReadings::default(),
         };
         // It ran when the app was quit, and nothing runs it anymore.
@@ -384,6 +406,10 @@ mod tests {
             raw_input: Some(json!({"command": "cargo test"})),
             tool_name: Some("Bash".into()),
             failure: None,
+            background: false,
+            line: None,
+            images: Vec::new(),
+            files: Vec::new(),
             readings: ToolReadings::default(),
         }
     }

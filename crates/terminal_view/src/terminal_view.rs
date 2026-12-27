@@ -1,3 +1,8 @@
+#![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4910 lines")
+)]
 mod persistence;
 #[cfg(test)]
 mod terminal_copy_tests;
@@ -520,6 +525,7 @@ impl TerminalView {
         let Some(editor) = self.rename_editor.take() else {
             return;
         };
+        cx.emit(ItemEvent::UpdateTab);
         self.rename_editor_subscription = None;
         if save {
             let new_label = editor.read(cx).text(cx).trim().to_string();
@@ -574,6 +580,7 @@ impl TerminalView {
 
         self.rename_editor = Some(rename_editor.clone());
         self.rename_editor_subscription = Some(rename_editor_subscription);
+        cx.emit(ItemEvent::UpdateTab);
 
         rename_editor.update(cx, |editor, cx| {
             editor.set_text(current_label, window, cx);
@@ -685,6 +692,7 @@ impl TerminalView {
         cx.notify();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn show_character_palette(
         &mut self,
         _: &ShowCharacterPalette,
@@ -1617,6 +1625,10 @@ impl Item for TerminalView {
         )))
     }
 
+    fn has_tab_editor(&self, _cx: &App) -> bool {
+        self.rename_editor.is_some()
+    }
+
     fn tab_activity(&self, cx: &App) -> Option<ActivityIndicatorKind> {
         let session = self.agent_session.as_ref()?;
         cx.try_global::<AgentActivity>()?
@@ -2216,6 +2228,7 @@ fn icon_for_ai_harness(harness: Option<&terminal::AiHarness>) -> IconName {
         "codex" => IconName::AiOpenAi,
         "opencode" => IconName::AiOpenCode,
         "copilot" => IconName::Copilot,
+        "kiro-cli" | "kiro-cli-chat" => IconName::AiKiro,
         _ => IconName::Sparkle,
     }
 }
@@ -2339,6 +2352,10 @@ mod tests {
 
         let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
         cx.update(|window, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
             assert!(window.is_action_available(&editor::actions::Copy, cx));
             assert!(window.is_action_available(&editor::actions::Paste, cx));
@@ -2655,6 +2672,10 @@ mod tests {
 
         let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
         cx.update(|window, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
         });
         cx.run_until_parked();
@@ -2700,6 +2721,10 @@ mod tests {
 
         let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
         cx.update(|window, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
         });
         cx.run_until_parked();
@@ -2732,6 +2757,10 @@ mod tests {
 
         let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
         cx.update(|window, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
         });
         cx.run_until_parked();
@@ -2759,6 +2788,10 @@ mod tests {
 
         let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
         cx.update(|window, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
         });
         cx.run_until_parked();
@@ -4140,6 +4173,10 @@ mod tests {
             add_display_only_terminal(&project, window_handle, true, false, cx);
         let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
         cx.update(|window, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
         });
         cx.run_until_parked();
@@ -4152,6 +4189,10 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
         });
         cx.run_until_parked();
@@ -4171,6 +4212,10 @@ mod tests {
         );
         cx.run_until_parked();
         cx.update(|window, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
         });
         let item = cx
@@ -4201,6 +4246,10 @@ mod tests {
         );
         cx.run_until_parked();
         cx.update(|window, cx| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = window.draw(cx);
         });
         assert!(
@@ -4569,8 +4618,8 @@ mod extra_tests {
             ("crush", IconName::Sparkle),
             ("goose", IconName::Sparkle),
             ("droid", IconName::Sparkle),
-            ("kiro-cli", IconName::Sparkle),
-            ("kiro-cli-chat", IconName::Sparkle),
+            ("kiro-cli", IconName::AiKiro),
+            ("kiro-cli-chat", IconName::AiKiro),
             ("omp", IconName::Sparkle),
         ];
 
@@ -4628,8 +4677,8 @@ mod extra_tests {
             ("crush", IconName::Sparkle),
             ("goose", IconName::Sparkle),
             ("droid", IconName::Sparkle),
-            ("kiro-cli", IconName::Sparkle),
-            ("kiro-cli-chat", IconName::Sparkle),
+            ("kiro-cli", IconName::AiKiro),
+            ("kiro-cli-chat", IconName::AiKiro),
             ("omp", IconName::Sparkle),
         ];
 

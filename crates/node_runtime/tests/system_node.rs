@@ -3,7 +3,14 @@
 //! These intentionally non-deterministic tests run fake executables using the
 //! real command implementation, not GPUI's deterministic scheduler or an installed
 //! Node. Pure lookup and version parsing are covered by the crate's unit tests.
-
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 #![cfg(unix)]
 
 use anyhow::Result;

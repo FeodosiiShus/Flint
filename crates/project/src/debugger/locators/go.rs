@@ -89,6 +89,7 @@ impl DapLocator for GoLocator {
         SharedString::new_static("go-debug-locator")
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn create_scenario(
         &self,
         build_config: &TaskTemplate,

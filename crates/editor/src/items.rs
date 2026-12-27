@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4008 lines")
+)]
 use crate::{
     ActiveDebugLine, Anchor, Autoscroll, BufferSerialization, Capability, Editor, EditorEvent,
     EditorSettings, ExcerptRange, FormatTarget, MultiBuffer, MultiBufferSnapshot, NavigationData,
@@ -85,6 +89,7 @@ impl FollowableItem for Editor {
         self.remote_id
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_state_proto(
         workspace: Entity<Workspace>,
         remote_id: ViewId,
@@ -2042,13 +2047,13 @@ impl SearchableItem for Editor {
 
         let buffer = self.buffer().read(cx).snapshot(cx);
         let new_idx = match direction {
-            Direction::Next => matches
-                .iter()
-                .position(|m| m.start.cmp(&cursor, &buffer).is_gt())
-                .unwrap_or(0),
+            Direction::Next => {
+                let next = matches.partition_point(|m| m.start.cmp(&cursor, &buffer).is_le());
+                if next < matches.len() { next } else { 0 }
+            }
             Direction::Prev => matches
-                .iter()
-                .rposition(|m| m.end.cmp(&cursor, &buffer).is_lt())
+                .partition_point(|m| m.end.cmp(&cursor, &buffer).is_lt())
+                .checked_sub(1)
                 .unwrap_or(matches.len() - 1),
         } as isize;
 
@@ -3036,6 +3041,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_deserialize(cx: &mut gpui::TestAppContext) {
         init_test(cx, |_| {});
 

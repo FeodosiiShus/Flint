@@ -1,3 +1,8 @@
+#![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1155 lines")
+)]
 mod project_diagnostics_panel;
 mod toolbar_controls;
 
@@ -471,6 +476,7 @@ impl ProjectDiagnosticsEditor {
         })
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn update_excerpts(
         &mut self,
         buffer: Entity<Buffer>,
@@ -927,6 +933,10 @@ impl DiagnosticsToolbarEditor for WeakEntity<ProjectDiagnosticsEditor> {
     }
 
     fn stop_updating(&self, cx: &mut App) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = self.update(cx, |project_diagnostics_editor, cx| {
             project_diagnostics_editor.update_excerpts_task = None;
             cx.notify();
@@ -934,12 +944,20 @@ impl DiagnosticsToolbarEditor for WeakEntity<ProjectDiagnosticsEditor> {
     }
 
     fn refresh_diagnostics(&self, window: &mut Window, cx: &mut App) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = self.update(cx, |project_diagnostics_editor, cx| {
             project_diagnostics_editor.refresh(window, cx);
         });
     }
 
     fn toggle_warnings(&self, window: &mut Window, cx: &mut App) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = self.update(cx, |project_diagnostics_editor, cx| {
             project_diagnostics_editor.toggle_warnings(&Default::default(), window, cx);
         });

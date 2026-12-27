@@ -1,12 +1,11 @@
-use gpui::{
-    AnyElement, App, BoxShadow, ParentElement, RenderOnce, Styled, Window, div, prelude::*, px,
-};
+use gpui::AnyElement;
 
-use theme::ActiveTheme;
-
-use crate::{COMPONENT_CORNER_RADII, Divider, ElevationIndex, prelude::*};
+use crate::{GLASS_RADIUS_SMALL, OPEN_FILL_OPACITY, PRESSED_FILL_OPACITY, light_fill, prelude::*};
 
 use super::ButtonLike;
+
+/// The line between the two parts, shorter than they are.
+const LINE_HEIGHT: Pixels = px(14.);
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum SplitButtonStyle {
@@ -32,13 +31,13 @@ impl From<ButtonLike> for SplitButtonKind {
     }
 }
 
-/// /// A button with two parts: a primary action on the left and a secondary action on the right.
+/// A button with two parts: a primary action on the left and a secondary action on the right.
 ///
 /// The left side is a [`ButtonLike`] with the main action, while the right side can contain
 /// any element (typically a dropdown trigger or similar).
 ///
 /// The two sections are visually separated by a divider, but presented as a unified control.
-#[derive(IntoElement)]
+#[derive(IntoElement, RegisterComponent)]
 pub struct SplitButton {
     left: SplitButtonKind,
     right: AnyElement,
@@ -62,41 +61,58 @@ impl SplitButton {
 
 impl RenderOnce for SplitButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let is_filled_or_outlined = matches!(
-            self.style,
-            SplitButtonStyle::Filled | SplitButtonStyle::Outlined
-        );
-
-        let outline = BoxShadow::new(px(0.), px(0.), cx.theme().colors().border)
-            .spread_radius(px(1.))
-            .inset();
+        let left = match self.left {
+            SplitButtonKind::ButtonLike(button) => button.into_any_element(),
+            SplitButtonKind::IconButton(icon) => icon.into_any_element(),
+        };
+        let line = div()
+            .flex_none()
+            .w_px()
+            .h(LINE_HEIGHT)
+            .bg(light_fill(PRESSED_FILL_OPACITY, cx));
 
         h_flex()
-            .when(is_filled_or_outlined, |this| {
-                this.relative().rounded(COMPONENT_CORNER_RADII.button)
+            .rounded(GLASS_RADIUS_SMALL)
+            .when(self.style != SplitButtonStyle::Transparent, |this| {
+                this.bg(light_fill(OPEN_FILL_OPACITY, cx))
             })
-            .when(self.style == SplitButtonStyle::Transparent, |this| {
-                this.gap_px()
-            })
-            .child(div().flex_grow_1().child(match self.left {
-                SplitButtonKind::ButtonLike(button) => button.into_any_element(),
-                SplitButtonKind::IconButton(icon) => icon.into_any_element(),
-            }))
-            .child(Divider::vertical().when(is_filled_or_outlined, |s| {
-                s.h_full().color(crate::DividerColor::Border)
-            }))
+            .child(div().flex_grow_1().child(left))
+            .child(line)
             .child(self.right)
-            .when(is_filled_or_outlined, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(COMPONENT_CORNER_RADII.button)
-                        .shadow(vec![outline]),
-                )
-            })
-            .when(self.style == SplitButtonStyle::Filled, |this| {
-                this.bg(ElevationIndex::Surface.on_elevation_bg(cx))
-            })
+    }
+}
+
+impl Component for SplitButton {
+    fn scope() -> ComponentScope {
+        ComponentScope::Input
+    }
+
+    fn sort_name() -> &'static str {
+        "ButtonSplit"
+    }
+
+    fn description() -> &'static str {
+        "An action and, behind the arrow, its variants."
+    }
+
+    fn preview(_: &mut Window, _: &mut App) -> AnyElement {
+        let button = |id: &'static str| {
+            SplitButton::new(
+                ButtonLike::new_rounded_left((id, 0usize))
+                    .tab_index(0isize)
+                    .child(Label::new("Push")),
+                IconButton::new((id, 1usize), IconName::ChevronDown)
+                    .icon_color(Color::Muted)
+                    .into_any_element(),
+            )
+        };
+        example_group(vec![
+            single_example("Rest", button("rest").into_any_element()),
+            single_example("Mouse over it", button("hovered").into_any_element())
+                .state(ExampleState::Hovered),
+            single_example("Keyboard focus", button("focused").into_any_element())
+                .state(ExampleState::Focused),
+        ])
+        .into_any_element()
     }
 }

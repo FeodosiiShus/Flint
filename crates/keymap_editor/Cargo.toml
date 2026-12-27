@@ -49,4 +49,5 @@ fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 migrator.workspace = true
 project = { workspace = true, features = ["test-support"] }
+ui = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }

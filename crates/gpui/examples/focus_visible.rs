@@ -35,7 +35,7 @@ impl Example {
         Self {
             focus_handle,
             items,
-            message: SharedString::from(
+            message: SharedString::new_static(
                 "Try clicking vs tabbing! Click shows no border, Tab shows border.",
             ),
         }
@@ -43,13 +43,14 @@ impl Example {
 
     fn on_tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) {
         window.focus_next(cx);
-        self.message = SharedString::from("Pressed Tab - focus-visible border should appear!");
+        self.message =
+            SharedString::new_static("Pressed Tab - focus-visible border should appear!");
     }
 
     fn on_tab_prev(&mut self, _: &TabPrev, window: &mut Window, cx: &mut Context<Self>) {
         window.focus_prev(cx);
         self.message =
-            SharedString::from("Pressed Shift-Tab - focus-visible border should appear!");
+            SharedString::new_static("Pressed Shift-Tab - focus-visible border should appear!");
     }
 
     fn on_quit(&mut self, _: &Quit, _window: &mut Window, cx: &mut Context<Self>) {
@@ -126,8 +127,9 @@ impl Render for Example {
                                         style.border_4().border_color(gpui::rgb(0xfbbf24))
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.message =
-                                            "Clicked button 1 - focus border is visible!".into();
+                                        this.message = SharedString::new_static(
+                                            "Clicked button 1 - focus border is visible!",
+                                        );
                                         cx.notify();
                                     })),
                             ),
@@ -151,8 +153,9 @@ impl Render for Example {
                                         style.border_4().border_color(gpui::rgb(0x10b981))
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.message =
-                                            "Clicked button 2 - no border! Try Tab instead.".into();
+                                        this.message = SharedString::new_static(
+                                            "Clicked button 2 - no border! Try Tab instead.",
+                                        );
                                         cx.notify();
                                     })),
                             ),
@@ -181,9 +184,9 @@ impl Render for Example {
                                         style.border_4().border_color(gpui::rgb(0x10b981))
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.message =
-                                            "Clicked button 3 - yellow border. Tab shows green!"
-                                                .into();
+                                        this.message = SharedString::new_static(
+                                            "Clicked button 3 - yellow border. Tab shows green!",
+                                        );
                                         cx.notify();
                                     })),
                             ),
@@ -192,6 +195,7 @@ impl Render for Example {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_example() {
     application().run(|cx: &mut App| {
         cx.bind_keys([

@@ -10,6 +10,7 @@ use git::{
     PullRequest, RemoteUrl,
 };
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn pull_request_regex() -> &'static Regex {
     static PULL_REQUEST_REGEX: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^Merged PR (\d+):").unwrap());
@@ -100,6 +101,7 @@ impl GitHostingProvider for Azure {
         "Azure DevOps".to_string()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn base_url(&self) -> Url {
         Url::parse("https://dev.azure.com").unwrap()
     }

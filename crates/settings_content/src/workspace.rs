@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1190 lines")
+)]
 use std::num::NonZeroUsize;
 
 use collections::HashMap;
@@ -13,6 +17,11 @@ use crate::{
 #[with_fallible_options]
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct WorkspaceSettingsContent {
+    /// Whether the Agents window shows a system notification when an agent you are not
+    /// looking at finishes, fails or waits for an answer.
+    ///
+    /// Default: true
+    pub agents_window_notifications: Option<bool>,
     /// Active pane styling settings.
     pub active_pane_modifiers: Option<ActivePaneModifiers>,
     /// The text rendering mode to use.
@@ -879,6 +888,10 @@ pub struct ProjectPanelSettingsContent {
     ///
     /// Default: false
     pub git_status_indicator: Option<bool>,
+    /// Whether folders carry the error and warning marks of the files in them.
+    ///
+    /// Default: false
+    pub folder_diagnostics: Option<bool>,
 }
 
 /// Controls the width of the git diff hunk indicators in the gutter.
@@ -1054,7 +1067,7 @@ pub struct ProjectPanelScrollbarSettingsContent {
     /// When false, the view is locked to the leftmost position and
     /// long file names are clipped.
     ///
-    /// Default: true
+    /// Default: false
     pub horizontal_scroll: Option<bool>,
 }
 

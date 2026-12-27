@@ -1,3 +1,8 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
 #![cfg(any(target_os = "macos", target_os = "ios"))]
 //! Shared Apple rendering and task dispatch for GPUI.
 //!

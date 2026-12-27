@@ -310,6 +310,7 @@ impl ParentElement for ListItem {
 }
 
 impl RenderOnce for ListItem {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let popup_row = PopupRowMetrics::for_style(self.popup_row_style);
         let popup_row_hover_background = match self.popup_row_style {

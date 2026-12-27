@@ -1,7 +1,7 @@
 use gungraun::{
     Callgrind, EventKind, LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main,
 };
-use performance_checks::{ClosedEditor, OpenAgents, OpenEditor};
+use performance_checks::{ClosedEditor, EditorWindow, OpenAgents, OpenEditor};
 
 const ALLOWED_GROWTH_PERCENT: f64 = 10.0;
 const TYPED_TEXT: &str = "let total = ";
@@ -59,6 +59,7 @@ fn scroll_diff(mut editor: OpenEditor) -> OpenEditor {
 #[bench::steps_10(args = (10), setup = OpenAgents::with_running_turn)]
 #[bench::steps_400(args = (400), setup = OpenAgents::with_running_turn)]
 #[bench::paragraphs_200(args = (200), setup = OpenAgents::with_long_answer)]
+#[bench::file_names_200(args = (200), setup = OpenAgents::with_answer_naming_files)]
 fn stream_answer(mut agents: OpenAgents) -> OpenAgents {
     agents.stream(20);
     agents
@@ -96,19 +97,53 @@ fn switch_sessions(mut agents: OpenAgents) -> OpenAgents {
     agents
 }
 
-library_benchmark_group!(
-    name = file,
-    benchmarks = [open_file, type_in_file, scroll_file]
-);
+fn window_with_tree() -> EditorWindow {
+    let mut window = EditorWindow::open_to_measure();
+    window.prepare(zed_actions::project_panel::ToggleFocus);
+    window
+}
 
-library_benchmark_group!(
-    name = diff,
-    benchmarks = [open_diff, type_in_diff, scroll_diff]
-);
+fn window_with_two_sides() -> EditorWindow {
+    let mut window = window_with_tree();
+    window.prepare(zed_actions::search_panel::ToggleFocus);
+    window
+}
 
+// Only two, because the window with its project takes minutes to set up under Valgrind.
+#[library_benchmark]
+#[bench::tree(args = (), setup = window_with_tree)]
+fn scroll_sidebar(mut window: EditorWindow) -> EditorWindow {
+    window.scroll_sidebar(SCROLLED_FRAMES);
+    window
+}
+
+#[library_benchmark]
+#[bench::left_and_bottom(args = (), setup = window_with_two_sides)]
+fn toggle_sides(mut window: EditorWindow) -> EditorWindow {
+    window.repeat(&[&workspace::ToggleLeftDock, &workspace::ToggleLeftDock], 3);
+    window.repeat(&[&workspace::ToggleAllDocks, &workspace::ToggleAllDocks], 3);
+    window
+}
+
+// Every group is a job of its own in performance.yml. The scenarios of a group run at the same time,
+// so the slowest ones come first.
 library_benchmark_group!(
-    name = agents,
+    name = editor,
     benchmarks = [
+        open_diff,
+        type_in_diff,
+        scroll_diff,
+        open_file,
+        type_in_file,
+        scroll_file
+    ]
+);
+
+library_benchmark_group!(
+    name = agents_and_window,
+    benchmarks = [
+        scroll_sidebar,
+        toggle_sides,
         stream_answer,
         edit_files,
         type_in_composer,
@@ -120,9 +155,11 @@ library_benchmark_group!(
 main!(
     config = LibraryBenchmarkConfig::default()
         .pass_through_env("HOME")
+        // The editor finds git through it, and gungraun starts with an empty environment.
+        .env("PATH", "/usr/bin:/bin")
         .tool(
             Callgrind::with_args(["--cache-sim=no"])
                 .soft_limits([(EventKind::Ir, ALLOWED_GROWTH_PERCENT)])
         ),
-    library_benchmark_groups = [file, diff, agents]
+    library_benchmark_groups = [editor, agents_and_window]
 );

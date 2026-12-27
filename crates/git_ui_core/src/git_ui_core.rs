@@ -1,3 +1,9 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::unwrap_used
+)]
 use std::rc::Rc;
 
 use gpui::{

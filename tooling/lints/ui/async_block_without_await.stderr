@@ -45,12 +45,36 @@ LL |         let inner = async { 42 };
    = help: consider removing the `async` block or adding the missing `.await`
 
 error: this `async` block contains no `.await`
-  --> $DIR/async_block_without_await.rs:77:9
+  --> $DIR/async_block_without_await.rs:39:9
+   |
+LL |         async { 42 }.await;
+   |         ^^^^^^^^^^^^
+   |
+   = help: consider removing the `async` block or adding the missing `.await`
+
+error: this `async` block contains no `.await`
+  --> $DIR/async_block_without_await.rs:40:9
+   |
+LL |         async { 42 };
+   |         ^^^^^^^^^^^^
+   |
+   = help: consider removing the `async` block or adding the missing `.await`
+
+error: this `async` block contains no `.await`
+  --> $DIR/async_block_without_await.rs:41:17
+   |
+LL |         let f = async { 42 };
+   |                 ^^^^^^^^^^^^
+   |
+   = help: consider removing the `async` block or adding the missing `.await`
+
+error: this `async` block contains no `.await`
+  --> $DIR/async_block_without_await.rs:105:9
    |
 LL |         async { 42 }
    |         ^^^^^^^^^^^^
    |
    = help: consider removing the `async` block or adding the missing `.await`
 
-error: aborting due to 6 previous errors
+error: aborting due to 9 previous errors
 

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1327 lines")
+)]
 use std::{ops::Range, slice::ChunksExact, sync::Arc};
 
 use anyhow::Result;
@@ -87,6 +91,7 @@ impl SemanticTokenConfig {
 }
 
 impl LspStore {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn semantic_tokens(
         &mut self,
         buffer: Entity<Buffer>,

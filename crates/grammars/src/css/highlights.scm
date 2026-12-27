@@ -81,6 +81,8 @@
   "@namespace"
   "@supports"
   "@keyframes"
+  "@scope"
+  "to"
   (at_keyword)
   (to)
   (from)

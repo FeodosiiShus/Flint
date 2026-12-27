@@ -1,0 +1,400 @@
+use agent_client_protocol_schema::v1::ToolCallStatus;
+
+use super::{
+    view_tests::{edit_tool, read_tool, user},
+    *,
+};
+
+fn command_tool(id: &str, status: ToolCallStatus) -> ThreadEntry {
+    ThreadEntry::Tool(tool_entry(
+        id,
+        "cargo check",
+        ToolKind::Execute,
+        status,
+        None,
+        Some(json!({"command": "cargo check"})),
+        None,
+    ))
+}
+
+fn spoken_thought(text: &str, seconds: u64) -> ThreadEntry {
+    ThreadEntry::Thought {
+        text: text.to_string(),
+        started: Instant::now(),
+        duration: Some(Duration::from_secs(seconds)),
+    }
+}
+
+fn run_words(
+    view: &Entity<ThreadView>,
+    rows: std::ops::Range<usize>,
+    cx: &mut VisualTestContext,
+) -> super::super::steps::LineText {
+    view.read_with(cx, |view, cx| {
+        let thread = view.thread.read(cx);
+        super::super::steps::line_text(thread.shown_entries(), rows, &thread.directory)
+    })
+}
+
+#[gpui::test]
+async fn neighbouring_steps_fold_into_one_line_and_open_and_close(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.run_until_parked();
+    push_entries(
+        &view,
+        cx,
+        vec![
+            command_tool("cmd-1", ToolCallStatus::Completed),
+            read_tool(0, ToolCallStatus::Completed),
+            spoken_thought("A thought", 2),
+        ],
+    );
+    draw(cx);
+
+    assert_bounds(cx, "thread-steps-0");
+    assert!(!has_bounds(cx, "thread-tool-0"));
+    assert!(!has_bounds(cx, "thread-tool-1"));
+    assert!(!has_bounds(cx, "thread-thought-2"));
+    assert_eq!(
+        run_words(&view, 0..3, cx).text.as_ref(),
+        "Ran 1 command, read 1 file"
+    );
+    view.read_with(cx, |view, cx| {
+        assert!(matches!(
+            view.timeline.read(cx).entry_key(0),
+            Some(super::super::timeline::EntryKey::Steps(_))
+        ));
+    });
+
+    click_at(cx, "thread-steps-0");
+    draw(cx);
+    assert_bounds(cx, "thread-tool-0");
+    assert_bounds(cx, "thread-tool-1");
+    assert_bounds(cx, "thread-thought-2");
+
+    click_at(cx, "thread-steps-0");
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-tool-0"));
+    assert!(!has_bounds(cx, "thread-tool-1"));
+    assert!(!has_bounds(cx, "thread-thought-2"));
+}
+
+#[gpui::test]
+async fn an_edit_between_commands_is_its_own_line_with_counts(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(
+        &view,
+        cx,
+        vec![
+            command_tool("cmd-1", ToolCallStatus::Completed),
+            command_tool("cmd-2", ToolCallStatus::Completed),
+            edit_tool("edit", "/code/app/Cargo.toml", 2),
+            read_tool(0, ToolCallStatus::Completed),
+            read_tool(1, ToolCallStatus::Completed),
+        ],
+    );
+    draw(cx);
+
+    assert_bounds(cx, "thread-steps-0");
+    assert_bounds(cx, "thread-tool-2");
+    assert_bounds(cx, "thread-tool-header-2");
+    assert_bounds(cx, "thread-steps-3");
+    assert!(!has_bounds(cx, "thread-steps-2"));
+    let edit = run_words(&view, 2..3, cx);
+    assert_eq!(edit.text.as_ref(), "Edited Cargo.toml");
+    assert_eq!(edit.counts, Some((2, 0)));
+
+    click_at(cx, "thread-tool-header-2");
+    draw(cx);
+    assert_bounds(cx, "thread-tool-body-2");
+    assert_bounds(cx, "diff-card");
+}
+
+#[gpui::test]
+async fn a_permission_call_stays_outside_the_fold_and_folds_after_answering(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.ask(
+                "ask-1",
+                "session/request_permission",
+                json!({
+                    "sessionId": "session-1",
+                    "toolCall": {"toolCallId": "danger", "title": "rm -rf target",
+                        "kind": "execute", "status": "pending"},
+                    "options": [
+                        {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "no", "name": "Reject", "kind": "reject_once"}
+                    ],
+                }),
+            ),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    push_entries(
+        &view,
+        cx,
+        vec![command_tool("next", ToolCallStatus::Completed)],
+    );
+    draw(cx);
+
+    assert_bounds(cx, "thread-tool-1");
+    assert_bounds(cx, "permission-option-0-0");
+    assert!(!has_bounds(cx, "thread-steps-1"));
+
+    click_at(cx, "permission-option-0-0");
+    draw(cx);
+    assert_bounds(cx, "thread-steps-1");
+    assert!(!has_bounds(cx, "thread-tool-1"));
+}
+
+#[gpui::test]
+async fn a_failed_command_reports_one_failure(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    push_entries(
+        &view,
+        cx,
+        vec![
+            command_tool("ok", ToolCallStatus::Completed),
+            command_tool("failed", ToolCallStatus::Failed),
+        ],
+    );
+    draw(cx);
+
+    assert_bounds(cx, "thread-steps-0");
+    let line = run_words(&view, 0..2, cx);
+    assert_eq!(line.text.as_ref(), "Ran 2 commands, 1 failed");
+    let failed = line.failed_range.expect("the failed count is marked");
+    assert_eq!(&line.text[failed], "1 failed");
+}
+
+#[gpui::test]
+async fn the_running_step_shows_its_words(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = super::agent_that_keeps_working();
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(2));
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "run-1",
+            "title": "cargo check", "kind": "execute", "status": "in_progress",
+            "rawInput": {"command": "cargo check"}}),
+    );
+    cx.run_until_parked();
+    draw(cx);
+
+    assert_bounds(cx, "thread-tool-header-1");
+    assert_bounds(cx, "thread-live-step");
+    view.read_with(cx, |view, cx| {
+        let thread = view.thread.read(cx);
+        let last = thread.shown_entries().last().expect("the running step");
+        let words = super::super::steps::live_words(last).expect("the live words");
+        assert!(!words.is_empty());
+    });
+    view.update(cx, |view, cx| view.tick(cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_user_message_is_a_right_aligned_bubble_without_image_markers(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.run_until_parked();
+    push_entries(&view, cx, vec![user("look [Image #1]")]);
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, cx| {
+            thread.entries.set_user_images(
+                0,
+                vec![Arc::new(gpui::Image::from_bytes(
+                    gpui::ImageFormat::Png,
+                    b"pixels".to_vec(),
+                ))],
+            );
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    draw(cx);
+
+    let row = assert_bounds(cx, "timeline-row-content-0");
+    let bubble = assert_bounds(cx, "thread-bubble-0");
+    assert_bounds(cx, "sent-image-0-1");
+    assert_bounds(cx, "message-text-0");
+    let right = row.right() - px(16.);
+    assert!(
+        (bubble.right() - right).abs() <= px(1.5),
+        "{bubble:?} in {row:?}"
+    );
+    assert!(bubble.size.width <= px(736.) * 0.8 + px(1.), "{bubble:?}");
+    assert!(bubble.left() > row.left() + px(16.) + px(1.), "{bubble:?}");
+    view.read_with(cx, |view, cx| {
+        let source = view
+            .timeline
+            .read(cx)
+            .messages
+            .first()
+            .and_then(Option::as_ref)
+            .map(|message| message.markdown.read(cx).source().to_string())
+            .expect("the message markdown");
+        assert!(!source.contains("[Image #1]"), "{source}");
+        assert!(source.contains("look"), "{source}");
+    });
+}
+
+#[gpui::test]
+async fn the_column_is_768_pixels_wide_with_736_pixels_of_text(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.run_until_parked();
+    let answer = view_tests::answer("Done.", cx);
+    push_entries(
+        &view,
+        cx,
+        vec![
+            user("hello"),
+            answer,
+            command_tool("cmd-1", ToolCallStatus::Completed),
+        ],
+    );
+    draw(cx);
+
+    let column = assert_bounds(cx, "timeline-row-content-0");
+    assert!((column.size.width - px(768.)).abs() <= px(1.), "{column:?}");
+    let text = assert_bounds(cx, "thread-tool-2");
+    assert!((text.size.width - px(736.)).abs() <= px(1.), "{text:?}");
+}
+
+#[gpui::test]
+async fn a_running_command_and_a_question_are_worded_without_a_prompt_sign(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/prompt") => agent.ask(
+                "ask-1",
+                "session/request_permission",
+                json!({
+                    "sessionId": "session-1",
+                    "toolCall": {"toolCallId": "push", "title": "git push", "kind": "execute",
+                        "status": "pending", "rawInput": {"command": "git push"}},
+                    "options": [
+                        {"optionId": "yes", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "no", "name": "Deny", "kind": "reject_once"}
+                    ],
+                }),
+            ),
+            _ => {}
+        }
+    }));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    push_entries(
+        &view,
+        cx,
+        vec![command_tool("cmd-1", ToolCallStatus::InProgress)],
+    );
+    view.read_with(cx, |view, cx| {
+        let thread = view.thread.read(cx);
+        let words = thread
+            .shown_entries()
+            .last()
+            .and_then(super::super::steps::live_words);
+        assert_eq!(words.as_deref(), Some("Running cargo check"));
+    });
+    draw(cx);
+    draw(cx);
+
+    let title = assert_bounds(cx, "question-title");
+    let allow = assert_bounds(cx, "permission-option-0-0");
+    let deny = assert_bounds(cx, "permission-option-0-1");
+    assert!(allow.top() > title.bottom());
+    assert!(
+        allow.left() - title.left() < px(4.),
+        "the answers stand at the left: {allow:?} {title:?}"
+    );
+    assert!(deny.left() > allow.right());
+
+    click_at(cx, "permission-option-0-0");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(!has_bounds(cx, "question-title"));
+}
+
+#[gpui::test]
+async fn an_opened_command_is_not_said_again_above_its_output(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.run_until_parked();
+    let mut command = tool_entry(
+        "cmd",
+        "cargo check",
+        ToolKind::Execute,
+        ToolCallStatus::Completed,
+        None,
+        Some(json!({"command": "cargo check"})),
+        None,
+    );
+    command.output = Some("Finished".into());
+    push_entries(
+        &view,
+        cx,
+        vec![
+            ThreadEntry::Tool(command),
+            read_tool(0, ToolCallStatus::Completed),
+        ],
+    );
+    click_at(cx, "thread-steps-0");
+    click_at(cx, "thread-tool-header-0");
+    draw(cx);
+
+    assert_bounds(cx, "tool-command");
+    assert!(!has_bounds(cx, "command-text"));
+}
+
+#[gpui::test]
+async fn one_folded_step_says_what_it_was_about_once_opened(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(1500.), px(900.)));
+    cx.run_until_parked();
+    push_entries(&view, cx, vec![read_tool(0, ToolCallStatus::Completed)]);
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-tool-title-0"));
+
+    click_at(cx, "thread-tool-header-0");
+    draw(cx);
+    assert_bounds(cx, "thread-tool-title-0");
+}

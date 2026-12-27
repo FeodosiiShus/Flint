@@ -308,7 +308,7 @@ async fn test_project_diagnostics_panel_default_size_is_the_height_at_the_bottom
     };
     assert_eq!(
         default_size(cx),
-        px(320.),
+        px(304.),
         "the bottom dock uses project_diagnostics_panel.default_height"
     );
     for position in [DockPosition::Left, DockPosition::Right] {
@@ -466,8 +466,8 @@ async fn test_project_diagnostics_panel_shows_its_tabs_in_the_tool_window_header
         .debug_bounds("tool_window_header_bottom")
         .expect("the open panel has a tool window header");
     let title = cx
-        .debug_bounds("tool_window_header_title_bottom")
-        .expect("the header names the panel");
+        .debug_bounds("tool_window_tab_bottom_0")
+        .expect("the tab of the side names the panel");
     let file_tab = cx
         .debug_bounds("problems-tab-file")
         .expect("the File tab is shown");
@@ -772,4 +772,52 @@ async fn test_project_diagnostics_panel_deploy_opens_selected_tab(cx: &mut TestA
         "Deploy reopens the panel on the last selected tab"
     );
     assert!(panel_contains_focus(&panel, cx));
+}
+
+#[gpui::test]
+async fn test_problems_kept_from_the_background_are_marked_until_they_are_confirmed(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let project = build_project(cx).await;
+    let languages = project.read_with(cx, |project, _| project.languages().clone());
+    languages.add(language::rust_lang());
+    let _servers = languages.register_fake_lsp(
+        "Rust",
+        language::FakeLspAdapter {
+            // It would not answer what the editor asks, and a busy server is not paused.
+            capabilities: lsp::ServerCapabilities::default(),
+            ..language::FakeLspAdapter::default()
+        },
+    );
+    let _file = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer_with_lsp(path!("/test/main.rs"), cx)
+        })
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    let (workspace, cx) = build_workspace(project.clone(), cx);
+    add_project_diagnostics_panel(&workspace, cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.toggle_panel_focus::<ProjectDiagnosticsPanel>(window, cx);
+    });
+    publish_errors(&project, 2, cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("stale-diagnostics").is_none());
+
+    // The files were created just now, and changes on disk delay the pause.
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    let lsp_store = project.read_with(cx, |project, _| project.lsp_store());
+    lsp_store.update(cx, |lsp_store, cx| {
+        assert!(lsp_store.pause_language_servers(project::lsp_store::PauseScope::AllServers, cx));
+        lsp_store.resume_language_servers(cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("stale-diagnostics").is_some());
+
+    publish_errors(&project, 1, cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("stale-diagnostics").is_none());
 }

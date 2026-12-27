@@ -10,6 +10,7 @@ pub struct FileFinderSettings {
 }
 
 impl Settings for FileFinderSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let file_finder = content.file_finder.as_ref().unwrap();
 

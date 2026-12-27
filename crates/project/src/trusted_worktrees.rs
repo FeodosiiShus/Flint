@@ -236,6 +236,7 @@ impl TrustedWorktreesStore {
     }
 
     #[cfg(feature = "test-support")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn restricted_worktrees_for_store(
         &self,
         worktree_store: &Entity<WorktreeStore>,

@@ -370,6 +370,7 @@ fn names_removed_setting(json_path: &str) -> bool {
         || matches!(
             json_path,
             "tool_window_bars.show"
+                | "tool_window_bars.show_names"
                 | "tool_window_bars.icon_size"
                 | "tool_window_bars.icon_style"
                 | "tool_window_headers.show"
@@ -406,7 +407,6 @@ fn no_page_lists_a_removed_setting(cx: &mut gpui::TestAppContext) {
             }
         }
 
-        assert!(json_paths.contains(&"tool_window_bars.show_names"));
         assert!(json_paths.contains(&"tool_window_headers.always_show_actions"));
         let removed_json_paths = json_paths
             .into_iter()

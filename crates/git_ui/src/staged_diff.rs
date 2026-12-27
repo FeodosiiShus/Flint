@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1005 lines")
+)]
 use crate::{diff_multibuffer::DiffMultibuffer, git_panel::GitPanelAddon};
 use anyhow::{Context as _, Result};
 use buffer_diff::DiffHunkStatus;

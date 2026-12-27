@@ -64,6 +64,7 @@ impl GitJobDebugQueue {
         });
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn mark_running(&mut self, id: JobId) {
         let Some(index) = self.pending.iter().position(|job| job.id == id) else {
             return;
@@ -92,6 +93,7 @@ impl GitJobDebugQueue {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn mark_complete(&mut self, id: JobId, status: CompletedJobStatus) {
         let (enqueued_at, started_at, description, key) =
             if let Some(index) = self.running.iter().position(|job| job.id == id) {

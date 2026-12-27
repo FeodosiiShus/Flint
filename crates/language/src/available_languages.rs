@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1212 lines")
+)]
 use crate::{LanguageId, LanguageLoader, LanguageMatcher, LanguageName, ManifestName};
 use collections::FxHashMap;
 use globset::GlobSet;

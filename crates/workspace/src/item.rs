@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1951 lines")
+)]
 use crate::{
     CollaboratorId, DelayedDebouncedEditAction, FollowableViewRegistry, ItemNavHistory,
     SerializableItemRegistry, ToolbarItemLocation, ViewId, Workspace, WorkspaceId,
@@ -71,6 +75,7 @@ pub struct PreviewTabsSettings {
 }
 
 impl Settings for ItemSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let tabs = content.tabs.as_ref().unwrap();
         Self {
@@ -93,6 +98,7 @@ impl Settings for ItemSettings {
 }
 
 impl Settings for PreviewTabsSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let preview_tabs = content.preview_tabs.as_ref().unwrap();
         Self {
@@ -210,6 +216,12 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
 
     fn tab_activity(&self, _cx: &App) -> Option<ActivityIndicatorKind> {
         None
+    }
+
+    /// Whether the tab holds a field the user types into, such as a new name. Such a tab has to
+    /// be on screen also where a single tab is left out.
+    fn has_tab_editor(&self, _cx: &App) -> bool {
+        false
     }
 
     /// Returns the tab tooltip text.
@@ -516,6 +528,7 @@ pub trait ItemHandle: 'static + Send {
     fn suggested_folder(&self, cx: &App) -> Option<PathBuf>;
     fn tab_icon(&self, window: &Window, cx: &App) -> Option<Icon>;
     fn tab_activity(&self, cx: &App) -> Option<ActivityIndicatorKind>;
+    fn has_tab_editor(&self, cx: &App) -> bool;
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString>;
     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent>;
     fn dragged_tab_content(
@@ -687,6 +700,10 @@ impl<T: Item> ItemHandle for Entity<T> {
         self.read(cx).tab_activity(cx)
     }
 
+    fn has_tab_editor(&self, cx: &App) -> bool {
+        self.read(cx).has_tab_editor(cx)
+    }
+
     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent> {
         self.read(cx).tab_tooltip_content(cx)
     }
@@ -790,6 +807,7 @@ impl<T: Item> ItemHandle for Entity<T> {
         })
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn added_to_pane(
         &self,
         workspace: &mut Workspace,
@@ -1470,7 +1488,9 @@ pub mod test {
         pub nav_history: Option<ItemNavHistory>,
         pub tab_descriptions: Option<Vec<&'static str>>,
         pub tab_detail: Cell<Option<usize>>,
+        pub tab_label_color: Cell<Option<ui::Color>>,
         pub tab_activity: Option<ActivityIndicatorKind>,
+        pub has_tab_editor: bool,
         serialize: Option<Box<dyn Fn() -> Option<Task<anyhow::Result<()>>>>>,
         focus_handle: gpui::FocusHandle,
         pub child_focus_handles: Vec<gpui::FocusHandle>,
@@ -1573,7 +1593,9 @@ pub mod test {
                 nav_history: None,
                 tab_descriptions: None,
                 tab_detail: Default::default(),
+                tab_label_color: Default::default(),
                 tab_activity: None,
+                has_tab_editor: false,
                 workspace_id: Default::default(),
                 focus_handle: cx.focus_handle(),
                 serialize: None,
@@ -1654,7 +1676,9 @@ pub mod test {
 
     impl Render for TestItem {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let parent = gpui::div().track_focus(&self.focus_handle(cx));
+            let parent = gpui::div()
+                .debug_selector(|| "test_item".into())
+                .track_focus(&self.focus_handle(cx));
             self.child_focus_handles
                 .iter()
                 .fold(parent, |parent, child_handle| {
@@ -1691,11 +1715,16 @@ pub mod test {
 
         fn tab_content(&self, params: TabContentParams, _window: &Window, _cx: &App) -> AnyElement {
             self.tab_detail.set(params.detail);
+            self.tab_label_color.set(params.label_color);
             gpui::div().into_any_element()
         }
 
         fn tab_activity(&self, _cx: &App) -> Option<ActivityIndicatorKind> {
             self.tab_activity
+        }
+
+        fn has_tab_editor(&self, _cx: &App) -> bool {
+            self.has_tab_editor
         }
 
         fn for_each_project_item(
@@ -1776,7 +1805,9 @@ pub mod test {
                     nav_history: None,
                     tab_descriptions: None,
                     tab_detail: Default::default(),
+                    tab_label_color: Default::default(),
                     tab_activity: self.tab_activity,
+                    has_tab_editor: self.has_tab_editor,
                     workspace_id: self.workspace_id,
                     focus_handle: cx.focus_handle(),
                     serialize: None,

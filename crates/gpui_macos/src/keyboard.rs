@@ -1,3 +1,7 @@
+#![cfg_attr(
+    all(dylint_lib = "lints", target_os = "macos"),
+    expect(file_too_long, reason = "at most 1518 lines")
+)]
 use collections::HashMap;
 use std::ffi::{CStr, c_void};
 
@@ -30,6 +34,10 @@ impl PlatformKeyboardLayout for MacKeyboardLayout {
 }
 
 impl PlatformKeyboardMapper for MacKeyboardMapper {
+    #[cfg_attr(
+        target_os = "macos",
+        expect(clippy::unwrap_used, reason = "Has to return an error")
+    )]
     fn map_key_equivalent(
         &self,
         mut keystroke: Keystroke,
@@ -51,6 +59,10 @@ impl PlatformKeyboardMapper for MacKeyboardMapper {
 }
 
 impl MacKeyboardLayout {
+    #[cfg_attr(
+        target_os = "macos",
+        expect(clippy::unwrap_used, reason = "Has to return an error")
+    )]
     pub(crate) fn new() -> Self {
         unsafe {
             let current_keyboard = TISCopyCurrentKeyboardLayoutInputSource();
@@ -108,6 +120,10 @@ impl MacKeyboardMapper {
 // output to remove languages with no mappings and other oddities, and converting it to a less verbose representation with:
 //  jq -s 'map(to_entries | map({key: .key, value: [(.value | to_entries | map(.key) | concat()), (.value | to_entries | map(.value) | concat())]}) | from_entries) | add'
 // From there I used multi-cursor to produce this match statement.
+#[cfg_attr(
+    target_os = "macos",
+    expect(clippy::too_many_lines, reason = "Has to be split")
+)]
 fn get_key_equivalents(layout_id: &str) -> Option<HashMap<char, char>> {
     let mappings: &[(char, char)] = match layout_id {
         "com.apple.keylayout.ABC-AZERTY" => &[

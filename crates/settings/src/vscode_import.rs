@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1554 lines")
+)]
 use crate::*;
 use anyhow::{Context as _, Result, anyhow};
 use collections::HashMap;
@@ -777,6 +781,7 @@ impl VsCodeSettings {
             sticky_scroll: None,
             auto_open: None,
             diagnostic_badges: None,
+            folder_diagnostics: None,
             git_status_indicator: None,
         };
 
@@ -922,6 +927,7 @@ impl VsCodeSettings {
 
     fn workspace_settings_content(&self) -> WorkspaceSettingsContent {
         WorkspaceSettingsContent {
+            agents_window_notifications: None,
             active_pane_modifiers: self.active_pane_modifiers(),
             accessible_mode: None,
             text_rendering_mode: None,

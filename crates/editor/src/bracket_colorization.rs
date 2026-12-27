@@ -1,6 +1,10 @@
 //! Bracket highlights, also known as "rainbow brackets".
 //! Uses tree-sitter queries from brackets.scm to capture bracket pairs,
 //! and theme accents to colorize those.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2094 lines")
+)]
 
 use std::cmp::Ordering;
 use std::ops::Range;
@@ -1031,6 +1035,7 @@ fn process_data«1()1» «1{
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_bracket_colorization_chunks(cx: &mut gpui::TestAppContext) {
         let comment_lines = 100;
 
@@ -1245,6 +1250,7 @@ mod foo «1{
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_rainbow_bracket_highlights(cx: &mut gpui::TestAppContext) {
         init_test(cx, |language_settings| {
             language_settings.defaults.colorize_brackets = Some(true);
@@ -1629,6 +1635,7 @@ mod foo «1{
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_multi_buffer(cx: &mut gpui::TestAppContext) {
         let comment_lines = 100;
 

@@ -12,7 +12,9 @@ Files aren't formatted while you type. Flint formats the open files you edited w
 
 Untitled, conflicted, deleted and read-only files are left alone.
 
-If another program, such as an agent, changed a file while you have unsaved edits in it, Flint doesn't overwrite the file. Your text stays in the editor, and `⌘S` asks which version to keep.
+If another program, such as an agent, changed a file while you have unsaved edits in it, Flint doesn't overwrite the file. Your text stays in the editor, and `⌘S` asks which version to keep. A program that writes the same text again doesn't cause that question.
+
+A file that another program empties is shown as empty after a second, because many commands empty a file just before they write it.
 
 If a file's encoding can't hold a character you typed, Flint doesn't save the file and names the character. Your text stays in the editor. Run `encoding selector: toggle` from the command palette, choose an encoding that can hold it, such as UTF-8, and save again.
 
@@ -91,6 +93,7 @@ Flint remembers the filters, the scope and the popup's size. If a symbol has one
 The top right corner of the editor counts errors, warnings and weak warnings, or shows a green check.
 
 - `F2` and `⇧F2` go to the next and previous problem. They visit errors first, and warnings only when no errors are left.
+- Point at the counts for buttons that go to the previous and next problem.
 - Click the counts to list the problems in the [Project Diagnostics](tool-windows.md#project-diagnostics) tool window.
 - Point at the counts to choose what this editor highlights: all problems, only errors, or nothing.
 
@@ -113,9 +116,17 @@ Images and videos open in a tab.
 
 AVIF, HEIC and JPEG XL images don't open. Videos with AV1 inside don't play in WebM and MKV files; VP8, VP9, H.264 and HEVC do.
 
+## Gutter, guides and scrollbar
+
+Breakpoints and run buttons stand before the line numbers, fold arrows after them.
+
+Indent guides are off. `"indent_guides": { "enabled": true }` shows them.
+
+The scrollbar shows the way macOS is set to show scroll bars, so it is usually there only while you scroll. `"scrollbar": { "show": "auto" }` keeps it on screen while it has something to mark, such as problems or changes.
+
 ## Breadcrumbs
 
-The strip below the editor shows which class and function the caret is in. Click it for the outline of the file, or right-click it to copy the file's path.
+The line at the bottom of the editor shows which class and function the caret is in. Click it for the outline of the file, or right-click it to copy the file's path.
 
 ```json
 {
@@ -131,6 +142,7 @@ The strip below the editor shows which class and function the caret is in. Click
 
 ## Tabs
 
+- A tab shows its close button when it is open or the mouse is over it, in a place of its own beside the name. A dot marks unsaved changes, and a pin a pinned tab. The name of a preview tab is in italics.
 - When tabs don't fit, a ˅ button lists the hidden ones.
 - The ⋮ button and the right-click menu of a tab have the actions for closing, splitting and pinning.
 - Test files, such as `a.spec.ts` or anything in `__tests__`, have a green tab. `"tabs": { "file_colors": false }` turns that off.

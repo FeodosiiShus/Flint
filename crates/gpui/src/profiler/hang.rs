@@ -1292,6 +1292,7 @@ mod tests {
     }
 
     impl Render for HangyView {
+        #[cfg_attr(dylint_lib = "lints", expect(blocking_io_on_foreground))]
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             if let Some(duration) = self.controls.render.take() {
                 thread::sleep(duration);

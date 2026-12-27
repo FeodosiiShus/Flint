@@ -59,6 +59,7 @@ impl<T: 'static> Element for Canvas<T> {
         (layout_id, style)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn prepaint(
         &mut self,
         _id: Option<&GlobalElementId>,
@@ -71,6 +72,7 @@ impl<T: 'static> Element for Canvas<T> {
         Some(self.prepaint.take().unwrap()(bounds, window, cx))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn paint(
         &mut self,
         _id: Option<&GlobalElementId>,

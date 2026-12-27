@@ -1,3 +1,13 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::unwrap_used
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4818 lines")
+)]
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Task};
 use imara_diff::{Algorithm, Diff, InternedInput, sources::lines};
 use language::{
@@ -801,6 +811,83 @@ impl BufferDiffSnapshot {
         hunk_patch.compose(buffer.edits_since::<Point>(original_snapshot.version()))
     }
 
+    /// Returns the edits that replace the given hunks with the base text.
+    pub fn edits_to_restore(
+        &self,
+        hunks: impl IntoIterator<Item = Range<Anchor>>,
+        buffer: &text::BufferSnapshot,
+    ) -> Vec<(Range<usize>, String)> {
+        self.current_ranges(hunks, buffer)
+            .into_iter()
+            .filter_map(|(range, base_range)| {
+                let base_text = self.base_text.text_for_range(base_range);
+                let base_text = base_text.collect::<String>();
+                let buffer_text = buffer.text_for_range(range.clone()).collect::<String>();
+                (base_text != buffer_text).then_some((range, base_text))
+            })
+            .collect()
+    }
+
+    /// Returns the edits that replace the base text of the given hunks with the buffer text.
+    pub fn edits_to_stage(
+        &self,
+        hunks: impl IntoIterator<Item = Range<Anchor>>,
+        buffer: &text::BufferSnapshot,
+    ) -> Vec<(Range<usize>, Arc<str>)> {
+        self.current_ranges(hunks, buffer)
+            .into_iter()
+            .map(|(range, base_range)| {
+                let buffer_text = buffer.text_for_range(range).collect::<String>();
+                (base_range, Arc::from(buffer_text))
+            })
+            .collect()
+    }
+
+    /// Returns the ranges that the given hunks have in the buffer and in the base text by now.
+    ///
+    /// The hunks may be older than the buffer: text that was changed since the diff was computed
+    /// and that touches a hunk counts as part of the hunk.
+    fn current_ranges(
+        &self,
+        hunks: impl IntoIterator<Item = Range<Anchor>>,
+        buffer: &text::BufferSnapshot,
+    ) -> Vec<(Range<usize>, Range<usize>)> {
+        let patch = self.patch_for_buffer_range(Point::zero()..=buffer.max_point(), buffer);
+        let mut ranges = hunks
+            .into_iter()
+            .map(|hunk| {
+                let range = hunk.to_point(buffer);
+                let start = patch.edit_for_old_position(range.start);
+                let end = patch.edit_for_old_position(range.end);
+                (start.old.start..end.old.end, start.new.start..end.new.end)
+            })
+            .collect::<Vec<_>>();
+        ranges.sort_by_key(|(range, _)| (range.start, range.end));
+
+        // Several outdated hunks can belong to the same change by now.
+        ranges.dedup_by(|(range, base_range), (last_range, last_base_range)| {
+            let touches = range.start <= last_range.end;
+            if touches {
+                last_range.end = last_range.end.max(range.end);
+                last_base_range.end = last_base_range.end.max(base_range.end);
+            }
+            touches
+        });
+
+        let max_base_point = self.base_text.max_point();
+        ranges
+            .into_iter()
+            .map(|(range, base_range)| {
+                let base_range =
+                    base_range.start.min(max_base_point)..base_range.end.min(max_base_point);
+                (
+                    range.to_offset(buffer),
+                    base_range.to_offset(&self.base_text),
+                )
+            })
+            .collect()
+    }
+
     pub fn buffer_point_to_base_text_range(
         &self,
         point: Point,
@@ -1460,6 +1547,7 @@ impl HunkSink<'_> {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn compare_hunks(
     new_hunks: &SumTree<InternalDiffHunk>,
     old_hunks: &SumTree<InternalDiffHunk>,
@@ -2752,6 +2840,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_stage_hunk(cx: &mut TestAppContext) {
         struct Example {
             name: &'static str,
@@ -3521,6 +3610,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_buffer_diff_compare(cx: &mut TestAppContext) {
         let base_text = "
             zero
@@ -3826,6 +3916,7 @@ mod tests {
     }
 
     #[gpui::test(iterations = 100)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_staging_and_unstaging_hunks(cx: &mut TestAppContext, mut rng: StdRng) {
         fn gen_line(rng: &mut StdRng) -> String {
             if rng.random_bool(0.2) {
@@ -4200,6 +4291,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_buffer_diff_compare_with_base_text_change(_cx: &mut TestAppContext) {
         // Use a shared base text buffer so that anchors from old and new snapshots
         // share the same remote_id and resolve correctly across versions.
@@ -4480,6 +4572,7 @@ mod tests {
     }
 
     #[gpui::test(iterations = 100)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_patch_for_range_random(cx: &mut TestAppContext, mut rng: StdRng) {
         fn gen_line(rng: &mut StdRng) -> String {
             if rng.random_bool(0.2) {

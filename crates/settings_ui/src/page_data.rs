@@ -68,7 +68,33 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
     ]
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn general_page(cx: &App) -> SettingsPage {
+    fn agents_window_section() -> [SettingsPageItem; 2] {
+        [
+            SettingsPageItem::SectionHeader("Agents Window"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Notifications",
+                description: "Show a system notification when an agent you are not looking at finishes, fails or waits for an answer.",
+                field: Box::new(SettingField {
+                    json_path: Some("agents_window_notifications"),
+                    pick: |settings_content| {
+                        settings_content
+                            .workspace
+                            .agents_window_notifications
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.workspace.agents_window_notifications = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn general_settings_section(_cx: &App) -> Vec<SettingsPageItem> {
         vec![
             SettingsPageItem::SectionHeader("General Settings"),
@@ -336,6 +362,7 @@ fn general_page(cx: &App) -> SettingsPage {
         items: concat_sections!(
             @vec,
             general_settings_section(cx),
+            agents_window_section(),
             security_section(),
             workspace_restoration_section(),
             scoped_settings_section(),
@@ -344,7 +371,10 @@ fn general_page(cx: &App) -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
+#[cfg_attr(dylint_lib = "lints", expect(shared_string_from_str_literal))]
 fn appearance_page() -> SettingsPage {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn theme_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader("Theme"),
@@ -701,6 +731,7 @@ fn appearance_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn buffer_font_section() -> [SettingsPageItem; 7] {
         [
             SettingsPageItem::SectionHeader("Buffer Font"),
@@ -1292,6 +1323,7 @@ fn appearance_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn background_image_section() -> [SettingsPageItem; 16] {
         [
             SettingsPageItem::SectionHeader("Background Image"),
@@ -1704,6 +1736,7 @@ fn appearance_page() -> SettingsPage {
     }
 }
 
+#[cfg_attr(dylint_lib = "lints", expect(shared_string_from_str_literal))]
 fn keymap_page() -> SettingsPage {
     fn keybindings_section() -> [SettingsPageItem; 2] {
         [
@@ -1792,6 +1825,7 @@ fn keymap_page() -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn editor_page() -> SettingsPage {
     fn auto_save_section() -> [SettingsPageItem; 4] {
         [
@@ -2347,6 +2381,7 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn gutter_section() -> [SettingsPageItem; 9] {
         [
             SettingsPageItem::SectionHeader("Gutter"),
@@ -2579,6 +2614,7 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn scrollbar_section() -> [SettingsPageItem; 12] {
         [
             SettingsPageItem::SectionHeader("Scrollbar"),
@@ -2838,6 +2874,7 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn toolbar_section() -> [SettingsPageItem; 9] {
         [
             SettingsPageItem::SectionHeader("Toolbar"),
@@ -3046,6 +3083,7 @@ fn editor_page() -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn languages_and_tools_page(cx: &App) -> SettingsPage {
     fn file_types_section() -> [SettingsPageItem; 2] {
         [
@@ -3352,7 +3390,9 @@ fn languages_and_tools_page(cx: &App) -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn search_and_files_page() -> SettingsPage {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn search_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader("Search"),
@@ -3749,7 +3789,9 @@ fn search_and_files_page() -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn window_and_layout_page() -> SettingsPage {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn title_bar_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader("Title Bar"),
@@ -4024,6 +4066,7 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn tab_bar_section() -> [SettingsPageItem; 13] {
         [
             SettingsPageItem::SectionHeader("Tab Bar"),
@@ -4289,6 +4332,7 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn preview_tabs_section() -> [SettingsPageItem; 8] {
         [
             SettingsPageItem::SectionHeader("Preview Tabs"),
@@ -4558,42 +4602,12 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
-    fn tool_window_bars_section() -> [SettingsPageItem; 2] {
-        [
-            SettingsPageItem::SectionHeader("Tool Window Bars"),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Show Tool Window Names",
-                description: "Show the panel name under each tool window bar icon.",
-                field: Box::new(SettingField {
-                    json_path: Some("tool_window_bars.show_names"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .tool_window_bars
-                            .as_ref()?
-                            .show_names
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .tool_window_bars
-                            .get_or_insert_default()
-                            .show_names = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-        ]
-    }
-
     fn tool_window_headers_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Tool Window Headers"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Always Show Header Actions",
-                description: "Always show the tool window header actions. Otherwise they appear only while the tool window is hovered or focused.",
+                description: "Always show a tool window's actions beside the tabs of its sidebar. Otherwise they appear only while the mouse is over the sidebar.",
                 field: Box::new(SettingField {
                     json_path: Some("tool_window_headers.always_show_actions"),
                     pick: |settings_content| {
@@ -4811,7 +4825,6 @@ fn window_and_layout_page() -> SettingsPage {
             tab_settings_section(),
             preview_tabs_section(),
             layout_section(),
-            tool_window_bars_section(),
             tool_window_headers_section(),
             window_section(),
             pane_modifiers_section(),
@@ -4820,8 +4833,10 @@ fn window_and_layout_page() -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn panels_page() -> SettingsPage {
-    fn project_panel_section() -> [SettingsPageItem; 31] {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    fn project_panel_section() -> [SettingsPageItem; 32] {
         [
             SettingsPageItem::SectionHeader("Project Panel"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -5285,6 +5300,28 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
+                title: "Folder Diagnostics",
+                description: "Mark folders with the errors and warnings of the files in them.",
+                field: Box::new(SettingField {
+                    json_path: Some("project_panel.folder_diagnostics"),
+                    pick: |settings_content| {
+                        settings_content
+                            .project_panel
+                            .as_ref()?
+                            .folder_diagnostics
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .project_panel
+                            .get_or_insert_default()
+                            .folder_diagnostics = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
                 title: "Git Status Indicator",
                 description: "Show a git status indicator next to file names in the project panel.",
                 field: Box::new(SettingField {
@@ -5636,6 +5673,7 @@ fn panels_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn git_panel_section() -> [SettingsPageItem; 14] {
         [
             SettingsPageItem::SectionHeader("Git Panel"),
@@ -6229,7 +6267,9 @@ fn debugger_page() -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn terminal_page() -> SettingsPage {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn environment_section() -> [SettingsPageItem; 5] {
         [
                 SettingsPageItem::SectionHeader("Environment"),
@@ -7096,6 +7136,7 @@ fn terminal_page() -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn version_control_page() -> SettingsPage {
     fn git_integration_section() -> [SettingsPageItem; 2] {
         [
@@ -7643,6 +7684,7 @@ fn language_settings_field_mut<T>(
     write(language_content, value);
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn language_settings_data() -> Box<[SettingsPageItem]> {
     fn indentation_section() -> [SettingsPageItem; 5] {
         [
@@ -7974,6 +8016,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn formatting_section() -> [SettingsPageItem; 8] {
         [
             SettingsPageItem::SectionHeader("Formatting"),
@@ -8427,6 +8470,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn inlay_hints_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader("Inlay Hints"),
@@ -8842,7 +8886,9 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
 
 /// LanguageSettings items that should be included in the "Languages & Tools" page
 /// not the "Editor" page
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn non_editor_language_settings_data() -> Box<[SettingsPageItem]> {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn lsp_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader("LSP"),

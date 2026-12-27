@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1774 lines")
+)]
 use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 
 use gpui::{
@@ -44,17 +48,20 @@ pub(crate) fn silent_agent() -> Arc<FakeLauncher> {
     ))
 }
 
-/// Answers the last prompt of a silent agent.
-pub(crate) fn end_turn(agent: &FakeAgentHandle) {
-    let prompt = agent
+fn last_prompt(agent: &FakeAgentHandle) -> Value {
+    agent
         .received
         .lock()
         .iter()
         .rev()
         .find(|message| method(message) == Some("session/prompt"))
         .map(|message| message["id"].clone())
-        .expect("the agent received a prompt");
-    agent.respond(&prompt, json!({"stopReason": "end_turn"}));
+        .expect("the agent received a prompt")
+}
+
+/// Answers the last prompt of a silent agent.
+pub(crate) fn end_turn(agent: &FakeAgentHandle) {
+    agent.respond(&last_prompt(agent), json!({"stopReason": "end_turn"}));
 }
 
 impl TestWindow {
@@ -120,6 +127,8 @@ impl TestWindow {
                     },
                     directory: PathBuf::from(directory),
                     model: None,
+                    effort: None,
+                    mode: None,
                     client_version: "0.0.0".to_string(),
                 },
                 Some(prompt.to_string()),
@@ -143,16 +152,26 @@ impl TestWindow {
         id
     }
 
-    /// Ends the turn of the `index`th agent that was started.
-    pub(crate) fn finish_turn(&mut self, index: usize) {
-        let agent = self
-            .launcher
+    /// The `index`th agent that was started.
+    fn agent(&self, index: usize) -> FakeAgentHandle {
+        self.launcher
             .agents
             .lock()
             .get(index)
             .cloned()
-            .expect("the agent was launched");
-        end_turn(&agent);
+            .expect("the agent was launched")
+    }
+
+    /// Ends the turn of the `index`th agent that was started.
+    pub(crate) fn finish_turn(&mut self, index: usize) {
+        end_turn(&self.agent(index));
+        self.cx.run_until_parked();
+    }
+
+    /// Ends the turn of the `index`th agent that was started with an error.
+    fn fail_turn(&mut self, index: usize) {
+        let agent = self.agent(index);
+        agent.fail(&last_prompt(&agent), "overloaded");
         self.cx.run_until_parked();
     }
 
@@ -237,6 +256,16 @@ impl TestWindow {
         })
     }
 
+    pub(crate) fn history_filter_is_focused(&mut self) -> bool {
+        let sidebar = self.sidebar();
+        self.cx.update(|window, cx| {
+            let history = &sidebar.read(cx).history;
+            history
+                .as_ref()
+                .is_some_and(|(history, _)| history.read(cx).filter_is_focused(window, cx))
+        })
+    }
+
     pub(crate) fn filter_is_focused(&mut self) -> bool {
         let sidebar = self.sidebar();
         self.cx.update(|window, cx| {
@@ -281,6 +310,36 @@ impl TestWindow {
         .expect("the barrier is written");
         store.read_kvp(key).expect("the store is readable")
     }
+}
+
+#[gpui::test]
+async fn the_focus_ring_of_a_search_field_fades_in_and_typing_does_not_wait(
+    cx: &mut TestAppContext,
+) {
+    use theme::ActiveTheme as _;
+
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "one");
+    window.cx.update(|_, cx| {
+        ui::enable_surface_motion(true, cx);
+        // The smooth caret runs on the real clock and would ask for frames after typing.
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .editor
+                    .cursor_animation
+                    .get_or_insert_default()
+                    .enabled = Some(false);
+            });
+        });
+    });
+
+    window.press("cmd-shift-h");
+    let focused = window.cx.update(|_, cx| cx.theme().colors().border_focused);
+    ui::assert_outline_fades_in_among_real_time_animations(&mut window.cx, focused);
+    window.type_text("one");
+    window.draw();
+    ui::assert_stands_still(&mut window.cx);
 }
 
 #[gpui::test]
@@ -465,6 +524,73 @@ async fn a_click_on_a_project_folds_its_sessions(cx: &mut TestAppContext) {
     assert_eq!(window.rows(), ["app", "  work"]);
 }
 
+/// The marks painted beside the name of a folded project.
+fn project_marks(window: &mut TestWindow, project: &str) -> Vec<&'static str> {
+    window.draw();
+    ["waiting", "failed", "running", "finished"]
+        .into_iter()
+        .filter(|mark| {
+            window
+                .bounds(&format!("agent-project-{mark}-{project}"))
+                .is_some()
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn a_folded_project_shows_that_a_session_waits_while_another_works(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "first");
+    window.add("/code/app", "second");
+    assert_eq!(project_marks(&mut window, "/code/app"), [""; 0]);
+    window.click("agent-project-/code/app");
+    assert_eq!(project_marks(&mut window, "/code/app"), ["running"]);
+
+    window.agent(0).ask(
+        "run",
+        "session/request_permission",
+        json!({
+            "sessionId": "s",
+            "toolCall": {"toolCallId": "run", "title": "cargo test", "kind": "execute",
+                "status": "pending"},
+            "options": [
+                {"optionId": "yes", "name": "Allow once", "kind": "allow_once"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"},
+            ],
+        }),
+    );
+    window.cx.run_until_parked();
+    assert_eq!(project_marks(&mut window, "/code/app"), ["waiting"]);
+}
+
+#[gpui::test]
+async fn a_folded_project_shows_that_a_session_failed(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "first");
+    window.add("/code/app", "second");
+    window.add("/code/lib", "elsewhere");
+    window.click("agent-project-/code/app");
+
+    window.fail_turn(0);
+    assert_eq!(
+        project_marks(&mut window, "/code/app"),
+        ["failed"],
+        "though the other session still works"
+    );
+    window.finish_turn(1);
+    assert_eq!(project_marks(&mut window, "/code/app"), ["failed"]);
+}
+
+#[gpui::test]
+async fn a_folded_project_shows_that_a_session_finished(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "first");
+    window.add("/code/lib", "elsewhere");
+    window.click("agent-project-/code/app");
+    window.finish_turn(0);
+    assert_eq!(project_marks(&mut window, "/code/app"), ["finished"]);
+}
+
 fn focus_composer(window: &mut TestWindow) {
     window.view.update_in(&mut window.cx, |this, window, cx| {
         window.focus(&this.focus_handle(cx), cx)
@@ -487,7 +613,7 @@ async fn renaming_from_the_composer_brings_the_row_into_the_list(cx: &mut TestAp
     assert!(window.expect_bounds(&row).contains(&editor.center()));
     window.press("escape");
 
-    window.press("cmd-f");
+    window.press("cmd-alt-;");
     window.type_text("nothing like it");
     assert_eq!(window.rows(), Vec::<String>::new());
     focus_composer(&mut window);
@@ -602,7 +728,7 @@ async fn renaming_from_the_composer_names_the_shown_session(cx: &mut TestAppCont
 async fn a_double_click_in_the_search_selects_a_word(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
     window.add("/code/app", "one more");
-    window.press("cmd-f");
+    window.press("cmd-alt-;");
     window.type_text("one more");
     let text = window
         .sidebar()
@@ -877,6 +1003,53 @@ async fn a_turn_that_ends_unwatched_is_marked_until_the_user_is_back(cx: &mut Te
 }
 
 #[gpui::test]
+async fn a_turn_that_fails_unwatched_is_marked_as_failed(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    bring_window_to_front(&mut window);
+    let first = window.add("/code/app", "first");
+    let second = window.add("/code/app", "second");
+
+    window.fail_turn(0);
+    window.draw();
+    assert_eq!(
+        activity(&window, first),
+        Some(ui::ActivityIndicatorKind::Failed),
+        "that session is not shown"
+    );
+    window.expect_bounds(&format!("agent-session-failed-{first}"));
+    assert_eq!(
+        window.bounds(&format!("agent-session-completed-{first}")),
+        None
+    );
+    window.click("hide-agents-sidebar");
+    window.view.read_with(&window.cx, |this, _| {
+        assert!(
+            this.hidden_sidebar_wants_attention,
+            "a turn failed out of sight"
+        );
+    });
+    window.click("show-agents-sidebar");
+
+    window.click(&format!("agent-session-row-{first}"));
+    assert_eq!(activity(&window, first), None, "the user has seen it");
+    let status = |window: &TestWindow, id| {
+        window.sidebar().read_with(&window.cx, |sidebar, _| {
+            sidebar.summary(id).map(|session| session.status)
+        })
+    };
+    assert_eq!(
+        status(&window, first),
+        Some(AgentThreadStatus::Error),
+        "the row still says how the last turn ended"
+    );
+
+    window.click(&format!("agent-session-row-{second}"));
+    window.fail_turn(1);
+    assert_eq!(activity(&window, second), None, "the user watched it fail");
+    assert_eq!(status(&window, second), Some(AgentThreadStatus::Error));
+}
+
+#[gpui::test]
 async fn going_through_sessions_with_no_mark_redraws_no_title_bar(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
     bring_window_to_front(&mut window);
@@ -951,6 +1124,32 @@ async fn the_sidebar_hides_and_comes_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_hidden_sidebar_tells_of_an_agent_that_failed(cx: &mut TestAppContext) {
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") if message["params"]["cwd"] == "/code/broken" => {
+                agent.fail(id, "the folder cannot be read")
+            }
+            Some("session/new") => agent.respond(id, json!({"sessionId": "s"})),
+            _ => {}
+        }
+    }));
+    let mut window = TestWindow::open_with(init(cx), launcher, cx);
+    let failed = window.add("/code/broken", "first");
+    window.add("/code/app", "second");
+    assert_eq!(
+        activity(&window, failed),
+        Some(ui::ActivityIndicatorKind::Failed)
+    );
+    window.click("hide-agents-sidebar");
+    window.view.read_with(&window.cx, |this, _| {
+        assert!(this.hidden_sidebar_wants_attention);
+    });
+}
+
+#[gpui::test]
 async fn the_start_page_offers_a_hidden_sidebar(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
     window.click("hide-agents-sidebar");
@@ -961,7 +1160,7 @@ async fn the_start_page_offers_a_hidden_sidebar(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn dragging_the_edge_resizes_the_sidebar(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
-    assert_eq!(window.sidebar_width(), px(260.));
+    assert_eq!(window.sidebar_width(), px(252.));
     window.drag_sidebar_edge_to(px(320.));
     let gap = window
         .cx
@@ -1013,7 +1212,7 @@ async fn the_width_outlives_the_window_until_it_is_reset(cx: &mut TestAppContext
             click_count,
         });
     }
-    assert_eq!(restarted.sidebar_width(), px(260.));
+    assert_eq!(restarted.sidebar_width(), px(252.));
     restarted
         .cx
         .executor()
@@ -1037,6 +1236,43 @@ async fn a_status_or_title_change_moves_no_row(cx: &mut TestAppContext) {
     window.cx.run_until_parked();
     window.draw();
     assert_eq!(rows.map(|row| window.expect_bounds(&row)), before);
+}
+
+#[gpui::test]
+async fn restoring_collapsed_projects_rebuilds_the_list_only_when_one_changes(
+    cx: &mut TestAppContext,
+) {
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "first");
+    window.draw();
+    let sidebar = window.sidebar();
+    let rebuilds =
+        |cx: &mut VisualTestContext| sidebar.read_with(cx, |sidebar, _| sidebar.rebuilds);
+    let before = rebuilds(&mut window.cx);
+    sidebar.update(&mut window.cx, |sidebar, cx| {
+        sidebar.restore_collapsed_projects(&[], cx)
+    });
+    assert_eq!(
+        rebuilds(&mut window.cx),
+        before,
+        "nothing was collapsed, so the list stays as it is"
+    );
+    sidebar.update(&mut window.cx, |sidebar, cx| {
+        sidebar.restore_collapsed_projects(&[PathBuf::from("/code/app")], cx)
+    });
+    assert_eq!(
+        rebuilds(&mut window.cx),
+        before + 1,
+        "a project that folds rebuilds the list"
+    );
+    sidebar.update(&mut window.cx, |sidebar, cx| {
+        sidebar.restore_collapsed_projects(&[PathBuf::from("/code/app")], cx)
+    });
+    assert_eq!(
+        rebuilds(&mut window.cx),
+        before + 1,
+        "a project that is already collapsed changes nothing"
+    );
 }
 
 #[gpui::test]
@@ -1081,8 +1317,8 @@ async fn a_scrolled_project_keeps_its_header_in_view(cx: &mut TestAppContext) {
     assert_eq!(window.rows(), ["app"], "the sticky header folds too");
 }
 
-/// How often the sidebar, the content, the transcript and the composer were drawn.
-fn render_counts(window: &TestWindow) -> [usize; 4] {
+/// How often the sidebar, the content, the transcript, the composer and the title row were drawn.
+fn render_counts(window: &TestWindow) -> [usize; 5] {
     window.view.read_with(&window.cx, |this, cx| {
         let session = this.active_session().expect("a session is shown");
         let view = session.view.read(cx);
@@ -1091,6 +1327,7 @@ fn render_counts(window: &TestWindow) -> [usize; 4] {
             this.content.read(cx).render_count,
             view.timeline.read(cx).renders,
             view.composer_area.read(cx).renders,
+            this.title_row.read(cx).render_count,
         ]
     })
 }
@@ -1151,6 +1388,84 @@ async fn a_session_out_of_sight_draws_only_its_row(cx: &mut TestAppContext) {
         let_time_pass(&mut window, 1);
     }
     assert_eq!(render_counts(&window), before);
+}
+
+#[gpui::test]
+async fn a_session_out_of_sight_editing_files_draws_only_its_row(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    keep_caret_still(&mut window);
+    window.cx.update(|_, cx| cx.set_reduce_motion(true));
+    window.add("/code/app", "works");
+    window.add("/code/app", "is shown");
+    window.finish_turn(1);
+    let_time_pass(&mut window, 5);
+    let agent = window.launcher.agents.lock()[0].clone();
+    let shown = |window: &TestWindow| {
+        // What is around the conversation is laid out again with the sidebar, which has news.
+        let [_, _, timeline, composer, title] = render_counts(window);
+        (timeline, composer, title)
+    };
+    let before = shown(&window);
+    for index in 0..20 {
+        agent.update(
+            "s",
+            json!({"sessionUpdate": "tool_call",
+                "toolCallId": format!("edit-{index}"), "title": "Edit", "kind": "edit",
+                "status": "completed",
+                "content": [{"type": "diff", "path": "/code/app/a.rs",
+                    "oldText": "a\n", "newText": format!("b{index}\n")}]}),
+        );
+        window.cx.run_until_parked();
+    }
+    assert_eq!(
+        shown(&window),
+        before,
+        "an out-of-sight session's edits do not redraw the shown window"
+    );
+}
+
+#[gpui::test]
+async fn the_title_row_is_drawn_again_only_when_it_changes(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    keep_caret_still(&mut window);
+    window.cx.update(|_, cx| cx.set_reduce_motion(true));
+    window.add("/code/app", "is shown");
+    let agent = window.launcher.agents.lock()[0].clone();
+    let write = |text: &str| {
+        agent.update(
+            "s",
+            json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text}}),
+        )
+    };
+    write("start\n");
+    window.cx.simulate_input("a");
+    let_time_pass(&mut window, 5);
+
+    let [_, _, transcript, composer, title] = render_counts(&window);
+    for _ in 0..5 {
+        write("line\n");
+        window.cx.run_until_parked();
+        window.cx.simulate_input("a");
+        window.cx.run_until_parked();
+    }
+    let [_, _, transcript_after, composer_after, title_after] = render_counts(&window);
+    assert!(transcript_after >= transcript + 5);
+    assert!(composer_after >= composer + 5);
+    assert_eq!(title_after, title);
+
+    let review = window.expect_bounds("toggle-review");
+    agent.update(
+        "s",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "edit", "title": "Edit",
+            "kind": "edit", "status": "completed",
+            "content": [{"type": "diff", "path": "/code/app/a.rs",
+                "oldText": "a", "newText": "b"}]}),
+    );
+    window.cx.run_until_parked();
+    let [_, _, _, _, title_changed] = render_counts(&window);
+    assert!(title_changed > title);
+    assert!(window.expect_bounds("toggle-review").size.width > review.size.width);
 }
 
 #[gpui::test]
@@ -1430,4 +1745,30 @@ fn only_the_rows_that_moved_are_not_kept() {
     assert_eq!(kept("abcdef", "bf"), "bf", "rows went");
     assert_eq!(kept("", "ab"), "");
     assert_eq!(kept("ab", ""), "");
+}
+
+#[gpui::test]
+async fn hovering_the_sidebar_fades_without_drawing_the_transcript(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "one");
+    window.finish_turn(0);
+    keep_caret_still(&mut window);
+    // Scrollbars fade on the real clock, whatever the pointer does.
+    window.cx.update(|_, cx| {
+        settings::SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.editor.scrollbar.get_or_insert_default().show =
+                    Some(settings::ShowScrollbar::Never);
+            })
+        })
+    });
+    window.draw();
+    let position = window.expect_bounds("toggle-agents-history").center();
+    let view = window.view.clone();
+    ui::assert_hover_fades_in(&mut window.cx, position, |cx| {
+        view.read_with(cx, |this, cx| {
+            let session = this.active_session().expect("a session is shown");
+            session.view.read(cx).timeline.read(cx).renders
+        })
+    });
 }

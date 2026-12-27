@@ -1,3 +1,12 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 8363 lines")
+)]
 pub mod html;
 pub mod parser;
 mod path_range;
@@ -30,8 +39,8 @@ use std::time::Duration;
 use collections::{HashMap, HashSet};
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, ClipboardItem, CursorStyle, DispatchPhase, Edges, Entity,
-    FocusHandle, Focusable, FontStyle, FontWeight, GlobalElementId, Hitbox, Hsla, Image,
-    ImageFormat, ImageSource, InputHandler, KeyContext, Length, MouseButton, MouseDownEvent,
+    FocusHandle, Focusable, FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hitbox, Hsla,
+    Image, ImageFormat, ImageSource, InputHandler, KeyContext, Length, MouseButton, MouseDownEvent,
     MouseEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, Stateful,
     StrikethroughStyle, StyleRefinement, StyledImage, StyledText, Task, TextAlign, TextLayout,
     TextRun, TextStyle, TextStyleRefinement, UTF16Selection, WrappedLineLayout, actions, canvas,
@@ -847,7 +856,6 @@ impl Markdown {
         self.parse(cx);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub fn parsed_markdown(&self) -> &ParsedMarkdown {
         &self.parsed_markdown
     }
@@ -892,9 +900,12 @@ impl Markdown {
                 .windows(2)
                 .all(|ranges| (ranges[0].start, ranges[0].end) <= (ranges[1].start, ranges[1].end))
         );
+        let active = active.filter(|active| *active < highlights.len());
+        if *self.search_highlights == *highlights && self.active_search_highlight == active {
+            return;
+        }
         self.search_highlights = highlights.into();
-        self.active_search_highlight =
-            active.filter(|active| *active < self.search_highlights.len());
+        self.active_search_highlight = active;
         cx.notify();
     }
 
@@ -1493,6 +1504,7 @@ pub struct MarkdownElement {
     markdown: Entity<Markdown>,
     style: MarkdownStyle,
     code_block_renderer: CodeBlockRenderer,
+    text_highlights: Vec<(Range<usize>, HighlightStyle)>,
     input_focus_handle: Option<FocusHandle>,
     on_url_click: Option<Rc<dyn Fn(SharedString, &mut Window, &mut App)>>,
     on_url_hover: Option<UrlHoverCallback>,
@@ -1513,6 +1525,7 @@ impl MarkdownElement {
                 wrap_button_visibility: WrapButtonVisibility::Hidden,
                 border: false,
             },
+            text_highlights: Vec::new(),
             input_focus_handle: None,
             on_url_click: None,
             on_url_hover: None,
@@ -1552,6 +1565,14 @@ impl MarkdownElement {
 
     pub fn input_focus_handle(mut self, focus_handle: FocusHandle) -> Self {
         self.input_focus_handle = Some(focus_handle);
+        self
+    }
+
+    pub fn text_highlights(
+        mut self,
+        highlights: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
+    ) -> Self {
+        self.text_highlights = highlights.into_iter().collect();
         self
     }
 
@@ -2004,6 +2025,7 @@ impl MarkdownElement {
         builder.pop_div();
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn paint_mouse_listeners(
         &mut self,
         hitbox: &Hitbox,
@@ -2085,6 +2107,8 @@ impl MarkdownElement {
                             let source_index = match position_result {
                                 Ok(ix) | Err(ix) => ix,
                             };
+                            let caret_index =
+                                rendered_text.source_boundary_for_position(event.position);
                             if let Some(handler) = on_source_click.as_ref() {
                                 let blocked = handler(source_index, event.click_count, window, cx);
                                 if blocked {
@@ -2098,16 +2122,16 @@ impl MarkdownElement {
                             let (range, mode, reversed) = match event.click_count {
                                 1 if event.modifiers.shift => {
                                     let tail = markdown.selection.tail();
-                                    let reversed = source_index < tail;
+                                    let reversed = caret_index < tail;
                                     let range = if reversed {
-                                        source_index..tail
+                                        caret_index..tail
                                     } else {
-                                        tail..source_index
+                                        tail..caret_index
                                     };
                                     (range, SelectMode::Character, reversed)
                                 }
                                 1 => {
-                                    let range = source_index..source_index;
+                                    let range = caret_index..caret_index;
                                     (range, SelectMode::Character, false)
                                 }
                                 2 => {
@@ -2157,9 +2181,12 @@ impl MarkdownElement {
                 }
 
                 if markdown.selection.pending {
-                    let source_index = match rendered_text.source_index_for_position(event.position)
-                    {
-                        Ok(ix) | Err(ix) => ix,
+                    let source_index = if matches!(markdown.selection.mode, SelectMode::Character) {
+                        rendered_text.source_boundary_for_position(event.position)
+                    } else {
+                        match rendered_text.source_index_for_position(event.position) {
+                            Ok(ix) | Err(ix) => ix,
+                        }
                     };
                     markdown.selection.set_head(source_index, &rendered_text);
                     markdown.autoscroll_code_block(source_index, event.position);
@@ -2237,6 +2264,7 @@ impl MarkdownElement {
         });
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn autoscroll(
         &self,
         rendered_text: &RenderedText,
@@ -2325,6 +2353,7 @@ impl Element for MarkdownElement {
         None
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn request_layout(
         &mut self,
         _id: Option<&GlobalElementId>,
@@ -2364,6 +2393,7 @@ impl Element for MarkdownElement {
             self.style.syntax.clone(),
             highlights,
             parsed_markdown.code_block_highlights.clone(),
+            self.text_highlights.clone(),
         );
         let markdown_end = if let Some(last) = parsed_markdown.events.last() {
             last.0.end
@@ -3404,6 +3434,7 @@ struct MarkdownElementBuilder {
     text_style_stack: Vec<TextStyleRefinement>,
     code_block_stack: Vec<Option<Arc<Language>>>,
     code_block_highlights: Arc<CodeBlockHighlights>,
+    text_highlights: Vec<(Range<usize>, HighlightStyle)>,
     link_depth: usize,
     list_stack: Vec<ListStackEntry>,
     table: TableState,
@@ -3506,6 +3537,7 @@ impl MarkdownElementBuilder {
         syntax_theme: Arc<SyntaxTheme>,
         highlights: MarkdownHighlights,
         code_block_highlights: Arc<CodeBlockHighlights>,
+        text_highlights: Vec<(Range<usize>, HighlightStyle)>,
     ) -> Self {
         Self {
             div_stack: vec![{
@@ -3525,6 +3557,7 @@ impl MarkdownElementBuilder {
             text_style_stack: Vec::new(),
             code_block_stack: Vec::new(),
             code_block_highlights,
+            text_highlights,
             link_depth: 0,
             list_stack: Vec::new(),
             table: TableState::default(),
@@ -3599,6 +3632,7 @@ impl MarkdownElementBuilder {
         self.div_stack.push(DivStackEntry::new(div));
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn push_image_child(&mut self, child: impl IntoElement) {
         let table_cell_alignment = self
             .table
@@ -3642,6 +3676,7 @@ impl MarkdownElementBuilder {
         self.push_text(" ", source_range);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn append_child(&mut self, child: AnyElement) {
         self.div_stack.last_mut().unwrap().div.extend([child]);
     }
@@ -3660,6 +3695,7 @@ impl MarkdownElementBuilder {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn pop_div(&mut self) {
         self.flush_text();
         let div = self.div_stack.pop().unwrap().div.into_any_element();
@@ -3725,6 +3761,7 @@ impl MarkdownElementBuilder {
 
         // Compute the base text style once
         let text_style = self.text_style();
+        let first_run = self.pending_line.runs.len();
 
         if let Some(language) = self.code_block_stack.last().and_then(Option::as_ref)
             && let Some(resolved) = self.code_block_highlights.get(&source_range.start)
@@ -3764,8 +3801,62 @@ impl MarkdownElementBuilder {
         } else {
             self.pending_line.runs.push(text_style.to_run(text.len()));
         }
+
+        if !self.text_highlights.is_empty() {
+            self.highlight_runs(first_run, text, &source_range, &text_style);
+        }
     }
 
+    /// Splits the runs from `first_run` on, which are those of `text`, where a highlight begins or
+    /// ends.
+    fn highlight_runs(
+        &mut self,
+        first_run: usize,
+        text: &str,
+        source_range: &Range<usize>,
+        text_style: &TextStyle,
+    ) {
+        let highlights = self
+            .text_highlights
+            .iter()
+            .filter_map(|(range, highlight)| {
+                let start = range.start.saturating_sub(source_range.start);
+                let end = range
+                    .end
+                    .min(source_range.end)
+                    .saturating_sub(source_range.start);
+                (start < end && text.get(start..end).is_some()).then_some((start..end, *highlight))
+            })
+            .collect::<Vec<_>>();
+        if highlights.is_empty() {
+            return;
+        }
+        let mut start = 0;
+        for run in self.pending_line.runs.split_off(first_run) {
+            let run_end = start + run.len;
+            while start < run_end {
+                let highlighted = highlights.iter().find(|(range, _)| range.contains(&start));
+                let end = match highlighted {
+                    Some((range, _)) => range.end,
+                    None => highlights
+                        .iter()
+                        .map(|(range, _)| range.start)
+                        .filter(|next| *next > start)
+                        .min()
+                        .unwrap_or(run_end),
+                }
+                .min(run_end);
+                let len = end - start;
+                self.pending_line.runs.push(match highlighted {
+                    Some((_, highlight)) => text_style.clone().highlight(*highlight).to_run(len),
+                    None => TextRun { len, ..run.clone() },
+                });
+                start = end;
+            }
+        }
+    }
+
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn trim_trailing_newline(&mut self) {
         if self.pending_line.text.ends_with('\n') {
             self.pending_line
@@ -3873,6 +3964,7 @@ impl MarkdownElementBuilder {
         );
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build(mut self) -> RenderedMarkdown {
         debug_assert_eq!(self.div_stack.len(), 1);
         self.flush_text();
@@ -4239,6 +4331,38 @@ impl RenderedLine {
     }
 
     fn source_index_for_position(&self, position: Point<Pixels>) -> Result<usize, usize> {
+        self.find_source_index(position, false)
+    }
+
+    /// The end of the character at `rendered_index` when `position` is in its right half.
+    fn closer_boundary(&self, rendered_index: usize, position: Point<Pixels>) -> usize {
+        let Some(character) = self
+            .layout
+            .text()
+            .get(rendered_index..)
+            .and_then(|rest| rest.chars().next())
+        else {
+            return rendered_index;
+        };
+        let next_index = rendered_index + character.len_utf8();
+        match (
+            self.layout.position_for_index(rendered_index),
+            self.layout.position_for_index(next_index),
+        ) {
+            (Some(start), Some(end))
+                if start.y == end.y && position.x - start.x > end.x - position.x =>
+            {
+                next_index
+            }
+            _ => rendered_index,
+        }
+    }
+
+    fn find_source_index(
+        &self,
+        position: Point<Pixels>,
+        to_boundary: bool,
+    ) -> Result<usize, usize> {
         let adjusted_position = maybe!({
             if self.text_align == TextAlign::Left {
                 return None;
@@ -4288,7 +4412,11 @@ impl RenderedLine {
         let out_of_bounds;
         match self.layout.index_for_position(adjusted_position) {
             Ok(ix) => {
-                line_rendered_index = ix;
+                line_rendered_index = if to_boundary {
+                    self.closer_boundary(ix, adjusted_position)
+                } else {
+                    ix
+                };
                 out_of_bounds = false;
             }
             Err(ix) => {
@@ -4470,6 +4598,22 @@ impl RenderedText {
     }
 
     fn source_index_for_position(&self, position: Point<Pixels>) -> Result<usize, usize> {
+        self.find_source_index(position, false)
+    }
+
+    /// Where a selection ends that reaches to `position`: the closest boundary between characters,
+    /// not the character under the pointer.
+    fn source_boundary_for_position(&self, position: Point<Pixels>) -> usize {
+        match self.find_source_index(position, true) {
+            Ok(index) | Err(index) => index,
+        }
+    }
+
+    fn find_source_index(
+        &self,
+        position: Point<Pixels>,
+        to_boundary: bool,
+    ) -> Result<usize, usize> {
         let mut lines = self.lines.iter().peekable();
         let mut fallback_line: Option<&Rc<RenderedLine>> = None;
 
@@ -4478,7 +4622,7 @@ impl RenderedText {
 
             // Exact match: position is within bounds (handles overlapping bounds like table columns)
             if line_bounds.contains(&position) {
-                return line.source_index_for_position(position);
+                return line.find_source_index(position, to_boundary);
             }
 
             // Track fallback for Y-coordinate based matching
@@ -4498,7 +4642,7 @@ impl RenderedText {
 
         // Fall back to Y-coordinate matched line
         if let Some(line) = fallback_line {
-            return line.source_index_for_position(position);
+            return line.find_source_index(position, to_boundary);
         }
 
         Err(self.lines.last().map_or(0, |line| line.source_end))
@@ -4514,6 +4658,7 @@ impl RenderedText {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn position_for_source_index(&self, source_index: usize) -> Option<(Point<Pixels>, Pixels)> {
         for line in self.lines.iter() {
             if source_index > line.source_end {
@@ -4529,6 +4674,7 @@ impl RenderedText {
         None
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn surrounding_word_range(&self, source_index: usize) -> Range<usize> {
         for line in self.lines.iter() {
             if source_index > line.source_end {
@@ -4576,6 +4722,7 @@ impl RenderedText {
         source_index..source_index
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn surrounding_line_range(&self, source_index: usize) -> Range<usize> {
         for line in self.lines.iter() {
             if source_index > line.source_end {
@@ -4588,6 +4735,7 @@ impl RenderedText {
         source_index..source_index
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn text_for_range(&self, range: Range<usize>) -> String {
         let mut accumulator = String::new();
 

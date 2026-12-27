@@ -1,3 +1,12 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2878 lines")
+)]
 mod input_handler;
 
 pub use lsp_types::request::*;
@@ -78,7 +87,12 @@ pub fn workspace_folder_for_uri(uri: Uri) -> WorkspaceFolder {
 
 type NotificationHandler = Box<dyn Send + FnMut(Option<RequestId>, Value, &mut AsyncApp)>;
 type PendingRespondTasks = Arc<Mutex<HashMap<RequestId, Task<()>>>>;
-type ResponseHandler = Box<dyn Send + FnOnce(Result<String, ResponseError>) -> Task<()>>;
+struct ResponseHandler {
+    method: &'static str,
+    /// Dead once nobody waits for the answer any more, because the request was cancelled.
+    waiting: Weak<()>,
+    respond: Box<dyn Send + FnOnce(Result<String, ResponseError>) -> Task<()>>,
+}
 type IoHandler = Box<dyn Send + FnMut(IoKind, &str)>;
 
 /// Kind of language server stdio given to an IO handler.
@@ -513,6 +527,7 @@ pub const SEMANTIC_TOKEN_MODIFIERS: &[SemanticTokenModifier] = &[
 impl LanguageServer {
     /// Starts a language server process.
     /// A request_timeout of zero or Duration::MAX indicates an indefinite timeout.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new(
         stderr_capture: Arc<Mutex<Option<String>>>,
         server_id: LanguageServerId,
@@ -823,6 +838,7 @@ impl LanguageServer {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn handle_outgoing_messages<Stdin>(
         stdin: Stdin,
         outbound_rx: async_channel::Receiver<String>,
@@ -859,6 +875,7 @@ impl LanguageServer {
         Ok(())
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn default_initialize_params(
         &self,
         pull_diagnostics: bool,
@@ -1199,6 +1216,7 @@ impl LanguageServer {
     }
 
     /// Sends a shutdown request to the language server process and prepares the [`LanguageServer`] to be dropped.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn shutdown(&self) -> Option<impl 'static + Send + Future<Output = Option<()>> + use<>> {
         let tasks = self.io_tasks.lock().take()?;
 
@@ -1306,6 +1324,26 @@ impl LanguageServer {
             id,
             io_handlers: Some(Arc::downgrade(&self.io_handlers)),
         }
+    }
+
+    /// Whether the server's process can still answer.
+    pub fn is_connected(&self) -> bool {
+        self.response_handlers.lock().is_some()
+    }
+
+    /// Whether somebody still waits for an answer of the server. Workspace diagnostics don't count:
+    /// a server may hold that request open for as long as it has nothing new to report.
+    pub fn has_unanswered_requests(&self) -> bool {
+        self.response_handlers
+            .lock()
+            .as_ref()
+            .is_some_and(|handlers| {
+                handlers.values().any(|handler| {
+                    handler.waiting.strong_count() > 0
+                        && handler.method
+                            != <request::WorkspaceDiagnosticRequest as request::Request>::METHOD
+                })
+            })
     }
 
     /// Removes a request handler registers via [`Self::on_request`].
@@ -1546,6 +1584,7 @@ impl LanguageServer {
         .expect("LSP message should be serializable to JSON");
 
         let (tx, rx) = oneshot::channel();
+        let waiting = Arc::new(());
         let handle_response = response_handlers
             .lock()
             .as_mut()
@@ -1554,7 +1593,7 @@ impl LanguageServer {
                 let executor = executor.clone();
                 handlers.insert(
                     RequestId::Int(id),
-                    Box::new(move |result| {
+                    ResponseHandler { method: T::METHOD, waiting: Arc::downgrade(&waiting), respond: Box::new(move |result| {
                         executor
                             .spawn(futures::future::lazy(move |_| {
                                 let response = match result {
@@ -1569,7 +1608,7 @@ impl LanguageServer {
                                 };
                                 tx.send(response).ok();
                             }))
-                    }),
+                    }) },
                 );
             });
 
@@ -1581,6 +1620,7 @@ impl LanguageServer {
         let outbound_tx = outbound_tx.downgrade();
         let started = Instant::now();
         LspRequest::new(id, async move {
+            let _waiting = waiting;
             if let Err(e) = handle_response {
                 return ConnectionResult::Result(Err(e));
             }
@@ -1683,6 +1723,7 @@ impl LanguageServer {
         Self::notify_internal::<T>(&self.outbound_tx, params)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn notify_internal<T: notification::Notification>(
         outbound_tx: &async_channel::Sender<OutboundMessage>,
         params: T::Params,
@@ -2003,6 +2044,7 @@ impl FakeLanguageServer {
     }
 
     #[cfg(not(target_os = "windows"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn root_path() -> Uri {
         Uri::from_file_path("/").unwrap()
     }
@@ -2046,11 +2088,13 @@ impl FakeLanguageServer {
     }
 
     /// Attempts [`Self::try_receive_notification`], unwrapping if it has not received the specified type yet.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn receive_notification<T: notification::Notification>(&mut self) -> T::Params {
         self.try_receive_notification::<T>().await.unwrap()
     }
 
     /// Consumes the notification channel until it finds a notification for the specified type.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn try_receive_notification<T: notification::Notification>(
         &mut self,
     ) -> Option<T::Params> {
@@ -2132,6 +2176,7 @@ impl FakeLanguageServer {
             .await
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn start_progress_with(
         &self,
         token: impl Into<String>,
@@ -2258,6 +2303,32 @@ mod tests {
         drop(server);
         cx.run_until_parked();
         fake.receive_notification::<notification::Exit>().await;
+    }
+
+    #[gpui::test]
+    async fn test_a_cancelled_request_does_not_count_as_unanswered(cx: &mut TestAppContext) {
+        let (server, _stdout, _output) = shutdown_test_server(None, cx);
+        assert!(!server.has_unanswered_requests());
+
+        let request = server.request::<request::DocumentSymbolRequest>(
+            DocumentSymbolParams {
+                text_document: TextDocumentIdentifier::new(
+                    Uri::from_str("file:///test.py").expect("valid document URI"),
+                ),
+                work_done_progress_params: WorkDoneProgressParams::default(),
+                partial_result_params: PartialResultParams::default(),
+            },
+            DEFAULT_LSP_REQUEST_TIMEOUT,
+        );
+        cx.run_until_parked();
+        assert!(server.has_unanswered_requests());
+
+        drop(request);
+        cx.run_until_parked();
+        assert!(
+            !server.has_unanswered_requests(),
+            "a server that never answers would otherwise count as busy forever"
+        );
     }
 
     #[gpui::test]

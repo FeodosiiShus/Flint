@@ -5,6 +5,7 @@ use syn::{
     spanned::Spanned,
 };
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub fn bench(args: TokenStream, function: TokenStream) -> TokenStream {
     let mut fps: Option<u64> = None;
     let mut inputs: Option<Expr> = None;

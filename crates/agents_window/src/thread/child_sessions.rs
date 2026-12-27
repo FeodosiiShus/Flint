@@ -2,6 +2,10 @@
 //! subagents RFD describes them: `subagent_update` announces a child on its
 //! parent, `session_message` carries the task and the answer between them, and
 //! the child's own updates carry its session id.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2225 lines")
+)]
 
 use std::{
     collections::HashSet,
@@ -19,8 +23,10 @@ use serde_json::Value;
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, PendingPermission, ToolEntry, new_tool, text_of, tool_from_call, update_tool,
+    AgentThread, OptionCategory, PendingPermission, ToolEntry, new_tool, text_of, thread_options,
+    tool_from_call, update_tool,
 };
+use crate::harness::Harness;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildState {
@@ -57,6 +63,9 @@ pub struct ChildSession {
     pub error: Option<SharedString>,
     pub cwd: Option<PathBuf>,
     pub can_cancel: bool,
+    /// The name of the model it runs on, when the agent says.
+    pub model: Option<SharedString>,
+    pub effort: Option<SharedString>,
     /// What its parent asked of it.
     pub task: Option<String>,
     /// What it reported back to its parent.
@@ -65,6 +74,18 @@ pub struct ChildSession {
     pub started: Instant,
     pub duration: Option<Duration>,
     pub timed: bool,
+    /// Which of the agent's messages the last thought chunk belonged to.
+    pub thought_message_id: Option<String>,
+}
+
+/// Adds a chunk to a thought. Codex starts each heading in bold, and leaves out the blank line
+/// between two of its reasoning items, and in a replay also between the headings of one.
+pub(super) fn append_thought(thought: &mut String, chunk: &str, is_new_item: bool) {
+    let headings_meet = thought.ends_with("**") && chunk.starts_with("**");
+    if (is_new_item || headings_meet) && !thought.ends_with("\n\n") && !chunk.starts_with('\n') {
+        thought.push_str("\n\n");
+    }
+    thought.push_str(chunk);
 }
 
 impl ChildSession {
@@ -72,6 +93,7 @@ impl ChildSession {
         Self {
             id,
             parent,
+            thought_message_id: None,
             title: None,
             description: None,
             state: ChildState::Running,
@@ -79,6 +101,8 @@ impl ChildSession {
             error: None,
             cwd: None,
             can_cancel: false,
+            model: None,
+            effort: None,
             task: None,
             answer: None,
             entries: Vec::new(),
@@ -467,8 +491,13 @@ impl ChildSessions {
             }
             SessionUpdate::AgentThoughtChunk(chunk) => {
                 if let Some(text) = text_of(&chunk.content) {
+                    let item = chunk.message_id.map(|id| id.0.to_string());
+                    let is_new_item = item.is_some() && item != child.thought_message_id;
+                    child.thought_message_id = item;
                     match child.entries.last_mut() {
-                        Some(ChildEntry::Thought(thought)) => thought.push_str(&text),
+                        Some(ChildEntry::Thought(thought)) => {
+                            append_thought(thought, &text, is_new_item)
+                        }
                         _ => child.entries.push(ChildEntry::Thought(text)),
                     }
                 }
@@ -482,6 +511,19 @@ impl ChildSessions {
                 }
             }
             SessionUpdate::ToolCallUpdate(update) => apply_tool_update(child, &update),
+            // Each update holds everything the agent knows of the child.
+            SessionUpdate::ConfigOptionUpdate(update) => {
+                let options = thread_options(&update.config_options, None);
+                let of = |category| options.iter().find(|option| option.category == category);
+                child.model = of(OptionCategory::Model).map(|option| {
+                    option
+                        .choices
+                        .iter()
+                        .find(|choice| choice.value == option.current)
+                        .map_or_else(|| option.current.clone(), |choice| choice.name.clone())
+                });
+                child.effort = of(OptionCategory::Thinking).map(|option| option.current.clone());
+            }
             SessionUpdate::SessionInfoUpdate(info) => {
                 if let MaybeUndefined::Value(title) = info.title
                     && !title.trim().is_empty()
@@ -505,7 +547,7 @@ impl ChildSessions {
 
     /// Returns the sessions this changed.
     pub(super) fn cancel_open_tools(&mut self) -> Vec<SharedString> {
-        self.update_tools(ToolEntry::cancel_if_open)
+        self.update_tools(|tool| !tool.background && tool.cancel_if_open())
     }
 
     /// Ends the subagents of a turn the user stopped. Agents say so
@@ -528,6 +570,30 @@ impl ChildSessions {
         changed
     }
 
+    /// Returns the sessions this changed.
+    fn cancel_open_tools_of_cancelled(&mut self) -> Vec<SharedString> {
+        let mut changed = Vec::new();
+        for child in &mut self.sessions {
+            if !child.cancelled() {
+                continue;
+            }
+            let mut has_changed = false;
+            for entry in &mut child.entries {
+                if let ChildEntry::Tool(tool) = entry
+                    && !tool.background
+                    && tool.cancel_if_open()
+                {
+                    tool.forget_readings();
+                    has_changed = true;
+                }
+            }
+            if has_changed {
+                changed.push(child.id.clone());
+            }
+        }
+        changed
+    }
+
     pub(super) fn forget_times(&mut self) -> Vec<SharedString> {
         self.sessions
             .iter_mut()
@@ -542,7 +608,7 @@ impl ChildSessions {
     /// Ends what still runs when the agent stops: nothing will report it.
     /// Returns the sessions this changed.
     pub fn stop_all(&mut self) -> Vec<SharedString> {
-        let mut changed = self.cancel_open_tools();
+        let mut changed = self.update_tools(ToolEntry::cancel_if_open);
         for child in &mut self.sessions {
             if child.is_running() {
                 child.state = ChildState::Unknown;
@@ -578,7 +644,9 @@ fn set_or_receive(child: &mut ChildSession, text: String) {
 fn apply_tool_update(child: &mut ChildSession, update: &schema::ToolCallUpdate) {
     let id = update.tool_call_id.0.to_string();
     match child.tool_mut(&id) {
-        Some(tool) => update_tool(tool, update),
+        Some(tool) => {
+            update_tool(tool, update);
+        }
         None => {
             let mut tool = new_tool(update);
             update_tool(&mut tool, update);
@@ -588,6 +656,37 @@ fn apply_tool_update(child: &mut ChildSession, update: &schema::ToolCallUpdate) 
 }
 
 impl AgentThread {
+    /// Claude Code's interrupt spares the subagents in the background, and the
+    /// adapter says which ones it stopped. The other agents leave that to us.
+    fn agent_says_which_subagents_stopped(&self) -> bool {
+        match self.harness {
+            Harness::ClaudeCode => true,
+            Harness::Codex | Harness::Omp | Harness::KiroCli => false,
+        }
+    }
+
+    pub(super) fn cancel_child_tools_of_turn(&mut self) {
+        if !self.agent_says_which_subagents_stopped() {
+            let children = self.children.cancel_open_tools();
+            self.note_child_updates(children);
+        }
+    }
+
+    pub(super) fn cancel_children_of_turn(&mut self, now: Instant) {
+        if !self.agent_says_which_subagents_stopped() {
+            let children = self.children.cancel_running(now);
+            self.note_child_updates(children);
+        }
+    }
+
+    /// Closes what a subagent the agent reports as cancelled left open.
+    pub(super) fn close_tools_of_stopped_subagents(&mut self) {
+        if self.agent_says_which_subagents_stopped() {
+            let children = self.children.cancel_open_tools_of_cancelled();
+            self.note_child_updates(children);
+        }
+    }
+
     /// The tool a permission is asked for, in the session that asks.
     pub fn permission_tool(&self, permission: &PendingPermission) -> Option<&ToolEntry> {
         if let Some(child) = &permission.child_session
@@ -1036,6 +1135,30 @@ mod tests {
         assert_eq!(
             children.get("c").unwrap().task.as_deref(),
             Some("read\n[a.rs](file:///a.rs)")
+        );
+    }
+
+    #[test]
+    fn thoughts_of_a_child_stay_apart() {
+        let mut children = with_child("c");
+        for (item, text) in [
+            ("rs_1", "**Identifying ambiguity**"),
+            ("rs_1", "**Confirming the plan**"),
+            ("rs_2", "Planning "),
+            ("rs_2", "verification"),
+        ] {
+            let chunk = json!({"sessionUpdate": "agent_thought_chunk", "messageId": item,
+                "content": {"type": "text", "text": text}});
+            assert!(children.apply("c", update(chunk), start()));
+        }
+        let entries = &children.get("c").unwrap().entries;
+        assert!(
+            matches!(
+                entries.as_slice(),
+                [ChildEntry::Thought(thought)] if thought
+                    == "**Identifying ambiguity**\n\n**Confirming the plan**\n\nPlanning verification"
+            ),
+            "{entries:?}"
         );
     }
 

@@ -1,4 +1,9 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 6712 lines")
+)]
 mod bracket_ranges;
+mod decode;
 pub mod row_chunk;
 
 pub use bracket_ranges::BracketMatch;
@@ -19,7 +24,7 @@ use crate::{
         SyntaxMapMatch, SyntaxMapMatches, SyntaxSnapshot, ToTreeSitterPoint,
         flattened_highlight_regions,
     },
-    text_diff::text_diff,
+    text_diff::text_diff_keeping_rows,
     unified_diff_with_offsets,
 };
 
@@ -27,8 +32,9 @@ use anyhow::{Context as _, Result};
 use clock::Lamport;
 pub use clock::ReplicaId;
 use collections::{HashMap, hash_map::Entry};
+use decode::{CurrentText, decode_changed_file, unfinished_write_delay};
 use encoding_rs::Encoding;
-use file_content::{ByteContent, DecodedText, decode_byte_header, decode_text};
+use file_content::DecodedText;
 use fs::{ContentDigest, MTime};
 use futures::{FutureExt as _, channel::oneshot, future::Shared};
 use futures_lite::future::yield_now;
@@ -132,6 +138,7 @@ pub struct Buffer {
     transaction_depth: usize,
     was_dirty_before_starting_transaction: Option<bool>,
     reload_task: Option<Task<Result<()>>>,
+    unchanged_file_task: Option<Task<()>>,
     language: Option<Arc<Language>>,
     content_language_detection_enabled: bool,
     autoindent_requests: Vec<Arc<AutoindentRequest>>,
@@ -207,6 +214,14 @@ impl TreeSitterData {
 pub enum ParseStatus {
     Idle,
     Parsing,
+}
+
+/// The language of a buffer with the syntax that was parsed for it.
+pub struct ParsedLanguage {
+    language: Arc<Language>,
+    language_registry: Option<Arc<LanguageRegistry>>,
+    syntax: SyntaxSnapshot,
+    version: clock::Global,
 }
 
 struct BufferBranchState {
@@ -737,6 +752,10 @@ impl HighlightedTextBuilder {
     /// `style`.
     pub fn push_styled(&mut self, value: impl std::fmt::Display, style: HighlightStyle) {
         let start = self.text.len();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = write!(&mut self.text, "{value}");
         let end = self.text.len();
         if end > start {
@@ -746,6 +765,10 @@ impl HighlightedTextBuilder {
 
     /// Append a displayable value to the text without any highlighting.
     pub fn push_plain(&mut self, value: impl std::fmt::Display) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = write!(&mut self.text, "{value}");
     }
 
@@ -991,6 +1014,10 @@ impl EditPreview {
     }
 }
 
+/// The outcome of a reload. It is cancelled if another reload took over or if what was typed in
+/// the meantime is in the way.
+pub type Reloaded = oneshot::Receiver<Result<Option<Transaction>>>;
+
 /// Which pre-existing line to exclude from auto-indentation when inserting
 /// text.
 #[derive(Clone, Copy, Debug)]
@@ -999,71 +1026,6 @@ pub enum AutoIndentExclusion {
     PrecedingLine,
     /// Exclude the following line when the inserted text ends with a newline.
     FollowingLine,
-}
-
-struct CurrentText {
-    rope: Rope,
-    encoding: &'static Encoding,
-    has_bom: bool,
-}
-
-/// Decodes a file that is reloaded: in `forced_encoding`, else in the current encoding, unless the
-/// program that changed the file wrote it in another one.
-fn decode_changed_file(
-    bytes: Vec<u8>,
-    current: &CurrentText,
-    forced_encoding: Option<&'static Encoding>,
-) -> Result<DecodedText> {
-    let (bom_encoding, byte_content) = decode_byte_header(&bytes);
-    anyhow::ensure!(
-        byte_content != ByteContent::Binary,
-        "Binary files are not supported"
-    );
-
-    let is_utf_16 =
-        |encoding| encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE;
-    if let Some(encoding) = forced_encoding
-        && encoding != encoding_rs::UTF_8
-        && !is_utf_16(encoding)
-    {
-        let (text, _) = encoding.decode_without_bom_handling(&bytes);
-        return Ok(DecodedText {
-            text: text.into_owned(),
-            encoding,
-            has_bom: false,
-        });
-    }
-
-    let target_encoding = forced_encoding.unwrap_or(current.encoding);
-    let (text, encoding, had_errors) = target_encoding.decode(&bytes);
-    let has_bom = bom_encoding == Some(encoding);
-    if forced_encoding.is_none() && !has_bom && !bytes.is_empty() {
-        let is_probably_utf_8 = || {
-            std::str::from_utf8(&bytes).is_ok_and(|text| {
-                if is_utf_16(encoding) {
-                    !text.contains(|character: char| {
-                        character.is_control() && !character.is_ascii_whitespace()
-                    })
-                } else {
-                    encoding != encoding_rs::UTF_8 && !text.is_ascii()
-                }
-            })
-        };
-        let could_read_before = || {
-            !current
-                .rope
-                .chars()
-                .any(|character| character == char::REPLACEMENT_CHARACTER)
-        };
-        if current.has_bom || is_probably_utf_8() || (had_errors && could_read_before()) {
-            return decode_text(bytes);
-        }
-    }
-    Ok(DecodedText {
-        text: text.into_owned(),
-        encoding,
-        has_bom,
-    })
 }
 
 impl Buffer {
@@ -1242,6 +1204,7 @@ impl Buffer {
             autosaved_unformatted_version: None,
             preview_version: buffer.version(),
             reload_task: None,
+            unchanged_file_task: None,
             transaction_depth: 0,
             was_dirty_before_starting_transaction: None,
             has_unsaved_edits: Cell::new((buffer.version(), false)),
@@ -1497,6 +1460,7 @@ impl Buffer {
     ///
     /// If `ranges` is empty, then all changes will be applied. This buffer must
     /// be a branch buffer to call this method.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn merge_into_base(&mut self, ranges: Vec<Range<usize>>, cx: &mut Context<Self>) {
         let Some(base_buffer) = self.base_buffer() else {
             debug_panic!("not a branch buffer");
@@ -1651,6 +1615,27 @@ impl Buffer {
         self.set_language_(language, true, cx);
     }
 
+    /// Assign the language and the syntax of another buffer with the same text, see
+    /// [`BufferSnapshot::syntax_for_same_text`].
+    pub fn set_parsed_language(&mut self, parsed: ParsedLanguage, cx: &mut Context<Self>) {
+        if self.version() != parsed.version {
+            return;
+        }
+        let language_changed = self.language.as_ref() != Some(&parsed.language);
+        if let Some(language_registry) = parsed.language_registry {
+            self.set_language_registry(language_registry);
+        }
+        self.non_text_state_update_count += 1;
+        let old_language = self.language.replace(parsed.language);
+        self.refresh_resolved_settings(cx);
+        self.reparse = None;
+        self.did_finish_parsing(parsed.syntax, None, false, cx);
+        if language_changed {
+            let has_fresh_language = old_language.is_none_or(|old| old == *PLAIN_TEXT);
+            cx.emit(BufferEvent::LanguageChanged(has_fresh_language));
+        }
+    }
+
     #[ztracing::instrument(skip_all)]
     fn set_language_(
         &mut self,
@@ -1771,7 +1756,7 @@ impl Buffer {
     }
 
     /// Reloads the contents of the buffer from disk.
-    pub fn reload(&mut self, cx: &Context<Self>) -> oneshot::Receiver<Option<Transaction>> {
+    pub fn reload(&mut self, cx: &Context<Self>) -> Reloaded {
         self.reload_impl(None, cx)
     }
 
@@ -1783,7 +1768,7 @@ impl Buffer {
         &mut self,
         encoding: &'static Encoding,
         cx: &Context<Self>,
-    ) -> oneshot::Receiver<Option<Transaction>> {
+    ) -> Reloaded {
         self.reload_impl(Some(encoding), cx)
     }
 
@@ -1791,35 +1776,54 @@ impl Buffer {
         &mut self,
         force_encoding: Option<&'static Encoding>,
         cx: &Context<Self>,
-    ) -> oneshot::Receiver<Option<Transaction>> {
+    ) -> Reloaded {
         let (tx, rx) = futures::channel::oneshot::channel();
-        let prev_version = self.text.version();
+        // What is typed from here on isn't in the file, so it must not end up in the diff.
+        let current = self.snapshot().text;
+        // With unsaved edits the user asked for what is in the file now.
+        let mut can_wait = !self.is_dirty();
 
         self.reload_task = Some(cx.spawn(async move |this, cx| {
-            let Some((new_mtime, load_bytes_task, current)) = this.update(cx, |this, cx| {
-                let file = this.file.as_ref()?.as_local()?;
-                Some((
-                    file.disk_state().mtime(),
-                    file.load_bytes(cx),
-                    CurrentText {
-                        rope: this.as_rope().clone(),
-                        encoding: this.encoding,
-                        has_bom: this.has_bom,
-                    },
-                ))
-            })?
-            else {
-                return Ok(());
-            };
+            let (new_mtime, decoded, digest) = loop {
+                let Some((new_mtime, load_bytes_task, current_text)) =
+                    this.update(cx, |this, cx| {
+                        let file = this.file.as_ref()?.as_local()?;
+                        Some((
+                            file.disk_state().mtime(),
+                            file.load_bytes(cx),
+                            CurrentText {
+                                rope: current.as_rope().clone(),
+                                encoding: this.encoding,
+                                has_bom: this.has_bom,
+                            },
+                        ))
+                    })?
+                else {
+                    return Ok(());
+                };
 
-            let bytes = load_bytes_task.await?;
-            let (decoded, digest) = cx
-                .background_spawn(futures::future::lazy(move |_| {
+                let read = cx.background_spawn(async move {
+                    let bytes = load_bytes_task.await?;
                     let digest = ContentDigest::of_bytes(&bytes);
-                    let decoded = decode_changed_file(bytes, &current, force_encoding)?;
-                    anyhow::Ok((decoded, digest))
-                }))
-                .await?;
+                    let decoded = decode_changed_file(bytes, &current_text, force_encoding)?;
+                    let delay = unfinished_write_delay(&current_text.rope, &decoded.text);
+                    anyhow::Ok((decoded, digest, delay))
+                });
+                let (decoded, digest, delay) = match read.await {
+                    Ok(read) => read,
+                    Err(error) => {
+                        tx.send(Err(error)).ok();
+                        return Ok(());
+                    }
+                };
+                match delay {
+                    Some(delay) if can_wait => {
+                        can_wait = false;
+                        cx.background_executor().timer(delay).await;
+                    }
+                    _ => break (new_mtime, decoded, digest),
+                }
+            };
 
             let DecodedText {
                 text: new_text,
@@ -1827,9 +1831,15 @@ impl Buffer {
                 has_bom,
             } = decoded;
 
-            let diff = this.update(cx, |this, cx| this.diff(new_text, cx))?.await;
+            let diff = this
+                .update(cx, |_, cx| Self::diff_with(&current, new_text, cx))?
+                .await;
             this.update(cx, |this, cx| {
-                if this.version() == diff.base_version {
+                if !this.has_edits_touching(&diff) {
+                    // What was typed in the meantime stays an unsaved edit of the new text.
+                    let typed_since = this
+                        .has_edits_since(&diff.base_version)
+                        .then(|| diff.base_version.clone());
                     this.finalize_last_transaction();
                     let old_encoding = this.encoding;
                     let old_has_bom = this.has_bom;
@@ -1849,21 +1859,14 @@ impl Buffer {
                             );
                         }
                     }
-                    tx.send(transaction).ok();
+                    tx.send(Ok(transaction)).ok();
                     this.has_conflict = false;
                     this.saved_digest = Some(digest);
-                    this.did_reload(this.version(), this.line_ending(), new_mtime, cx);
+                    let saved_version = typed_since.unwrap_or_else(|| this.version());
+                    this.did_reload(saved_version, this.line_ending(), new_mtime, cx);
                 } else {
-                    if !diff.edits.is_empty()
-                        || this
-                            .edits_since::<usize>(&diff.base_version)
-                            .next()
-                            .is_some()
-                    {
-                        this.has_conflict = true;
-                    }
-
-                    this.did_reload(prev_version, this.line_ending(), this.saved_mtime, cx);
+                    this.has_conflict = true;
+                    this.did_reload(diff.base_version, this.line_ending(), this.saved_mtime, cx);
                 }
 
                 this.reload_task.take();
@@ -1894,6 +1897,7 @@ impl Buffer {
     pub fn file_updated(&mut self, new_file: Arc<dyn File>, cx: &mut Context<Self>) {
         let was_dirty = self.is_dirty();
         let mut file_changed = false;
+        let mut may_conflict = false;
 
         if let Some(old_file) = self.file.as_ref() {
             if new_file.path() != old_file.path() {
@@ -1904,8 +1908,12 @@ impl Buffer {
             let new_state = new_file.disk_state();
             if old_state != new_state {
                 file_changed = true;
-                if !was_dirty && matches!(new_state, DiskState::Present { .. }) {
-                    cx.emit(BufferEvent::ReloadNeeded)
+                if matches!(new_state, DiskState::Present { .. }) {
+                    if was_dirty {
+                        may_conflict = true;
+                    } else {
+                        cx.emit(BufferEvent::ReloadNeeded)
+                    }
                 }
             }
         } else {
@@ -1913,6 +1921,9 @@ impl Buffer {
         };
 
         self.file = Some(new_file);
+        if may_conflict {
+            self.accept_unchanged_file(cx);
+        }
         if file_changed {
             self.refresh_resolved_settings(cx);
             self.was_changed();
@@ -1923,6 +1934,58 @@ impl Buffer {
             cx.emit(BufferEvent::FileHandleChanged);
             cx.notify();
         }
+    }
+
+    /// Another program can write a file without changing it, for example `git stash` followed by
+    /// `git stash pop`. Then the unsaved edits don't conflict with anything.
+    fn accept_unchanged_file(&mut self, cx: &mut Context<Self>) {
+        self.unchanged_file_task = Some(cx.spawn(async move |this, cx| {
+            // A save updates the file before it marks the buffer as saved, so this has to wait for
+            // the first poll to know whether there is a conflict.
+            let Some((mtime, saved_digest, load_bytes)) = this
+                .read_with(cx, |this, cx| {
+                    let file = this.file.as_ref()?.as_local()?;
+                    this.has_conflict().then_some(())?;
+                    Some((
+                        file.disk_state().mtime(),
+                        this.saved_digest?,
+                        file.load_bytes(cx),
+                    ))
+                })
+                .ok()
+                .flatten()
+            else {
+                return;
+            };
+            let bytes = match load_bytes.await {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    // The file stays in conflict, and saving it reports the problem.
+                    log::error!("Failed to compare a changed file with the saved one: {error:#}");
+                    return;
+                }
+            };
+            let digest = cx
+                .background_spawn(futures::future::lazy(move |_| {
+                    ContentDigest::of_bytes(&bytes)
+                }))
+                .await;
+            this.update(cx, |this, cx| {
+                let is_current = this
+                    .file
+                    .as_ref()
+                    .is_some_and(|file| file.disk_state().mtime() == mtime);
+                if digest != saved_digest || this.saved_digest != Some(digest) || !is_current {
+                    return;
+                }
+                this.saved_mtime = mtime;
+                this.was_changed();
+                this.non_text_state_update_count += 1;
+                cx.emit(BufferEvent::FileHandleChanged);
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     pub fn base_buffer(&self) -> Option<Entity<Self>> {
@@ -2039,6 +2102,7 @@ impl Buffer {
     /// for the same buffer, we only initiate a new parse if we are not already
     /// parsing in the background.
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn reparse(&mut self, cx: &mut Context<Self>, may_block: bool) {
         if self.text.version() != *self.tree_sitter_data.version() {
             Self::invalidate_tree_sitter_data(&mut self.tree_sitter_data, self.text.snapshot());
@@ -2165,6 +2229,7 @@ impl Buffer {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn did_finish_parsing(
         &mut self,
         syntax_snapshot: SyntaxSnapshot,
@@ -2276,6 +2341,9 @@ impl Buffer {
         }
     }
 
+    #[expect(clippy::excessive_nesting, reason = "Has to be split")]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn compute_autoindents(
         &self,
     ) -> Option<impl Future<Output = BTreeMap<u32, IndentSize>> + use<>> {
@@ -2524,14 +2592,21 @@ impl Buffer {
     where
         T: AsRef<str> + Send + 'static,
     {
-        let old_text = self.as_rope().clone();
-        let base_version = self.version();
+        Self::diff_with(&self.text, new_text, cx)
+    }
+
+    fn diff_with<T>(old_text: &TextBufferSnapshot, new_text: T, cx: &App) -> Task<Diff>
+    where
+        T: AsRef<str> + Send + 'static,
+    {
+        let base_version = old_text.version().clone();
+        let old_text = old_text.as_rope().clone();
         cx.background_spawn(futures::future::lazy(move |_| {
             let old_text = old_text.to_string();
             let mut new_text = new_text.as_ref().to_owned();
             let line_ending = LineEnding::detect(&new_text);
             LineEnding::normalize(&mut new_text);
-            let edits = text_diff(&old_text, &new_text);
+            let edits = text_diff_keeping_rows(&old_text, &new_text);
             Diff {
                 base_version,
                 line_ending,
@@ -2658,6 +2733,20 @@ impl Buffer {
         self.text.set_line_ending(diff.line_ending);
         self.edit(adjusted_edits, None, cx);
         self.end_transaction(cx)
+    }
+
+    /// Whether [`Self::apply_diff`] would discard a part of the diff.
+    fn has_edits_touching(&self, diff: &Diff) -> bool {
+        let mut diff_ranges = diff.edits.iter().map(|(range, _)| range).peekable();
+        self.edits_since::<usize>(&diff.base_version).any(|edit| {
+            while diff_ranges
+                .next_if(|range| range.end < edit.old.start)
+                .is_some()
+            {}
+            diff_ranges
+                .peek()
+                .is_some_and(|range| range.start <= edit.old.end)
+        })
     }
 
     pub fn has_unsaved_edits(&self) -> bool {
@@ -2809,6 +2898,7 @@ impl Buffer {
         self.end_transaction_at_internal(now, BufferEditSource::User, cx)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn end_transaction_at_internal(
         &mut self,
         now: Instant,
@@ -3075,6 +3165,7 @@ impl Buffer {
         )
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn edit_internal<I, S, T>(
         &mut self,
         edits_iter: I,
@@ -3882,6 +3973,25 @@ const IMPORT_NODE_KINDS: &[&str] = &[
 ];
 
 impl BufferSnapshot {
+    /// Returns the syntax of this buffer for `other_text`, a buffer with the same text, so that it
+    /// doesn't have to be parsed again. Returns `None` while this buffer is still being parsed.
+    pub fn syntax_for_same_text(
+        &self,
+        language_registry: Option<Arc<LanguageRegistry>>,
+        other_text: &text::BufferSnapshot,
+    ) -> Option<ParsedLanguage> {
+        let language = self.language.clone()?;
+        if self.syntax.root_language()? != language {
+            return None;
+        }
+        Some(ParsedLanguage {
+            language,
+            language_registry,
+            syntax: self.syntax.for_same_text(&self.text, other_text)?,
+            version: other_text.version().clone(),
+        })
+    }
+
     /// Returns [`IndentSize`] for a given line that respects user settings and
     /// language preferences.
     pub fn indent_size_for_line(&self, row: u32) -> IndentSize {
@@ -4009,6 +4119,8 @@ impl BufferSnapshot {
         result
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn suggest_autoindents(
         &self,
         row_range: Range<u32>,
@@ -4987,6 +5099,7 @@ impl BufferSnapshot {
         items
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn outline_ranges_containing<T: ToOffset>(
         &self,
         range: Range<T>,
@@ -5077,6 +5190,7 @@ impl BufferSnapshot {
         )
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn outline_items_containing_internal<T: ToOffset, U>(
         &self,
         range: Range<T>,
@@ -5175,6 +5289,7 @@ impl BufferSnapshot {
         anchor_items
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn next_outline_item(
         &self,
         config: &OutlineConfig,
@@ -6139,6 +6254,7 @@ impl<'a> BufferChunks<'a> {
 impl<'a> Iterator for BufferChunks<'a> {
     type Item = Chunk<'a>;
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn next(&mut self) -> Option<Self::Item> {
         let mut next_capture_start = usize::MAX;
         let mut next_diagnostic_endpoint = usize::MAX;
@@ -6416,6 +6532,7 @@ impl File for TestFile {
 
 #[cfg(any(test, feature = "test-support"))]
 impl LocalFile for TestFile {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn abs_path(&self, _cx: &App) -> PathBuf {
         PathBuf::from(self.local_root.as_ref().unwrap())
             .join(&self.root_name)

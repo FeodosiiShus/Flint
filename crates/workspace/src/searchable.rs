@@ -340,6 +340,7 @@ impl<T: SearchableItem> SearchableItemHandle for Entity<T> {
     fn clear_matches(&self, window: &mut Window, cx: &mut App) {
         self.update(cx, |this, cx| this.clear_matches(window, cx));
     }
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_matches(
         &self,
         matches: &AnyVec<dyn Send>,
@@ -363,6 +364,7 @@ impl<T: SearchableItem> SearchableItemHandle for Entity<T> {
             this.query_suggestion(seed_query_override, window, cx)
         })
     }
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn activate_match(
         &self,
         index: usize,
@@ -377,6 +379,7 @@ impl<T: SearchableItem> SearchableItemHandle for Entity<T> {
         });
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn select_matches(
         &self,
         matches: &AnyVec<dyn Send>,
@@ -390,6 +393,7 @@ impl<T: SearchableItem> SearchableItemHandle for Entity<T> {
         });
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn match_index_for_direction(
         &self,
         matches: &AnyVec<dyn Send>,
@@ -413,6 +417,7 @@ impl<T: SearchableItem> SearchableItemHandle for Entity<T> {
             )
         })
     }
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn find_matches(
         &self,
         query: Arc<SearchQuery>,
@@ -432,6 +437,7 @@ impl<T: SearchableItem> SearchableItemHandle for Entity<T> {
             any_matches
         })
     }
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn find_matches_with_token(
         &self,
         query: Arc<SearchQuery>,
@@ -467,6 +473,7 @@ impl<T: SearchableItem> SearchableItemHandle for Entity<T> {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn replace(
         &self,
         mat: any_vec::element::ElementRef<'_, dyn Send>,
@@ -479,6 +486,7 @@ impl<T: SearchableItem> SearchableItemHandle for Entity<T> {
         self.update(cx, |this, cx| this.replace(mat, query, token, window, cx))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn replace_all(
         &self,
         matches: &mut dyn Iterator<Item = any_vec::element::ElementRef<'_, dyn Send>>,

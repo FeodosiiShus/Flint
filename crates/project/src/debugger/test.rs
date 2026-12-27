@@ -6,6 +6,7 @@ use gpui::{App, Subscription};
 
 use super::session::{Session, SessionStateEvent};
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn intercept_debug_sessions<T: Fn(&Arc<DebugAdapterClient>) + 'static>(
     cx: &mut gpui::TestAppContext,
     configure: T,
@@ -27,6 +28,7 @@ pub fn intercept_debug_sessions<T: Fn(&Arc<DebugAdapterClient>) + 'static>(
     })
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn register_default_handlers(session: &Session, client: &Arc<DebugAdapterClient>, cx: &mut App) {
     client.on_request::<dap::requests::Initialize, _>(move |_, _| Ok(Default::default()));
     let paths = session.breakpoint_store.read(cx).breakpoint_paths();

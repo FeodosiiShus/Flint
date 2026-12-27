@@ -1,3 +1,9 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 mod clock;
 mod executor;
 mod test_scheduler;
@@ -198,6 +204,10 @@ where
     let thread_body = move || {
         let (runnable_sender, runnable_receiver) = flume::unbounded::<Runnable<RunnableMeta>>();
         let dispatch = move |runnable: Runnable<RunnableMeta>| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = runnable_sender.send(runnable);
         };
         let executor = LocalExecutor::new(session_id, scheduler, dispatch);

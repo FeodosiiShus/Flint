@@ -13,6 +13,10 @@
 //! so they all blur the same pixels. Every blur has to end the frame's render pass, because a pass
 //! cannot sample what it draws into, and the next pass loads the whole frame back, so the number
 //! of passes is what the glass costs.
+#![cfg_attr(
+    all(dylint_lib = "lints", target_os = "macos"),
+    expect(file_too_long, reason = "at most 1183 lines")
+)]
 
 use anyhow::{Context as _, Result, bail};
 use gpui::{Backdrop, Bounds, DevicePixels, ScaledPixels, Size, size};

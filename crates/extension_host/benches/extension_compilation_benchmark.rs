@@ -17,6 +17,7 @@ use serde_json::json;
 use settings::SettingsStore;
 use util::test::TempTree;
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn extension_benchmarks(c: &mut Criterion) {
     let cx = init();
     cx.update(gpui_tokio::init);
@@ -73,6 +74,7 @@ fn init() -> TestAppContext {
     cx
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn try_wasm_bytes(
     cx: &TestAppContext,
     manifest: &mut ExtensionManifest,
@@ -98,6 +100,7 @@ fn try_wasm_bytes(
     Ok(std::fs::read(path.join("extension.wasm"))?)
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn extension_builder() -> ExtensionBuilder {
     let user_agent = format!(
         "Zed Extension CLI/{} ({}; {})",
@@ -111,6 +114,7 @@ fn extension_builder() -> ExtensionBuilder {
     ExtensionBuilder::new(http_client, build_dir)
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn wasm_host(cx: &TestAppContext, extensions_dir: &TempTree) -> Arc<WasmHost> {
     let http_client = FakeHttpClient::create(async |_| {
         Ok(Response::builder().status(404).body("not found".into())?)

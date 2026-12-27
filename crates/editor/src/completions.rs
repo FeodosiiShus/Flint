@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1631 lines")
+)]
 use super::*;
 
 impl Editor {
@@ -319,6 +323,7 @@ impl Editor {
         }))
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(super) fn open_or_update_completions_menu(
         &mut self,
         requested_source: Option<CompletionsMenuSource>,
@@ -865,6 +870,7 @@ impl Editor {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn do_completion(
         &mut self,
         item_ix: Option<usize>,
@@ -1060,6 +1066,7 @@ impl Editor {
                     range: language::Anchor::min_min_range_for_buffer(buffer.remote_id()),
                     lsp_action: LspAction::Command(lsp_command.clone()),
                     resolved: false,
+                    open_buffer_versions: None,
                 })
             } else {
                 None
@@ -1253,6 +1260,7 @@ fn has_strong_snippet_prefix_match(
     })
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn snippet_completions(
     project: &Project,
     buffer: &Entity<Buffer>,

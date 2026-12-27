@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 7852 lines")
+)]
 pub use crate::commit_context_menu::{CopyCommitSha, CopyCommitTag, OpenCommitView};
 use crate::{
     commit_context_menu::{CommitContextMenuData, commit_context_menu},
@@ -2735,6 +2739,7 @@ impl GitGraph {
             .into_any_element()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_commit_detail_panel(
         &self,
         window: &mut Window,
@@ -3266,6 +3271,7 @@ impl GitGraph {
             .into_any_element()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_graph_canvas(&self, window: &Window, cx: &mut Context<GitGraph>) -> impl IntoElement {
         let row_height = Self::row_height(window, cx);
         let visible_row_count = self.visible_row_count(window, cx);
@@ -3829,6 +3835,7 @@ impl GitGraph {
 }
 
 impl Render for GitGraph {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // This happens when we changed branches, we should refresh our search as well
         if let QueryState::Pending(query) = &mut self.search_state.state {

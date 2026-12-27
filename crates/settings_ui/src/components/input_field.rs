@@ -5,7 +5,7 @@ use gpui::{
     A11ySubtreeBuilder, AccessibleAction, ElementId, Entity, Focusable, Role,
     accesskit::{self, ActionData},
 };
-use ui::{component_corner_radii, prelude::*};
+use ui::{component_corner_radii, field_focus_ring, prelude::*};
 
 use crate::components::{
     CONTROL_HEIGHT, CONTROL_TEXT_MARGIN_BOTTOM, CONTROL_TEXT_MARGIN_LEFT,
@@ -197,6 +197,16 @@ impl RenderOnce for SettingsInputField {
             .border_1()
             .border_color(theme_colors.border)
             .bg(theme_colors.panel_background)
+            .relative()
+            .when(editor.focus_handle(cx).is_focused(window), |this| {
+                this.border_color(gpui::transparent_black())
+                    .child(field_focus_ring(
+                        ("field-focus", editor.entity_id()),
+                        corner_radius,
+                        theme_colors.border,
+                        cx,
+                    ))
+            })
             .map(|this| {
                 let focus_handle = editor.focus_handle(cx);
                 let focus_handle = if let Some(tab_index) = self.tab_index {
@@ -205,7 +215,6 @@ impl RenderOnce for SettingsInputField {
                     focus_handle
                 };
                 this.track_focus(&focus_handle)
-                    .focus(|s| s.border_color(theme_colors.border_focused))
             })
             .child(editor)
             .when_some(self.confirm, |this, confirm| {
@@ -427,6 +436,51 @@ fn push_a11y_text_runs(
 
 #[cfg(test)]
 mod tests {
+    use super::SettingsInputField;
+    use gpui::{Context, Focusable as _, IntoElement, Render, TestAppContext, Window};
+    use ui::{ActiveTheme as _, prelude::*};
+
+    struct Form {
+        focus_handle: gpui::FocusHandle,
+    }
+
+    impl gpui::Focusable for Form {
+        fn focus_handle(&self, _: &gpui::App) -> gpui::FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for Form {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .track_focus(&self.focus_handle)
+                .child(SettingsInputField::new("name").tab_index(0))
+        }
+    }
+
+    #[gpui::test]
+    async fn the_focus_ring_fades_in_as_the_field_takes_the_focus(cx: &mut TestAppContext) {
+        let focused = cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            ui::enable_surface_motion(true, cx);
+            cx.theme().colors().border_focused
+        });
+        let (form, cx) = cx.add_window_view(|_, cx| Form {
+            focus_handle: cx.focus_handle(),
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.focus(&form.focus_handle(cx), cx);
+            window.draw(cx).clear(cx);
+            window.focus_next(cx);
+        });
+        ui::assert_outline_fades_in(cx, focused);
+    }
+
     use super::build_a11y_text_runs;
     use gpui::accesskit::NodeId;
     use gpui::proptest::strategy::Strategy;

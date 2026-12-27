@@ -1,4 +1,4 @@
-use gpui::{CursorStyle, px};
+use gpui::CursorStyle;
 use ui::{Clickable, Icon, IconName, Toggleable};
 
 use super::*;
@@ -41,8 +41,8 @@ fn toolbar_widget_loading_sets_state() {
 #[test]
 fn toolbar_widget_upstream_sets_tracking() {
     let tracking = UpstreamTracking {
-        incoming: true,
-        outgoing: false,
+        incoming: 1,
+        outgoing: 0,
     };
     let widget = widget().upstream(Some(tracking));
     assert_eq!(widget.upstream, Some(tracking));
@@ -83,23 +83,4 @@ fn toolbar_widget_on_click_sets_handler() {
 fn toolbar_widget_cursor_style_sets_style() {
     let widget = widget().cursor_style(CursorStyle::Arrow);
     assert_eq!(widget.cursor_style, CursorStyle::Arrow);
-}
-
-#[test]
-fn toolbar_widget_constants_have_expected_values() {
-    assert_eq!(TOOLBAR_WIDGET_ICON_DEBUG_SELECTOR, "title_bar_widget_icon");
-    assert_eq!(
-        TOOLBAR_WIDGET_CHEVRON_DEBUG_SELECTOR,
-        "title_bar_widget_chevron"
-    );
-    assert_eq!(TOOLBAR_WIDGET_ICON_SIDE, px(16.));
-    assert_eq!(SEARCH_FIELD_DEBUG_SELECTOR, "title_bar_search_field");
-}
-
-#[test]
-fn toolbar_search_field_new_stores_id_and_placeholder() {
-    let action = Box::new(zed_actions::search_everywhere::Toggle { tab: None });
-    let field = ToolbarSearchField::new("search", "Search everywhere", action);
-    assert_eq!(field.id, gpui::ElementId::from("search"));
-    assert_eq!(field.placeholder, "Search everywhere");
 }

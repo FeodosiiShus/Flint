@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1161 lines")
+)]
 #![allow(missing_docs)]
 
 use crate::schema::{status_colors_refinement, syntax_overrides, theme_colors_refinement};
@@ -603,6 +607,7 @@ fn font_fallbacks_from_settings(
 }
 
 impl settings::Settings for ThemeSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(settings_content: &settings::SettingsContent) -> Self {
         let content = &settings_content.theme;
         let markdown_preview = settings_content.markdown_preview.as_ref();
@@ -1123,6 +1128,17 @@ mod default_look_tests {
             "pane_group_border lightness {} must differ from editor_background lightness {} by at least 0.05",
             colors.pane_group_border.l,
             colors.editor_background.l
+        );
+    }
+
+    #[test]
+    fn the_current_search_match_stands_out_in_eva_dark() {
+        let theme = effective_eva_dark();
+        let colors = theme.colors();
+
+        assert_ne!(
+            colors.search_active_match_background, colors.search_match_background,
+            "the current match looks different from the other ones"
         );
     }
 
