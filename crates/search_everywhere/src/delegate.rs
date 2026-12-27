@@ -1126,12 +1126,7 @@ impl SearchEverywhereDelegate {
             }
             Section::Text => {
                 let search_match = self.results.text.get(index)?;
-                let file_name = search_match
-                    .path
-                    .path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string();
+                let location = crate::text::location(self.project.read(cx), search_match, cx);
                 Some(
                     h_flex()
                         .w_full()
@@ -1144,12 +1139,7 @@ impl SearchEverywhereDelegate {
                                 .truncate()
                                 .child(search::text_finder::render_matched_line(search_match, cx)),
                         )
-                        .child(
-                            Label::new(format!("{file_name}:{}", search_match.line_number))
-                                .size(LabelSize::Small)
-                                .color(Color::Placeholder)
-                                .single_line(),
-                        )
+                        .child(crate::text::render_location(location))
                         .into_any_element(),
                 )
             }
