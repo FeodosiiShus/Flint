@@ -111,7 +111,13 @@ pub fn open_with_working_agent(
     code_window: AnyWindowHandle,
     cx: &mut App,
 ) -> anyhow::Result<AnyWindowHandle> {
-    open_with(Arc::new(SilentLauncher), "work", code_window, cx)
+    open_with(
+        Arc::new(SilentLauncher),
+        "work",
+        Vec::new(),
+        code_window,
+        cx,
+    )
 }
 
 pub fn open_with_conversation(
@@ -121,6 +127,7 @@ pub fn open_with_conversation(
     open_with(
         Arc::new(ConversationLauncher),
         "Fix the sum and run the tests",
+        Vec::new(),
         code_window,
         cx,
     )
@@ -129,6 +136,7 @@ pub fn open_with_conversation(
 fn open_with(
     launcher: Arc<dyn AgentLauncher>,
     prompt: &str,
+    arguments: Vec<String>,
     code_window: AnyWindowHandle,
     cx: &mut App,
 ) -> anyhow::Result<AnyWindowHandle> {
@@ -143,7 +151,7 @@ fn open_with(
                 harness,
                 command: AgentCommand {
                     program: PathBuf::from(harness.program()),
-                    arguments: Vec::new(),
+                    arguments,
                     environment: Vec::new(),
                 },
                 directory: directory.clone(),
@@ -383,6 +391,8 @@ pub fn open_design_parts(
             ends_turn,
         }),
         "See what else we can prepare",
+        // Without this omp runs every command unasked, and no question would show.
+        vec!["--approval-mode=write".into()],
         code_window,
         cx,
     )
