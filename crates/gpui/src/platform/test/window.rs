@@ -73,6 +73,7 @@ pub struct TestWindow(pub(crate) Rc<Mutex<TestWindowState>>);
 
 // Test windows are not backed by a real platform window, so there is no raw
 // handle to report; `NotSupported` is `raw_window_handle`'s variant for exactly this.
+#[cfg(any(test, feature = "test-support"))]
 impl crate::TestAppContext {
     /// How often the window was asked to move with the mouse, and to take a double click on its
     /// title bar.
