@@ -74,6 +74,12 @@ It refuses unless the full checks passed for the latest commit, merged with the 
 
 The checks of a draft never count, even when the commit is the same. Neither does a run that was started by hand, because it tests the branch without merging it into `main`. `.claude/settings.json` allows it without a prompt, but only as a command of its own, so don't chain it with others. Don't merge in another way, and never while a job is red, still running or cancelled.
 
+The workflow "Performance" doesn't hold up a merge. While it is still running, `merge` says so and goes on. Then look at the run it names when it has finished:
+
+- Green: nothing to do.
+- Red before the merge: `merge` refuses. Fix the slowdown with the `gpui-bench` skill. If it is the price of a feature, write the numbers and the reason into the pull request and ask the user, who then merges it on GitHub.
+- Red after the merge: fix it in the next pull request, before other work. Otherwise the slower numbers of `main` become what the next pull request is compared with.
+
 Exit status 4 means that the pull request is merged, but `main` had moved in that moment and nothing has tested the combination: stop merging, and tell whoever coordinates.
 
 ## 4. Publish

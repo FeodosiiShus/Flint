@@ -14,6 +14,8 @@ Every change goes the same way, on a Mac and in a cloud session. The `ship-chang
 6. If the app changed, publish it once from `main`, when everything planned is merged, and don't build single pull requests on macOS: `script/publish-mac` on a Mac, `script/ci-watch build` everywhere else.
 
 - While a pull request conflicts with `main`, GitHub starts no checks for it. Don't wait for them: merge `origin/main` into the branch and push.
+- Performance and memory are measured by a workflow of their own, "Performance". Don't wait for it before merging. If it is already red, `ci-watch merge` refuses: fix the slowdown, or leave the merge to the user if it is intended. If you merged before it finished, look at its result afterwards, and fix a red one in the next pull request before any other work.
+- CI has to stay fast. A pull request compiles only what differs from the build of `main` that `warm-cache.yml` saves. If a job compiles crates that nothing changed, find out why; don't split it over more machines or raise its time limit.
 - After a push GitHub still reports failures of the run that the push cancelled, most often "Checks result". Before acting on a CI notification, run `script/ci-watch status` and ignore every run that it calls OUT OF DATE.
 - Run cargo and `ci-watch` in the background and end your turn when nothing else is left to do: you are woken when they finish. Waiting in the foreground with `sleep` or a loop hides a failure until the wait ends, so a Claude Code hook refuses it.
 
@@ -38,7 +40,7 @@ If a script checks code or needs tests of its own, you most likely skipped a ste
 - Feature unification hides missing feature declarations. After editing features or dependencies in a `Cargo.toml`, also run `cargo check -p <crate> --tests` without the prefix, and `cargo update --workspace --offline` to refresh `Cargo.lock`.
 - Always pass `-p` or `--workspace`: at the repository root bare cargo commands select only `zed`.
 - `cargo check -p <crate>` doesn't check the crates that depend on it. After changing a public API also run `cargo check -p zed`, or `--workspace --all-targets`.
-- CI (`.github/workflows/checks.yml`) runs for pull requests or by hand, only on Ubuntu, and never on pushes to `main`. It skips checks whose inputs are the same as on `main` or already passed in the same pull request. `script/ci-plan` works out the inputs; a file that a crate reads from outside its own folder has to be listed there.
+- CI (`.github/workflows/checks.yml`) runs for pull requests or by hand, only on Ubuntu, and never on pushes to `main`. Clippy checks the code for macOS there too. It skips checks whose inputs are the same as on `main` or already passed in the same pull request. `script/ci-plan` works out the inputs; a file that a crate reads from outside its own folder has to be listed there.
 
 # Limits for code
 
