@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Context as _, Result, anyhow};
 use editor::{Editor, EditorElement, EditorStyle};
 use file_icons::FileIcons;
-use fs::{Fs, MTime};
+use fs::Fs;
 use futures::{StreamExt as _, future::Either};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
@@ -44,10 +44,17 @@ use crate::{
     },
 };
 
+mod disk_sync;
+mod disk_watch;
+mod editor_files;
 mod media;
+mod moved_files;
 mod tab_strip;
 #[cfg(test)]
 mod tests;
+
+use disk_sync::DiskSync;
+use moved_files::FileIdentity;
 
 pub const INSPECTOR_WIDTH: f32 = 640.;
 pub(crate) const INSPECTOR_MIN_WIDTH: f32 = 360.;
@@ -123,8 +130,12 @@ enum FileContent {
 struct FileTab {
     path: PathBuf,
     content: FileContent,
-    /// When the shown picture or video was last written.
-    modified: Option<MTime>,
+    /// The file that was read last, to find it again under another name.
+    identity: Option<FileIdentity>,
+    is_deleted: bool,
+    is_loading: bool,
+    /// The file changed while it was being read.
+    is_outdated: bool,
     _load: Task<()>,
 }
 
@@ -217,6 +228,8 @@ pub struct Inspector {
     shown_before: Option<Option<PathBuf>>,
     listings: HashMap<PathBuf, Listing>,
     listing_tasks: HashMap<PathBuf, Task<()>>,
+    /// Folders that changed while they were being read.
+    outdated_listings: HashSet<PathBuf>,
     expanded: HashSet<PathBuf>,
     filter_editor: Entity<Editor>,
     filter_query: String,
@@ -233,6 +246,7 @@ pub struct Inspector {
     deleted_files: HashSet<PathBuf>,
     deleted_files_check: Task<()>,
     disk_refresh: Option<Task<()>>,
+    disk_sync: DiskSync,
     loading: LoadingGate,
     focus_handle: FocusHandle,
     changes_list: ListState,
@@ -301,6 +315,7 @@ impl Inspector {
             shown_before: None,
             listings: HashMap::default(),
             listing_tasks: HashMap::default(),
+            outdated_listings: HashSet::default(),
             expanded: HashSet::default(),
             filter_editor,
             filter_query: String::new(),
@@ -313,6 +328,7 @@ impl Inspector {
             deleted_files: HashSet::default(),
             deleted_files_check: Task::ready(()),
             disk_refresh: None,
+            disk_sync: DiskSync::new(window, cx),
             loading: LoadingGate::new(),
             focus_handle: cx.focus_handle(),
             changes_list: ListState::new(0, ListAlignment::Top, CHANGES_OVERDRAW).measure_all(),
@@ -454,13 +470,9 @@ impl Inspector {
     /// Opens a file in a tab, or shows its tab as the file is now if it is open already.
     pub fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tabs.iter().any(|tab| tab.path == path) {
-            let load = self.load_file(path.clone(), window, cx);
-            self.tabs.push(FileTab {
-                path: path.clone(),
-                content: FileContent::Loading,
-                modified: None,
-                _load: load,
-            });
+            self.tabs.push(FileTab::new(path.clone()));
+            self.start_load(&path, window, cx);
+            self.sync_disk_watch(cx);
             if self.shown_before.is_none() {
                 self.shown_before = Some(self.active_file.clone());
             }
@@ -470,81 +482,6 @@ impl Inspector {
         }
         self.active_file = Some(path);
         cx.notify();
-    }
-
-    /// Reads an open file again, unless it is still being read for the first time.
-    fn read_file_again(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self
-            .tabs
-            .iter()
-            .position(|tab| tab.path == path && !matches!(tab.content, FileContent::Loading))
-        else {
-            return;
-        };
-        let load = self.load_file(path.to_path_buf(), window, cx);
-        if let Some(tab) = self.tabs.get_mut(index) {
-            tab._load = load;
-        }
-    }
-
-    /// Reads again what the panel shows of the disk, which the user, a command or another agent
-    /// may have changed.
-    pub(crate) fn read_disk_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.disk_refresh = None;
-        let open_files = self
-            .tabs
-            .iter()
-            .map(|tab| tab.path.clone())
-            .collect::<Vec<_>>();
-        for path in open_files {
-            self.read_file_again(&path, window, cx);
-        }
-        let directories = self
-            .expanded
-            .iter()
-            .chain([&self.directory])
-            .cloned()
-            .collect::<Vec<_>>();
-        for directory in directories {
-            self.load_directory(directory, cx);
-        }
-        self.rerun_filter(cx);
-        self.check_deleted_files(cx);
-    }
-
-    fn handle_thread_event(
-        &mut self,
-        thread: &Entity<AgentThread>,
-        event: &ThreadEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let entries = thread.read(cx).shown_entries();
-        let may_have_changed_files = match event {
-            ThreadEvent::NewEntry(row) | ThreadEvent::EntryUpdated(row) => entries
-                .get(*row)
-                .is_some_and(ThreadEntry::may_have_run_a_command),
-            ThreadEvent::EntriesReset
-            | ThreadEvent::SessionChanged { .. }
-            | ThreadEvent::TurnFinished
-            | ThreadEvent::SubagentRanCommand => true,
-            ThreadEvent::WorkingFolderMoved => false,
-            ThreadEvent::EntriesRemoved(_)
-            | ThreadEvent::QueueChanged
-            | ThreadEvent::OptionsChanged
-            | ThreadEvent::MessageSent
-            | ThreadEvent::StatusChanged
-            | ThreadEvent::TitleChanged
-            | ThreadEvent::SpawnSession { .. } => false,
-        };
-        if !may_have_changed_files || self.disk_refresh.is_some() {
-            return;
-        }
-        self.disk_refresh = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(DISK_REFRESH_DELAY).await;
-            this.update_in(cx, |this, window, cx| this.read_disk_again(window, cx))
-                .ok();
-        }));
     }
 
     /// A diff is the same whether its file was emptied or deleted, so the disk has to tell.
@@ -584,6 +521,7 @@ impl Inspector {
             return;
         };
         let closed = self.tabs.remove(index);
+        self.sync_disk_watch(cx);
         self.shown_before = None;
         self.keep_focus_of_content(&closed.content, window, cx);
         if self.active_file.as_deref() == Some(path) {
@@ -757,12 +695,7 @@ impl Inspector {
             self.load_directory(parent, cx);
         }
         for path in edited_files {
-            if self.tabs.iter().any(|tab| tab.path == path) {
-                let load = self.load_file(path.clone(), window, cx);
-                if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) {
-                    tab._load = load;
-                }
-            }
+            self.read_file_again(&path, window, cx);
         }
         if has_other_files {
             self.rerun_filter(cx);
@@ -791,16 +724,27 @@ impl Inspector {
         self.listings
             .entry(directory.clone())
             .or_insert(Listing::Loading);
+        if self.listing_tasks.contains_key(&directory) {
+            self.outdated_listings.insert(directory);
+            return;
+        }
         let fs = self.fs.clone();
+        let listed = cx.background_spawn({
+            let directory = directory.clone();
+            async move { list_directory(fs.as_ref(), &directory).await }
+        });
         let task = cx.spawn({
             let directory = directory.clone();
             async move |this, cx| {
-                let listing = match list_directory(fs.as_ref(), &directory).await {
+                let listing = match listed.await {
                     Ok(entries) => Listing::Loaded(entries),
                     Err(error) => Listing::Failed(format!("{error:#}").into()),
                 };
                 this.update(cx, |this, cx| {
                     this.listing_tasks.remove(&directory);
+                    if this.outdated_listings.remove(&directory) {
+                        this.load_directory(directory.clone(), cx);
+                    }
                     if this.listings.get(&directory) == Some(&listing) {
                         return;
                     }
@@ -829,6 +773,7 @@ impl Inspector {
             }
             self.expanded.insert(directory);
         }
+        self.sync_disk_watch(cx);
         self.tree_rows = None;
         cx.notify();
     }
@@ -2044,6 +1989,11 @@ fn sort_entries(entries: &mut [TreeEntry]) {
     });
 }
 
+fn is_skipped_directory(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| SKIPPED_DIRECTORIES.iter().any(|skipped| name == *skipped))
+}
+
 struct FoundFiles {
     /// Best matches first.
     paths: Vec<PathBuf>,
@@ -2079,11 +2029,8 @@ async fn find_files(fs: Arc<dyn Fs>, root: PathBuf, query: String) -> FoundFiles
                 continue;
             };
             if metadata.is_dir {
-                let skipped = path
-                    .file_name()
-                    .is_some_and(|name| SKIPPED_DIRECTORIES.iter().any(|skipped| name == *skipped));
                 // Following links to folders could walk in circles.
-                if !skipped && !metadata.is_symlink {
+                if !is_skipped_directory(&path) && !metadata.is_symlink {
                     pending.push_back(path);
                 }
                 continue;

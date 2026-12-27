@@ -506,7 +506,7 @@ impl ThreadView {
         if self.review_open {
             self.review_open = false;
             self.review_expanded = false;
-            self.pause_media(cx);
+            self.sync_panel_on_screen(cx);
             let was_covered = std::mem::take(&mut self.conversation_covered);
             // The panel takes what it has focused with it.
             if was_covered
