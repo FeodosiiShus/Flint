@@ -8,7 +8,7 @@ What to use for what. The pictures are in [`elements/dark`](elements/dark) and [
 
 | What | Use | Look | Group |
 | --- | --- | --- | --- |
-| Content of a window | `island` | radius 10, 6 px between islands | done |
+| Content of a window | `island`; `outlined_island` below a title row | radius 10, 6 px between islands; the second has its 1 px edge in `separator_color` | done |
 | Card the user acts on | `raised_card` | white 6 % (light: black 4 %), 1 px outline, radius 8 to 16 | done |
 | Code and output | `flat_card` | darker than its background, radius 8, no outline | done |
 | Menu, popover, picker | `popup_surface` | glass: blur 20, half of `elevated_surface` over it, 1 px outline, radius 12, shadow | done |

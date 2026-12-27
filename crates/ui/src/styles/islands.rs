@@ -6,7 +6,7 @@ use crate::prelude::*;
 use crate::{
     BackgroundImageArea, BackgroundImageLayers, BackgroundImageTarget, COMPONENT_CORNER_RADII,
     GLASS_RADIUS_MEDIUM, GLASS_TINT, ToolbarWidgetColors, background_image_layer,
-    frame_image_opacity, window_background_image_area,
+    frame_image_opacity, separator_color, window_background_image_area,
 };
 
 pub const INACTIVE_FRAME_CONTENT_OPACITY: f32 = 0.56;
@@ -165,6 +165,16 @@ pub fn frame_control_layer(
 }
 
 pub fn island(content: impl IntoElement, cx: &App) -> Div {
+    edged_island(content, ToolbarWidgetColors::on_frame(cx).hairline, cx)
+}
+
+/// An [`island`] with an edge that also shows on the frame of a light theme and over a
+/// background picture, for content that has to end clearly below a title row.
+pub fn outlined_island(content: impl IntoElement, cx: &App) -> Div {
+    edged_island(content, separator_color(cx), cx)
+}
+
+fn edged_island(content: impl IntoElement, edge: Hsla, cx: &App) -> Div {
     let corner_radius = IslandMetrics::current(cx).corner_radius;
     let background = cx.theme().colors().editor_background;
     div()
@@ -183,16 +193,20 @@ pub fn island(content: impl IntoElement, cx: &App) -> Div {
             Corners::all(corner_radius),
         ))
         .child(content)
-        .child(island_edge(corner_radius, cx))
+        .child(edge_of_color(corner_radius, edge))
 }
 
 pub fn island_edge(corner_radius: Pixels, cx: &App) -> impl IntoElement + use<> {
+    edge_of_color(corner_radius, ToolbarWidgetColors::on_frame(cx).hairline)
+}
+
+fn edge_of_color(corner_radius: Pixels, color: Hsla) -> impl IntoElement {
     div()
         .absolute()
         .inset_0()
         .rounded(corner_radius)
         .border_1()
-        .border_color(ToolbarWidgetColors::on_frame(cx).hairline)
+        .border_color(color)
 }
 
 pub fn island_cover_layer() -> impl IntoElement {

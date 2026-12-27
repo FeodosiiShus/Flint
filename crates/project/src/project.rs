@@ -2743,7 +2743,7 @@ impl Project {
         cx: &mut Context<Self>,
     ) {
         buffer.update(cx, |buffer, _| {
-            buffer.set_content_language_detection_enabled(false);
+            buffer.keep_language_chosen_by_user();
         });
         self.lsp_store.update(cx, |lsp_store, cx| {
             lsp_store.set_language_for_buffer(buffer, new_language, cx)

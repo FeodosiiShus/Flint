@@ -3204,10 +3204,10 @@ mod tests {
         cx.simulate_mouse_move(button.center(), None, Modifiers::none());
         cx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::none());
-        // The test window's `start_window_move` is unimplemented, so a drag left armed by the
-        // press would panic on this move across the title bar.
         cx.simulate_mouse_move(empty_title_bar, None, Modifiers::none());
         cx.run_until_parked();
+        let window = cx.window_handle();
+        assert_eq!(cx.window_drag_requests(window).0, 0);
     }
 
     #[gpui::test]
