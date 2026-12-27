@@ -34,6 +34,20 @@ pub struct ReplacedEdits {
 }
 
 /// The folders whose files the user just had put back, outside of any buffer.
+/// The folders noted by [`note_user_restore`].
+#[cfg(any(test, feature = "test-support"))]
+pub fn noted_user_restores(cx: &App) -> Vec<PathBuf> {
+    cx.try_global::<UserRestores>()
+        .map(|restores| {
+            restores
+                .0
+                .iter()
+                .map(|(folder, _)| folder.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 #[derive(Default)]
 struct UserRestores(Vec<(PathBuf, Instant)>);
 

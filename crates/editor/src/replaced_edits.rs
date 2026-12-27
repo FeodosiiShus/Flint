@@ -133,32 +133,59 @@ fn open_version(
         let draft = project.update(cx, |project, cx| project.create_buffer(language, true, cx));
         cx.spawn_in(window, async move |workspace, cx| {
             let draft = draft.await;
-            workspace.update_in(cx, |workspace, window, cx| match draft {
-                Ok(draft) => {
-                    draft.update(cx, |draft, cx| {
-                        draft.set_line_ending(replaced.line_ending(), cx);
-                        draft.edit([(0..0, version)], None, cx);
-                    });
-                    let editor = cx.new(|cx| Editor::for_buffer(draft, Some(project), window, cx));
-                    workspace.add_item_to_active_pane(Box::new(editor), None, true, window, cx);
-                    let toast = Toast::new(
-                        NotificationId::unique::<ReplacedEdits>(),
-                        format!(
-                            "Your edits overlap newer changes in {name}, so the file was not \
-                             changed. Your version is in a new tab. Copy what you need from it."
-                        ),
-                    );
-                    workspace.show_toast(toast, cx);
-                }
-                Err(error) => {
-                    workspace.show_error(error, cx);
-                    let workspace = cx.weak_entity();
-                    cx.defer(move |cx| show_offer(weak_buffer, workspace, replaced, cx));
-                }
+            workspace.update_in(cx, |workspace, window, cx| {
+                show_draft(
+                    workspace,
+                    draft,
+                    version,
+                    weak_buffer,
+                    replaced,
+                    name,
+                    window,
+                    cx,
+                );
             })
         })
         .detach_and_log_err(cx);
     });
 }
 
-struct ReplacedEdits;
+struct OverlapToast;
+
+/// Shows the user's version in `draft`. Without one, the offer is made again, so that nothing
+/// is lost.
+pub(crate) fn show_draft(
+    workspace: &mut Workspace,
+    draft: anyhow::Result<Entity<Buffer>>,
+    version: String,
+    weak_buffer: WeakEntity<Buffer>,
+    replaced: Arc<language::ReplacedEdits>,
+    name: String,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let draft = match draft {
+        Ok(draft) => draft,
+        Err(error) => {
+            workspace.show_error(error, cx);
+            let workspace = cx.weak_entity();
+            cx.defer(move |cx| show_offer(weak_buffer, workspace, replaced, cx));
+            return;
+        }
+    };
+    draft.update(cx, |draft, cx| {
+        draft.set_line_ending(replaced.line_ending(), cx);
+        draft.edit([(0..0, version)], None, cx);
+    });
+    let project = workspace.project().clone();
+    let editor = cx.new(|cx| Editor::for_buffer(draft, Some(project), window, cx));
+    workspace.add_item_to_active_pane(Box::new(editor), None, true, window, cx);
+    let toast = Toast::new(
+        NotificationId::unique::<OverlapToast>(),
+        format!(
+            "Your edits overlap newer changes in {name}, so the file was not changed. Your \
+             version is in a new tab. Copy what you need from it."
+        ),
+    );
+    workspace.show_toast(toast, cx);
+}

@@ -407,11 +407,20 @@ async fn restoring_keeps_blank_lines_at_the_start_and_the_end(cx: &mut gpui::Tes
     cx.run_until_parked();
     let saved = fs.load(PATH.as_ref()).await.unwrap();
 
-    agent_writes(&fs, "original\n").await;
+    agent_writes(&fs, "original\nagent\n").await;
     cx.run_until_parked();
     restore_edits(cx);
 
-    editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), saved));
+    let workspace = editor
+        .read_with(cx, |editor, _| editor.workspace())
+        .expect("the editor is in a workspace");
+    let draft = workspace
+        .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+        .expect("a tab with the user's version");
+    draft.read_with(cx, |draft, cx| assert_eq!(draft.text(cx), saved));
+    editor.read_with(cx, |editor, cx| {
+        assert_eq!(editor.text(cx), "original\nagent\n")
+    });
 }
 
 #[gpui::test]
@@ -444,6 +453,136 @@ async fn changes_of_different_words_of_one_line_are_not_glued(cx: &mut gpui::Tes
     let draft = workspace
         .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
         .expect("a tab with the user's version");
-    draft.read_with(cx, |draft, cx| assert_eq!(draft.text(cx), "mine original\n"));
-    editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), "original agent\n"));
+    draft.read_with(cx, |draft, cx| {
+        assert_eq!(draft.text(cx), "mine original\n")
+    });
+    editor.read_with(cx, |editor, cx| {
+        assert_eq!(editor.text(cx), "original agent\n")
+    });
+}
+
+#[gpui::test]
+async fn the_draft_keeps_windows_line_breaks_and_survives_a_restart(cx: &mut gpui::TestAppContext) {
+    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+    fs.unpause_events_and_flush();
+    let workspace = editor
+        .read_with(cx, |editor, _| editor.workspace())
+        .expect("the editor is in a workspace");
+    let windows_write = async |content: &str| {
+        fs.save(
+            PATH.as_ref(),
+            &content.into(),
+            language::LineEnding::Windows,
+        )
+        .await
+        .expect("the file is written");
+    };
+    windows_write("original\n").await;
+    cx.run_until_parked();
+    cx.simulate_input("mine ");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    windows_write("agent original\n").await;
+    cx.run_until_parked();
+    restore_edits(cx);
+
+    let draft = workspace
+        .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+        .expect("a tab with the user's version");
+    let line_ending = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+        editor.read_with(cx, |editor, cx| {
+            let buffer = editor.buffer().read(cx).as_singleton().expect("one buffer");
+            buffer.read(cx).line_ending()
+        })
+    };
+    assert_eq!(line_ending(&draft, cx), language::LineEnding::Windows);
+
+    // The restart finds the draft by the workspace's row, as a real window has one.
+    let db = cx.update(|_, cx| workspace::WorkspaceDb::global(cx));
+    let workspace_id = db.next_id().await.expect("a workspace id");
+    workspace.update(cx, |workspace, _| workspace.set_database_id(workspace_id));
+    let item_id = 4321;
+    let serialized = workspace.update_in(cx, |workspace, _, cx| {
+        draft.update(cx, |draft, cx| {
+            workspace::SerializableItem::serialize(draft, workspace, item_id, false, cx)
+        })
+    });
+    serialized
+        .expect("the draft is kept")
+        .await
+        .expect("it is stored");
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let restored = workspace
+        .update_in(cx, |workspace, window, cx| {
+            let handle = workspace.weak_handle();
+            workspace.active_pane().update(cx, |_, cx| {
+                <Editor as workspace::SerializableItem>::deserialize(
+                    project,
+                    handle,
+                    workspace_id,
+                    item_id,
+                    window,
+                    cx,
+                )
+            })
+        })
+        .await
+        .expect("the draft comes back");
+
+    restored.read_with(cx, |restored, cx| {
+        assert_eq!(restored.text(cx), "mine original\n");
+        assert!(restored.is_dirty(cx));
+    });
+}
+
+#[gpui::test]
+async fn an_offer_whose_tab_cannot_open_stays_and_says_why(cx: &mut gpui::TestAppContext) {
+    let (_, editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let workspace = editor
+        .read_with(cx, |editor, _| editor.workspace())
+        .expect("the editor is in a workspace");
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/other"), json!({ "file.txt": "original\n" }))
+        .await;
+    let project = Project::test(fs.clone(), [path!("/other").as_ref()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/other/file.txt"), cx)
+        })
+        .await
+        .expect("the file opens");
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "mine ")], None, cx));
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .expect("the file is saved");
+    fs.save(
+        path!("/other/file.txt").as_ref(),
+        &"agent original\n".into(),
+        language::LineEnding::Unix,
+    )
+    .await
+    .expect("the agent writes");
+    cx.run_until_parked();
+    let replaced = buffer
+        .update(cx, |buffer, _| buffer.take_replaced_edits())
+        .expect("the edit was replaced");
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        crate::replaced_edits::show_draft(
+            workspace,
+            Err(anyhow::anyhow!("no new buffer")),
+            "mine original\n".to_string(),
+            buffer.downgrade(),
+            std::sync::Arc::new(replaced),
+            "file.txt".to_string(),
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    let shown = workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
+    assert_eq!(shown, 2, "the error and the offer");
+    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
 }
