@@ -308,7 +308,7 @@ max_lines = 1516
 
 [[rules]]
 path = "crates/editor/src/editor.rs"
-max_lines = 12854
+max_lines = 12733
 
 [[rules]]
 path = "crates/editor/src/editor_tests.rs"

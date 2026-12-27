@@ -99,8 +99,8 @@ The picture is `RowTitle.webp`. From the left: the room for the window buttons o
 | An agent works in a folder | `ActivityIndicator` | the snake | done |
 | Works, end known | `ProgressBar`, in a row `CircularProgress` | 4 px, blue | 5 |
 | Content isn't there yet | `LoadingGate` | nothing for a moment, then `Spinner` | 5 |
-| Nothing to show | `EmptyState` | icon of 24 px, a sentence, a second one in muted text, one action, centred | 5 |
-| Failed to load | `EmptyState` with `error()` | the same with the warning icon and "Try again" | 5 |
+| Nothing to show | `EmptyState` | icon of 24 px, a sentence, a second one in muted text, one action, centred | done |
+| Failed to load | `EmptyState` with `error()` | the same with the warning icon and "Try again" | done |
 | Note on top of content | `Banner` | radius 8, fill of 10 % in the colour of its severity, icon, text, actions at the right | 5 |
 | Small fact beside a name | `Chip` | 18 px, radius 4, 12 px text, light fill | 5 |
 | Number beside a name | `Label` of 12 px, for errors in red | no fill; `SideTab` and `SidebarButton` draw it themselves | done |

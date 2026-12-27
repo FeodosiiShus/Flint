@@ -1,7 +1,7 @@
 #![forbid(clippy::mod_module_files)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 12854 lines")
+    expect(file_too_long, reason = "at most 12733 lines")
 )]
 #![allow(rustdoc::private_intra_doc_links)]
 //! This is the place where everything editor-related is stored (data-wise) and displayed (ui-wise).
@@ -28,6 +28,7 @@ mod document_symbols;
 mod editor_settings;
 mod element;
 mod emmet_ext;
+mod erased_editor;
 mod fold;
 mod folding_ranges;
 mod git;
@@ -1736,7 +1737,7 @@ impl Editor {
     }
 
     pub fn erased(&self, cx: &Context<Self>) -> Arc<dyn ErasedEditor> {
-        Arc::new(ErasedEditorImpl(cx.entity()))
+        Arc::new(erased_editor::ErasedEditorImpl(cx.entity()))
     }
 
     pub fn multi_line(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -12286,128 +12287,6 @@ impl<T: InvalidationRegion> InvalidationStack<T> {
     }
 }
 
-#[derive(Clone)]
-struct ErasedEditorImpl(Entity<Editor>);
-
-impl ui_input::ErasedEditor for ErasedEditorImpl {
-    fn text(&self, cx: &App) -> String {
-        self.0.read(cx).text(cx)
-    }
-
-    fn set_text(&self, text: &str, window: &mut Window, cx: &mut App) {
-        self.0.update(cx, |this, cx| {
-            this.set_text(text, window, cx);
-        })
-    }
-
-    fn clear(&self, window: &mut Window, cx: &mut App) {
-        self.0.update(cx, |this, cx| this.clear(window, cx));
-    }
-
-    fn set_placeholder_text(&self, text: &str, window: &mut Window, cx: &mut App) {
-        self.0.update(cx, |this, cx| {
-            this.set_placeholder_text(text, window, cx);
-        });
-    }
-
-    fn set_multiline(&self, max_lines: Option<usize>, _window: &mut Window, cx: &mut App) {
-        self.0.update(cx, |this, cx| {
-            if let Some(max_lines) = max_lines {
-                this.set_mode(EditorMode::AutoHeight {
-                    min_lines: 1,
-                    max_lines: Some(max_lines),
-                });
-                this.set_soft_wrap_mode(language_settings::SoftWrap::EditorWidth, cx);
-            } else {
-                this.set_mode(EditorMode::SingleLine);
-            }
-            cx.notify();
-        });
-    }
-
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.0.read(cx).focus_handle(cx)
-    }
-
-    fn render(&self, window: &mut Window, cx: &App) -> AnyElement {
-        self.render_with_text_color(cx.theme().colors().text, window, cx)
-    }
-
-    fn render_with_text_color(&self, text_color: Hsla, _: &mut Window, cx: &App) -> AnyElement {
-        let settings = ThemeSettings::get_global(cx);
-        let theme_color = cx.theme().colors();
-
-        let text_style = TextStyle {
-            font_family: settings.ui_font.family.clone(),
-            font_features: settings.ui_font.features.clone(),
-            font_size: rems(0.875).into(),
-            font_weight: settings.ui_font.weight,
-            font_style: FontStyle::Normal,
-            line_height: relative(1.2),
-            color: text_color,
-            ..Default::default()
-        };
-        let editor_style = EditorStyle {
-            background: theme_color.ghost_element_background,
-            local_player: cx.theme().players().local(),
-            syntax: cx.theme().syntax().clone(),
-            text: text_style,
-            ..Default::default()
-        };
-        EditorElement::new(&self.0, editor_style).into_any()
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        &self.0
-    }
-
-    fn move_selection_to_end(&self, window: &mut Window, cx: &mut App) {
-        self.0.update(cx, |editor, cx| {
-            let editor_offset = editor.buffer().read(cx).len(cx);
-            editor.change_selections(
-                SelectionEffects::scroll(Autoscroll::Next),
-                window,
-                cx,
-                |s| s.select_ranges(Some(editor_offset..editor_offset)),
-            );
-        });
-    }
-
-    fn select_all(&self, window: &mut Window, cx: &mut App) {
-        self.0.update(cx, |editor, cx| {
-            editor.select_all(&Default::default(), window, cx);
-        });
-    }
-
-    fn subscribe(
-        &self,
-        mut callback: Box<dyn FnMut(ui_input::ErasedEditorEvent, &mut Window, &mut App) + 'static>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Subscription {
-        window.subscribe(&self.0, cx, move |_, event: &EditorEvent, window, cx| {
-            let event = match event {
-                EditorEvent::BufferEdited => ui_input::ErasedEditorEvent::BufferEdited,
-                EditorEvent::Blurred => ui_input::ErasedEditorEvent::Blurred,
-                _ => return,
-            };
-            (callback)(event, window, cx);
-        })
-    }
-
-    fn set_masked(&self, masked: bool, _window: &mut Window, cx: &mut App) {
-        self.0.update(cx, |editor, cx| {
-            editor.set_masked(masked, cx);
-        });
-    }
-
-    fn set_read_only(&self, read_only: bool, cx: &mut App) {
-        self.0.update(cx, |editor, cx| {
-            editor.set_read_only(read_only);
-            cx.notify();
-        });
-    }
-}
 impl<T> Default for InvalidationStack<T> {
     fn default() -> Self {
         Self(Default::default())
