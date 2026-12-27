@@ -70,6 +70,8 @@ The **Git: Worktree** picker also lists, opens and deletes worktrees. Creating o
 - **Log** shows the commit graph with branches on the left and the files and details of the selected commit on the right. Filter by text, branch, user, date or path. Right-click a commit to cherry-pick, revert, check out, tag, reset or compare it. The + button opens another log with its own filters.
 - **Console** shows the Git commands Flint ran and what they printed. Look here when something fails.
 
+The log and the [Agents window](agents.md) also follow what you do with Git outside Flint, for example in another app's terminal: a checkout, a new or deleted branch or worktree, a commit, a reset or a fetch.
+
 | Key in the log | Action                      |
 | -------------- | --------------------------- |
 | `⌘L`           | Filter by text              |
