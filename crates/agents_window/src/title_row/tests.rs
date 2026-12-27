@@ -3,9 +3,22 @@ use gpui::{
     VisualContext as _, point, px, size,
 };
 use serde_json::json;
-use workspace::MultiWorkspace;
+use workspace::{AppState, MultiWorkspace};
 
 use crate::sidebar::tests::TestWindow;
+
+/// A window in which the panels and the code window can open. The fade of an inactive window
+/// would hide which fill a button has.
+fn active_window(cx: &mut TestAppContext) -> TestWindow {
+    let mut window = TestWindow::new(cx);
+    let app_state = window.app_state.clone();
+    window.cx.update(|window, cx| {
+        AppState::set_global(app_state, cx);
+        window.activate_window();
+    });
+    window.draw();
+    window
+}
 
 const BUTTONS: [&str; 4] = [
     "toggle-review",
@@ -47,7 +60,7 @@ fn is_filled(window: &mut TestWindow, selector: &str) -> bool {
         let fill = Some(ui::light_fill(ui::PRESSED_FILL_OPACITY, cx));
         let scale = window.scale_factor();
         window.painted_quads().into_iter().any(|quad| {
-            quad.background.as_solid() == fill && quad.bounds.size == bounds.size.scale(scale)
+            quad.background.as_solid() == fill && quad.bounds == bounds.scale(scale)
         })
     })
 }
@@ -67,7 +80,7 @@ fn is_outlined(window: &mut TestWindow, selector: &str) -> bool {
 
 #[gpui::test]
 async fn every_button_is_hit_at_the_corners_of_its_box(cx: &mut TestAppContext) {
-    let mut window = TestWindow::new(cx);
+    let mut window = active_window(cx);
     window.cx.update(|_, cx| cx.set_reduce_motion(true));
     window.add("/code/app", "first");
     window.draw();
@@ -107,7 +120,7 @@ async fn every_button_is_hit_at_the_corners_of_its_box(cx: &mut TestAppContext) 
 
 #[gpui::test]
 async fn open_in_editor_is_hit_at_the_corners_of_its_box(cx: &mut TestAppContext) {
-    let mut window = TestWindow::new(cx);
+    let mut window = active_window(cx);
     window
         .app_state
         .fs
@@ -137,7 +150,7 @@ async fn open_in_editor_is_hit_at_the_corners_of_its_box(cx: &mut TestAppContext
 
 #[gpui::test]
 async fn the_panel_buttons_are_filled_while_what_they_show_is_open(cx: &mut TestAppContext) {
-    let mut window = TestWindow::new(cx);
+    let mut window = active_window(cx);
     window.cx.update(|_, cx| cx.set_reduce_motion(true));
     window.add("/code/app", "first");
     window.draw();
@@ -154,8 +167,10 @@ async fn the_panel_buttons_are_filled_while_what_they_show_is_open(cx: &mut Test
 
 #[gpui::test]
 async fn a_click_on_the_title_opens_the_list_of_sessions(cx: &mut TestAppContext) {
-    let mut window = TestWindow::new(cx);
+    let mut window = active_window(cx);
     window.add("/code/app", "first");
+    // The list only opens when there is another session to go to.
+    window.add("/code/app", "second");
     window.draw();
     for index in 0..2 {
         let corner = corners(window.expect_bounds("agents-session-header"))[index];
@@ -172,7 +187,7 @@ async fn a_click_on_the_title_opens_the_list_of_sessions(cx: &mut TestAppContext
 
 #[gpui::test]
 async fn a_long_title_ends_before_the_actions_in_a_narrow_window(cx: &mut TestAppContext) {
-    let mut window = TestWindow::new(cx);
+    let mut window = active_window(cx);
     window.add(
         "/code/app",
         "a session title long enough to push every control out of a narrow title row",
@@ -187,7 +202,7 @@ async fn a_long_title_ends_before_the_actions_in_a_narrow_window(cx: &mut TestAp
 
 #[gpui::test]
 async fn nothing_in_the_title_row_moves_under_the_mouse(cx: &mut TestAppContext) {
-    let mut window = TestWindow::new(cx);
+    let mut window = active_window(cx);
     window.add("/code/app", "first");
     window.draw();
     let parts = [
@@ -211,7 +226,7 @@ async fn nothing_in_the_title_row_moves_under_the_mouse(cx: &mut TestAppContext)
 
 #[gpui::test]
 async fn without_a_session_everything_keeps_its_place_and_does_nothing(cx: &mut TestAppContext) {
-    let mut window = TestWindow::new(cx);
+    let mut window = active_window(cx);
     let parts = BUTTONS;
     let without = parts.map(|part| window.expect_bounds(part));
     for part in ["agents-session-header", "toggle-review", "close-session"] {
@@ -231,7 +246,7 @@ async fn without_a_session_everything_keeps_its_place_and_does_nothing(cx: &mut 
 
 #[gpui::test]
 async fn the_number_of_changes_moves_no_other_button(cx: &mut TestAppContext) {
-    let mut window = TestWindow::new(cx);
+    let mut window = active_window(cx);
     window.add("/code/app", "first");
     window.draw();
     let review = window.expect_bounds("toggle-review");
@@ -260,7 +275,7 @@ async fn the_number_of_changes_moves_no_other_button(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn only_the_free_room_of_the_title_row_moves_the_window(cx: &mut TestAppContext) {
-    let mut window = TestWindow::new(cx);
+    let mut window = active_window(cx);
     window.add("/code/app", "first");
     window.draw();
     let handle = window.cx.window_handle();
@@ -328,9 +343,44 @@ async fn only_the_free_room_of_the_title_row_moves_the_window(cx: &mut TestAppCo
 
 #[gpui::test]
 async fn the_content_below_the_title_row_has_an_outline(cx: &mut TestAppContext) {
-    let mut window = TestWindow::new(cx);
+    let mut window = active_window(cx);
     assert!(is_outlined(&mut window, "agents-window-content"));
     window.add("/code/app", "first");
     window.draw();
     assert!(is_outlined(&mut window, "thread-island"));
+}
+
+#[gpui::test]
+async fn zz_probe(cx: &mut TestAppContext) {
+    let mut window = active_window(cx);
+    window.cx.update(|_, cx| cx.set_reduce_motion(true));
+    window.add("/code/app", "first");
+    window.draw();
+    let state = |window: &mut TestWindow, label: &str| {
+        let view = window.view.clone();
+        window.cx.update(|window, cx| {
+            let focused = window.focused(cx).is_some();
+            let active = window.is_window_active();
+            let this = view.read(cx);
+            eprintln!(
+                "PROBE {label}: active {active} focused {focused} session {:?} content {} switcher {} review {}",
+                this.active_session,
+                this.content_session().is_some(),
+                this.session_switcher.is_some(),
+                this.active_session().is_some_and(|s| s.view.read(cx).review_open),
+            );
+        });
+    };
+    state(&mut window, "start");
+    window.click("browse-session-files");
+    state(&mut window, "after browse");
+    window.click("browse-session-files");
+    state(&mut window, "after browse 2");
+    window.click("agents-session-header");
+    state(&mut window, "after title");
+    window.cx.update(|window, cx| {
+        window.dispatch_action(Box::new(zed_actions::agents_window::ToggleSessionSwitcher::default()), cx)
+    });
+    window.draw();
+    state(&mut window, "after dispatch");
 }
