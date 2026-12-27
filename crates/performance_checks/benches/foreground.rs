@@ -125,7 +125,7 @@ fn toggle_sides(mut window: EditorWindow) -> EditorWindow {
     window
 }
 
-// Every group is a job of its own in run-checks.yml. The scenarios of a group run at the same time,
+// Every group is a job of its own in performance.yml. The scenarios of a group run at the same time,
 // so the slowest ones come first.
 library_benchmark_group!(
     name = editor,

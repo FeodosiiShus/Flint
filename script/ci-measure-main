@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 
-# Pull requests measure these in separate jobs, see the job "performance" in run-checks.yml.
+# Pull requests measure these in separate jobs, see the job "performance" in performance.yml.
 PARTS = frozenset({"editor", "agents_and_window"})
 
 

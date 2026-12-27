@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measures the scenarios of crates/performance_checks for .github/workflows/checks.yml.
+"""Measures the scenarios of crates/performance_checks for .github/workflows/performance.yml.
 
 The numbers are kept as artifacts named after the code and the environment they depend on, so the
 numbers of a pull request are the base of the next one, and nothing is measured twice."""
@@ -237,7 +237,6 @@ def find(names: list[str], numbers: Path, wait_for: str | None = None) -> int:
             with zipfile.ZipFile(io.BytesIO(content)) as archive:
                 archive.extractall(numbers)
             found = True
-            break
     except (subprocess.CalledProcessError, zipfile.BadZipFile) as problem:
         print(f"::warning::Could not download the earlier numbers: {problem}", file=sys.stderr)
         shutil.rmtree(numbers, ignore_errors=True)

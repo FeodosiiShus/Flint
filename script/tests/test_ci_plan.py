@@ -95,6 +95,7 @@ FILES = {
     "Cargo.lock": LOCKFILE,
     ".config/nextest.toml": NEXTEST_CONFIG,
     ".github/workflows/checks.yml": "name: Checks\n",
+    ".github/workflows/performance.yml": "name: Performance\n",
     ".github/workflows/build-macos.yml": "name: Build macOS\n",
     "docs/guide.md": "Guide\n",
     "crates/engine/Cargo.toml": manifest(
@@ -526,6 +527,11 @@ class LoadTest(unittest.TestCase):
         self.assertFalse(ci_plan.is_heavy(ci_plan.PendingChecks({}, {"format": "key"})))
         self.assertTrue(ci_plan.is_heavy(ci_plan.PendingChecks({}, {"clippy": "key"})))
         self.assertTrue(ci_plan.is_heavy(ci_plan.PendingChecks({"ui": "key"}, {})))
+        self.assertFalse(
+            ci_plan.is_heavy(
+                ci_plan.PendingChecks({}, {}, {"memory": "key", "performance": "key"})
+            )
+        )
 
 
 class LintTest(PlanTest):
@@ -595,6 +601,7 @@ class MeasuredCodeTest(PlanTest):
         for path in (
             "script/ci-performance",
             ".github/workflows/checks.yml",
+            ".github/workflows/performance.yml",
             "crates/performance_checks/src/performance_checks.rs",
         ):
             self.append(path)
@@ -602,14 +609,21 @@ class MeasuredCodeTest(PlanTest):
             self.assertEqual(code, base_code)
             self.assertNotEqual(code, before)
             before = code
-            pending = ci_plan.pending_checks(self.snapshot(), self.base, frozenset()).jobs
+            pending = ci_plan.pending_checks(self.snapshot(), self.base, frozenset()).measurements
             self.assertLessEqual({"memory", "performance"}, pending.keys())
+
+    def test_a_change_of_the_performance_workflow_retests_no_package(self):
+        before = self.base.measured_code(self.base)
+        self.append(".github/workflows/performance.yml")
+        head = self.snapshot()
+        self.assertEqual(self.retested(), set())
+        self.assertNotEqual(head.measured_code(head), before)
 
     def test_memory_and_performance_pass_separately(self):
         self.append("crates/engine/src/gears.rs")
-        planned = ci_plan.pending_checks(self.snapshot(), self.base, frozenset()).jobs
+        planned = ci_plan.pending_checks(self.snapshot(), self.base, frozenset()).measurements
         passed = frozenset({planned["performance"]})
-        repeated = ci_plan.pending_checks(self.snapshot(), self.base, passed).jobs
+        repeated = ci_plan.pending_checks(self.snapshot(), self.base, passed).measurements
         self.assertIn("memory", repeated)
         self.assertNotIn("performance", repeated)
 
@@ -721,8 +735,17 @@ class RepositoryTest(unittest.TestCase):
         self.assertIn("zed", planned)
         self.assertEqual(json.loads(outputs["memory"]), True)
         self.assertEqual(json.loads(outputs["performance"]), True)
+        self.assertNotIn("memory", plan["jobs"])
+        self.assertNotIn("performance", plan["jobs"])
         self.assertTrue(outputs["measured-code"])
         self.assertEqual(outputs["measured-base-code"], "")
+
+    def test_the_checks_workflow_does_not_plan_measurements(self):
+        workflows = ci_plan.REPOSITORY_ROOT / ".github/workflows"
+        for workflow in ("checks.yml", "run-checks.yml"):
+            text = (workflows / workflow).read_text()
+            for measurement in ci_plan.MEASUREMENTS:
+                self.assertNotIn(measurement, text)
 
     def test_every_planned_job_runs_and_is_recorded(self):
         workflows = ci_plan.REPOSITORY_ROOT / ".github/workflows"
