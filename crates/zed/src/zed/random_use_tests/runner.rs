@@ -221,7 +221,7 @@ fn replay(seed: u64, moves: &[Move]) -> Result<(Tally, Vec<String>), Failure> {
     let result = panic::catch_unwind(AssertUnwindSafe(|| {
         executor.block_test(async {
             let mut usage = Usage::start(seed, &mut cx).await;
-            let result = async {
+            let result: Result<Tally, String> = async {
                 for Move {
                     step,
                     choice,
