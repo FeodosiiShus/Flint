@@ -6411,12 +6411,9 @@ mod keyboard {
                     .view
                     .clone();
                 view.update(cx, |view, cx| {
-                    // A second Browse Files would close the panel again.
-                    if view.review_panel().is_none() {
-                        view.browse_files(window, cx);
-                    }
+                    view.show_panel(window, cx);
                     view.review_panel()
-                        .expect("browsing files opens the inspector")
+                        .expect("the panel is open")
                         .clone()
                         .update(cx, |inspector, cx| {
                             inspector.open_file(PathBuf::from(path), window, cx)
