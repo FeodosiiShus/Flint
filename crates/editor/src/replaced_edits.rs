@@ -33,6 +33,14 @@ fn offer(editor: &Editor, multibuffer: &Entity<MultiBuffer>, cx: &mut Context<Ed
         let Some(replaced) = buffer.update(cx, |buffer, _| buffer.take_replaced_edits()) else {
             continue;
         };
+        // What a commit already has is not lost.
+        let committed = multibuffer
+            .read(cx)
+            .diff_for(buffer.read(cx).remote_id())
+            .and_then(|diff| diff.read(cx).base_text_string(cx));
+        if committed.is_some_and(|committed| replaced.are_kept_by(&committed)) {
+            continue;
+        }
         let name = buffer
             .read(cx)
             .file()

@@ -29,9 +29,10 @@ impl ReplacedEdits {
         diffy::merge(&self.base, &self.ours, current).unwrap_or_else(|conflicted| conflicted)
     }
 
-    fn are_missing_from(&self, current: &str) -> bool {
+    /// Whether `text` has the user's edits, apart from how it is laid out.
+    pub fn are_kept_by(&self, text: &str) -> bool {
         let without_whitespace = |text: &str| text.split_whitespace().collect::<String>();
-        without_whitespace(&self.restored_into(current)) != without_whitespace(current)
+        without_whitespace(&self.restored_into(text)) == without_whitespace(text)
     }
 }
 
@@ -68,7 +69,7 @@ impl Buffer {
         self.own_edits.loaded = self.version();
         if let Some(edits) = at_risk
             && edits.ours != edits.base
-            && edits.are_missing_from(&self.text())
+            && !edits.are_kept_by(&self.text())
         {
             self.own_edits.replaced = Some(edits);
         }

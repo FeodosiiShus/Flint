@@ -106,3 +106,160 @@ async fn a_write_long_after_the_edit_says_nothing(cx: &mut gpui::TestAppContext)
 
     assert_eq!(cx.debug_bounds("BALLOON_ACTION_0"), None);
 }
+
+#[gpui::test]
+async fn restoring_keeps_both_versions_of_a_line_that_both_changed(cx: &mut gpui::TestAppContext) {
+    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+    fs.unpause_events_and_flush();
+    type_and_save(&fs, cx).await;
+
+    agent_writes(&fs, "agent original\n").await;
+    cx.run_until_parked();
+    assert!(!restore_edits(cx));
+
+    editor.read_with(cx, |editor, cx| {
+        let text = editor.text(cx);
+        assert!(text.contains("mine original\n"), "{text}");
+        assert!(text.contains("agent original\n"), "{text}");
+    });
+}
+
+/// Clicks the offer, and says whether it is still shown.
+fn restore_edits(cx: &mut VisualTestContext) -> bool {
+    let restore = cx
+        .debug_bounds("BALLOON_ACTION_0")
+        .expect("the lost edit is offered back");
+    cx.simulate_click(restore.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.debug_bounds("BALLOON_ACTION_0").is_some()
+}
+
+#[gpui::test]
+async fn the_offer_stays_until_it_is_used_and_leaves_typing_alone(cx: &mut gpui::TestAppContext) {
+    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+    fs.unpause_events_and_flush();
+    type_and_save(&fs, cx).await;
+    agent_writes(&fs, "original\n").await;
+    cx.run_until_parked();
+
+    cx.executor().advance_clock(Duration::from_secs(60 * 60));
+    cx.simulate_input("!");
+
+    editor.read_with(cx, |editor, cx| assert!(editor.text(cx).contains('!')));
+    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+}
+
+#[gpui::test]
+async fn a_reformat_of_the_edit_says_nothing(cx: &mut gpui::TestAppContext) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    fs.unpause_events_and_flush();
+    type_and_save(&fs, cx).await;
+
+    agent_writes(&fs, "mine    original\n\n").await;
+    cx.run_until_parked();
+
+    assert_eq!(cx.debug_bounds("BALLOON_ACTION_0"), None);
+}
+
+/// `file.txt` of a repository, open in an editor, with "mine " typed and saved.
+async fn edited_file_of_a_repository(
+    cx: &mut gpui::TestAppContext,
+) -> (
+    Arc<FakeFs>,
+    Entity<project::Project>,
+    &mut VisualTestContext,
+) {
+    let (_, _, cx) = open_file_saved_after_a_delay(cx).await;
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/repo"),
+        json!({ ".git": {}, "file.txt": "original\n" }),
+    )
+    .await;
+    fs.set_head_and_index_for_repo(
+        Path::new(path!("/repo/.git")),
+        &[("file.txt", "original\n".to_string())],
+    );
+    let project = Project::test(fs.clone(), [path!("/repo").as_ref()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .expect("the window is open");
+    let cx = VisualTestContext::from_window(*window, cx).into_mut();
+    workspace
+        .update_in(cx, |workspace, window, cx| {
+            let file = PathBuf::from(path!("/repo/file.txt"));
+            workspace.open_abs_path(file, Default::default(), window, cx)
+        })
+        .await
+        .expect("the file opens");
+    cx.run_until_parked();
+    cx.simulate_input("mine ");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    (fs, project, cx)
+}
+
+async fn agent_writes_the_repository_file(fs: &FakeFs, content: &str) {
+    fs.save(
+        path!("/repo/file.txt").as_ref(),
+        &content.into(),
+        language::LineEnding::Unix,
+    )
+    .await
+    .expect("the agent writes the file");
+}
+
+#[gpui::test]
+async fn discarding_the_edit_in_flint_says_nothing(cx: &mut gpui::TestAppContext) {
+    let (_fs, project, cx) = edited_file_of_a_repository(cx).await;
+    let repository = project
+        .read_with(cx, |project, cx| project.active_repository(cx))
+        .expect("the project has a repository");
+
+    repository
+        .update(cx, |repository, cx| {
+            let path = git::repository::repo_path("file.txt");
+            repository.checkout_files("HEAD", vec![path], cx)
+        })
+        .await
+        .expect("the file is restored");
+    cx.run_until_parked();
+
+    assert_eq!(cx.debug_bounds("BALLOON_ACTION_0"), None);
+}
+
+#[gpui::test]
+async fn a_write_that_removes_a_committed_edit_says_nothing(cx: &mut gpui::TestAppContext) {
+    let (fs, _project, cx) = edited_file_of_a_repository(cx).await;
+    fs.set_head_and_index_for_repo(
+        Path::new(path!("/repo/.git")),
+        &[("file.txt", "mine original\n".to_string())],
+    );
+    cx.run_until_parked();
+
+    agent_writes_the_repository_file(&fs, "original\n").await;
+    cx.run_until_parked();
+
+    assert_eq!(cx.debug_bounds("BALLOON_ACTION_0"), None);
+}
+
+#[gpui::test]
+async fn a_commit_without_the_edit_does_not_settle_it(cx: &mut gpui::TestAppContext) {
+    let (fs, _project, cx) = edited_file_of_a_repository(cx).await;
+    fs.set_head_and_index_for_repo(
+        Path::new(path!("/repo/.git")),
+        &[
+            ("file.txt", "original\n".to_string()),
+            ("other.txt", "committed\n".to_string()),
+        ],
+    );
+    cx.run_until_parked();
+
+    agent_writes_the_repository_file(&fs, "original\nagent\n").await;
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+}
