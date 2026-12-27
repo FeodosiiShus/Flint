@@ -971,3 +971,5 @@ pub fn ensure_supported_protocol(response: &schema::InitializeResponse) -> Resul
 mod process_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod timer_tests;
