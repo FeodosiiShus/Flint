@@ -5,6 +5,10 @@ use super::*;
 use edit_history::History;
 use gpui::{AsyncApp, TaskExt as _, WeakEntity};
 use std::{path::Path, sync::Arc, time::SystemTime};
+use util::{
+    paths::{PathMatcher, PathStyle},
+    rel_path::RelPath,
+};
 
 /// Edits older than this count as settled: a later write of the file may change them freely.
 const RECENT: Duration = Duration::from_secs(10 * 60);
@@ -149,6 +153,11 @@ impl ReplacedEdits {
     }
 }
 
+/// Changes whenever a history starts, for its settings to be applied to it.
+pub struct HistoryStarted;
+
+impl gpui::Global for HistoryStarted {}
+
 #[derive(Clone)]
 struct Recorded(Arc<History>);
 
@@ -157,14 +166,34 @@ impl gpui::Global for Recorded {}
 /// Keeps what is saved on disk from now on, so that it is still there after a restart.
 pub fn set_edit_history(history: Arc<History>, cx: &mut App) {
     cx.set_global(Recorded(history.clone()));
+    cx.set_global(HistoryStarted);
     // What grew too old while Flint was closed goes now, not at the next save.
     cx.background_spawn(async move { history.prune(SystemTime::now()) })
         .detach_and_log_err(cx);
 }
 
-fn edit_history(cx: &App) -> Option<Arc<History>> {
+pub fn edit_history(cx: &App) -> Option<Arc<History>> {
     cx.try_global::<Recorded>()
         .map(|recorded| recorded.0.clone())
+}
+
+/// The `private_files` of the user. A worktree of a single file doesn't match them itself.
+struct NeverRecorded(PathMatcher);
+
+impl gpui::Global for NeverRecorded {}
+
+pub fn never_record_in_history(private_files: PathMatcher, cx: &mut App) {
+    cx.set_global(NeverRecorded(private_files));
+}
+
+fn is_matched(matcher: &PathMatcher, path: &Path) -> bool {
+    path.ancestors().any(|ancestor| {
+        let relative = ancestor
+            .components()
+            .filter(|component| matches!(component, std::path::Component::Normal(_)))
+            .collect::<std::path::PathBuf>();
+        RelPath::new(&relative, PathStyle::local()).is_ok_and(|path| matcher.is_match(&*path))
+    })
 }
 
 /// Ends with why it failed, if it did.
@@ -203,9 +232,6 @@ impl Buffer {
                 before: saved.before_edits.to_string(),
                 saved: saved.text.to_string(),
             };
-            if texts.before == texts.saved {
-                return Ok(());
-            }
             history.record(path, &texts, SystemTime::now())
         });
     }
@@ -221,7 +247,7 @@ impl Buffer {
         let now = self.as_rope().clone();
         self.write_history(cx, move |history, path| {
             history.mark_newest_overwritten(path, |texts| {
-                has_edits(&now.to_string(), &texts.before, &texts.saved)
+                !has_edits(&now.to_string(), &texts.before, &texts.saved)
             })
         });
     }
@@ -242,6 +268,10 @@ impl Buffer {
             return;
         }
         let path = file.abs_path(cx);
+        let never = cx.try_global::<NeverRecorded>();
+        if never.is_some_and(|never| is_matched(&never.0, &path)) {
+            return;
+        }
         let previous = self.own_edits.writing.take();
         let written = cx
             .background_executor()

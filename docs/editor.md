@@ -31,8 +31,6 @@ When another program, such as a coding agent, writes a file and removes somethin
 
 Flint says nothing after its own git commands, after a checkpoint restore in the Agents window, and for edits that are already committed. The limits: files over 1 MB, edits of whitespace only, and a file written while its tab is closed, or one reopened after a restart are not covered, and a git command in a terminal can't be told apart from an agent. A git command from Flint that writes files ends this for all open files until you save again.
 
-Flint also keeps what you save for 5 days, up to 200 MB, in its own data folder, readable only by you. When the room runs out, the oldest goes first, and versions that another program wrote over go last. Files that match `private_files` are not written there. There is no way yet to browse or restore these versions from Flint.
-
 Change `milliseconds` for a shorter or longer pause. `autosave` can also be:
 
 - `"on_window_change"`: save only when you switch to another app or to the terminal.
@@ -40,6 +38,20 @@ Change `milliseconds` for a shorter or longer pause. `autosave` can also be:
 - `"off"`: don't save after edits or when you switch.
 
 Formatting follows `format_on_save`. The idle save is separate and takes 1 to 300 seconds.
+
+## Copies of what you save {#file-history}
+
+Flint keeps a copy of each file you save, as it was before your edit and after it, compressed, in `~/Library/Application Support/Flint/edit-history`. Only you can read the folder. There is no way yet to browse or restore these copies from Flint.
+
+Copies are kept for 5 days, up to 200 MB in all. The oldest go first, and copies that another program wrote over go after the others. The newest copy of every file is never removed, so the folder can grow past 200 MB.
+
+Files that match `private_files` are never copied. To keep no copies at all, which also removes the existing ones:
+
+```json [settings]
+{
+  "keep_file_history": false
+}
+```
 
 ## Quitting and restarting
 

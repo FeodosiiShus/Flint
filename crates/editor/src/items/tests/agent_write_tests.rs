@@ -855,9 +855,64 @@ async fn versions_that_are_too_old_go_when_flint_starts(cx: &mut gpui::TestAppCo
     history
         .record(PATH.as_ref(), &mine(), std::time::SystemTime::UNIX_EPOCH)
         .expect("recorded");
+    let later = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(20);
+    history
+        .record(PATH.as_ref(), &mine(), later)
+        .expect("recorded");
 
     cx.update(|_, cx| language::set_edit_history(history.clone(), cx));
     cx.run_until_parked();
 
-    assert!(kept(&directory).is_empty());
+    assert_eq!(kept(&directory).len(), 1);
+}
+
+#[gpui::test]
+async fn switching_the_history_off_removes_it_and_records_no_more(cx: &mut gpui::TestAppContext) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (directory, history) = keep_history(cx);
+    fs.unpause_events_and_flush();
+    type_and_save(&fs, cx).await;
+    assert_eq!(kept(&directory).len(), 1);
+
+    cx.update_global(|store: &mut settings::SettingsStore, cx| {
+        store.update_user_settings(cx, |content| {
+            content.keep_file_history = Some(false);
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_input("more ");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+
+    assert!(history.paths().expect("the paths").is_empty());
+    assert!(!directory.path().join("history").exists());
+}
+
+#[gpui::test]
+async fn a_private_file_opened_on_its_own_is_not_written_to_the_history(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (_directory, history) = keep_history(cx);
+    fs.insert_file(path!("/dir/.env"), b"KEY=1\n".to_vec())
+        .await;
+    fs.unpause_events_and_flush();
+    let project = Project::test(fs.clone(), [path!("/dir/.env").as_ref()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/dir/.env"), cx)
+        })
+        .await
+        .expect("the file opens");
+
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "SECRET=2\n")], None, cx)
+    });
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .expect("the file is saved");
+    cx.run_until_parked();
+
+    assert!(history.paths().expect("the paths").is_empty());
 }

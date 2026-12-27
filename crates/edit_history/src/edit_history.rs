@@ -12,7 +12,10 @@ use std::{
     fs,
     io::Write as _,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -76,6 +79,7 @@ pub struct History {
     size_limit: u64,
     /// Pruning goes through the folders of all files, so one thread at a time.
     changing: Mutex<()>,
+    is_kept: AtomicBool,
 }
 
 impl History {
@@ -84,12 +88,16 @@ impl History {
             directory,
             size_limit,
             changing: Mutex::new(()),
+            is_kept: AtomicBool::new(true),
         }
     }
 
     /// Records a save of the file at `path`. The newest save is always there afterwards.
     pub fn record(&self, path: &Path, texts: &Texts, now: SystemTime) -> Result<()> {
         let _changing = self.lock();
+        if !self.is_kept.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         let directory = self.directory_of(path);
         create_private_directory(&directory)?;
         // The directory is named by a digest, so the path is kept inside.
@@ -113,7 +121,7 @@ impl History {
         };
         let bytes = zstd::encode_all(serde_json::to_vec(texts)?.as_slice(), 0)?;
         write_private_file(&location, &bytes)?;
-        self.prune_except(now, Some(&location))
+        self.prune_locked(now)
     }
 
     /// The files that have versions.
@@ -154,41 +162,51 @@ impl History {
         newest.mark_overwritten()
     }
 
-    /// Removes what is too old, then what does not fit: the oldest first, and what another
-    /// program wrote over only when nothing else is left to remove.
-    pub fn prune(&self, now: SystemTime) -> Result<()> {
-        let _changing = self.lock();
-        self.prune_except(now, None)
+    /// Without `is_kept` nothing more is recorded. `remove_unless_kept` removes what there is.
+    pub fn keep(&self, is_kept: bool) {
+        self.is_kept.store(is_kept, Ordering::SeqCst);
     }
 
-    fn prune_except(&self, now: SystemTime, just_saved: Option<&Path>) -> Result<()> {
-        let directories = read_directory(&self.directory)?;
-        let mut versions = Vec::new();
-        for directory in directories.iter().filter(|entry| entry.is_dir()) {
-            versions.extend(versions_in(directory)?);
+    pub fn remove_unless_kept(&self) -> Result<()> {
+        let _changing = self.lock();
+        if self.is_kept.load(Ordering::SeqCst) {
+            return Ok(());
         }
-        versions.sort_by_key(|version| (version.is_overwritten, version.saved_at));
-        let mut total: u64 = versions.iter().map(|version| version.size).sum();
-        let (expired, mut fitting): (Vec<_>, Vec<_>) = versions.into_iter().partition(|version| {
-            now.duration_since(version.saved_at)
-                .is_ok_and(|age| age > RETENTION)
-        });
-        for version in expired {
-            total = total.saturating_sub(version.size);
-            version.remove()?;
-        }
-        fitting.retain(|version| Some(version.location.as_path()) != just_saved);
-        for version in fitting {
-            if total <= self.size_limit {
-                break;
+        match fs::remove_dir_all(&self.directory) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(error).context(format!("removing {:?}", self.directory))
             }
-            total = total.saturating_sub(version.size);
-            version.remove()?;
+            _ => Ok(()),
         }
-        for directory in directories.iter().filter(|entry| entry.is_dir()) {
-            // The path of a file is as private as its text.
-            if versions_in(directory)?.is_empty() {
-                fs::remove_dir_all(directory).with_context(|| format!("removing {directory:?}"))?;
+    }
+
+    /// Removes what is too old, then what does not fit: the oldest first, and what another
+    /// program wrote over after the rest. The newest version of a file always stays.
+    pub fn prune(&self, now: SystemTime) -> Result<()> {
+        let _changing = self.lock();
+        self.prune_locked(now)
+    }
+
+    fn prune_locked(&self, now: SystemTime) -> Result<()> {
+        let mut total = 0;
+        let mut older = Vec::new();
+        for directory in read_directory(&self.directory)? {
+            if !directory.is_dir() {
+                continue;
+            }
+            let mut versions = versions_in(&directory)?;
+            total += versions.iter().map(|version| version.size).sum::<u64>();
+            versions.pop();
+            older.append(&mut versions);
+        }
+        older.sort_by_key(|version| (version.is_overwritten, version.saved_at));
+        for version in older {
+            let is_expired = now
+                .duration_since(version.saved_at)
+                .is_ok_and(|age| age > RETENTION);
+            if is_expired || total > self.size_limit {
+                total = total.saturating_sub(version.size);
+                version.remove()?;
             }
         }
         Ok(())

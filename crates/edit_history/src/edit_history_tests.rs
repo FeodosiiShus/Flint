@@ -51,51 +51,63 @@ fn a_save_after_another_read_of_the_file_is_a_version_of_its_own() {
     assert_eq!(saved_texts(&history, "/file"), ["mine", "theirs mine"]);
 }
 
-#[test]
-fn old_versions_go_and_an_overwritten_one_too() {
-    let directory = tempfile::tempdir().expect("a directory");
-    let history = history(&directory, SIZE_LIMIT);
-    history
-        .record(Path::new("/lost"), &texts("", "lost"), at(0))
-        .expect("recorded");
-    history.versions(Path::new("/lost")).expect("the versions")[0]
-        .mark_overwritten()
-        .expect("marked");
-    history
-        .record(Path::new("/old"), &texts("", "old"), at(0))
-        .expect("recorded");
-
-    let much_later = at(RETENTION.as_secs() + 1);
-    history
-        .record(Path::new("/new"), &texts("", "new"), much_later)
-        .expect("recorded");
-
-    assert!(saved_texts(&history, "/lost").is_empty());
-    assert!(saved_texts(&history, "/old").is_empty());
-    assert_eq!(saved_texts(&history, "/new"), ["new"]);
+fn save_twice(history: &History, path: &str) {
+    for (second, saved) in [(0, "older"), (20, "newest")] {
+        history
+            .record(Path::new(path), &texts(saved, saved), at(second))
+            .expect("recorded");
+    }
 }
 
 #[test]
-fn over_the_limit_the_oldest_goes_and_an_overwritten_one_stays() {
+fn old_versions_go_but_never_the_newest_of_a_file() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let history = history(&directory, SIZE_LIMIT);
+    save_overwritten(&history, "/lost", 0);
+    history
+        .record(Path::new("/lost"), &texts("", "newest"), at(20))
+        .expect("recorded");
+    save_twice(&history, "/old");
+
+    history.prune(at(RETENTION.as_secs() + 30)).expect("pruned");
+
+    assert_eq!(saved_texts(&history, "/lost"), ["newest"]);
+    assert_eq!(saved_texts(&history, "/old"), ["newest"]);
+}
+
+#[test]
+fn the_limit_gives_way_to_the_newest_version_of_each_file() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let history = history(&directory, 1);
+    for path in ["/a", "/b"] {
+        save_twice(&history, path);
+    }
+
+    assert_eq!(saved_texts(&history, "/a"), ["newest"]);
+    assert_eq!(saved_texts(&history, "/b"), ["newest"]);
+}
+
+#[test]
+fn over_the_limit_an_overwritten_version_goes_after_the_others() {
     let directory = tempfile::tempdir().expect("a directory");
     let roomy = history(&directory, SIZE_LIMIT);
+    save_overwritten(&roomy, "/lost", 0);
     roomy
-        .record(Path::new("/lost"), &texts("", "lost"), at(0))
+        .record(Path::new("/lost"), &texts("", "newest"), at(20))
         .expect("recorded");
-    roomy.versions(Path::new("/lost")).expect("the versions")[0]
-        .mark_overwritten()
-        .expect("marked");
-    roomy
-        .record(Path::new("/kept"), &texts("", "kept"), at(20))
-        .expect("recorded");
+    save_twice(&roomy, "/kept");
+    let total: u64 = ["/lost", "/kept"]
+        .iter()
+        .flat_map(|path| roomy.versions(Path::new(path)).expect("the versions"))
+        .map(|version| version.size)
+        .sum();
 
-    let room_for_one = roomy.versions(Path::new("/lost")).expect("the versions")[0].size;
-    history(&directory, room_for_one)
+    history(&directory, total - 1)
         .prune(at(30))
         .expect("pruned");
 
-    assert_eq!(saved_texts(&roomy, "/lost"), ["lost"]);
-    assert!(saved_texts(&roomy, "/kept").is_empty());
+    assert_eq!(saved_texts(&roomy, "/lost"), ["lost", "newest"]);
+    assert_eq!(saved_texts(&roomy, "/kept"), ["newest"]);
 }
 
 #[cfg(unix)]
@@ -113,6 +125,7 @@ fn only_the_user_can_read_the_versions() {
 
     assert_eq!(mode(&version.location), 0o600);
     assert_eq!(mode(version.location.parent().expect("a directory")), 0o700);
+    assert_eq!(mode(&directory.path().join("history")), 0o700);
 }
 
 #[test]
@@ -173,20 +186,6 @@ fn save_overwritten(history: &History, path: &str, second: u64) {
 }
 
 #[test]
-fn what_was_just_saved_stays_when_the_overwritten_fill_the_limit() {
-    let directory = tempfile::tempdir().expect("a directory");
-    let history = history(&directory, 1);
-    save_overwritten(&history, "/lost", 0);
-
-    history
-        .record(Path::new("/new"), &texts("", "new"), at(20))
-        .expect("recorded");
-
-    assert_eq!(saved_texts(&history, "/new"), ["new"]);
-    assert!(saved_texts(&history, "/lost").is_empty());
-}
-
-#[test]
 fn files_that_are_not_of_the_history_are_left_alone() {
     let directory = tempfile::tempdir().expect("a directory");
     let history = history(&directory, SIZE_LIMIT);
@@ -229,15 +228,18 @@ fn files_saved_at_the_same_time_are_all_recorded() {
 }
 
 #[test]
-fn nothing_of_a_file_stays_after_its_versions() {
+fn switched_off_it_removes_what_it_has_and_records_nothing() {
     let directory = tempfile::tempdir().expect("a directory");
     let history = history(&directory, SIZE_LIMIT);
     history
         .record(Path::new("/private/name"), &texts("", "a"), at(0))
         .expect("recorded");
 
-    history.prune(at(RETENTION.as_secs() + 1)).expect("pruned");
+    history.keep(false);
+    history.remove_unless_kept().expect("removed");
+    history
+        .record(Path::new("/file"), &texts("", "b"), at(20))
+        .expect("nothing to record");
 
-    let left = fs::read_dir(directory.path().join("history")).expect("the history");
-    assert_eq!(left.count(), 0);
+    assert!(!directory.path().join("history").exists());
 }

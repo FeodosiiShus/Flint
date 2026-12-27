@@ -9,9 +9,10 @@ use edit_history::History;
 
 use gpui::{App, AppContext as _, Context, Entity, TaskExt as _, WeakEntity, Window};
 use language::{Buffer, Language};
+use settings::Settings as _;
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
-use crate::Editor;
+use crate::{Editor, EditorSettings};
 
 struct ReplacedEditsToast;
 struct OverlapToast;
@@ -24,6 +25,11 @@ pub(crate) fn init(cx: &mut App) {
         let history = History::new(directory, edit_history::SIZE_LIMIT);
         language::set_edit_history(Arc::new(history), cx);
     }
+    cx.observe_global::<settings::SettingsStore>(follow_settings)
+        .detach();
+    cx.observe_global::<language::HistoryStarted>(follow_settings)
+        .detach();
+    follow_settings(cx);
     cx.on_app_quit(|cx| language::edit_history_written(cx))
         .detach();
     cx.observe_new(|_: &mut Workspace, _, cx| {
@@ -31,6 +37,22 @@ pub(crate) fn init(cx: &mut App) {
             .detach();
     })
     .detach();
+}
+
+fn follow_settings(cx: &mut App) {
+    let private_files = project::WorktreeSettings::get_global(cx)
+        .private_files
+        .clone();
+    language::never_record_in_history(private_files, cx);
+    let is_kept = EditorSettings::get_global(cx).keep_file_history;
+    let Some(history) = language::edit_history(cx) else {
+        return;
+    };
+    history.keep(is_kept);
+    if !is_kept {
+        cx.background_spawn(async move { history.remove_unless_kept() })
+            .detach_and_log_err(cx);
+    }
 }
 
 struct HistoryFailureToast;
