@@ -17,8 +17,8 @@ use gpui::{
 use settings::SettingsStore;
 use theme::ActiveTheme as _;
 use ui::{
-    Checkbox, ChoiceCard, OPEN_FILL_OPACITY, PRESSED_FILL_OPACITY, Radio, Switch, ToggleState,
-    light_fill, prelude::*, raised_fill,
+    Checkbox, ChoiceCard, OPEN_FILL_OPACITY, PRESSED_FILL_OPACITY, Radio, Switch, SwitchField,
+    ToggleState, light_fill, prelude::*, raised_fill,
 };
 
 type Build = fn(bool, &mut Context<Probe>) -> AnyElement;
@@ -394,4 +394,44 @@ fn the_ring_of_a_card_replaces_its_outline(cx: &mut TestAppContext) {
         color(cx, |cx| cx.theme().colors().border_focused)
     );
     assert_eq!(focused.bounds, rest.bounds);
+}
+
+fn switch_field(on: bool, cx: &mut Context<Probe>) -> AnyElement {
+    div()
+        .w(px(300.))
+        .debug_selector(|| "switch-field".into())
+        .child(SwitchField::new(
+            "field",
+            Some("Notifications"),
+            Some("Shows when an answer is ready.".into()),
+            ToggleState::from(on),
+            cx.listener(|probe, state: &ToggleState, _, cx| {
+                probe.on = state.selected();
+                cx.notify();
+            }),
+        ))
+        .into_any_element()
+}
+
+#[gpui::test]
+fn the_label_of_a_switch_field_lights_and_moves_its_switch(cx: &mut TestAppContext) {
+    let (probe, cx) = open(cx, false, switch_field);
+    let field = cx.debug_bounds("switch-field").expect("it is painted");
+    let label = field.origin + point(px(10.), px(8.));
+    let rest = shape_of(cx, 26., 16.);
+    cx.simulate_mouse_move(label, None, Modifiers::none());
+    redraw(cx);
+    let by_label = shape_of(cx, 26., 16.);
+    assert_ne!(by_label.fill, rest.fill);
+    assert_eq!(by_label.bounds, rest.bounds);
+
+    point_at(cx, rest.bounds);
+    assert_eq!(
+        shape_of(cx, 26., 16.),
+        by_label,
+        "the same as over the switch"
+    );
+
+    cx.simulate_click(label, Modifiers::none());
+    assert!(probe.read_with(cx, |probe, _| probe.on));
 }
