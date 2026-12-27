@@ -157,6 +157,24 @@ async fn a_cross_at_the_left_lies_over_the_start_of_the_tab(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn a_click_in_the_middle_of_a_short_file_tab_opens_it(cx: &mut TestAppContext) {
+    let (pane, cx) = open_pane(cx).await;
+    add_named_item(&pane, "first.rs", false, cx);
+    add_named_item(&pane, "ab", false, cx);
+    pane.update_in(cx, |pane, window, cx| {
+        pane.activate_item(0, false, false, window, cx)
+    });
+    cx.run_until_parked();
+    let tab = drawn(cx, "TAB-1".to_string());
+    cx.simulate_mouse_move(tab.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_click(tab.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(names(&pane, cx), ["first.rs", "ab"], "nothing was closed");
+    assert_eq!(pane.read_with(cx, |pane, _| pane.active_item_index()), 1);
+}
+
+#[gpui::test]
 async fn the_dot_and_the_cross_share_one_place(cx: &mut TestAppContext) {
     let (pane, cx) = open_pane(cx).await;
     add_named_item(&pane, "same.rs", true, cx);

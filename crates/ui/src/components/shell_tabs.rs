@@ -22,6 +22,9 @@ const PILL_TAB_GROUP: &str = "pill-tab";
 const CLOSE_SLOT_OVERHANG: Pixels = px(3.);
 /// Over how far the name fades out before the cross that lies on it.
 const CLOSE_FADE_WIDTH: Pixels = px(12.);
+/// The least width of a tab whose cross lies over its name: in a narrower one the cross would
+/// reach past the middle, where a click is meant to open the tab.
+const MIN_WIDTH_UNDER_CROSS: Pixels = px(54.);
 
 /// A tool window of a side as a bare word: the open one in the strong text colour, the others in
 /// the placeholder colour, none with a fill. Place them [`crate::SIDE_TAB_GAP`] apart.
@@ -367,6 +370,7 @@ impl RenderOnce for PillTab {
             .backdrop
             .unwrap_or(cx.theme().colors().tab_bar_background);
         let under_cross = hovered.map_or(backdrop, |fill| layered(backdrop, fill));
+        let has_slot_under_mouse = slot_under_mouse.is_some();
         let overlay = slot_under_mouse.and_then(|slot| slot.into_overlay(under_cross));
 
         self.base
@@ -379,6 +383,9 @@ impl RenderOnce for PillTab {
                     .min_w_0()
                     .justify_center(),
                 false => this.flex_none(),
+            })
+            .when(has_slot_under_mouse, |this| {
+                this.min_w(MIN_WIDTH_UNDER_CROSS).justify_center()
             })
             .items_center()
             .h(PILL_TAB_HEIGHT)
@@ -561,9 +568,9 @@ mod tests {
         assert_eq!(name.left() - first.left(), px(10.));
         assert_eq!(first.right() - name.right(), px(10.));
         assert_eq!(second.left() - first.right(), px(2.));
-        // A tab with a close slot keeps 10 px for it and 8 px before it, also while it is empty.
+        // A cross that shows only under the mouse takes no room.
         let second_name = bounds(cx, "PILL_TAB_NAME-1");
-        assert_eq!(second.right() - second_name.right(), px(28.));
+        assert_eq!(second.right() - second_name.right(), px(10.));
         assert_eq!(fills_of(cx, "PILL_TAB-0"), 1);
         assert_eq!(fills_of(cx, "PILL_TAB-1"), 0);
 
