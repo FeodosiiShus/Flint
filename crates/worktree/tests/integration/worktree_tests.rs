@@ -6701,8 +6701,11 @@ async fn test_git_events_with_the_real_path_reload_a_project_opened_through_a_sy
     // a link.
     init_test(cx);
     let fs = FakeFs::new(cx.background_executor.clone());
-    fs.insert_tree(path!("/target"), json!({ ".git": {}, "file.txt": "content" }))
-        .await;
+    fs.insert_tree(
+        path!("/target"),
+        json!({ ".git": {}, "file.txt": "content" }),
+    )
+    .await;
     fs.create_symlink(path!("/link").as_ref(), path!("/target").into())
         .await
         .unwrap();
