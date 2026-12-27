@@ -27,6 +27,7 @@ const ONE_VERSION: Duration = Duration::from_secs(10);
 /// Marks a version that another program wrote over and the user has not dealt with.
 const OVERWRITTEN: &str = "overwritten";
 const KEPT: &str = "version";
+const PATH_FILE: &str = "path";
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub struct Texts {
@@ -86,6 +87,11 @@ impl History {
     pub fn record(&self, path: &Path, texts: &Texts, now: SystemTime) -> Result<()> {
         let directory = self.directory_of(path);
         create_private_directory(&directory)?;
+        // The directory is named by a digest, so the path is kept inside.
+        write_private_file(
+            &directory.join(PATH_FILE),
+            path.as_os_str().as_encoded_bytes(),
+        )?;
         // Within `ONE_VERSION` of the first of them, saves of the same edit replace each other.
         let replaced = self.versions(path)?.pop().filter(|newest| {
             !newest.is_overwritten
@@ -103,6 +109,21 @@ impl History {
         let bytes = zstd::encode_all(serde_json::to_vec(texts)?.as_slice(), 0)?;
         write_private_file(&location, &bytes)?;
         self.prune(now)
+    }
+
+    /// The files that have versions.
+    pub fn paths(&self) -> Result<Vec<PathBuf>> {
+        let mut paths = Vec::new();
+        for directory in read_directory(&self.directory)? {
+            if !versions_in(&directory)?.is_empty() {
+                let file = directory.join(PATH_FILE);
+                let path =
+                    fs::read_to_string(&file).with_context(|| format!("reading {file:?}"))?;
+                paths.push(PathBuf::from(path));
+            }
+        }
+        paths.sort();
+        Ok(paths)
     }
 
     /// The versions of the file at `path`, oldest first.

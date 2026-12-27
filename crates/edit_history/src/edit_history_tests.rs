@@ -121,3 +121,18 @@ fn a_history_that_cannot_be_written_says_so() {
 
     assert!(error.is_err());
 }
+
+#[test]
+fn the_files_with_versions_are_listed() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let history = history(&directory, SIZE_LIMIT);
+    for path in ["/b", "/a"] {
+        history
+            .record(Path::new(path), &texts("", "mine"), at(0))
+            .expect("recorded");
+    }
+
+    let paths = history.paths().expect("the paths");
+
+    assert_eq!(paths, [PathBuf::from("/a"), PathBuf::from("/b")]);
+}

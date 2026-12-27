@@ -1,12 +1,17 @@
 //! Offers back what the user typed when another program's write of the file took it away.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
+use edit_history::History;
 use gpui::{App, AppContext as _, Context, Entity, TaskExt as _, WeakEntity, Window};
 use language::{Buffer, Language};
+use util::ResultExt as _;
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
 use crate::Editor;
@@ -14,6 +19,75 @@ use crate::Editor;
 struct ReplacedEditsToast;
 struct OverlapToast;
 static OFFERS: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn init(cx: &mut App) {
+    // Tests choose their own directory.
+    if cfg!(not(any(test, feature = "test-support"))) {
+        let directory = paths::data_dir().join("edit-history");
+        let history = History::new(directory, edit_history::SIZE_LIMIT);
+        language::set_edit_history(Arc::new(history), cx);
+    }
+    cx.observe_new(|workspace: &mut Workspace, _, cx| recall(workspace, cx))
+        .detach();
+}
+
+/// Offers back what was written over while no buffer of the file was there to notice, as when
+/// Flint was closed.
+fn recall(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    let Some(history) = language::edit_history(cx) else {
+        return;
+    };
+    let project = workspace.project().read(cx);
+    if !project.is_local() {
+        return;
+    }
+    let roots = project
+        .visible_worktrees(cx)
+        .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+        .collect::<Vec<_>>();
+    let fs = project.fs().clone();
+    cx.spawn(async move |workspace, cx| {
+        let lost = cx
+            .background_spawn(async move {
+                let mut lost = Vec::new();
+                for path in history.paths().log_err().unwrap_or_default() {
+                    if !roots.iter().any(|root| path.starts_with(root)) {
+                        continue;
+                    }
+                    // A file that was deleted or renamed has nothing to compare with.
+                    let Ok(current) = fs.load(&path).await else {
+                        continue;
+                    };
+                    let versions = history.versions(&path).log_err().unwrap_or_default();
+                    let texts = versions
+                        .iter()
+                        .filter_map(|version| version.texts().log_err())
+                        .collect::<Vec<_>>();
+                    if let Some(replaced) = language::ReplacedEdits::from_versions(&texts, &current)
+                    {
+                        lost.push((path, replaced));
+                    }
+                }
+                lost
+            })
+            .await;
+        cx.update(|cx| {
+            for (path, replaced) in lost {
+                let offer = Offer {
+                    buffer: WeakEntity::new_invalid(),
+                    name: path
+                        .file_name()
+                        .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                    path: Some(path),
+                    language: None,
+                    replaced,
+                };
+                show_offer(Arc::new(offer), workspace.clone(), cx);
+            }
+        });
+    })
+    .detach();
+}
 
 pub(crate) fn offer(editor: &Editor, event: &multi_buffer::Event, cx: &mut Context<Editor>) {
     if !matches!(event, multi_buffer::Event::Reloaded) {
@@ -63,6 +137,8 @@ pub(crate) fn offer(editor: &Editor, event: &multi_buffer::Event, cx: &mut Conte
 pub(crate) struct Offer {
     buffer: WeakEntity<Buffer>,
     name: String,
+    /// Set when the history on disk is what knows of the loss.
+    path: Option<PathBuf>,
     language: Option<Arc<Language>>,
     replaced: language::ReplacedEdits,
 }
@@ -79,6 +155,7 @@ impl Offer {
             name: read
                 .file()
                 .map_or_else(String::new, |file| file.file_name(cx).to_string()),
+            path: None,
             language: read.language().cloned(),
             replaced,
         }
@@ -141,7 +218,21 @@ fn restore(
             ),
         ),
     };
+    forget_versions(&offer, cx);
     open_version(workspace, offer, version, message, window, cx);
+}
+
+/// The draft holds the version from here on, so a restart doesn't offer it again.
+fn forget_versions(offer: &Offer, cx: &mut App) {
+    let (Some(history), Some(path)) = (language::edit_history(cx), offer.path.clone()) else {
+        return;
+    };
+    cx.background_spawn(async move {
+        for version in history.versions(&path).log_err().unwrap_or_default() {
+            version.remove().log_err();
+        }
+    })
+    .detach();
 }
 
 fn apply(buffer: &Entity<Buffer>, restored: String, cx: &mut App) {

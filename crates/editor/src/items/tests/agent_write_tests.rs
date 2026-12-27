@@ -689,7 +689,15 @@ async fn a_write_of_a_closed_file_is_offered_back(cx: &mut gpui::TestAppContext)
 
 #[gpui::test]
 async fn a_write_made_while_flint_was_closed_is_offered_back(cx: &mut gpui::TestAppContext) {
+    // The history writes real files in the background.
+    cx.executor().allow_parking();
+    let history = tempfile::tempdir().expect("a directory");
     let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+    cx.update(|_, cx| {
+        let directory = history.path().to_path_buf();
+        let history = edit_history::History::new(directory, edit_history::SIZE_LIMIT);
+        language::set_edit_history(std::sync::Arc::new(history), cx);
+    });
     fs.unpause_events_and_flush();
     type_and_save(&fs, cx).await;
     drop(editor);

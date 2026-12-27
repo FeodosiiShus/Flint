@@ -2,6 +2,9 @@
 //! the file that it read before the last save.
 
 use super::*;
+use edit_history::History;
+use std::{sync::Arc, time::SystemTime};
+use util::ResultExt as _;
 
 /// Merging runs on the main thread.
 const LARGEST_MERGE: usize = 1024 * 1024;
@@ -143,7 +146,73 @@ impl ReplacedEdits {
     }
 }
 
+#[derive(Clone)]
+struct Recorded(Arc<History>);
+
+impl gpui::Global for Recorded {}
+
+/// Keeps what is saved on disk from now on, so that it is still there after a restart.
+pub fn set_edit_history(history: Arc<History>, cx: &mut App) {
+    cx.set_global(Recorded(history));
+}
+
+pub fn edit_history(cx: &App) -> Option<Arc<History>> {
+    cx.try_global::<Recorded>()
+        .map(|recorded| recorded.0.clone())
+}
+
+impl ReplacedEdits {
+    /// What `current`, the file as it is on disk, lost of the versions that were saved.
+    pub fn from_versions(versions: &[edit_history::Texts], current: &str) -> Option<Self> {
+        let now = Instant::now();
+        let mut current = current.to_string();
+        let line_ending = LineEnding::detect(&current);
+        LineEnding::normalize(&mut current);
+        let replaced = Self {
+            saved: versions
+                .iter()
+                .map(|texts| Saved {
+                    before_edits: Rope::from(texts.before.as_str()),
+                    text: Rope::from(texts.saved.as_str()),
+                    at: now,
+                })
+                .collect(),
+            theirs: Rope::from(current.as_str()),
+            line_ending,
+        };
+        (!replaced.saved.is_empty() && replaced.are_lost()).then_some(replaced)
+    }
+}
+
 impl Buffer {
+    /// Writes the newest pair to the history, off the main thread. A private file stays in memory.
+    fn record_newest_save(&self, cx: &App) {
+        let Some(history) = edit_history(cx) else {
+            return;
+        };
+        let Some(file) = self.file().and_then(|file| file.as_local()) else {
+            return;
+        };
+        let Some(saved) = self.own_edits.saved.last().cloned() else {
+            return;
+        };
+        if file.is_private() {
+            return;
+        }
+        let path = file.abs_path(cx);
+        cx.background_executor()
+            .spawn(async move {
+                let texts = edit_history::Texts {
+                    before: saved.before_edits.to_string(),
+                    saved: saved.text.to_string(),
+                };
+                if texts.before != texts.saved {
+                    history.record(&path, &texts, SystemTime::now()).log_err();
+                }
+            })
+            .detach();
+    }
+
     pub fn take_replaced_edits(&mut self) -> Option<ReplacedEdits> {
         self.own_edits.replaced.take()
     }
@@ -175,6 +244,7 @@ impl Buffer {
                 at: now,
             }),
         }
+        self.record_newest_save(cx);
     }
 
     pub(super) fn edits_at_risk(&self, cx: &App) -> Option<ReplacedEdits> {
