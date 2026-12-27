@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use file_icons::FileIcons;
-use gpui::{App, Entity};
+use gpui::{App, Entity, SharedString};
 use multi_buffer::MultiBuffer;
 use settings::Settings as _;
 use ui::Icon;
@@ -23,7 +23,7 @@ pub(super) fn of(buffer: &Entity<MultiBuffer>, cx: &App) -> Option<Icon> {
         .is_some_and(|file| workspace::pane::is_test_file_path(file.path()));
     Some(Icon::from_path(
         if icon == TYPESCRIPT && is_test && settings.file_colors {
-            "images/file_icons/typescript_test.svg".into()
+            SharedString::new_static("images/file_icons/typescript_test.svg")
         } else {
             icon
         },
