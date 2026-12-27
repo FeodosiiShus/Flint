@@ -3,8 +3,11 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 8036 lines")
 )]
+mod child_order;
 mod ignore;
 mod worktree_settings;
+
+use child_order::swap_to_front;
 
 use ::ignore::gitignore::{Gitignore, GitignoreBuilder};
 use anyhow::{Context as _, Result, anyhow};
@@ -3858,11 +3861,7 @@ impl BackgroundScannerState {
     }
 
     #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    fn remove_path_from_snapshot(
-        &mut self,
-        path: &RelPath,
-        prune_repositories: bool,
-    ) -> Vec<PathBuf> {
+    fn remove_path_from_snapshot(&mut self, path: &RelPath, is_gone: bool) -> Vec<PathBuf> {
         log::trace!("background scanner removing path {path:?}");
         let mut new_entries;
         let removed_entries;
@@ -3893,12 +3892,17 @@ impl BackgroundScannerState {
 
             if entry.path.file_name() == Some(GITIGNORE) {
                 let abs_parent_path = self.snapshot.absolutize(&entry.path.parent().unwrap());
-                if let Some((_, needs_update)) = self
+                if let Some((ignore, needs_update)) = self
                     .snapshot
                     .ignores_by_parent_abs_path
                     .get_mut(abs_parent_path.as_path())
                 {
                     *needs_update = true;
+                    // Folders that appeared together with this change are read before the
+                    // update, and must not follow rules that are gone.
+                    if is_gone {
+                        *ignore = Arc::new(Gitignore::empty());
+                    }
                 }
             }
 
@@ -3917,7 +3921,7 @@ impl BackgroundScannerState {
         // tear them down and re-create them with fresh `RepositoryId`s. Stale
         // repositories are instead reaped authoritatively (against the actual
         // filesystem) in `update_git_repositories`.
-        if prune_repositories {
+        if is_gone {
             self.snapshot
                 .git_repositories
                 .retain(|id, _| removed_ids.binary_search(id).is_err());
@@ -6198,6 +6202,10 @@ impl BackgroundScanner {
             };
             paths_to_process.push((path, metadata, removed_descendant_paths));
         }
+        if doing_recursive_update {
+            // The folders that are queued below keep the rules known at that moment.
+            paths_to_process.sort_by_key(|(path, ..)| path.file_name() != Some(GITIGNORE));
+        }
 
         let mut is_repo_root_by_dir = HashMap::default();
         for (path, metadata, removed_descendant_abs_paths) in paths_to_process {
@@ -7023,17 +7031,6 @@ fn is_inside_excluded_directory(
         }
     }
     false
-}
-
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
-fn swap_to_front(child_paths: &mut Vec<PathBuf>, file: &str) {
-    let position = child_paths
-        .iter()
-        .position(|path| path.file_name().unwrap() == file);
-    if let Some(position) = position {
-        let temp = child_paths.remove(position);
-        child_paths.insert(0, temp);
-    }
 }
 
 fn char_bag_for_path(root_char_bag: CharBag, path: &RelPath) -> CharBag {
