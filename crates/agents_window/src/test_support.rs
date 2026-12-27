@@ -273,8 +273,6 @@ fn design_conversation() -> Vec<Value> {
     ]
 }
 
-/// Opens the Agents window with the sessions and the conversation of its design pictures
-/// (`design/conversation.webp`), with made-up data.
 impl AgentsWindow {
     /// The design pictures show every agent as installed, so none of them is faded.
     fn find_every_harness(&mut self, cx: &mut Context<Self>) {
@@ -297,6 +295,8 @@ impl AgentsWindow {
     }
 }
 
+/// Opens the Agents window with the sessions and the conversation of its design pictures
+/// (`design/conversation.webp`), with made-up data.
 pub fn open_design_conversation(
     code_window: AnyWindowHandle,
     cx: &mut App,
