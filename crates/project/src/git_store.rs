@@ -4442,7 +4442,7 @@ impl GitStore {
                         signoff: options.signoff,
                         allow_empty: options.allow_empty,
                         no_verify: options.no_verify,
-                        include_tracked_changes: false,
+                        include_tracked_changes: options.include_tracked_changes,
                         strip_comments: true,
                     },
                     askpass,
@@ -10008,29 +10008,16 @@ impl Repository {
         name_and_email: Option<(SharedString, SharedString)>,
         options: CommitOptions,
         askpass: AskPassDelegate,
-        cx: &mut App,
-    ) -> oneshot::Receiver<Result<()>> {
-        self.commit_with_saved_paths(message, name_and_email, options, Vec::new(), askpass, cx)
-    }
-
-    pub fn commit_with_saved_paths(
-        &mut self,
-        message: SharedString,
-        name_and_email: Option<(SharedString, SharedString)>,
-        options: CommitOptions,
-        saved_paths: Vec<RepoPath>,
-        askpass: AskPassDelegate,
         _cx: &mut App,
     ) -> oneshot::Receiver<Result<()>> {
         let id = self.id;
-        let this = self.this.clone();
         let askpass_delegates = self.askpass_delegates.clone();
         let askpass_id = util::post_inc(&mut self.latest_askpass_id);
 
         self.send_git_operation(
             "commit",
             Some(SharedString::new_static("git commit")),
-            move |git_repo, mut cx| async move {
+            move |git_repo, _cx| async move {
                 match git_repo {
                     RepositoryState::Local(LocalRepositoryState {
                         backend,
@@ -10042,29 +10029,6 @@ impl Repository {
                             .await
                     }
                     RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
-                        if options.include_tracked_changes {
-                            let paths = this.update(&mut cx, |repository, _| {
-                                repository
-                                    .cached_status()
-                                    .filter(|entry| !entry.status.is_created())
-                                    .map(|entry| entry.repo_path)
-                                    .chain(saved_paths)
-                                    .collect::<BTreeSet<_>>()
-                            })?;
-                            if !paths.is_empty() {
-                                client
-                                    .request(proto::Stage {
-                                        project_id: project_id.0,
-                                        repository_id: id.to_proto(),
-                                        paths: paths
-                                            .into_iter()
-                                            .map(|repo_path| repo_path.as_unix_str().to_owned())
-                                            .collect(),
-                                    })
-                                    .await
-                                    .context("sending stage request")?;
-                            }
-                        }
                         let _askpass_operation =
                             RemoteAskPassOperation::new(askpass_id, askpass, askpass_delegates);
                         let (name, email) = name_and_email.unzip();
@@ -10080,6 +10044,7 @@ impl Repository {
                                     signoff: options.signoff,
                                     allow_empty: options.allow_empty,
                                     no_verify: options.no_verify,
+                                    include_tracked_changes: options.include_tracked_changes,
                                 }),
                                 askpass_id,
                             })

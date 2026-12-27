@@ -444,6 +444,7 @@ message Commit {
     bool signoff = 2;
     bool allow_empty = 3;
     bool no_verify = 4;
+    bool include_tracked_changes = 5;
   }
 }
 

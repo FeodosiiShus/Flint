@@ -1179,20 +1179,15 @@ impl GitPanel {
             )
         });
         let notice_repository = active_repository.clone();
-        let mut saved_tracked_paths = Vec::new();
         if include_tracked_changes {
             // A saved file that had no changes on disk becomes a tracked change; a new file stays
             // out of the commit as it would without the save.
-            for (_, repo_path) in &edited_files {
-                let is_new_file = self.status_entries.iter().any(|status_entry| {
+            let saves_tracked_file = edited_files.iter().any(|(_, repo_path)| {
+                !self.status_entries.iter().any(|status_entry| {
                     &status_entry.repo_path == repo_path && status_entry.status.is_created()
-                });
-                if !is_new_file {
-                    saved_tracked_paths.push(repo_path.clone());
-                }
-            }
-
-            let has_tracked_changes = !saved_tracked_paths.is_empty()
+                })
+            });
+            let has_tracked_changes = saves_tracked_file
                 || self
                     .status_entries
                     .iter()
@@ -1205,14 +1200,7 @@ impl GitPanel {
         let task = cx.spawn(async move |_, cx| {
             save_task.await?;
             let commit_task = active_repository.update(cx, |repo, cx| {
-                repo.commit_with_saved_paths(
-                    message.into(),
-                    None,
-                    options,
-                    saved_tracked_paths,
-                    askpass,
-                    cx,
-                )
+                repo.commit(message.into(), None, options, askpass, cx)
             });
             commit_task.await?
         });
