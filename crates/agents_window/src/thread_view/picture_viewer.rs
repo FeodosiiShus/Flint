@@ -5,11 +5,10 @@ use std::{path::PathBuf, sync::Arc};
 
 use gpui::{
     Action, AnyElement, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Image,
-    ImageFormat, MouseButton, Role, SharedString, Stateful, Subscription, Task, Window, anchored,
-    deferred, point,
+    ImageFormat, MouseButton, SharedString, Subscription, Task, Window, anchored, deferred, point,
 };
 use media_viewer::ImageView;
-use ui::{Tooltip, prelude::*};
+use ui::{ButtonLike, CloseButton, CloseButtonSize, Tooltip, prelude::*};
 use util::ResultExt as _;
 
 use super::attachments::image_marker;
@@ -45,18 +44,13 @@ pub(crate) fn viewable(
     pictures: Arc<[ViewedPicture]>,
     index: usize,
     child: impl IntoElement,
-) -> Stateful<Div> {
-    let debug_selector = selector.clone();
-    div()
-        .id(SharedString::from(selector))
-        .debug_selector(move || debug_selector)
-        .flex_none()
-        .cursor_pointer()
-        .role(Role::Button)
+) -> Div {
+    // A click on a button leaves the focus in the text, so that it is there again afterwards.
+    let button = ButtonLike::new(SharedString::from(selector.clone()))
+        .style(ButtonStyle::Transparent)
+        .hug_content()
         .aria_label(format!("Open Image #{}", index + 1))
         .tab_index(0isize)
-        // The click leaves the focus in the text, so that it is there again afterwards.
-        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| {
             let action = ViewPictures {
                 pictures: pictures.clone(),
@@ -64,7 +58,11 @@ pub(crate) fn viewable(
             };
             window.dispatch_action(Box::new(action), cx);
         })
-        .child(child)
+        .child(child);
+    div()
+        .debug_selector(move || selector)
+        .flex_none()
+        .child(button)
 }
 
 pub(crate) struct PictureViewer {
@@ -167,9 +165,8 @@ fn encoded(picture: &AgentImage) -> anyhow::Result<Image> {
 impl Render for PictureViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
-        let close = IconButton::new("close-picture-viewer", IconName::Close)
+        let close = CloseButton::new("close-picture-viewer", CloseButtonSize::Header)
             .icon_color(Color::Custom(gpui::white()))
-            .aria_label("Close")
             .tooltip(Tooltip::text("Close"))
             .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)));
         let number = format!("picture-viewer-{}", self.index + 1);
