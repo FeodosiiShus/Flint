@@ -230,11 +230,16 @@ fn pixels_context_menu_rows_and_separators_follow_the_intellij_popup_metrics() {
         let colors = cx.theme().colors();
         let surface = rgb_channels(colors.elevated_surface_background);
         let backdrop = rgb_channels(gpui::rgb(BACKDROP).into());
+        let glass: [f32; 3] = std::array::from_fn(|index| {
+            surface[index] * GLASS_TINT + backdrop[index] * (1. - GLASS_TINT)
+        });
+        let fill = ui::window_fills(cx).open;
+        let fill_channels = rgb_channels(fill);
         (
+            to_pixel(glass),
             to_pixel(std::array::from_fn(|index| {
-                surface[index] * GLASS_TINT + backdrop[index] * (1. - GLASS_TINT)
+                fill_channels[index] * fill.a + glass[index] * (1. - fill.a)
             })),
-            opaque_pixel(colors.ghost_element_selected),
             opaque_pixel(colors.border_variant),
         )
     });
