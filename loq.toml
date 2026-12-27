@@ -432,7 +432,7 @@ max_lines = 6636
 
 [[rules]]
 path = "crates/fs/src/fake_git_repo.rs"
-max_lines = 4557
+max_lines = 4404
 
 [[rules]]
 path = "crates/fs/src/fs.rs"
@@ -632,11 +632,11 @@ max_lines = 2383
 
 [[rules]]
 path = "crates/git_ui_core/src/worktree_picker.rs"
-max_lines = 3395
+max_lines = 3081
 
 [[rules]]
 path = "crates/git_ui_core/src/worktree_service.rs"
-max_lines = 2904
+max_lines = 2866
 
 [[rules]]
 path = "crates/git_ui_core/src/worktree_service_tests.rs"

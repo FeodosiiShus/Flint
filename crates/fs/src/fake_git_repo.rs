@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 4419 lines")
+    expect(file_too_long, reason = "at most 4404 lines")
 )]
 use crate::{FakeFs, FakeFsEntry, Fs, RemoveOptions, RenameOptions};
 use anyhow::{Context as _, Result, bail};
@@ -45,6 +45,7 @@ mod forced_checkout;
 
 mod line_stats;
 mod tracked_commit;
+mod worktree_entry;
 
 use line_stats::{gitignores, is_ignored};
 
@@ -2445,23 +2446,7 @@ impl GitRepository for FakeGitRepository {
                 })??;
             }
 
-            // Try to read the worktree's .git file to find its entry
-            // directory. If the working tree is already gone (e.g. the
-            // caller deleted it before asking git to clean up), fall back
-            // to scanning `.git/worktrees/*/gitdir` for a matching path,
-            // mirroring real git's behavior with `--force`.
-            let dot_git_file = path.join(".git");
-            let worktree_entry_dir = if let Ok(content) = fs.load(&dot_git_file).await {
-                let gitdir = content
-                    .strip_prefix("gitdir:")
-                    .context("invalid .git file in worktree")?
-                    .trim();
-                PathBuf::from(gitdir)
-            } else {
-                self.find_worktree_entry_dir_by_path(&path)
-                    .await
-                    .with_context(|| format!("no worktree found at path: {}", path.display()))?
-            };
+            let worktree_entry_dir = self.unlocked_worktree_entry_dir(&path).await?;
 
             // Remove the worktree checkout directory if it still exists.
             fs.remove_dir(
