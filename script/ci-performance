@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measures the scenarios of crates/performance_checks for .github/workflows/checks.yml.
+"""Measures the scenarios of crates/performance_checks for .github/workflows/performance.yml.
 
 The numbers are kept as artifacts named after the code and the environment they depend on, so the
 numbers of a pull request are the base of the next one, and nothing is measured twice."""
@@ -189,6 +189,14 @@ def usable_artifacts(artifacts_path: str, name: str) -> list[dict]:
     ]
 
 
+def usable_for_names(artifacts_path: str, names: list[str]) -> list[dict]:
+    for name in names:
+        usable = usable_artifacts(artifacts_path, name)
+        if usable:
+            return usable
+    return []
+
+
 def being_measured(code: str) -> bool:
     """Whether a job of "Measure main" is measuring this code on a runner right now."""
     actions = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions"
@@ -214,14 +222,15 @@ def wait_for_measurement(code: str) -> None:
         time.sleep(WAIT_STEP_SECONDS)
 
 
-def find(name: str, numbers: Path, wait_for: str | None = None) -> int:
+def find(names: list[str], numbers: Path, wait_for: str | None = None) -> int:
+    """Downloads the newest numbers with the first of the names that has any."""
     artifacts_path = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts"
     found = False
     try:
-        usable = usable_artifacts(artifacts_path, name)
+        usable = usable_for_names(artifacts_path, names)
         if not usable and wait_for:
             wait_for_measurement(wait_for)
-            usable = usable_artifacts(artifacts_path, name)
+            usable = usable_for_names(artifacts_path, names)
         if usable:
             newest = max(usable, key=lambda artifact: artifact["created_at"])
             content = github(f"{artifacts_path}/{newest['id']}/zip")
@@ -229,7 +238,7 @@ def find(name: str, numbers: Path, wait_for: str | None = None) -> int:
                 archive.extractall(numbers)
             found = True
     except (subprocess.CalledProcessError, zipfile.BadZipFile) as problem:
-        print(f"::warning::Could not download the earlier numbers {name}: {problem}", file=sys.stderr)
+        print(f"::warning::Could not download the earlier numbers: {problem}", file=sys.stderr)
         shutil.rmtree(numbers, ignore_errors=True)
     set_output("found", json.dumps(found))
     return 0
@@ -324,7 +333,7 @@ def main(arguments: list[str]) -> int:
     measure_parser.add_argument("executable", type=Path)
     measure_parser.add_argument("--numbers", type=Path, required=True)
     find_parser = commands.add_parser("find")
-    find_parser.add_argument("name")
+    find_parser.add_argument("names", nargs="+")
     find_parser.add_argument("--numbers", type=Path, required=True)
     find_parser.add_argument("--wait-for", help="the measured code that the numbers are of")
     check_parser = commands.add_parser("check-comparison")
@@ -345,7 +354,7 @@ def main(arguments: list[str]) -> int:
         case "measure":
             return measure(options.executable, options.numbers)
         case "find":
-            return find(options.name, options.numbers, options.wait_for)
+            return find(options.names, options.numbers, options.wait_for)
         case "check-comparison":
             return check_comparison(options.executable, options.numbers)
         case "compare":

@@ -26,20 +26,8 @@ on:
       lint-tests:
         type: boolean
         required: true
-      memory:
-        type: boolean
-        required: true
-      performance:
-        type: boolean
-        required: true
       audit:
         type: boolean
-        required: true
-      measured-code:
-        type: string
-        required: true
-      measured-base-code:
-        type: string
         required: true
       shards:
         type: string
@@ -190,128 +178,6 @@ jobs:
           SUMMARY_LOG_NAME: dylint.log
         run: python3 script/ci-failure-summary.py
 
-  memory:
-    name: Memory and redraws
-    if: inputs.memory
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    env:
-      # Part of the key of the cache that both jobs use.
-      CARGO_PROFILE_RELEASE_FAST_DEBUG: line-tables-only
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Set up Rust
-        uses: ./.github/actions/setup-rust
-        with:
-          cache-key: linux-performance
-
-      - name: Build the checks
-        id: build
-        run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test memory --test frames --no-run
-
-      - name: Check that closing editors and agent sessions frees their memory
-        run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test memory
-
-      - name: Check that nothing is drawn more often than before
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test frames
-
-  performance:
-    name: Performance
-    if: inputs.performance
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      actions: read
-    env:
-      CARGO_PROFILE_RELEASE_FAST_DEBUG: line-tables-only
-      GH_TOKEN: ${{ github.token }}
-      MEASURED_CODE: ${{ inputs.measured-code }}
-      MEASURED_BASE_CODE: ${{ inputs.measured-base-code }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-
-      - name: Set up Rust
-        uses: ./.github/actions/setup-rust
-        with:
-          cache-key: linux-performance
-
-      - name: Build the scenarios
-        run: script/ci-performance build "${RUNNER_TEMP}/head"
-
-      - name: Install gungraun-runner and Valgrind
-        uses: gungraun/setup-gungraun@c4b0ee72531e780f10f46002e9fbca5d2e31558b
-
-      - name: Measure this branch
-        id: head
-        run: |
-          environment="$(script/ci-performance environment "${RUNNER_TEMP}/head")"
-          echo "environment=${environment}" >> "$GITHUB_OUTPUT"
-          script/ci-performance measure "${RUNNER_TEMP}/head" --numbers "${RUNNER_TEMP}/numbers/head"
-
-      # Once this is merged, these are the numbers of the base of the next pull request.
-      - name: Keep the numbers of this branch
-        if: ${{ !cancelled() && steps.head.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: performance-${{ inputs.measured-code }}-${{ steps.head.outputs.environment }}
-          path: ${{ runner.temp }}/numbers/head
-          if-no-files-found: error
-          retention-days: 30
-          overwrite: true
-
-      - name: Check that the comparison fails for slower numbers
-        if: ${{ !cancelled() && steps.head.outcome == 'success' }}
-        run: script/ci-performance check-comparison "${RUNNER_TEMP}/head" --numbers "${RUNNER_TEMP}/numbers/head"
-
-      - name: Find the numbers of the base branch
-        id: base
-        if: ${{ !cancelled() && steps.head.outcome == 'success' && inputs.measured-base-code != '' }}
-        env:
-          MEASURED_ENVIRONMENT: ${{ steps.head.outputs.environment }}
-        run: |
-          if [ "$MEASURED_BASE_CODE" = "$MEASURED_CODE" ]; then
-            echo "This branch doesn't change the code that is measured."
-            cp -R "${RUNNER_TEMP}/numbers/head" "${RUNNER_TEMP}/numbers/base"
-            echo "found=true" >> "$GITHUB_OUTPUT"
-          else
-            script/ci-performance find "performance-${MEASURED_BASE_CODE}-${MEASURED_ENVIRONMENT}" \
-              --numbers "${RUNNER_TEMP}/numbers/base" --wait-for "$MEASURED_BASE_CODE"
-          fi
-
-      - name: Measure the base branch
-        id: measure-base
-        if: ${{ !cancelled() && steps.base.outputs.found == 'false' }}
-        run: |
-          script/ci-performance build-base "${RUNNER_TEMP}/base" --revision HEAD^1
-          script/ci-performance measure "${RUNNER_TEMP}/base" --numbers "${RUNNER_TEMP}/numbers/base"
-
-      - name: Keep the numbers of the base branch
-        if: ${{ !cancelled() && steps.measure-base.outcome == 'success' && steps.measure-base.outputs.scenarios == 'head' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: performance-${{ inputs.measured-base-code }}-${{ steps.head.outputs.environment }}
-          path: ${{ runner.temp }}/numbers/base
-          if-no-files-found: error
-          retention-days: 30
-          overwrite: true
-
-      - name: Compare this branch with the base branch
-        # Runs without the numbers of the base branch too, because then it has to fail.
-        if: ${{ !cancelled() && steps.head.outcome == 'success' && github.event_name == 'pull_request' }}
-        run: >-
-          script/ci-performance compare "${RUNNER_TEMP}/head"
-          --head "${RUNNER_TEMP}/numbers/head" --base "${RUNNER_TEMP}/numbers/base"
-
   test:
     name: Tests (${{ matrix.shard.name }})
     if: inputs.shards != '[]'
@@ -413,8 +279,6 @@ jobs:
       - clippy
       - clippy-macos
       - dylint
-      - memory
-      - performance
       - test
     # Also after a failure or a newer push, so that the next run only repeats what has not passed yet.
     if: always()

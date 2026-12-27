@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ElementTree
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache, cached_property
 from pathlib import Path
 
@@ -62,6 +62,7 @@ UNCHECKED_SUFFIXES = (".md",)
 
 PERFORMANCE_PACKAGE = "performance_checks"
 PERFORMANCE_SCRIPT = "script/ci-performance"
+PERFORMANCE_WORKFLOW = ".github/workflows/performance.yml"
 APP_PACKAGES = ("zed", "cli")
 TEST_SUPPORT_PACKAGES = ("fs", "project", "worktree")
 JOBS = (
@@ -73,9 +74,8 @@ JOBS = (
     "unused-dependencies",
     "dylint",
     "lint-tests",
-    "memory",
-    "performance",
 )
+MEASUREMENTS = ("memory", "performance")
 DRAFT_JOBS = ("format", "audit")
 # The jobs of run-checks.yml in which another job is only some steps.
 SHARED_JOBS = {
@@ -106,8 +106,8 @@ SOURCE_BYTES_PER_COMPILE_SECOND = 116_000
 TESTS_AT_ONCE = 4
 MINIMUM_SHARD_BUDGET_SECONDS = 120
 # How many full runs of checks.yml work at once, and into how many shards each splits its tests when
-# it is alone and when it is not. Next to the tests a full run has six jobs, so one run that began
-# alone and two that came later use (6 + 9) + 2 * (6 + 5) = 37 of 40 runners.
+# it is alone and when it is not. Next to the tests a full run has four jobs, so one run that began
+# alone and two that came later use (4 + 9) + 2 * (4 + 5) = 31 of 40 runners.
 FULL_RUN_SLOTS, MAXIMUM_SHARDS, MAXIMUM_SHARDS_WHEN_BUSY = 3, 9, 5
 SLOT_ARTIFACT = "full-checks-{}"
 UNFINISHED_STATUSES = ("in_progress", "queued", "pending", "waiting", "requested")
@@ -311,6 +311,7 @@ class Snapshot:
                 {name: value for name, value in inputs.items() if name != "global"},
                 measured_by.global_digest,
                 measured_by.source_digests.get(PERFORMANCE_SCRIPT),
+                measured_by.source_digests.get(PERFORMANCE_WORKFLOW),
             ]
         )
 
@@ -342,7 +343,7 @@ class Snapshot:
                 if not self.lint_files:
                     return None
                 inputs = [self.global_digest, self.lint_files]
-            case "memory" | "performance":
+            case _ if job in MEASUREMENTS:
                 inputs = self.measured_code(self)
                 if inputs is None:
                     return None
@@ -543,11 +544,20 @@ def snapshot_of(revision: str | None) -> Snapshot | None:
 class PendingChecks:
     tests: dict[str, str]
     jobs: dict[str, str]
+    measurements: dict[str, str] = field(default_factory=dict)
 
 
 def pending_checks(head: Snapshot, base: Snapshot | None, passed: frozenset[str]) -> PendingChecks:
     def is_pending(key: str, base_key: str | None) -> bool:
         return key != base_key and key not in passed
+
+    def pending_jobs(names: Iterable[str]) -> dict[str, str]:
+        return {
+            job: key
+            for job in names
+            if (key := head.job_key(job)) is not None
+            and is_pending(key, base.job_key(job) if base else None)
+        }
 
     tests = {}
     for name in sorted(head.packages):
@@ -555,12 +565,7 @@ def pending_checks(head: Snapshot, base: Snapshot | None, passed: frozenset[str]
         base_key = base.test_key(name) if base and name in base.packages else None
         if is_pending(key, base_key):
             tests[name] = key
-    jobs = {}
-    for job in JOBS:
-        key = head.job_key(job)
-        if key is not None and is_pending(key, base.job_key(job) if base else None):
-            jobs[job] = key
-    return PendingChecks(tests, jobs)
+    return PendingChecks(tests, pending_jobs(JOBS), pending_jobs(MEASUREMENTS))
 
 
 def draft_checks(pending: PendingChecks, head: Snapshot, base: Snapshot | None) -> PendingChecks:
@@ -846,8 +851,9 @@ def plan(
         json.dumps({"tests": pending.tests, "jobs": pending.jobs, "shards": matrix}, indent=2),
         encoding="utf-8",
     )
-    for job in JOBS:
-        print(f"{job}={json.dumps(job in pending.jobs)}")
+    planned = pending.jobs.keys() | pending.measurements.keys()
+    for job in (*JOBS, *MEASUREMENTS):
+        print(f"{job}={json.dumps(job in planned)}")
     print(f"takes-slot={json.dumps(not is_draft and is_heavy(pending))}")
     print(f"measured-code={head.measured_code(head) or ''}")
     print(f"measured-base-code={base and base.measured_code(head) or ''}")
@@ -888,7 +894,8 @@ def passed_keys(plan_content: dict, reports: Path, job_results: dict[str, dict])
     keys |= {
         key
         for job, key in plan_content["jobs"].items()
-        if job_results.get(SHARED_JOBS.get(job, job), {}).get("result") == "success"
+        if job in JOBS
+        and job_results.get(SHARED_JOBS.get(job, job), {}).get("result") == "success"
     }
     return keys
 

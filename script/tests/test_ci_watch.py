@@ -54,12 +54,15 @@ def run(
 class FakeGitHub:
     """Answers with one snapshot of the run and its jobs after another."""
 
-    def __init__(self, snapshots, head=OLD, newest=None, draft=True, mergeable=True):
+    def __init__(
+        self, snapshots, head=OLD, newest=None, draft=True, mergeable=True, performance=None
+    ):
         self.snapshots = snapshots
         self.head = head
         self.newest = newest
         self.draft = draft
         self.mergeable = mergeable
+        self.performance = performance
         self.posts = []
 
     def __call__(self, *arguments):
@@ -83,7 +86,11 @@ class FakeGitHub:
         if path.endswith("/pulls/5"):
             return json.dumps({"mergeable": self.mergeable})
         if "/workflows/" in path:
-            return json.dumps({"workflow_runs": [self.newest or current]})
+            if "performance.yml" in path:
+                runs = [self.performance] if self.performance else []
+            else:
+                runs = [self.newest or current]
+            return json.dumps({"workflow_runs": runs})
         if "/jobs?" in path:
             if len(self.snapshots) > 1 and current["status"] != "completed":
                 self.snapshots.pop(0)
@@ -196,6 +203,14 @@ class ReportTest(unittest.TestCase):
         self.assertIn("error: the reason", output)
         self.assertIn("Next: fix the cause, push", output)
 
+    def test_checks_does_not_wait_for_performance_and_mentions_it(self):
+        performance = run("in_progress", commit=OLD, id=3)
+        state, output = self.checks(
+            [(run("completed", "success"), [job(FULL)])], performance=performance
+        )
+        self.assertEqual(state, ci_watch.State.PASSED)
+        self.assertIn("Performance: in_progress, https://example.com/3", output)
+
     def test_a_push_during_the_run_makes_every_result_out_of_date(self):
         jobs = [job("Clippy", conclusion="failure"), job("Checks result", conclusion="failure")]
         for conclusion in ("success", "failure", "cancelled"):
@@ -295,7 +310,11 @@ class MergeTest(unittest.TestCase):
                 return json.dumps({"jobs": list(jobs)})
             self.assertIn(f"head_sha={NEW}", path)
             self.assertIn("event=pull_request", path)
-            found = [run_ for run_ in runs if run_["event"] == "pull_request"]
+            if "performance.yml" in path:
+                performance = main.get("performance")
+                found = [performance] if performance else []
+            else:
+                found = [run_ for run_ in runs if run_["event"] == "pull_request"]
             return json.dumps({"workflow_runs": found})
 
         with mock.patch.object(ci_watch, "checks_to_repeat", repeat):
@@ -366,6 +385,45 @@ class MergeTest(unittest.TestCase):
         merged, merges, _ = self.merge(green, tested=OLD)
         self.assertTrue(merged)
         self.assertEqual(len(merges), 1)
+
+    def test_refuses_to_merge_when_the_performance_workflow_failed(self):
+        green = run("completed", "success", commit=NEW)
+        performance = run("completed", "failure", commit=NEW, id=2)
+        merged, merges, output = self.merge(green, performance=performance)
+        self.assertFalse(merged)
+        self.assertEqual(merges, [])
+        self.assertIn("not merged", output)
+        self.assertIn(performance["html_url"], output)
+        self.assertIn("Fix the slowdown", output)
+        self.assertIn("slower on purpose", output)
+        self.assertIn("what the user decided", output)
+        self.assertEqual(self.result, ci_watch.Merge.REFUSED)
+
+    def test_merges_when_performance_is_not_known_yet_and_says_so(self):
+        green = run("completed", "success", commit=NEW)
+        cases = (
+            ("running", run("in_progress", commit=NEW, id=2)),
+            ("queued", run("queued", commit=NEW, id=2)),
+            ("cancelled", run("completed", "cancelled", commit=NEW, id=2)),
+            ("missing", None),
+        )
+        for name, performance in cases:
+            with self.subTest(name):
+                merged, merges, output = self.merge(green, performance=performance)
+                self.assertTrue(merged)
+                self.assertEqual(len(merges), 1)
+                self.assertIn("Performance is not known yet", output)
+                self.assertIn("afterwards", output)
+                if performance:
+                    self.assertIn(performance["html_url"], output)
+
+    def test_merges_without_a_performance_warning_when_performance_passed(self):
+        green = run("completed", "success", commit=NEW)
+        merged, _, output = self.merge(
+            green, performance=run("completed", "success", commit=NEW, id=2)
+        )
+        self.assertTrue(merged)
+        self.assertNotIn("Performance is not known yet", output)
 
     def test_never_merges_when_the_inputs_can_not_be_compared(self):
         green = run("completed", "success", commit=NEW)

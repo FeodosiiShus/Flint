@@ -125,21 +125,25 @@ fn toggle_sides(mut window: EditorWindow) -> EditorWindow {
     window
 }
 
-library_benchmark_group!(name = window, benchmarks = [scroll_sidebar, toggle_sides]);
-
+// Every group is a job of its own in performance.yml. The scenarios of a group run at the same time,
+// so the slowest ones come first.
 library_benchmark_group!(
-    name = file,
-    benchmarks = [open_file, type_in_file, scroll_file]
-);
-
-library_benchmark_group!(
-    name = diff,
-    benchmarks = [open_diff, type_in_diff, scroll_diff]
-);
-
-library_benchmark_group!(
-    name = agents,
+    name = editor,
     benchmarks = [
+        open_diff,
+        type_in_diff,
+        scroll_diff,
+        open_file,
+        type_in_file,
+        scroll_file
+    ]
+);
+
+library_benchmark_group!(
+    name = agents_and_window,
+    benchmarks = [
+        scroll_sidebar,
+        toggle_sides,
         stream_answer,
         edit_files,
         type_in_composer,
@@ -157,5 +161,5 @@ main!(
             Callgrind::with_args(["--cache-sim=no"])
                 .soft_limits([(EventKind::Ir, ALLOWED_GROWTH_PERCENT)])
         ),
-    library_benchmark_groups = [file, diff, agents, window]
+    library_benchmark_groups = [editor, agents_and_window]
 );

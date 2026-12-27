@@ -40,10 +40,6 @@ jobs:
       unused-dependencies: ${{ steps.plan.outputs.unused-dependencies }}
       dylint: ${{ steps.plan.outputs.dylint }}
       lint-tests: ${{ steps.plan.outputs.lint-tests }}
-      memory: ${{ steps.plan.outputs.memory }}
-      performance: ${{ steps.plan.outputs.performance }}
-      measured-code: ${{ steps.plan.outputs.measured-code }}
-      measured-base-code: ${{ steps.plan.outputs.measured-base-code }}
       shards: ${{ steps.plan.outputs.shards }}
       # Empty when the run takes no place among the full runs.
       slot: ${{ steps.plan.outputs.takes-slot == 'true' && steps.load.outputs.slot || '' }}
@@ -154,11 +150,7 @@ jobs:
       unused-dependencies: ${{ needs.plan.outputs.unused-dependencies == 'true' }}
       dylint: ${{ needs.plan.outputs.dylint == 'true' }}
       lint-tests: ${{ needs.plan.outputs.lint-tests == 'true' }}
-      memory: ${{ needs.plan.outputs.memory == 'true' }}
-      performance: ${{ needs.plan.outputs.performance == 'true' }}
       audit: ${{ needs.plan.outputs.audit == 'true' }}
-      measured-code: ${{ needs.plan.outputs.measured-code }}
-      measured-base-code: ${{ needs.plan.outputs.measured-base-code }}
       shards: ${{ needs.plan.outputs.shards }}
 
   result:
