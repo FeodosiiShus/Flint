@@ -157,10 +157,35 @@ class WorkflowTest(unittest.TestCase):
         scenarios = "crates/performance_checks/benches/foreground.rs"
         source = (SCRIPT_DIRECTORY.parent / scenarios).read_text()
         groups = re.search(r"library_benchmark_groups = \[(.+)\]", source)[1].split(", ")
-        parts = re.search(r"\n        part: \[(.+)\]", self.performance)[1].split(", ")
+        parts = re.findall(r"GUNGRAUN_FILTER: foreground::(\w+)::\*", self.performance)
         self.assertEqual(sorted(parts), sorted(groups))
         self.assertEqual(sorted(parts), sorted(ci_measure_main.PARTS))
-        self.assertIn("GUNGRAUN_FILTER: foreground::${{ matrix.part }}::*", self.performance)
+        for part in parts:
+            self.assertIn(f"name: Performance ({part})", self.performance)
+
+    def test_the_programs_are_built_once_and_downloaded_by_the_measurements(self):
+        build = re.search(r"\n  build:\n(.*?)(?=\n  [\w-]+:\n)", self.performance, re.DOTALL)[1]
+        self.assertIn(
+            'script/ci-performance build "${RUNNER_TEMP}/head" --programs foreground memory frames',
+            build,
+        )
+        self.assertIn("tar --create", build)
+        self.assertIn("name: performance-programs", build)
+        for job in ("memory", "editor", "agents_and_window"):
+            body = re.search(
+                rf"\n  {job}:\n(.*?)(?=\n  [\w-]+:\n|\Z)", self.performance, re.DOTALL
+            )[1]
+            self.assertIn("name: performance-programs", body)
+            self.assertNotIn('script/ci-performance build "${RUNNER_TEMP}/head"', body)
+            self.assertNotIn("cargo test", body)
+        for job in ("editor", "agents_and_window"):
+            body = re.search(rf"\n  {job}:\n(.*?)(?=\n  [\w-]+:\n|\Z)", self.performance, re.DOTALL)[1]
+            self.assertRegex(
+                body,
+                r"if: .*steps\.base\.outputs\.found == 'false'[\s\S]*?uses: \./\.github/actions/setup-rust",
+            )
+        memory = re.search(r"\n  memory:\n(.*?)(?=\n  [\w-]+:\n|\Z)", self.performance, re.DOTALL)[1]
+        self.assertNotIn("uses: ./.github/actions/setup-rust", memory)
 
     def test_it_runs_after_every_push_to_main(self):
         trigger = self.measure.split("\npermissions:")[0]

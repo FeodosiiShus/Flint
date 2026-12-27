@@ -15,12 +15,15 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import zipfile
 from pathlib import Path
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = "performance_checks"
+PACKAGE_DIRECTORY = REPOSITORY_ROOT / "crates" / PACKAGE
 BENCHMARK = "foreground"
+PROGRAMS = (BENCHMARK, "memory", "frames")
 SAVED_NAME = "measured"
 SAVED_SUFFIX = f".base@{SAVED_NAME}"
 GUNGRAUN_REGRESSED = 3
@@ -54,25 +57,64 @@ def git(*arguments: str) -> None:
     subprocess.run(["git", *arguments], cwd=REPOSITORY_ROOT, check=True)
 
 
-def compiled_benchmark() -> str | None:
-    command = ["cargo", "bench", "--locked", "--package", PACKAGE, "--features", "bench-support"]
-    command += ["--profile", "release-fast", "--bench", BENCHMARK, "--no-run"]
+def compiled_programs(programs: list[str]) -> dict[str, str] | None:
+    command = ["cargo", "build", "--locked", "--package", PACKAGE, "--features", "bench-support"]
+    command += ["--profile", "release-fast"]
+    for program in programs:
+        if program == BENCHMARK:
+            command += ["--bench", program]
+        else:
+            command += ["--test", program]
     command += ["--message-format=json-render-diagnostics"]
     process = subprocess.run(command, cwd=REPOSITORY_ROOT, stdout=subprocess.PIPE, check=False)
     if process.returncode != 0:
         return None
+    executables = {}
     for line in process.stdout.splitlines():
+        if not line.startswith(b"{"):
+            continue
         message = json.loads(line)
-        if message["reason"] == "compiler-artifact" and message["target"]["name"] == BENCHMARK:
-            return message["executable"]
-    return None
+        executable = message.get("executable")
+        if message["reason"] == "compiler-artifact" and executable:
+            name = message["target"]["name"]
+            if name in programs:
+                executables[name] = executable
+    if set(programs) - executables.keys():
+        return None
+    return executables
 
 
-def build(output: Path) -> int:
-    executable = compiled_benchmark()
-    if executable is None:
+def compiled_benchmark() -> str | None:
+    executables = compiled_programs([BENCHMARK])
+    return None if executables is None else executables[BENCHMARK]
+
+
+def build(output: Path, programs: list[str] | None = None) -> int:
+    programs = programs or [BENCHMARK]
+    if programs == [BENCHMARK]:
+        executable = compiled_benchmark()
+        executables = None if executable is None else {BENCHMARK: executable}
+    else:
+        executables = compiled_programs(programs)
+    if executables is None:
         return error("The scenarios don't compile")
-    shutil.copy2(executable, output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    for program in programs:
+        target = output if program == BENCHMARK else output.parent / program
+        shutil.copy2(executables[program], target)
+    return 0
+
+
+def runner_version() -> int:
+    lockfile = tomllib.loads((REPOSITORY_ROOT / "Cargo.lock").read_text(encoding="utf-8"))
+    versions = {
+        package["version"]
+        for package in lockfile.get("package", [])
+        if package.get("name") == "gungraun"
+    }
+    if len(versions) != 1:
+        return error("Cargo.lock has no single version of gungraun")
+    print(versions.pop())
     return 0
 
 
@@ -137,13 +179,14 @@ def run_benchmark(
     executable: Path, home: Path, *arguments: str, is_shown: bool = True
 ) -> tuple[int, str]:
     environment = os.environ | {
+        "CARGO_MANIFEST_DIR": str(PACKAGE_DIRECTORY),
         "GUNGRAUN_COLOR": "never",
         "GUNGRAUN_HOME": str(home),
         "GUNGRAUN_WORKSPACE_ROOT": str(REPOSITORY_ROOT),
     }
     process = subprocess.run(
         [str(executable.resolve()), "--bench", *arguments],
-        cwd=REPOSITORY_ROOT / "crates" / PACKAGE,
+        cwd=PACKAGE_DIRECTORY,
         env=environment,
         stdout=subprocess.PIPE,
         stderr=None if is_shown else subprocess.DEVNULL,
@@ -153,6 +196,16 @@ def run_benchmark(
     if is_shown:
         print(process.stdout, flush=True)
     return process.returncode, process.stdout
+
+
+def run_program(executable: Path) -> int:
+    environment = os.environ | {"CARGO_MANIFEST_DIR": str(PACKAGE_DIRECTORY)}
+    return subprocess.run(
+        [str(executable.resolve())],
+        cwd=PACKAGE_DIRECTORY,
+        env=environment,
+        check=False,
+    ).returncode
 
 
 def without_functions(profile: str) -> str:
@@ -323,12 +376,16 @@ def main(arguments: list[str]) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     build_parser = commands.add_parser("build")
     build_parser.add_argument("output", type=Path)
+    build_parser.add_argument("--programs", nargs="+", choices=PROGRAMS, default=[BENCHMARK])
     base_parser = commands.add_parser("build-base")
     base_parser.add_argument("output", type=Path)
     base_parser.add_argument("--revision", required=True)
     environment_parser = commands.add_parser("environment")
     environment_parser.add_argument("executable", type=Path)
+    runner_parser = commands.add_parser("runner-version")
     measure_parser = commands.add_parser("measure")
+    run_parser = commands.add_parser("run")
+    run_parser.add_argument("executable", type=Path)
     measure_parser.add_argument("executable", type=Path)
     measure_parser.add_argument("--numbers", type=Path, required=True)
     find_parser = commands.add_parser("find")
@@ -345,13 +402,17 @@ def main(arguments: list[str]) -> int:
     options = parser.parse_args(arguments)
     match options.command:
         case "build":
-            return build(options.output)
+            return build(options.output, options.programs)
         case "build-base":
             return build_base(options.output, options.revision)
         case "environment":
             return print_environment(options.executable)
+        case "runner-version":
+            return runner_version()
         case "measure":
             return measure(options.executable, options.numbers)
+        case "run":
+            return run_program(options.executable)
         case "find":
             return find(options.names, options.numbers, options.wait_for)
         case "check-comparison":

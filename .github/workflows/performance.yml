@@ -22,11 +22,15 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     env:
       RUSTUP_TOOLCHAIN: stable
     outputs:
       memory: ${{ steps.plan.outputs.memory }}
-      performance: ${{ steps.plan.outputs.performance }}
+      editor: ${{ steps.plan.outputs.editor }}
+      agents_and_window: ${{ steps.plan.outputs.agents_and_window }}
       measured-code: ${{ steps.plan.outputs.measured-code }}
       measured-base-code: ${{ steps.plan.outputs.measured-base-code }}
     steps:
@@ -36,16 +40,41 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      - name: Restore what already passed in this pull request
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/passed-checks.json
+          key: performance-passed-checks-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: performance-passed-checks-
+
       - name: Plan the jobs
         id: plan
-        run: >-
-          script/ci-plan plan --base HEAD^1 --output "${RUNNER_TEMP}/plan.json"
-          >> "$GITHUB_OUTPUT"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/plan"
+          arguments=(plan --output "${RUNNER_TEMP}/plan/plan.json")
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            arguments+=(--base HEAD^1 --passed "${RUNNER_TEMP}/passed-checks.json")
+          fi
+          script/ci-plan "${arguments[@]}" >> "$GITHUB_OUTPUT"
 
-  memory:
-    name: Memory and redraws
+      - name: Keep the plan for the result
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+          retention-days: 1
+          overwrite: true
+
+  build:
+    name: Build the programs
     needs: plan
-    if: needs.plan.outputs.memory == 'true'
+    if: >-
+      needs.plan.outputs.memory == 'true'
+      || needs.plan.outputs.editor == 'true'
+      || needs.plan.outputs.agents_and_window == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -62,37 +91,77 @@ jobs:
         with:
           cache-key: linux-performance
 
-      - name: Build the checks
-        id: build
-        run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test memory --test frames --no-run
+      - name: Build the programs
+        run: script/ci-performance build "${RUNNER_TEMP}/head" --programs foreground memory frames
 
-      - name: Check that closing editors and agent sessions frees their memory
-        run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test memory
+      - name: Pack the programs
+        run: >-
+          tar --create --file "${RUNNER_TEMP}/programs.tar" --directory "${RUNNER_TEMP}"
+          head memory frames
 
-      - name: Check that nothing is drawn more often than before
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo test --locked --package performance_checks --features bench-support --profile release-fast --test frames
+      - name: Keep the programs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: performance-programs
+          path: ${{ runner.temp }}/programs.tar
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
 
-  performance:
-    name: Performance (${{ matrix.part }})
-    needs: plan
-    if: needs.plan.outputs.performance == 'true'
+  memory:
+    name: Memory and redraws
+    needs:
+      - plan
+      - build
+    if: needs.plan.outputs.memory == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        # The groups of scenarios in crates/performance_checks/benches/foreground.rs.
-        part: [editor, agents_and_window]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install the shared libraries
+        env:
+          TEST_ENVIRONMENT: "false"
+        run: .github/actions/setup-rust/install-linux-packages
+
+      - name: Download the programs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: performance-programs
+          path: ${{ runner.temp }}/programs
+
+      - name: Unpack the programs
+        id: unpack
+        run: tar --extract --file "${RUNNER_TEMP}/programs/programs.tar" --directory "${RUNNER_TEMP}"
+
+      - name: Check that closing editors and agent sessions frees their memory
+        run: script/ci-performance run "${RUNNER_TEMP}/memory"
+
+      - name: Check that nothing is drawn more often than before
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        run: script/ci-performance run "${RUNNER_TEMP}/frames"
+
+  editor:
+    name: Performance (editor)
+    needs:
+      - plan
+      - build
+    if: needs.plan.outputs.editor == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
       actions: read
     env:
       CARGO_PROFILE_RELEASE_FAST_DEBUG: line-tables-only
       GH_TOKEN: ${{ github.token }}
-      GUNGRAUN_FILTER: foreground::${{ matrix.part }}::*
+      GUNGRAUN_FILTER: foreground::editor::*
       MEASURED_CODE: ${{ needs.plan.outputs.measured-code }}
       MEASURED_BASE_CODE: ${{ needs.plan.outputs.measured-base-code }}
+      MEASURED_PART: editor
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -100,30 +169,63 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      - name: Set up Rust
-        uses: ./.github/actions/setup-rust
-        with:
-          cache-key: linux-performance
+      - name: Install the shared libraries
+        env:
+          TEST_ENVIRONMENT: "false"
+        run: .github/actions/setup-rust/install-linux-packages
 
-      - name: Build the scenarios
-        run: script/ci-performance build "${RUNNER_TEMP}/head"
+      - name: Read the gungraun version
+        id: gungraun
+        run: echo "version=$(script/ci-performance runner-version)" >> "$GITHUB_OUTPUT"
 
       - name: Install gungraun-runner and Valgrind
         uses: gungraun/setup-gungraun@c4b0ee72531e780f10f46002e9fbca5d2e31558b
+        with:
+          runner-version: ${{ steps.gungraun.outputs.version }}
+          runner-target: x86_64-unknown-linux-gnu
+          runner-strategy: release
+
+      - name: Download the programs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: performance-programs
+          path: ${{ runner.temp }}/programs
+
+      - name: Unpack the programs
+        id: unpack
+        run: tar --extract --file "${RUNNER_TEMP}/programs/programs.tar" --directory "${RUNNER_TEMP}"
+
+      - name: Find the environment
+        id: environment
+        run: echo "environment=$(script/ci-performance environment "${RUNNER_TEMP}/head")" >> "$GITHUB_OUTPUT"
+
+      - name: Look for the numbers of the base branch
+        id: base-search
+        background: true
+        env:
+          MEASURED_ENVIRONMENT: ${{ steps.environment.outputs.environment }}
+        run: |
+          if [ "$MEASURED_BASE_CODE" = "$MEASURED_CODE" ] || [ -z "$MEASURED_BASE_CODE" ]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # "Measure main" measures all parts together.
+          script/ci-performance find \
+            "performance-${MEASURED_BASE_CODE}-${MEASURED_PART}-${MEASURED_ENVIRONMENT}" \
+            "performance-${MEASURED_BASE_CODE}-${MEASURED_ENVIRONMENT}" \
+            --numbers "${RUNNER_TEMP}/numbers/base" \
+            --wait-for "$MEASURED_BASE_CODE"
 
       - name: Measure this branch
         id: head
-        run: |
-          environment="$(script/ci-performance environment "${RUNNER_TEMP}/head")"
-          echo "environment=${environment}" >> "$GITHUB_OUTPUT"
-          script/ci-performance measure "${RUNNER_TEMP}/head" --numbers "${RUNNER_TEMP}/numbers/head"
+        run: script/ci-performance measure "${RUNNER_TEMP}/head" --numbers "${RUNNER_TEMP}/numbers/head"
 
       # Once this is merged, these are the numbers of the base of the next pull request.
       - name: Keep the numbers of this branch
         if: ${{ !cancelled() && steps.head.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: performance-${{ needs.plan.outputs.measured-code }}-${{ matrix.part }}-${{ steps.head.outputs.environment }}
+          name: performance-${{ needs.plan.outputs.measured-code }}-editor-${{ steps.environment.outputs.environment }}
           path: ${{ runner.temp }}/numbers/head
           if-no-files-found: error
           retention-days: 30
@@ -133,29 +235,42 @@ jobs:
         if: ${{ !cancelled() && steps.head.outcome == 'success' }}
         run: script/ci-performance check-comparison "${RUNNER_TEMP}/head" --numbers "${RUNNER_TEMP}/numbers/head"
 
-      - name: Find the numbers of the base branch
+      - name: Wait for the numbers of the base branch
+        wait: base-search
+
+      - name: Choose the numbers of the base branch
         id: base
         if: ${{ !cancelled() && steps.head.outcome == 'success' && needs.plan.outputs.measured-base-code != '' }}
         env:
-          MEASURED_ENVIRONMENT: ${{ steps.head.outputs.environment }}
-          MEASURED_PART: ${{ matrix.part }}
+          FOUND: ${{ steps.base-search.outputs.found }}
+          MEASURED_ENVIRONMENT: ${{ steps.environment.outputs.environment }}
         run: |
           if [ "$MEASURED_BASE_CODE" = "$MEASURED_CODE" ]; then
             echo "This branch doesn't change the code that is measured."
+            rm -rf "${RUNNER_TEMP}/numbers/base"
             cp -R "${RUNNER_TEMP}/numbers/head" "${RUNNER_TEMP}/numbers/base"
             echo "found=true" >> "$GITHUB_OUTPUT"
+          elif [ "$FOUND" = "true" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
           else
-            # "Measure main" measures all parts together.
             script/ci-performance find \
               "performance-${MEASURED_BASE_CODE}-${MEASURED_PART}-${MEASURED_ENVIRONMENT}" \
               "performance-${MEASURED_BASE_CODE}-${MEASURED_ENVIRONMENT}" \
-              --numbers "${RUNNER_TEMP}/numbers/base" \
-              --wait-for "$MEASURED_BASE_CODE"
+              --numbers "${RUNNER_TEMP}/numbers/base"
           fi
+
+      - name: Set up Rust for the base branch
+        id: setup-base
+        if: ${{ !cancelled() && steps.head.outcome == 'success' && steps.base.outputs.found == 'false' }}
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-performance
 
       - name: Measure the base branch
         id: measure-base
-        if: ${{ !cancelled() && steps.base.outputs.found == 'false' }}
+        if: >-
+          !cancelled() && steps.head.outcome == 'success'
+          && steps.base.outputs.found == 'false' && steps.setup-base.outcome == 'success'
         run: |
           script/ci-performance build-base "${RUNNER_TEMP}/base" --revision HEAD^1
           script/ci-performance measure "${RUNNER_TEMP}/base" --numbers "${RUNNER_TEMP}/numbers/base"
@@ -164,7 +279,7 @@ jobs:
         if: ${{ !cancelled() && steps.measure-base.outcome == 'success' && steps.measure-base.outputs.scenarios == 'head' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: performance-${{ needs.plan.outputs.measured-base-code }}-${{ matrix.part }}-${{ steps.head.outputs.environment }}
+          name: performance-${{ needs.plan.outputs.measured-base-code }}-editor-${{ steps.environment.outputs.environment }}
           path: ${{ runner.temp }}/numbers/base
           if-no-files-found: error
           retention-days: 30
@@ -177,12 +292,212 @@ jobs:
           script/ci-performance compare "${RUNNER_TEMP}/head"
           --head "${RUNNER_TEMP}/numbers/head" --base "${RUNNER_TEMP}/numbers/base"
 
+  agents_and_window:
+    name: Performance (agents_and_window)
+    needs:
+      - plan
+      - build
+    if: needs.plan.outputs.agents_and_window == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    env:
+      CARGO_PROFILE_RELEASE_FAST_DEBUG: line-tables-only
+      GH_TOKEN: ${{ github.token }}
+      GUNGRAUN_FILTER: foreground::agents_and_window::*
+      MEASURED_CODE: ${{ needs.plan.outputs.measured-code }}
+      MEASURED_BASE_CODE: ${{ needs.plan.outputs.measured-base-code }}
+      MEASURED_PART: agents_and_window
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Install the shared libraries
+        env:
+          TEST_ENVIRONMENT: "false"
+        run: .github/actions/setup-rust/install-linux-packages
+
+      - name: Read the gungraun version
+        id: gungraun
+        run: echo "version=$(script/ci-performance runner-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Install gungraun-runner and Valgrind
+        uses: gungraun/setup-gungraun@c4b0ee72531e780f10f46002e9fbca5d2e31558b
+        with:
+          runner-version: ${{ steps.gungraun.outputs.version }}
+          runner-target: x86_64-unknown-linux-gnu
+          runner-strategy: release
+
+      - name: Download the programs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: performance-programs
+          path: ${{ runner.temp }}/programs
+
+      - name: Unpack the programs
+        id: unpack
+        run: tar --extract --file "${RUNNER_TEMP}/programs/programs.tar" --directory "${RUNNER_TEMP}"
+
+      - name: Find the environment
+        id: environment
+        run: echo "environment=$(script/ci-performance environment "${RUNNER_TEMP}/head")" >> "$GITHUB_OUTPUT"
+
+      - name: Look for the numbers of the base branch
+        id: base-search
+        background: true
+        env:
+          MEASURED_ENVIRONMENT: ${{ steps.environment.outputs.environment }}
+        run: |
+          if [ "$MEASURED_BASE_CODE" = "$MEASURED_CODE" ] || [ -z "$MEASURED_BASE_CODE" ]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # "Measure main" measures all parts together.
+          script/ci-performance find \
+            "performance-${MEASURED_BASE_CODE}-${MEASURED_PART}-${MEASURED_ENVIRONMENT}" \
+            "performance-${MEASURED_BASE_CODE}-${MEASURED_ENVIRONMENT}" \
+            --numbers "${RUNNER_TEMP}/numbers/base" \
+            --wait-for "$MEASURED_BASE_CODE"
+
+      - name: Measure this branch
+        id: head
+        run: script/ci-performance measure "${RUNNER_TEMP}/head" --numbers "${RUNNER_TEMP}/numbers/head"
+
+      # Once this is merged, these are the numbers of the base of the next pull request.
+      - name: Keep the numbers of this branch
+        if: ${{ !cancelled() && steps.head.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: performance-${{ needs.plan.outputs.measured-code }}-agents_and_window-${{ steps.environment.outputs.environment }}
+          path: ${{ runner.temp }}/numbers/head
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+      - name: Check that the comparison fails for slower numbers
+        if: ${{ !cancelled() && steps.head.outcome == 'success' }}
+        run: script/ci-performance check-comparison "${RUNNER_TEMP}/head" --numbers "${RUNNER_TEMP}/numbers/head"
+
+      - name: Wait for the numbers of the base branch
+        wait: base-search
+
+      - name: Choose the numbers of the base branch
+        id: base
+        if: ${{ !cancelled() && steps.head.outcome == 'success' && needs.plan.outputs.measured-base-code != '' }}
+        env:
+          FOUND: ${{ steps.base-search.outputs.found }}
+          MEASURED_ENVIRONMENT: ${{ steps.environment.outputs.environment }}
+        run: |
+          if [ "$MEASURED_BASE_CODE" = "$MEASURED_CODE" ]; then
+            echo "This branch doesn't change the code that is measured."
+            rm -rf "${RUNNER_TEMP}/numbers/base"
+            cp -R "${RUNNER_TEMP}/numbers/head" "${RUNNER_TEMP}/numbers/base"
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          elif [ "$FOUND" = "true" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            script/ci-performance find \
+              "performance-${MEASURED_BASE_CODE}-${MEASURED_PART}-${MEASURED_ENVIRONMENT}" \
+              "performance-${MEASURED_BASE_CODE}-${MEASURED_ENVIRONMENT}" \
+              --numbers "${RUNNER_TEMP}/numbers/base"
+          fi
+
+      - name: Set up Rust for the base branch
+        id: setup-base
+        if: ${{ !cancelled() && steps.head.outcome == 'success' && steps.base.outputs.found == 'false' }}
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-performance
+
+      - name: Measure the base branch
+        id: measure-base
+        if: >-
+          !cancelled() && steps.head.outcome == 'success'
+          && steps.base.outputs.found == 'false' && steps.setup-base.outcome == 'success'
+        run: |
+          script/ci-performance build-base "${RUNNER_TEMP}/base" --revision HEAD^1
+          script/ci-performance measure "${RUNNER_TEMP}/base" --numbers "${RUNNER_TEMP}/numbers/base"
+
+      - name: Keep the numbers of the base branch
+        if: ${{ !cancelled() && steps.measure-base.outcome == 'success' && steps.measure-base.outputs.scenarios == 'head' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: performance-${{ needs.plan.outputs.measured-base-code }}-agents_and_window-${{ steps.environment.outputs.environment }}
+          path: ${{ runner.temp }}/numbers/base
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+      - name: Compare this branch with the base branch
+        # Runs without the numbers of the base branch too, because then it has to fail.
+        if: ${{ !cancelled() && steps.head.outcome == 'success' && github.event_name == 'pull_request' }}
+        run: >-
+          script/ci-performance compare "${RUNNER_TEMP}/head"
+          --head "${RUNNER_TEMP}/numbers/head" --base "${RUNNER_TEMP}/numbers/base"
+
+  record:
+    name: Record what passed
+    needs:
+      - plan
+      - memory
+      - editor
+      - agents_and_window
+    if: >-
+      always() && github.event_name == 'pull_request' && !github.event.pull_request.draft
+      && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Download the plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: plan
+          path: ${{ runner.temp }}/plan
+
+      - name: Restore what already passed in this pull request
+        if: always()
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/passed-checks.json
+          key: performance-passed-checks-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: performance-passed-checks-
+
+      - name: Record what passed
+        id: record
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/reports"
+          script/ci-plan record \
+            --plan "${RUNNER_TEMP}/plan/plan.json" \
+            --reports "${RUNNER_TEMP}/reports" \
+            --job-results "$JOB_RESULTS" \
+            --passed "${RUNNER_TEMP}/passed-checks.json"
+
+      - name: Save what passed
+        if: always() && steps.record.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/passed-checks.json
+          key: performance-passed-checks-${{ github.run_id }}-${{ github.run_attempt }}
+
   result:
     name: Performance result
     needs:
       - plan
       - memory
-      - performance
+      - editor
+      - agents_and_window
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (!cancelled() || contains(needs.*.result, 'failure')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -192,6 +507,7 @@ jobs:
           always() && (
             needs.plan.result != 'success'
             || (needs.plan.outputs.memory == 'true' && needs.memory.result != 'success')
-            || (needs.plan.outputs.performance == 'true' && needs.performance.result != 'success')
+            || (needs.plan.outputs.editor == 'true' && needs.editor.result != 'success')
+            || (needs.plan.outputs.agents_and_window == 'true' && needs.agents_and_window.result != 'success')
           )
         run: exit 1

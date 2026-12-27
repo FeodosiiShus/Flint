@@ -75,7 +75,8 @@ JOBS = (
     "dylint",
     "lint-tests",
 )
-MEASUREMENTS = ("memory", "performance")
+PERFORMANCE_PARTS = ("editor", "agents_and_window")
+MEASUREMENTS = ("memory", *PERFORMANCE_PARTS)
 JOB_SCRIPTS = {
     "clippy-macos": ("script/clippy-for-macos",),
     "dylint": ("script/install-dylint", "script/lint-own-rules"),
@@ -571,7 +572,34 @@ def pending_checks(head: Snapshot, base: Snapshot | None, passed: frozenset[str]
         base_key = base.test_key(name) if base and name in base.packages else None
         if is_pending(key, base_key):
             tests[name] = key
-    return PendingChecks(tests, pending_jobs(JOBS), pending_jobs(MEASUREMENTS))
+    return PendingChecks(tests, pending_jobs(JOBS), pending_measurements(head, base, passed))
+
+
+def pending_measurements(
+    head: Snapshot, base: Snapshot | None, passed: frozenset[str]
+) -> dict[str, str]:
+    head_code = head.measured_code(head)
+    if head_code is None:
+        return {}
+    base_method_code = base.measured_code(base) if base else None
+    base_code = base.measured_code(head) if base else None
+    memory_key = digest(["memory", head_code, []])
+    memory_base_key = (
+        digest(["memory", base_method_code, []]) if base_method_code is not None else None
+    )
+    pending = {}
+    if memory_key != memory_base_key and memory_key not in passed:
+        pending["memory"] = memory_key
+    for part in PERFORMANCE_PARTS:
+        key = digest([part, head_code, base_code])
+        base_key = (
+            digest([part, base_method_code, base_method_code])
+            if base_method_code is not None
+            else None
+        )
+        if key != base_key and key not in passed:
+            pending[part] = key
+    return pending
 
 
 def draft_checks(pending: PendingChecks, head: Snapshot, base: Snapshot | None) -> PendingChecks:
@@ -854,7 +882,15 @@ def plan(
         report(f"shard {shard.name} (~{shard.seconds:.0f}s): {' '.join(shard.packages)}")
 
     output_path.write_text(
-        json.dumps({"tests": pending.tests, "jobs": pending.jobs, "shards": matrix}, indent=2),
+        json.dumps(
+            {
+                "tests": pending.tests,
+                "jobs": pending.jobs,
+                "measurements": pending.measurements,
+                "shards": matrix,
+            },
+            indent=2,
+        ),
         encoding="utf-8",
     )
     planned = pending.jobs.keys() | pending.measurements.keys()
@@ -902,6 +938,11 @@ def passed_keys(plan_content: dict, reports: Path, job_results: dict[str, dict])
         for job, key in plan_content["jobs"].items()
         if job in JOBS
         and job_results.get(SHARED_JOBS.get(job, job), {}).get("result") == "success"
+    }
+    keys |= {
+        key
+        for job, key in plan_content.get("measurements", {}).items()
+        if job_results.get(job, {}).get("result") == "success"
     }
     return keys
 
