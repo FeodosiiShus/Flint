@@ -110,6 +110,8 @@ NEXTEST_TESTS_FAILED = 100
 SOURCE_BYTES_PER_COMPILE_SECOND = 116_000
 TESTS_AT_ONCE = 4
 MINIMUM_SHARD_BUDGET_SECONDS = 120
+# Checks allow 45 minutes per job. Leave time for setup and estimates that run short.
+WHOLE_PACKAGE_BUDGET_SECONDS = 30 * 60
 # How many full runs of checks.yml work at once, and into how many shards each splits its tests when
 # it is alone and when it is not. Next to the tests a full run has four jobs, so one run that began
 # alone and two that came later use (4 + 9) + 2 * (4 + 5) = 31 of 40 runners.
@@ -639,13 +641,14 @@ def package_costs(
 
 
 def partition_counts(
-    costs: list[PackageCost], budget: float, maximum_shards: int
+    costs: list[PackageCost], budget: float, maximum_shards: int, *, split_packages: bool
 ) -> dict[str, int]:
     test_seconds = {cost.name: cost.test_seconds for cost in costs}
     counts = {
         cost.name: math.ceil(cost.test_seconds / budget)
         for cost in costs
         if cost.test_seconds > budget
+        and (split_packages or cost.total_seconds > WHOLE_PACKAGE_BUDGET_SECONDS)
     }
     while sum(counts.values()) + (len(counts) < len(costs)) > maximum_shards:
         name = min(counts, key=lambda name: (test_seconds[name] / (counts[name] - 1), name))
@@ -698,7 +701,7 @@ def build_shards(
     ordered = sorted(costs, key=lambda cost: (-cost.total_seconds, cost.name))
     total_seconds = sum(cost.total_seconds for cost in ordered)
     budget = max(MINIMUM_SHARD_BUDGET_SECONDS, total_seconds / maximum_shards)
-    counts = partition_counts(ordered, budget, maximum_shards) if split_packages else {}
+    counts = partition_counts(ordered, budget, maximum_shards, split_packages=split_packages)
     shards = [
         shard
         for cost in ordered
@@ -947,7 +950,9 @@ def parse_arguments() -> argparse.Namespace:
     plan_parser.add_argument("--draft", action="store_true")
     plan_parser.add_argument("--maximum-shards", type=int, default=MAXIMUM_SHARDS)
     plan_parser.add_argument(
-        "--whole-packages", action="store_true", help="build the tests of each package in one job"
+        "--avoid-repeated-builds",
+        action="store_true",
+        help="keep each package in one job unless the estimated runtime risks the timeout",
     )
     repeat_parser = commands.add_parser("repeat")
     repeat_parser.add_argument("--tested-base", required=True)
@@ -979,7 +984,7 @@ def main() -> None:
             arguments.output,
             arguments.draft,
             arguments.maximum_shards,
-            split_packages=not arguments.whole_packages,
+            split_packages=not arguments.avoid_repeated_builds,
         )
     elif arguments.command == "repeat":
         list_checks_to_repeat(arguments.tested_base, arguments.head, arguments.base)
