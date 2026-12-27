@@ -78,6 +78,15 @@ class PerformanceTest(unittest.TestCase):
         )
 
 
+class PerformanceWorkflowTest(unittest.TestCase):
+    def test_the_foreground_binary_is_built_once_and_shared_by_both_parts(self):
+        workflow = (ci_performance.REPOSITORY_ROOT / ".github/workflows/performance.yml").read_text()
+        self.assertEqual(workflow.count('script/ci-performance build "${RUNNER_TEMP}/head"'), 1)
+        self.assertIn("actions/upload-artifact", workflow)
+        self.assertIn("actions/download-artifact", workflow)
+        self.assertIn("tar -xf", workflow)
+
+
 class CompareTest(PerformanceTest):
     def test_each_side_is_compared_under_its_own_name(self):
         status, output = self.compare(
