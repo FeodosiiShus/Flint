@@ -674,6 +674,9 @@ impl ComposerArea {
             self.press_enter_on_card(window, cx);
             return;
         }
+        if self.holds_refused_pictures(cx) {
+            return;
+        }
         if self.run_chooser_command(&text, window, cx) {
             self.finish_send(window, cx);
             return;
@@ -692,14 +695,18 @@ impl ComposerArea {
             if let Some((request_id, answer)) = answer {
                 match answer {
                     Ok(content) => {
+                        match self.answer_with_pictures(&request_id, &text, cx) {
+                            Some(false) => return,
+                            Some(true) => {}
+                            None => self.thread.update(cx, |thread, cx| {
+                                thread.answer_elicitation(
+                                    &request_id,
+                                    ElicitationResponse::Accept(content),
+                                    cx,
+                                )
+                            }),
+                        }
                         self.pasted_images.clear();
-                        self.thread.update(cx, |thread, cx| {
-                            thread.answer_elicitation(
-                                &request_id,
-                                ElicitationResponse::Accept(content),
-                                cx,
-                            )
-                        });
                         self.finish_send(window, cx);
                         cx.emit(ComposerEvent::Sent);
                     }
@@ -1301,6 +1308,7 @@ impl ComposerArea {
                 attached_images_strip(&self.pasted_images, &self.composer, cx)
                     .map(|strip| strip.pt(px(12.)).px(px(12.))),
             )
+            .children(self.refused_pictures_note(cx))
             .child(
                 div()
                     .pt(px(12.))

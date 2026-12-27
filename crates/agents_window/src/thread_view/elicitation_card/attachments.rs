@@ -208,26 +208,51 @@ impl ElicitationCard {
         false
     }
 
+    /// Answers with what was written in the message field. `None` if pictures can't answer this.
+    pub(in crate::thread_view) fn answer_from_message(
+        &mut self,
+        text: &str,
+        images: Vec<PastedImage>,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        let [field] = self.elicitation.fields() else {
+            return None;
+        };
+        let (value, other) = match &field.input {
+            FieldInput::Text { .. } => (FieldValue::Text(text.to_string()), String::new()),
+            FieldInput::Choice { .. } => (FieldValue::Choice(None), text.to_string()),
+            FieldInput::MultiChoice { .. } => {
+                (FieldValue::MultiChoice(Vec::new()), text.to_string())
+            }
+            FieldInput::Number { .. } | FieldInput::Boolean { .. } => return None,
+        };
+        if self.is_attaching(cx) {
+            return Some(false);
+        }
+        *self.attached.images.first_mut()? = images;
+        Some(self.send_answer(vec![value], vec![other], cx))
+    }
+
     /// Accepts the form, after its pictures are written where its answers say they are.
     pub(super) fn send_answer(
         &mut self,
         mut values: Vec<FieldValue>,
         mut others: Vec<String>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let pictures = self.place_pictures(&mut values, &mut others, cx);
         let content = match self.elicitation.content(&values, &others) {
             Ok(content) => content,
             Err(error) => {
                 self.error = Some(error.into());
                 cx.notify();
-                return;
+                return false;
             }
         };
         let app_state = AppState::try_global(cx);
         let Some(app_state) = app_state.filter(|_| !pictures.is_empty()) else {
             self.respond(ElicitationResponse::Accept(content), cx);
-            return;
+            return true;
         };
         let fs = app_state.fs.clone();
         let written = cx.background_spawn(async move {
@@ -253,6 +278,7 @@ impl ElicitationCard {
             })
             .log_err();
         }));
+        true
     }
 
     /// Puts the path of each picture where its marker stands, and says which files to write.
