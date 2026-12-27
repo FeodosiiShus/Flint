@@ -25,7 +25,10 @@ pub use animation::{
     fade_hover, field_focus_ring, surfaces_move, toggle_motion, transition_control,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use animation::{assert_fades_in, assert_outline_fades_in, assert_stands_still};
+pub use animation::{
+    assert_fades_in, assert_outline_fades_in, assert_outline_fades_in_among_real_time_animations,
+    assert_stands_still, let_real_time_animations_finish,
+};
 pub use appearance::*;
 pub use background_image::*;
 pub use balloon_metrics::*;

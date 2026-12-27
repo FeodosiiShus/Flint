@@ -15,8 +15,9 @@
 
   script/ci-watch merge PULL_REQUEST
       Merge a pull request into main if the full checks passed for its latest commit merged with the
-      current main. Refuses otherwise, also when only the checks of a draft passed. When main has
-      moved, script/ci-plan says which checks have other inputs now and have to be repeated.
+      current main. Refuses otherwise, also when only the checks of a draft passed, or when the
+      performance workflow of that commit failed. When main has moved, script/ci-plan says which
+      checks have other inputs now and have to be repeated.
 
 The last lines name the commit, the run and its attempt, and what to do next.
 Exit status: 0 passed or merged, 1 failed or not merged, 3 cancelled or replaced by a newer commit,
@@ -37,6 +38,7 @@ from pathlib import Path
 
 DEFAULT_REPOSITORY = "FeodosiiShus/Flint"
 CHECKS_WORKFLOW = "checks.yml"
+PERFORMANCE_WORKFLOW = "performance.yml"
 BUILD_WORKFLOW = "build-macos.yml"
 # Only the full checks have a job with the first name, see checks.yml.
 RESULT_JOB = "Checks result"
@@ -274,6 +276,9 @@ class Repository:
     def latest_checks(self, commit):
         return self.latest_run(CHECKS_WORKFLOW, f"event=pull_request&head_sha={commit}")
 
+    def latest_performance(self, commit):
+        return self.latest_run(PERFORMANCE_WORKFLOW, f"event=pull_request&head_sha={commit}")
+
     def open_pulls(self, commit):
         return [
             pull
@@ -339,7 +344,45 @@ class Repository:
         result = result_name(workflow, state, run, jobs)
         say(f"\nResult: {result}, {describe(run, head)}\n{run['html_url']}")
         say(f"Next: {next_step(workflow, state, run, jobs, newer)}")
+        if workflow == CHECKS_WORKFLOW:
+            say(self.performance_state(run["head_sha"]))
         return state
+
+    def performance_failed(self, run):
+        if run["status"] == "completed":
+            return run["conclusion"] in FAILED_CONCLUSIONS
+        return bool(failed_jobs(self.jobs(run["id"])))
+
+    def performance_state(self, commit):
+        try:
+            run = self.latest_performance(commit)
+        except (RuntimeError, ValueError) as error:
+            return f"Performance: unknown, GitHub did not answer: {error}"
+        if not run:
+            return f"Performance: no run for commit {commit[:7]}"
+        state = run["conclusion"] if run["status"] == "completed" else run["status"]
+        return f"Performance: {state}, {run['html_url']}"
+
+    def performance_notice(self, commit):
+        try:
+            run = self.latest_performance(commit)
+        except (RuntimeError, ValueError) as error:
+            return (
+                f"Performance is not known yet, GitHub did not answer: {error}. "
+                f"Look at the run of commit {commit[:7]} afterwards."
+            )
+        if run and run["status"] == "completed" and run["conclusion"] == "success":
+            return None
+        if not run:
+            return (
+                f"Performance is not known yet: no run for commit {commit[:7]}. "
+                "Look at it afterwards."
+            )
+        state = run["conclusion"] if run["status"] == "completed" else run["status"]
+        return (
+            f"Performance is not known yet ({state}). Look at its result afterwards: "
+            f"{run['html_url']}"
+        )
 
     def wait_for_checks(self, commit):
         # A pull request that is marked as ready gets a new run for the same commit.
@@ -370,12 +413,14 @@ class Repository:
                     f"\nResult: failed, no {missing} started for {commit}: #{number} conflicts with "
                     "its base\nNext: merge origin/main into the branch and push. Waiting doesn't help."
                 )
+                say(self.performance_state(commit))
                 return State.FAILED
             if time.monotonic() > deadline:
                 say(
                     f"\nResult: failed, no {missing} started for {commit}\nNext: push the commit, "
                     "open a pull request, and merge main into the branch if they conflict."
                 )
+                say(self.performance_state(commit))
                 return State.FAILED
             time.sleep(POLL_SECONDS)
 
@@ -447,7 +492,18 @@ class Repository:
             return f"only the draft checks ran for its latest commit {commit[:7]}", None
         if not (tested := self.tested_base(jobs, commit)):
             return f"its checks don't say which main they tested. {UPDATE_BRANCH}", None
-        return self.outdated_checks(tested, commit)
+        obstacle, main = self.outdated_checks(tested, commit)
+        if obstacle:
+            return obstacle, None
+        performance = self.latest_performance(commit)
+        if performance and self.performance_failed(performance):
+            return (
+                f"the performance check of its latest commit {commit[:7]} failed: "
+                f"{performance['html_url']}. Fix the slowdown, or say in the pull request why it "
+                "is slower on purpose and what the user decided",
+                None,
+            )
+        return None, main
 
     def outdated_checks(self, tested, commit):
         for _ in range(MERGE_ATTEMPTS):
@@ -501,9 +557,10 @@ class Repository:
             )
         )  # fmt: skip
         say(f"Result: merged #{number}, commit {commit[:7]}, into main as {merged['sha'][:7]}")
-        if self.warn_about_another_main(merged["sha"], main):
-            return Merge.INTO_ANOTHER_MAIN
-        return Merge.DONE
+        into_another_main = self.warn_about_another_main(merged["sha"], main)
+        if notice := self.performance_notice(commit):
+            say(notice)
+        return Merge.INTO_ANOTHER_MAIN if into_another_main else Merge.DONE
 
 
 def git(*arguments):

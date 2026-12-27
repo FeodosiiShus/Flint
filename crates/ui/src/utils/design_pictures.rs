@@ -245,6 +245,9 @@ fn difference(expected: RgbaImage, actual: &RgbaImage) -> Option<(String, Option
             None,
         ));
     }
+    if expected.as_raw() == actual.as_raw() {
+        return None;
+    }
     let pixels = expected.width() * expected.height();
     let (different, marked) = dify::diff::get_results(
         expected,

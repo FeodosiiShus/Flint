@@ -991,7 +991,7 @@ impl PickerDelegate for OpenPathDelegate {
                 error: Some(error), ..
             } => error.clone(),
             DirectoryState::List { .. } | DirectoryState::None { .. } => {
-                SharedString::from("No such file or directory")
+                SharedString::new_static("No such file or directory")
             }
         })
     }

@@ -478,7 +478,7 @@ mod tests {
 
     #[test]
     fn runs_split_at_non_steps_and_between_kinds() {
-        let waited = HashSet::from(["waited".to_string().into()]);
+        let waited = HashSet::from(["waited".into()]);
         let entries = vec![
             command("one"),
             read("two", Some("/code/app/a.rs")),

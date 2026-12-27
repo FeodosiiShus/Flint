@@ -1,0 +1,79 @@
+error: this `SharedString` construction heap-allocates on every call
+  --> $DIR/lib.rs:5:5
+   |
+LL |     SharedString::from("SharedString::from with a literal over cap")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: use the zero-cost static constructor: `SharedString::new_static("SharedString::from with a literal over cap")`
+   |
+   = note: the literal is 42 bytes, which exceeds `SmolStr`'s 23-byte inline capacity, so `SmolStr::from` allocates an `Arc<str>` here
+   = note: `SharedString::new_static` stores the `'static` pointer directly and performs no allocation or copy
+   = note: `-D shared-string-from-str-literal` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(shared_string_from_str_literal)]`
+
+error: this `SharedString` construction heap-allocates on every call
+  --> $DIR/lib.rs:10:5
+   |
+LL |     SharedString::from("Right-click for more options")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: use the zero-cost static constructor: `SharedString::new_static("Right-click for more options")`
+   |
+   = note: the literal is 28 bytes, which exceeds `SmolStr`'s 23-byte inline capacity, so `SmolStr::from` allocates an `Arc<str>` here
+   = note: `SharedString::new_static` stores the `'static` pointer directly and performs no allocation or copy
+
+error: this `SharedString` construction heap-allocates on every call
+  --> $DIR/lib.rs:15:5
+   |
+LL |     SharedString::from("123456789012345678901234")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: use the zero-cost static constructor: `SharedString::new_static("123456789012345678901234")`
+   |
+   = note: the literal is 24 bytes, which exceeds `SmolStr`'s 23-byte inline capacity, so `SmolStr::from` allocates an `Arc<str>` here
+   = note: `SharedString::new_static` stores the `'static` pointer directly and performs no allocation or copy
+
+error: this `SharedString` construction heap-allocates on every call
+  --> $DIR/lib.rs:20:5
+   |
+LL |     "into with a literal that exceeds the cap".into()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: use the zero-cost static constructor: `SharedString::new_static("into with a literal that exceeds the cap")`
+   |
+   = note: the literal is 40 bytes, which exceeds `SmolStr`'s 23-byte inline capacity, so `SmolStr::from` allocates an `Arc<str>` here
+   = note: `SharedString::new_static` stores the `'static` pointer directly and performs no allocation or copy
+
+error: this `SharedString` construction heap-allocates on every call
+  --> $DIR/lib.rs:25:5
+   |
+LL |     SharedString::new("SharedString::new with a literal over cap")
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: use the zero-cost static constructor: `SharedString::new_static("SharedString::new with a literal over cap")`
+   |
+   = note: the literal is 41 bytes, which exceeds `SmolStr`'s 23-byte inline capacity, so `SmolStr::from` allocates an `Arc<str>` here
+   = note: `SharedString::new_static` stores the `'static` pointer directly and performs no allocation or copy
+
+error: this `SharedString` construction heap-allocates on every call
+  --> $DIR/lib.rs:65:5
+   |
+LL |     "this literal is definitely longer than twenty three bytes".into()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ help: use the zero-cost static constructor: `SharedString::new_static("this literal is definitely longer than twenty three bytes")`
+   |
+   = note: the literal is 57 bytes, which exceeds `SmolStr`'s 23-byte inline capacity, so `SmolStr::from` allocates an `Arc<str>` here
+   = note: `SharedString::new_static` stores the `'static` pointer directly and performs no allocation or copy
+
+error: this allocates an owned `String` from a string literal only to convert it into a refcounted string
+  --> $DIR/lib.rs:72:5
+   |
+LL |     String::from("label").into()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `-D owned-string-into-shared` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(owned_string_into_shared)]`
+
+error: this allocates an owned `String` from a string literal only to convert it into a refcounted string
+  --> $DIR/lib.rs:77:5
+   |
+LL |     "label".to_string().into()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this allocates an owned `String` from a string literal only to convert it into a refcounted string
+  --> $DIR/lib.rs:82:5
+   |
+LL |     "label".to_owned().into()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 9 previous errors
+

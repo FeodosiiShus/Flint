@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import re
 import subprocess
 import tempfile
 import unittest
@@ -94,6 +95,7 @@ FILES = {
     "Cargo.lock": LOCKFILE,
     ".config/nextest.toml": NEXTEST_CONFIG,
     ".github/workflows/checks.yml": "name: Checks\n",
+    ".github/workflows/performance.yml": "name: Performance\n",
     ".github/workflows/build-macos.yml": "name: Build macOS\n",
     "docs/guide.md": "Guide\n",
     "crates/engine/Cargo.toml": manifest(
@@ -216,6 +218,9 @@ class SelectionTest(PlanTest):
         (self.root / "crates/engine/src/gears.rs").unlink()
         self.assertEqual(self.retested(), {"engine", "panel", "zed", "ui"})
 
+    def test_without_lints_of_our_own_there_is_nothing_to_test(self):
+        self.assertIsNone(self.base.job_key("lint-tests"))
+
 
 class ManifestTest(PlanTest):
     def test_raising_the_app_version_retests_only_the_app(self):
@@ -234,6 +239,42 @@ class ManifestTest(PlanTest):
     def test_an_unused_workspace_dependency_retests_nothing(self):
         self.replace("Cargo.toml", 'tokens = "1"', 'tokens = "1.0"')
         self.assertEqual(self.retested(), set())
+
+    def test_formatting_and_lengths_are_checked_for_every_rust_file(self):
+        key = self.base.job_key("format")
+        for path in (
+            "tooling/perf/src/main.rs",
+            "tooling/lints/src/lib.rs",
+            "extensions/test-extension/src/lib.rs",
+            "script/ui-tests/demo-project/main.rs",
+            "crates/engine/tests/integration.rs",
+            "loq.toml",
+        ):
+            with self.subTest(path):
+                self.write(path, "// one more line\n")
+                changed = self.snapshot().job_key("format")
+                self.assertNotEqual(changed, key)
+                key = changed
+
+    def test_unused_dependencies_are_checked_when_only_a_manifest_changed(self):
+        self.append("crates/engine/Cargo.toml", "\n[package.metadata.changed]\n")
+        self.assertNotEqual(
+            self.snapshot().job_key("unused-dependencies"),
+            self.base.job_key("unused-dependencies"),
+        )
+
+    def test_only_the_locked_versions_and_its_settings_need_an_audit(self):
+        def needs_audit():
+            return self.snapshot().job_key("audit") != self.base.job_key("audit")
+
+        self.append("crates/engine/src/gears.rs")
+        self.assertFalse(needs_audit())
+        self.append("Cargo.lock", "\n# changed\n")
+        self.assertTrue(needs_audit())
+        self.write("Cargo.lock", FILES["Cargo.lock"])
+        self.assertFalse(needs_audit())
+        self.write(".cargo/audit.toml", "[advisories]\n")
+        self.assertTrue(needs_audit())
 
     def test_a_build_profile_retests_everything(self):
         self.append("Cargo.toml", "\n[profile.dev]\nopt-level = 1\n")
@@ -421,7 +462,8 @@ class ShardTest(PlanTest):
 
     def test_short_tests_share_one_machine(self):
         budget = ci_plan.MINIMUM_SHARD_BUDGET_SECONDS
-        self.assertEqual(len(self.shards(engine=budget / 3, panel=budget / 3)), 1)
+        shards = self.shards(engine=budget / 3, panel=budget / 3, ui=0, zed=0)
+        self.assertEqual(len(shards), 1)
 
     def test_long_tests_are_spread_over_a_limited_number_of_machines(self):
         budget = ci_plan.MINIMUM_SHARD_BUDGET_SECONDS
@@ -434,6 +476,14 @@ class ShardTest(PlanTest):
 
 
 class LoadTest(unittest.TestCase):
+    ALONE = f"maximum-shards={ci_plan.MAXIMUM_SHARDS}"
+    BUSY = f"maximum-shards={ci_plan.MAXIMUM_SHARDS_WHEN_BUSY}"
+
+    def setUp(self):
+        slots = mock.patch.object(ci_plan, "FULL_RUN_SLOTS", 2)
+        slots.start()
+        self.addCleanup(slots.stop)
+
     def load(self, places, unfinished, own_run=9):
         def answer(repository, path, query):
             if path.startswith("workflows/checks.yml"):
@@ -451,16 +501,16 @@ class LoadTest(unittest.TestCase):
 
     def test_a_run_alone_gets_all_shards(self):
         finished = {1: {1, 2}, 2: {3}}
-        self.assertEqual(self.load(finished, set()), ["slot=1", "maximum-shards=5"])
+        self.assertEqual(self.load(finished, set()), ["slot=1", self.ALONE])
 
     def test_a_run_takes_the_place_with_the_shortest_queue(self):
         self.assertEqual(
-            self.load({1: {1, 2}, 2: {3}}, {1, 2, 3}), ["slot=2", "maximum-shards=3"]
+            self.load({1: {1, 2}, 2: {3}}, {1, 2, 3}), ["slot=2", self.BUSY]
         )
-        self.assertEqual(self.load({1: {1}, 2: {3}}, {3}), ["slot=1", "maximum-shards=3"])
+        self.assertEqual(self.load({1: {1}, 2: {3}}, {3}), ["slot=1", self.BUSY])
 
     def test_a_run_does_not_wait_for_itself(self):
-        self.assertEqual(self.load({1: {9}, 2: set()}, {9}), ["slot=1", "maximum-shards=5"])
+        self.assertEqual(self.load({1: {9}, 2: set()}, {9}), ["slot=1", self.ALONE])
 
     def test_without_an_answer_it_assumes_that_others_run(self):
         output = io.StringIO()
@@ -471,12 +521,62 @@ class LoadTest(unittest.TestCase):
             contextlib.redirect_stderr(io.StringIO()),
         ):
             ci_plan.load("owner/name", 8)
-        self.assertEqual(output.getvalue().split(), ["slot=1", "maximum-shards=3"])
+        self.assertEqual(output.getvalue().split(), ["slot=1", self.BUSY])
 
     def test_only_runs_with_more_than_quick_checks_take_a_place(self):
         self.assertFalse(ci_plan.is_heavy(ci_plan.PendingChecks({}, {"format": "key"})))
         self.assertTrue(ci_plan.is_heavy(ci_plan.PendingChecks({}, {"clippy": "key"})))
         self.assertTrue(ci_plan.is_heavy(ci_plan.PendingChecks({"ui": "key"}, {})))
+        self.assertFalse(
+            ci_plan.is_heavy(
+                ci_plan.PendingChecks({}, {}, {"memory": "key", "performance": "key"})
+            )
+        )
+
+
+class LintTest(PlanTest):
+    def setUp(self):
+        super().setUp()
+        self.write("tooling/lints/src/lib.rs", "")
+        self.base = self.snapshot()
+
+    def changed_lint_jobs(self):
+        head = self.snapshot()
+        return {
+            job
+            for job in ("dylint", "lint-tests")
+            if head.job_key(job) != self.base.job_key(job)
+        }
+
+    def test_the_lints_check_every_crate_with_its_tests(self):
+        for path in ("crates/helper/src/helper.rs", "crates/engine/tests/integration.rs"):
+            with self.subTest(path):
+                self.append(path)
+                self.assertEqual(self.changed_lint_jobs(), {"dylint"})
+                self.base = self.snapshot()
+
+    def test_a_changed_lint_is_tested_and_checks_everything_again(self):
+        self.append("tooling/lints/src/lib.rs")
+        self.assertEqual(self.changed_lint_jobs(), {"dylint", "lint-tests"})
+
+    def test_a_changed_script_repeats_only_the_jobs_that_run_it(self):
+        for path, jobs in (
+            ("script/clippy-for-macos", {"clippy-macos"}),
+            ("script/lint-own-rules", {"dylint"}),
+            ("script/install-dylint", {"dylint", "lint-tests"}),
+        ):
+            with self.subTest(path):
+                self.write(path, "changed")
+                pending = ci_plan.pending_checks(self.snapshot(), self.base, frozenset())
+                self.assertEqual(pending.jobs.keys(), jobs)
+                self.assertEqual(pending.tests, {})
+                self.base = self.snapshot()
+
+    def test_every_script_that_only_one_check_runs_is_part_of_its_key(self):
+        repository = ci_plan.REPOSITORY_ROOT
+        for paths in ci_plan.JOB_SCRIPTS.values():
+            for path in paths:
+                self.assertTrue((repository / path).is_file(), path)
 
 
 class MeasuredCodeTest(PlanTest):
@@ -520,6 +620,7 @@ class MeasuredCodeTest(PlanTest):
         for path in (
             "script/ci-performance",
             ".github/workflows/checks.yml",
+            ".github/workflows/performance.yml",
             "crates/performance_checks/src/performance_checks.rs",
         ):
             self.append(path)
@@ -527,9 +628,23 @@ class MeasuredCodeTest(PlanTest):
             self.assertEqual(code, base_code)
             self.assertNotEqual(code, before)
             before = code
-            self.assertIn(
-                "performance", ci_plan.pending_checks(self.snapshot(), self.base, frozenset()).jobs
-            )
+            pending = ci_plan.pending_checks(self.snapshot(), self.base, frozenset()).measurements
+            self.assertLessEqual({"memory", "performance"}, pending.keys())
+
+    def test_a_change_of_the_performance_workflow_retests_no_package(self):
+        before = self.base.measured_code(self.base)
+        self.append(".github/workflows/performance.yml")
+        head = self.snapshot()
+        self.assertEqual(self.retested(), set())
+        self.assertNotEqual(head.measured_code(head), before)
+
+    def test_memory_and_performance_pass_separately(self):
+        self.append("crates/engine/src/gears.rs")
+        planned = ci_plan.pending_checks(self.snapshot(), self.base, frozenset()).measurements
+        passed = frozenset({planned["performance"]})
+        repeated = ci_plan.pending_checks(self.snapshot(), self.base, passed).measurements
+        self.assertIn("memory", repeated)
+        self.assertNotIn("performance", repeated)
 
 
 JUNIT = """<testsuites>
@@ -600,6 +715,14 @@ class RecordTest(unittest.TestCase):
     def test_a_job_that_was_skipped_is_not_recorded(self):
         self.assertEqual(self.passed({"clippy": {"result": "skipped"}}), set())
 
+    def test_a_check_that_is_a_step_of_another_job_passes_with_it(self):
+        self.plan["jobs"] |= {"audit": "key-audit", "check-app": "key-app"}
+        self.assertEqual(
+            self.passed({"clippy": {"result": "success"}, "format": {"result": "failure"}}),
+            {"key-clippy", "key-app"},
+        )
+        self.assertEqual(self.passed({"format": {"result": "success"}}), {"key-format", "key-audit"})
+
     def test_successful_jobs_are_recorded(self):
         jobs = {"clippy": {"result": "success"}, "format": {"result": "cancelled"}}
         self.assertEqual(self.passed(jobs), {"key-clippy"})
@@ -607,6 +730,13 @@ class RecordTest(unittest.TestCase):
     def test_a_failing_test_the_report_does_not_explain_records_nothing(self):
         self.report(0, 100, JUNIT.format(panel=""))
         self.assertEqual(self.passed(), set())
+
+    def test_the_lint_tests_pass_only_with_their_job(self):
+        self.plan["jobs"]["lint-tests"] = "key-lint-tests"
+        for result in ("failure", "skipped", "cancelled"):
+            with self.subTest(result):
+                self.assertEqual(self.passed({"dylint": {"result": result}}), set())
+        self.assertEqual(self.passed({"dylint": {"result": "success"}}), {"key-lint-tests"})
 
 
 class RepositoryTest(unittest.TestCase):
@@ -622,9 +752,46 @@ class RepositoryTest(unittest.TestCase):
         planned = {name for shard in plan["shards"] for name in shard["packages"].split()}
         self.assertEqual(planned, set(plan["tests"]))
         self.assertIn("zed", planned)
+        self.assertEqual(json.loads(outputs["memory"]), True)
         self.assertEqual(json.loads(outputs["performance"]), True)
+        self.assertNotIn("memory", plan["jobs"])
+        self.assertNotIn("performance", plan["jobs"])
         self.assertTrue(outputs["measured-code"])
         self.assertEqual(outputs["measured-base-code"], "")
+
+    def test_the_checks_workflow_does_not_plan_measurements(self):
+        workflows = ci_plan.REPOSITORY_ROOT / ".github/workflows"
+        for workflow in ("checks.yml", "run-checks.yml"):
+            text = (workflows / workflow).read_text()
+            for measurement in ci_plan.MEASUREMENTS:
+                self.assertNotIn(measurement, text)
+
+    def test_every_planned_job_runs_and_is_recorded(self):
+        workflows = ci_plan.REPOSITORY_ROOT / ".github/workflows"
+        checks = (workflows / "checks.yml").read_text()
+        run_checks = (workflows / "run-checks.yml").read_text()
+        jobs = dict(re.findall(r"\n  ([\w-]+):\n(    name: .+?)(?=\n  [\w-]+:\n|\Z)", run_checks, re.DOTALL))
+        needed_by_record = jobs["record"].split("    if:")[0]
+        for job in ci_plan.JOBS:
+            owner = ci_plan.SHARED_JOBS.get(job, job)
+            # All checks that this job of run-checks.yml makes.
+            checked = [name for name in ci_plan.JOBS if ci_plan.SHARED_JOBS.get(name, name) == owner]
+            with self.subTest(job):
+                self.assertIn(f"      {job}: ${{{{ steps.plan.outputs.{job} }}}}\n", checks)
+                self.assertIn(f"      {job}: ${{{{ needs.plan.outputs.{job} == 'true' }}}}\n", checks)
+                condition = re.search(r"\n    if: (.+)\n", jobs[owner])[1]
+                self.assertEqual(
+                    sorted(condition.split(" || ")), sorted(f"inputs.{name}" for name in checked)
+                )
+                self.assertIn(f"      - {owner}\n", needed_by_record)
+                if len(checked) > 1:
+                    # Each check of a shared job has a command that runs for it, and only for it.
+                    steps = jobs[owner].split("\n      - name: ")[1:]
+                    own = [step for step in steps if re.search(rf"\n        if: .*inputs\.{job}\b", step)]
+                    self.assertTrue(any("\n        run: " in step for step in own))
+                    for step in own:
+                        others = [name for name in checked if name != job]
+                        self.assertFalse(any(f"inputs.{name}" in step for name in others))
 
 
 if __name__ == "__main__":

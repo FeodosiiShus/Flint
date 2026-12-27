@@ -58,7 +58,7 @@ script/ci-watch status [--ref <branch>]
 ```
 
 - Never delete, ignore or weaken a test to get green, and don't re-run a job in the hope that it passes. If a test is flaky, find out why with the `gpui-test` skill.
-- At most two full runs work at once, the others wait in a queue. A new push goes to its end, so don't push to a pull request that waits unless it has to change.
+- At most three full runs work at once, the others wait in a queue. A new push goes to its end, so don't push to a pull request that waits unless it has to change.
 - While a pull request conflicts with `main`, GitHub starts no checks for it, not even after a push or when it is marked as ready. Don't wait: merge `origin/main` into the branch and push. `script/ci-watch checks` names the conflict.
 - Don't run "Build macOS" for a single pull request. The exception is a change that can only be checked on a Mac: then run only the tests it needs. Cut `build-macos.yml` down to them in a temporary commit on the branch, run `script/ci-watch build --ref <branch>`, and take the commit out again before merging.
 
@@ -74,11 +74,19 @@ It refuses unless the full checks passed for the latest commit, merged with the 
 
 The checks of a draft never count, even when the commit is the same. Neither does a run that was started by hand, because it tests the branch without merging it into `main`. `.claude/settings.json` allows it without a prompt, but only as a command of its own, so don't chain it with others. Don't merge in another way, and never while a job is red, still running or cancelled.
 
+The workflow "Performance" doesn't hold up a merge. While it is still running, `merge` says so and goes on. Then look at the run it names when it has finished:
+
+- Green: nothing to do.
+- Red before the merge: `merge` refuses. Fix the slowdown with the `gpui-bench` skill. If it is the price of a feature, write the numbers and the reason into the pull request and ask the user, who then merges it on GitHub.
+- Red after the merge: fix it in the next pull request, before other work. Otherwise the slower numbers of `main` become what the next pull request is compared with.
+
 Exit status 4 means that the pull request is merged, but `main` had moved in that moment and nothing has tested the combination: stop merging, and tell whoever coordinates.
 
 ## 4. Publish
 
 Only when the app changed, and once from `main`, after everything planned for this version is merged. If other sessions still have open pull requests for it, leave the build to whoever coordinates them. In both cases the app is compiled once, the tests run on it, and that same DMG is released.
+
+Before that, run `pipx run loq==0.2.0 tighten`. It lowers the numbers in `loq.toml` for the files that got shorter, so that they can't grow back. If it changes something, merge that with the last pull request of the version. `loq check` alone doesn't complain about a number that is too high.
 
 | Where you work  | Command                 |
 | --------------- | ----------------------- |

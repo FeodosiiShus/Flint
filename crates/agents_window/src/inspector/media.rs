@@ -35,7 +35,9 @@ impl Inspector {
                             FileContent::Image(cx.new(|cx| ImageView::for_file(path.clone(), cx)))
                         }
                     }
-                    Ok(_) => FileContent::Failed("The file no longer exists.".into()),
+                    Ok(_) => FileContent::Failed(gpui::SharedString::new_static(
+                        "The file no longer exists.",
+                    )),
                     Err(error) => FileContent::Failed(format!("{error:#}").into()),
                 };
                 this.set_content(&path, content, cx);

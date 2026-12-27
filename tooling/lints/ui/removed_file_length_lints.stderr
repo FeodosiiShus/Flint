@@ -1,0 +1,12 @@
+error: this lint expectation is unfulfilled
+  --> $DIR/removed_file_length_lints.rs:3:11
+   |
+LL | #![expect(file_too_long, reason = "at most 1000 lines")]
+   |           ^^^^^^^^^^^^^
+   |
+   = note: at most 1000 lines
+   = note: `-D unfulfilled-lint-expectations` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(unfulfilled_lint_expectations)]`
+
+error: aborting due to 1 previous error
+

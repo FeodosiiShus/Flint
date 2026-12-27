@@ -7,7 +7,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     ops::Range,
     rc::Rc,
     time::{Duration, Instant},
@@ -652,12 +652,12 @@ impl Timeline {
                 let Some(key) = self.row_key(row).filter(|key| self.is_expanded(key, false)) else {
                     return;
                 };
-                match self.thoughts.get(&key) {
-                    Some(markdown) => markdown.clone(),
-                    None => {
+                match self.thoughts.entry(key) {
+                    Entry::Occupied(entry) => entry.get().clone(),
+                    Entry::Vacant(entry) => {
                         let text = SharedString::from(text.clone());
                         let markdown = cx.new(|cx| Markdown::new(text, None, None, cx));
-                        self.thoughts.insert(key, markdown.clone());
+                        entry.insert(markdown.clone());
                         markdown
                     }
                 }
@@ -780,17 +780,17 @@ impl Timeline {
             return;
         };
         let key = (EntryKey::Tool(tool.id.clone()), CardPart::Plan);
-        let markdown = match self.card_texts.get(&key) {
-            Some(markdown) => {
-                let markdown = markdown.clone();
+        let markdown = match self.card_texts.entry(key) {
+            Entry::Occupied(entry) => {
+                let markdown = entry.get().clone();
                 if markdown.read(cx).source() != &plan {
                     markdown.update(cx, |markdown, cx| markdown.replace(plan, cx));
                 }
                 markdown
             }
-            None => {
+            Entry::Vacant(entry) => {
                 let markdown = cx.new(|cx| Markdown::new(plan, None, None, cx));
-                self.card_texts.insert(key, markdown.clone());
+                entry.insert(markdown.clone());
                 markdown
             }
         };

@@ -1467,7 +1467,6 @@ impl SplittableEditor {
             return;
         };
 
-        self.debug_print(cx);
         self.check_excerpt_invariants(quiesced, cx);
 
         let lhs_snapshot = lhs

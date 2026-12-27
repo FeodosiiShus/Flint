@@ -5,10 +5,6 @@
 //! waits on the user, whether a session is being opened, and whether a turn
 //! runs. An agent may ask for a permission without a turn, as Claude Code's
 //! background tasks do, so none of them stands in for another.
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1530 lines")
-)]
 
 use std::{
     collections::{HashMap, HashSet},
@@ -1392,7 +1388,9 @@ impl AgentThread {
                 if self.features.close {
                     self.close_session(session_id, cx);
                 }
-                LoadingEnd::Failed("Another agent went on in that conversation.".into())
+                LoadingEnd::Failed(SharedString::new_static(
+                    "Another agent went on in that conversation.",
+                ))
             }
             (_, _, end) => end,
         };

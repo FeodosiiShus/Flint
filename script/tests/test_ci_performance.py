@@ -201,9 +201,87 @@ class FindTest(PerformanceTest):
     def test_missing_numbers_are_measured_again(self):
         self.assertIn("found=false", self.find([])[0])
 
+    def test_numbers_of_all_parts_are_used_when_the_part_has_none(self):
+        searches = []
+
+        def github(path):
+            if path.endswith("/zip"):
+                content = io.BytesIO()
+                with zipfile.ZipFile(content, "w") as archive:
+                    archive.writestr(f"{NUMBERS}.out.base@measured", "old")
+                return content.getvalue()
+            searches.append(path.partition("name=")[2].partition("&")[0])
+            usable = [self.artifact(1, "2026-01-01T00:00:00Z")] if searches[-1] == "all" else []
+            return json.dumps({"artifacts": usable}).encode()
+
+        numbers = self.directory / "numbers"
+        with mock.patch.object(ci_performance, "github", github):
+            _, output = self.run_script("find", "part", "all", "other", "--numbers", numbers)
+        self.assertEqual(searches, ["part", "all"])
+        self.assertIn("found=true", output)
+
     def test_a_failed_download_measures_again_instead_of_failing(self):
         output, _, _ = self.find([self.artifact(1, "2026-01-01T00:00:00Z")], downloadable=False)
         self.assertIn("found=false", output)
+
+
+class WaitTest(PerformanceTest):
+    """Numbers that "Measure main" is taking right now are waited for, not measured a second time."""
+
+    def find(self, job_states, found_after):
+        """`job_states` is what each look at the measuring jobs sees, `found_after` the number of
+        searches for the numbers that find nothing."""
+        states = iter(job_states)
+        searches = []
+
+        def github(path):
+            if path.endswith("/zip"):
+                content = io.BytesIO()
+                with zipfile.ZipFile(content, "w") as archive:
+                    archive.writestr(f"{NUMBERS}.out.base@measured", "old")
+                return content.getvalue()
+            if "measure-main.yml/runs" in path:
+                return json.dumps({"workflow_runs": [{"id": 5}]}).encode()
+            if "/jobs" in path:
+                name, status = next(states, ("Measure aaa", "in_progress"))
+                return json.dumps({"jobs": [{"name": name, "status": status}]}).encode()
+            searches.append(path)
+            usable = {
+                "id": 1,
+                "created_at": "2026-01-01T00:00:00Z",
+                "expired": False,
+                "workflow_run": {"repository_id": 1, "head_repository_id": 1},
+            }
+            return json.dumps({"artifacts": [usable] if len(searches) > found_after else []}).encode()
+
+        clock = iter(range(0, 100000, 60))
+        with mock.patch.object(ci_performance, "github", github):
+            with mock.patch.object(ci_performance.time, "sleep") as sleep:
+                with mock.patch.object(ci_performance.time, "monotonic", lambda: next(clock)):
+                    status, output = self.run_script(
+                        "find", "performance-key", "--numbers", self.directory / "numbers",
+                        "--wait-for", "aaa",
+                    )  # fmt: skip
+        self.assertEqual(status, 0)
+        return output, sleep.call_count
+
+    def test_a_running_measurement_of_the_same_code_is_waited_for(self):
+        running = ("Measure aaa", "in_progress")
+        output, waited = self.find([running, running, ("Measure aaa", "completed")], found_after=1)
+        self.assertIn("found=true", output)
+        self.assertEqual(waited, 2)
+
+    def test_another_code_or_a_job_without_a_runner_is_not_waited_for(self):
+        for state in (("Measure bbb", "in_progress"), ("Measure aaa", "queued")):
+            with self.subTest(state):
+                output, waited = self.find([state], found_after=9)
+                self.assertIn("found=false", output)
+                self.assertEqual(waited, 0)
+
+    def test_waiting_has_a_limit(self):
+        output, waited = self.find([], found_after=9)
+        self.assertIn("found=false", output)
+        self.assertLess(waited, 20)
 
 
 class CheckComparisonTest(PerformanceTest):

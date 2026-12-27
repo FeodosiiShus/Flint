@@ -1493,7 +1493,7 @@ impl ComposerArea {
             ThreadStatus::Starting
                 if !thread.has_agent_command() && shell_environment::is_slow(cx) =>
             {
-                "Waiting for your shell to start…".into()
+                SharedString::new_static("Waiting for your shell to start…")
             }
             ThreadStatus::Starting => format!("Starting {}…", thread.harness.name()).into(),
             ThreadStatus::Idle if thread.last_turn_failed() => "Last turn failed".into(),

@@ -64,6 +64,12 @@ class NeededTest(unittest.TestCase):
             "needed=false",
         )
 
+    def test_numbers_of_only_one_part_are_not_enough(self):
+        editor = artifact("performance-aaa-editor-env")
+        window = artifact("performance-aaa-agents_and_window-other")
+        self.assertEqual(self.needed("--code", "aaa", artifacts=[editor]), "needed=true")
+        self.assertEqual(self.needed("--code", "aaa", artifacts=[editor, window]), "needed=false")
+
     def test_expired_numbers_and_numbers_from_forks_do_not_count(self):
         unusable = [
             artifact("performance-aaa-env", is_expired=True),
@@ -99,7 +105,7 @@ class WorkflowTest(unittest.TestCase):
     as those of a pull request."""
 
     def setUp(self):
-        self.checks = (WORKFLOWS / "run-checks.yml").read_text()
+        self.performance = (WORKFLOWS / "performance.yml").read_text()
         self.measure = (WORKFLOWS / "measure-main.yml").read_text()
 
     def found(self, pattern, text):
@@ -116,7 +122,7 @@ class WorkflowTest(unittest.TestCase):
         ):
             with self.subTest(pattern):
                 self.assertLessEqual(
-                    self.found(pattern, self.measure), self.found(pattern, self.checks)
+                    self.found(pattern, self.measure), self.found(pattern, self.performance)
                 )
 
     def test_every_push_is_looked_up_by_its_own_code(self):
@@ -125,9 +131,36 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn("measured-base-code", self.measure)
 
     def test_the_numbers_get_the_name_that_pull_requests_look_for(self):
-        self.assertIn("name: performance-${{ inputs.measured-base-code }}-", self.checks)
+        self.assertIn(
+            "name: performance-${{ needs.plan.outputs.measured-code }}-", self.performance
+        )
+        self.assertIn(
+            "name: performance-${{ needs.plan.outputs.measured-base-code }}-", self.performance
+        )
         self.assertIn("name: performance-${{ needs.plan.outputs.code }}-", self.measure)
         self.assertIn('script/ci-performance environment "${RUNNER_TEMP}/head"', self.measure)
+        self.assertIn('script/ci-performance environment "${RUNNER_TEMP}/head"', self.performance)
+
+    def test_only_one_push_to_main_waits_and_a_started_one_finishes(self):
+        # GitHub keeps one waiting run for each group and replaces it with a newer one.
+        self.assertIn(
+            "group: ${{ github.workflow }}-${{ github.event_name == 'push' && 'main' || github.ref }}",
+            self.measure,
+        )
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", self.measure)
+
+    def test_the_measuring_job_is_named_after_the_code_that_pull_requests_wait_for(self):
+        self.assertIn("name: Measure ${{ needs.plan.outputs.code }}", self.measure)
+        self.assertIn('--wait-for "$MEASURED_BASE_CODE"', self.performance)
+
+    def test_every_scenario_is_measured_in_one_of_the_parts(self):
+        scenarios = "crates/performance_checks/benches/foreground.rs"
+        source = (SCRIPT_DIRECTORY.parent / scenarios).read_text()
+        groups = re.search(r"library_benchmark_groups = \[(.+)\]", source)[1].split(", ")
+        parts = re.search(r"\n        part: \[(.+)\]", self.performance)[1].split(", ")
+        self.assertEqual(sorted(parts), sorted(groups))
+        self.assertEqual(sorted(parts), sorted(ci_measure_main.PARTS))
+        self.assertIn("GUNGRAUN_FILTER: foreground::${{ matrix.part }}::*", self.performance)
 
     def test_it_runs_after_every_push_to_main(self):
         trigger = self.measure.split("\npermissions:")[0]
