@@ -90,7 +90,7 @@ async fn an_agent_write_that_keeps_the_edit_says_nothing(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
-async fn a_write_long_after_the_edit_says_nothing(cx: &mut gpui::TestAppContext) {
+async fn a_write_long_after_the_edit_is_still_offered_back(cx: &mut gpui::TestAppContext) {
     let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
     fs.unpause_events_and_flush();
     type_and_save(&fs, cx).await;
@@ -99,7 +99,7 @@ async fn a_write_long_after_the_edit_says_nothing(cx: &mut gpui::TestAppContext)
     agent_writes(&fs, "original\n").await;
     cx.run_until_parked();
 
-    assert_eq!(cx.debug_bounds("BALLOON_ACTION_0"), None);
+    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
 }
 
 #[gpui::test]
@@ -651,4 +651,100 @@ async fn a_clean_restore_keeps_blank_lines_at_the_start_and_the_end(cx: &mut gpu
     restore_edits(cx);
 
     editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), saved));
+}
+
+#[gpui::test]
+async fn the_first_edit_is_offered_back_after_many_saves_and_writes(cx: &mut gpui::TestAppContext) {
+    let (fs, _editor, cx) = open_with_room(cx).await;
+    type_and_save_at_the_top(&fs, cx).await;
+    let mut content = "mine original\n\nend\n".to_string();
+    for round in 0..10 {
+        content.push_str(&format!("agent {round}\n"));
+        agent_writes(&fs, &content).await;
+        cx.run_until_parked();
+        cx.dispatch_action(crate::actions::MoveToEnd);
+        cx.simulate_input(&format!("user {round}\n"));
+        cx.executor().advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        content = fs.load(PATH.as_ref()).await.unwrap();
+    }
+
+    agent_writes(&fs, &content.replacen("mine original", "original", 1)).await;
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+}
+
+#[gpui::test]
+async fn a_removed_line_is_offered_back_after_the_user_changed_its_neighbour(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (fs, _editor, cx) = open_with_room(cx).await;
+    cx.dispatch_action(crate::actions::MoveToBeginning);
+    cx.simulate_input("first\nsecond\n");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    let mine = fs.load(PATH.as_ref()).await.unwrap();
+    agent_writes(&fs, &format!("{mine}agent\n")).await;
+    cx.run_until_parked();
+    cx.dispatch_action(crate::actions::MoveToBeginning);
+    cx.simulate_input("my ");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    let changed = fs.load(PATH.as_ref()).await.unwrap();
+
+    agent_writes(&fs, &changed.replace("second\n", "")).await;
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+}
+
+#[gpui::test]
+async fn a_write_of_a_closed_file_is_offered_back(cx: &mut gpui::TestAppContext) {
+    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+    fs.unpause_events_and_flush();
+    type_and_save(&fs, cx).await;
+    drop(editor);
+    cx.dispatch_action(workspace::CloseActiveItem::default());
+    cx.run_until_parked();
+
+    agent_writes(&fs, "original\n").await;
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+}
+
+#[gpui::test]
+async fn a_write_made_while_flint_was_closed_is_offered_back(cx: &mut gpui::TestAppContext) {
+    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+    fs.unpause_events_and_flush();
+    type_and_save(&fs, cx).await;
+    drop(editor);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    agent_writes(&fs, "original\n").await;
+
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    cx.run_until_parked();
+    let cx = VisualTestContext::from_window(*window, cx).into_mut();
+
+    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+}
+
+#[gpui::test]
+async fn an_edit_of_a_large_file_is_offered_back(cx: &mut gpui::TestAppContext) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    fs.unpause_events_and_flush();
+    let large = format!("{}\n", "original ".repeat(120)).repeat(1000);
+    agent_writes(&fs, &large).await;
+    cx.run_until_parked();
+    cx.simulate_input("mine ");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+
+    agent_writes(&fs, &large).await;
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
 }
