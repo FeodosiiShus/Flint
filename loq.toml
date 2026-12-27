@@ -164,7 +164,7 @@ max_lines = 3403
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/composer_tests/controls_tests.rs"
-max_lines = 6356
+max_lines = 6325
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/composer_tests/view_tests.rs"
@@ -1196,7 +1196,7 @@ max_lines = 2049
 
 [[rules]]
 path = "crates/terminal/src/terminal.rs"
-max_lines = 8175
+max_lines = 8174
 
 [[rules]]
 path = "crates/terminal_view/src/terminal_element.rs"

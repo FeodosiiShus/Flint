@@ -1064,7 +1064,7 @@ pub fn open_markdown_url(
             workspace.open_url_or_file(&link, None, window, cx);
         });
     } else {
-        cx.open_url(&link);
+        workspace::system_open::open_link(&link, window, cx);
     }
 }
 
