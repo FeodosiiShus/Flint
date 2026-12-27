@@ -182,4 +182,5 @@ async fn a_link_that_is_no_web_page_or_file_is_not_opened(cx: &mut TestAppContex
     let (_view, cx) = start("[the app](x-app://run)", &app_state, cx);
     click_link(cx);
     assert_eq!(cx.opened_url(), None);
+    assert!(cx.has_pending_prompt(), "the user is asked");
 }

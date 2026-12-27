@@ -70,4 +70,5 @@ async fn a_source_that_is_no_web_page_is_not_opened(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let cx = click_source("x-app://run", &app_state, cx);
     assert_eq!(cx.opened_url(), None);
+    assert!(cx.has_pending_prompt(), "the user is asked");
 }
