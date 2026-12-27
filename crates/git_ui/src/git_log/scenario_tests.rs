@@ -4,10 +4,7 @@
 )]
 mod diff_baseline;
 mod fetching;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::{Duration, Instant};
-
+mod replaced_edits;
 use editor::Editor;
 use fs::RealFs;
 use git::repository::{LogFilter, LogOrder, LogSource};
@@ -20,6 +17,9 @@ use project::Project;
 use project::git_store::Repository;
 use serde_json::json;
 use settings::SettingsStore;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::{Duration, Instant};
 use ui::prelude::*;
 use util::test::TempTree;
 use workspace::{MultiWorkspace, Workspace};

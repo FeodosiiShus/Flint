@@ -15,10 +15,7 @@ use gpui::{
     AnyElement, AnyWindowHandle, App, Context, Entity, Focusable as _, FontWeight, HighlightStyle,
     Pixels, ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window, px, uniform_list,
 };
-use ui::{
-    HighlightedLabel, ListItem, ListItemSpacing, LoadingGate, PopupRowMetrics, PopupRowStyle,
-    prelude::*,
-};
+use ui::{DENSE_ROW_HEIGHT, HighlightedLabel, ListItem, LoadingGate, prelude::*};
 use workspace::AppState;
 
 use super::composer::ComposerArea;
@@ -726,8 +723,7 @@ fn model_tags(option: Option<&ThreadOption>, query: &str) -> Vec<Suggestion> {
 
 /// How high every row of the list is.
 fn suggestion_height(cx: &App) -> Pixels {
-    (AgentText::Body.row_height(cx) + SUGGESTION_PADDING)
-        .max(PopupRowMetrics::for_style(PopupRowStyle::default()).row_height())
+    (AgentText::Body.row_height(cx) + SUGGESTION_PADDING).max(DENSE_ROW_HEIGHT)
 }
 
 fn selected_match_highlight(cx: &App) -> HighlightStyle {
@@ -775,9 +771,7 @@ fn render_suggestion<T: Completes>(
             None,
         ),
     };
-    let row = ListItem::new(("composer-suggestion", index))
-        .inset(true)
-        .spacing(ListItemSpacing::Dense)
+    let row = ListItem::dense(("composer-suggestion", index))
         .toggle_state(selected)
         .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
         .child(

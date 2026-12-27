@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use component::ExampleState;
 use gpui::{AnyView, ClickEvent, SharedString};
 
 use crate::IconButtonShape;
@@ -102,7 +103,7 @@ impl RenderOnce for Disclosure {
         )
         .when(turns, |this| this.turning_chevron(self.is_open))
         .icon_color(Color::Muted)
-        .icon_size(IconSize::Small)
+        .icon_size(IconSize::Medium)
         .aria_label(if self.is_open { "Collapse" } else { "Expand" })
         .aria_expanded(self.is_open)
         .disabled(self.disabled)
@@ -129,31 +130,24 @@ impl Component for Disclosure {
     }
 
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
-        v_flex()
-            .gap_6()
-            .children(vec![
-                example_group_with_title(
-                    "Disclosure States",
-                    vec![
-                        single_example(
-                            "Closed",
-                            Disclosure::new("closed", false).into_any_element(),
-                        ),
-                        single_example("Open", Disclosure::new("open", true).into_any_element()),
-                    ],
-                ),
-                example_group_with_title(
-                    "Interactive Example",
-                    vec![single_example(
-                        "Toggleable",
-                        v_flex()
-                            .gap_2()
-                            .child(Disclosure::new("interactive", false).into_any_element())
-                            .child(Label::new("Click to toggle"))
-                            .into_any_element(),
-                    )],
-                ),
-            ])
-            .into_any_element()
+        let disclosure = |id: &'static str, is_open| {
+            Disclosure::new(id, is_open)
+                .on_click(|_, _, _| {})
+                .into_any_element()
+        };
+        example_group(vec![
+            single_example("Closed", disclosure("closed", false)),
+            single_example("Open", disclosure("open", true)),
+            single_example("Mouse over it", disclosure("hovered", false))
+                .state(ExampleState::Hovered),
+            single_example("Pressed", disclosure("pressed", false)).state(ExampleState::Pressed),
+            single_example(
+                "Can't be used",
+                Disclosure::new("disabled", false)
+                    .disabled(true)
+                    .into_any_element(),
+            ),
+        ])
+        .into_any_element()
     }
 }

@@ -149,7 +149,7 @@ pub(super) fn render_sources(
                     Some(timeline) if links::is_web_page(&url) => {
                         links::follow(&url, &directory, timeline, window, cx)
                     }
-                    Some(_) | None => cx.open_url(&url),
+                    Some(_) | None => links::open(&url, &directory, window, cx),
                 }),
             )
         }))
