@@ -271,3 +271,51 @@ async fn an_answer_stays_in_the_message_field_when_its_picture_cannot_be_saved(
     draw(cx);
     assert_bounds(cx, "attached-image-1");
 }
+
+#[gpui::test]
+async fn a_restarted_session_does_not_keep_a_refused_picture_in_a_waiting_message(
+    cx: &mut TestAppContext,
+) {
+    let app_state = window::init(cx);
+    cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+    // Its turns never end, so a second message waits.
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(
+                id,
+                json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}}),
+            ),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            Some("session/load") => agent.respond(id, json!({})),
+            _ => {}
+        }
+    }));
+    let (view, mut cx) = window::open(app_state, Vec::new(), launcher.clone(), cx);
+    let cx = &mut cx;
+    let session = add_session(&view, Harness::ClaudeCode, "first", cx);
+    view.update_in(cx, |this, window, cx| {
+        this.activate_session(Some(session), window, cx)
+    });
+    draw_window(cx);
+    cx.simulate_input("second");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    click_painted("thread-queue-change-0", cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+        gpui::ImageFormat::Png,
+        png(),
+    )));
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+
+    launcher.agent().exit();
+    cx.run_until_parked();
+    click_painted("retry-session", cx);
+    assert!(cx.has_pending_prompt(), "the user is told");
+    cx.simulate_prompt_answer("OK");
+    cx.run_until_parked();
+
+    click_painted("thread-queue-change-0", cx);
+    assert!(!window::painted(cx, "attached-image-1"));
+}
