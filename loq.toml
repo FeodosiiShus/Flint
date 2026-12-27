@@ -548,7 +548,7 @@ max_lines = 2638
 
 [[rules]]
 path = "crates/git_ui/src/git_log/commit_table/operations.rs"
-max_lines = 1762
+max_lines = 1760
 
 [[rules]]
 path = "crates/git_ui/src/git_log/filter_toolbar.rs"
