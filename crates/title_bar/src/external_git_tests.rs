@@ -1,7 +1,7 @@
 //! A branch that someone else checks out, as an agent or a terminal does, shows in the open
 //! window. The system reports file events differently on macOS, so these run there too.
 
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use fs::{Fs as _, RealFs};
 use gpui::{TestAppContext, VisualTestContext};
@@ -74,19 +74,18 @@ async fn wait_for_widget(branch: &str, project: &Entity<Project>, cx: &mut Visua
     );
 }
 
-async fn check_out_outside(
-    folder: &Path,
-    git_directory: &Path,
-    around: Around,
-    cx: &mut TestAppContext,
-) {
+/// Opens `folders` as one project in a window with a title bar.
+async fn open_window<'a>(
+    fs: Arc<RealFs>,
+    folders: &[&Path],
+    cx: &'a mut TestAppContext,
+) -> (Entity<Project>, &'a mut VisualTestContext) {
     cx.executor().allow_parking();
     cx.update(|cx| {
         AppState::test(cx);
         PlatformTitleBar::init(cx);
     });
-    let fs = RealFs::new(None, cx.executor());
-    let project = Project::test(fs.clone(), [folder], cx).await;
+    let project = Project::test(fs, folders.iter().copied(), cx).await;
     let (multi_workspace, cx) =
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
     let workspace =
@@ -96,6 +95,17 @@ async fn check_out_outside(
         workspace.set_titlebar_item(title_bar.into(), window, cx);
     });
     cx.update(|window, _| window.activate_window());
+    (project, cx)
+}
+
+async fn check_out_outside(
+    folder: &Path,
+    git_directory: &Path,
+    around: Around,
+    cx: &mut TestAppContext,
+) {
+    let fs = RealFs::new(None, cx.executor());
+    let (project, cx) = open_window(fs.clone(), &[folder], cx).await;
     wait_for_widget("main", &project, cx).await;
     let mut session_watch = Some(fs.watch(git_directory, Duration::from_millis(100)).await);
     let (_other_directory, other) = repository();
@@ -201,6 +211,157 @@ async fn external_git_branch_shows_in_the_background_beside_another_project(
 ) {
     let (_directory, app) = repository();
     check_out_outside(&app, &app.join(".git"), Around::Background, cx).await;
+}
+
+#[gpui::test]
+async fn external_git_branch_of_a_subfolder_shows(cx: &mut TestAppContext) {
+    let (_directory, app) = repository();
+    let subfolder = app.join("packages/web");
+    std::fs::create_dir_all(&subfolder).expect("the subfolder is made");
+    check_out_outside(&subfolder, &app.join(".git"), Around::SessionWatches, cx).await;
+}
+
+#[gpui::test]
+async fn external_git_branch_of_a_subfolder_of_a_linked_worktree_shows(cx: &mut TestAppContext) {
+    let (_directory, app) = repository();
+    let linked = app.with_file_name("linked");
+    git(&app, &["checkout", "--detach"]);
+    let path = linked.to_str().expect("a UTF-8 path");
+    git(&app, &["worktree", "add", path, "main"]);
+    let subfolder = linked.join("packages/web");
+    std::fs::create_dir_all(&subfolder).expect("the subfolder is made");
+    check_out_outside(
+        &subfolder,
+        &app.join(".git/worktrees/linked"),
+        Around::SessionStopsWatching,
+        cx,
+    )
+    .await;
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn external_git_branch_of_a_folder_whose_git_directory_is_a_symlink_shows(
+    cx: &mut TestAppContext,
+) {
+    let (_directory, app) = repository();
+    let store = app.with_file_name("store");
+    std::fs::rename(app.join(".git"), &store).expect("the Git directory moves");
+    std::os::unix::fs::symlink(&store, app.join(".git")).expect("the link is made");
+    check_out_outside(&app, &store, Around::SessionStopsWatching, cx).await;
+}
+
+#[gpui::test]
+async fn external_git_branch_of_a_submodule_shows(cx: &mut TestAppContext) {
+    let (_directory, app) = repository();
+    let (_other_directory, library) = repository();
+    let url = library.to_str().expect("a UTF-8 path");
+    let allow_file = "protocol.file.allow=always";
+    git(
+        &app,
+        &["-c", allow_file, "submodule", "add", url, "library"],
+    );
+    check_out_outside(
+        &app.join("library"),
+        &app.join(".git/modules/library"),
+        Around::SessionStopsWatching,
+        cx,
+    )
+    .await;
+}
+
+/// Checks out a branch in each repository in turn. The title bar names the active one, and Git
+/// Log and the Commit view list the others too.
+async fn check_out_in_each(folders: &[&Path], repositories: &[&Path], cx: &mut TestAppContext) {
+    let fs = RealFs::new(None, cx.executor());
+    let (project, cx) = open_window(fs, folders, cx).await;
+    for (index, repository) in repositories.iter().enumerate() {
+        wait_for_branch_of(repository, "main", &project, cx).await;
+        let branch = format!("branch-{index}");
+        git(repository, &["checkout", "-b", &branch]);
+        wait_for_branch_of(repository, &branch, &project, cx).await;
+        project.update(cx, |project, cx| {
+            let found = repository_at(project, repository, cx).expect("the repository is known");
+            found.update(cx, |found, cx| found.set_as_active_repository(cx));
+        });
+        wait_for_widget(&branch, &project, cx).await;
+    }
+}
+
+fn repository_at(
+    project: &Project,
+    work_directory: &Path,
+    cx: &App,
+) -> Option<Entity<project::git_store::Repository>> {
+    project
+        .repositories(cx)
+        .values()
+        .find(|repository| repository.read(cx).work_directory_abs_path.as_ref() == work_directory)
+        .cloned()
+}
+
+#[allow(clippy::disallowed_methods)]
+async fn wait_for_branch_of(
+    work_directory: &Path,
+    expected: &str,
+    project: &Entity<Project>,
+    cx: &mut VisualTestContext,
+) {
+    let mut known = None;
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        known = project.read_with(cx, |project, cx| {
+            let repository = repository_at(project, work_directory, cx)?;
+            let branch = repository.read(cx).branch.as_ref()?;
+            Some(branch.name().to_string())
+        });
+        if known.as_deref() == Some(expected) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        cx.executor().timer(Duration::from_millis(10)).await;
+    }
+    panic!(
+        "git is on {expected} in {}, but the project shows {known:?}",
+        work_directory.display()
+    );
+}
+
+#[gpui::test]
+async fn external_git_branches_of_several_repositories_in_a_folder_show(cx: &mut TestAppContext) {
+    let (_directory, first) = repository();
+    let root = first.with_file_name("");
+    let second = first.with_file_name("second");
+    let url = first.to_str().expect("a UTF-8 path");
+    git(&root, &["clone", url, "second"]);
+    check_out_in_each(&[&root], &[&first, &second], cx).await;
+}
+
+#[gpui::test]
+async fn external_git_branches_of_several_folders_of_a_project_show(cx: &mut TestAppContext) {
+    let (_directory, first) = repository();
+    let (_other_directory, second) = repository();
+    check_out_in_each(&[&first, &second], &[&first, &second], cx).await;
+}
+
+#[gpui::test]
+async fn external_git_branch_shows_in_a_folder_that_becomes_a_repository(cx: &mut TestAppContext) {
+    let (directory, _app) = repository();
+    let folder = directory
+        .path()
+        .canonicalize()
+        .expect("the directory exists")
+        .join("plain");
+    std::fs::create_dir(&folder).expect("the folder is made");
+    let fs = RealFs::new(None, cx.executor());
+    let (project, cx) = open_window(fs, &[&folder], cx).await;
+    cx.run_until_parked();
+
+    git(&folder, &["init", "-b", "main"]);
+    git(&folder, &["commit", "--allow-empty", "-m", "first"]);
+    wait_for_widget("main", &project, cx).await;
+    git(&folder, &["checkout", "-b", NEW_BRANCH]);
+    wait_for_widget(NEW_BRANCH, &project, cx).await;
 }
 
 #[gpui::test]

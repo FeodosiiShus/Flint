@@ -60,14 +60,23 @@ A button that waits for its own action shows `Spinner` in place of its icon and 
 | The actions of a window or a panel, in its title row | `ActionGroup` with `ActionGroupButton` | one light fill with a hairline and the light of glass along its upper edge, 32 px, radius 8; each action 32 × 28 px with an icon of 18 px; what is open has a fill; a line before the action that closes | done |
 | Row that holds the tabs of a pane | `TabBar` | 40 px, no line under it | 3 |
 | Tab of a side or a dialog | `SideTab` | bare word, 14 px apart, strong when open | done |
-| Row of a list | `ListItem` | 28 px, in a sidebar 24 px, radius 6, 8 px to the edges | 3 |
-| Row of a tree | `ListItem` with `indent_level` and `toggle` | 16 px per level | 3 |
-| Heading of a part of a list | `ListSubHeader` | 12 px, muted, no line | 3 |
-| Fold | `Disclosure` | chevron of 16 px that turns | 3 |
+| Row of a list | `ListItem` | 28 px, or dense, 24 px; radius 6, 8 px to the edges; with `tab_index` the keyboard reaches it | done |
+| Row of a tree | `ListItem` with `indent_level` and `toggle` | 16 px per level; `leaf()` keeps the room of the chevron | done |
+| Heading of a part of a list | `ListSubHeader` | 12 px, muted, no line | done |
+| Fold | `Disclosure` | chevron of 16 px that turns | done |
 | Table | `Table` | rows of 28 px, muted heading of 12 px, lines only under the heading | 3 |
 | Edge the user drags | `ResizeHandle` | 6 px to grab, a blue line of 2 px under the mouse and while dragged; at rest nothing, or a line of 1 px where nothing else separates the parts | done |
 | Scrollbar | `Scrollbars` | 6 px, shows while scrolling as the system does | 3 |
-| Line between parts | `Divider` | 1 px `separator_color`, which also shows on the frame of a light theme | 3 |
+| Line between parts | `Divider` | 1 px `separator_color`, which also shows on the frame of a light theme | done |
+
+### The height of a row
+
+| Height | `ListItemSpacing` | Where |
+| --- | --- | --- |
+| 28 px | `Dense`, or `Sparse` for content of several lines | pickers, dialogs, lists in an island |
+| 24 px | `ExtraDense`, or `ListItem::dense` | the rows of a sidebar (project tree, changes), completions and code actions of the editor, Show Usages, suggestions of the message field |
+
+Both have the same fills: 6 % under the mouse, 9 % selected, 14 % pressed. The rows of menus have them too.
 
 ### The title row of a session
 

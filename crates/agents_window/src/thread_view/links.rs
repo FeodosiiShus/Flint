@@ -30,7 +30,7 @@ pub(super) enum LinkTarget {
 /// Follows a link the agent wrote, whose relative paths start in the session's folder.
 pub(super) fn open(link: &str, directory: &Path, window: &mut Window, cx: &mut App) {
     match link_target(link, directory) {
-        Some(LinkTarget::Web(url)) => cx.open_url(&url),
+        Some(LinkTarget::Web(url)) => workspace::system_open::open_link(&url, window, cx),
         Some(LinkTarget::File(file)) => open_file(file, window, cx),
         None => log::warn!("the link {link:?} leads nowhere"),
     }
@@ -64,6 +64,7 @@ pub(super) fn is_web_page(link: &str) -> bool {
 
 /// What a menu offers for a link: a web page opens in the browser or is copied.
 pub(super) fn link_entries(menu: ContextMenu, link: SharedString) -> ContextMenu {
+    let link = SharedString::from(workspace::system_open::shown_address(&link));
     let url = link.clone();
     menu.when(is_web_page(&link), |menu| {
         menu.entry("Open in Browser", None, move |_, cx| cx.open_url(&url))
@@ -133,12 +134,9 @@ pub(super) fn link_target(link: &str, directory: &Path) -> Option<LinkTarget> {
     if link.is_empty() || link.starts_with('#') {
         return None;
     }
-    let is_file_url = link
-        .get(..7)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://"));
-    let is_web = !is_file_url
-        && (link.contains("://") || link.starts_with("mailto:") || link.starts_with("tel:"));
-    if is_web {
+    let scheme = workspace::system_open::scheme_of(link);
+    let is_file_url = scheme.as_deref() == Some("file");
+    if scheme.is_some() && !is_file_url {
         return Some(LinkTarget::Web(link.to_string()));
     }
     let (link, fragment) = link.split_once('#').unwrap_or((link, ""));

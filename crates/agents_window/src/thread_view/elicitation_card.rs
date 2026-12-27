@@ -49,6 +49,7 @@ pub(in crate::thread_view) use approval::Approval;
 use approval::approval_kind;
 #[cfg(test)]
 pub(in crate::thread_view) use approval::{ApprovalDetails, ArgumentValue};
+use attachments::text_box;
 
 #[derive(Clone, Copy)]
 enum OptionMark {
@@ -410,6 +411,9 @@ impl ElicitationCard {
         let Some(field) = self.elicitation.fields().get(field_index) else {
             return true;
         };
+        if self.has_files_in(field_index) {
+            return true;
+        }
         match &field.input {
             FieldInput::Text { .. } | FieldInput::Number { .. } => self
                 .text_editors
@@ -650,6 +654,7 @@ impl ElicitationCard {
             }
             FieldValue::Text(_) => {}
         }
+        self.drop_files_for_option(clear_other, field_index);
         if clear_other
             && let Some(window) = window
             && let Some(editor) = self.other_editors.get(field_index).cloned().flatten()
@@ -1109,17 +1114,6 @@ impl Focusable for ElicitationCard {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
-}
-
-fn text_box(editor: Entity<Editor>, cx: &App) -> impl IntoElement {
-    ui::field(cx)
-        .w_full()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(text_field(&editor, AgentText::Body, cx)),
-        )
 }
 
 impl Render for ElicitationCard {

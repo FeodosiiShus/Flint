@@ -1,5 +1,5 @@
-use crate::prelude::*;
-use component::{Component, ComponentScope, example_group_with_title, single_example};
+use crate::{PopupRowMetrics, PopupRowStyle, prelude::*, window_fills};
+use component::{Component, ComponentScope, example_group, single_example};
 
 #[derive(IntoElement, RegisterComponent)]
 pub struct ListSubHeader {
@@ -46,30 +46,31 @@ impl Toggleable for ListSubHeader {
 
 impl RenderOnce for ListSubHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Inset like the rows below it, so that it stands above their content.
+        let row = PopupRowMetrics::for_style(PopupRowStyle::List);
         h_flex()
             .flex_1()
             .w_full()
             .relative()
             .pb(DynamicSpacing::Base04.rems(cx))
-            .px(DynamicSpacing::Base02.rems(cx))
+            .map(|this| match self.inset {
+                true => this.px(row.pill_inset_x),
+                false => this.px(DynamicSpacing::Base02.rems(cx)),
+            })
             .child(
-                div()
+                h_flex()
                     .h_5()
-                    .when(self.inset, |this| this.px_2())
-                    .when(self.selected, |this| {
-                        this.bg(cx.theme().colors().ghost_element_selected)
-                    })
-                    .flex()
                     .flex_1()
                     .w_full()
                     .gap_1()
-                    .items_center()
                     .justify_between()
+                    .when(self.inset, |this| this.px(row.content_padding_x))
+                    .when(self.selected, |this| {
+                        this.rounded(row.pill_radius).bg(window_fills(cx).open)
+                    })
                     .child(
-                        div()
-                            .flex()
+                        h_flex()
                             .gap_1()
-                            .items_center()
                             .children(
                                 self.start_slot.map(|i| {
                                     Icon::new(i).color(Color::Muted).size(IconSize::Small)
@@ -97,48 +98,36 @@ impl Component for ListSubHeader {
     }
 
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
-        v_flex()
-            .gap_6()
-            .children(vec![
-                example_group_with_title(
-                    "Basic Sub-headers",
-                    vec![
-                        single_example(
-                            "Simple",
-                            ListSubHeader::new("Subsection").into_any_element(),
-                        ),
-                        single_example(
-                            "With Icon",
-                            ListSubHeader::new("Documents")
-                                .left_icon(Some(IconName::File))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "With End Slot",
-                            ListSubHeader::new("Recent")
-                                .end_slot(Label::new("3").color(Color::Muted).into_any_element())
-                                .into_any_element(),
-                        ),
-                    ],
+        let header = || ListSubHeader::new("Recent").inset(true);
+        let example = |name: &'static str, header: ListSubHeader| {
+            single_example(
+                name,
+                v_flex()
+                    .w_full()
+                    .child(header)
+                    .child(
+                        crate::ListItem::new(name)
+                            .inset(true)
+                            .child(Label::new("web-app")),
+                    )
+                    .into_any_element(),
+            )
+            .width(px(200.))
+        };
+        example_group(vec![
+            example("Above its rows", header()),
+            example("With an icon", header().left_icon(Some(IconName::Folder))),
+            example(
+                "With a number",
+                header().end_slot(
+                    Label::new("3")
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .into_any_element(),
                 ),
-                example_group_with_title(
-                    "States",
-                    vec![
-                        single_example(
-                            "Selected",
-                            ListSubHeader::new("Selected")
-                                .toggle_state(true)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Inset",
-                            ListSubHeader::new("Inset Sub-header")
-                                .inset(true)
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-            ])
-            .into_any_element()
+            ),
+            example("Selected", header().toggle_state(true)),
+        ])
+        .into_any_element()
     }
 }
