@@ -2,6 +2,10 @@
 
 use std::time::Duration;
 
+use gpui::UpdateGlobal as _;
+use settings::SettingsStore;
+use workspace::AutosaveSetting;
+
 use super::*;
 
 const FILE: &str = "/code/app/a.rs";
@@ -67,13 +71,47 @@ fn type_in_editor(editor: AnyWindowHandle, text: &str, cx: &mut TestAppContext) 
     VisualTestContext::from_window(editor, cx).simulate_input(text);
 }
 
+fn turn_autosave_off(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.autosave = Some(AutosaveSetting::Off);
+            });
+        });
+    });
+}
+
+async fn text_on_disk(app_state: &AppState) -> String {
+    app_state
+        .fs
+        .load(Path::new(FILE))
+        .await
+        .expect("the file is there")
+}
+
 #[gpui::test]
-async fn unsaved_text_of_the_editor_is_in_the_panel(cx: &mut TestAppContext) {
+async fn text_typed_right_before_the_switch_is_in_the_panel(cx: &mut TestAppContext) {
     let BothWindows {
-        app_state: _,
+        app_state,
         editor,
         agents,
     } = file_in_both_windows(cx).await;
+    type_in_editor(editor, "typed ", cx);
+    press(editor, "cmd-i", cx);
+    assert_eq!(text_in_panel(agents, cx).as_deref(), Some("typed a\n"));
+    wait(cx);
+    assert_eq!(text_on_disk(&app_state).await, "typed a\n");
+    assert_eq!(text_in_panel(agents, cx).as_deref(), Some("typed a\n"));
+}
+
+#[gpui::test]
+async fn unsaved_text_of_the_editor_is_in_the_panel(cx: &mut TestAppContext) {
+    let BothWindows {
+        app_state,
+        editor,
+        agents,
+    } = file_in_both_windows(cx).await;
+    turn_autosave_off(cx);
     type_in_editor(editor, "typed ", cx);
     press(editor, "cmd-i", cx);
     assert_eq!(text_in_panel(agents, cx).as_deref(), Some("typed a\n"));
@@ -82,6 +120,7 @@ async fn unsaved_text_of_the_editor_is_in_the_panel(cx: &mut TestAppContext) {
     type_in_editor(editor, "more ", cx);
     wait(cx);
     assert_eq!(text_in_panel(agents, cx).as_deref(), Some("typed more a\n"));
+    assert_eq!(text_on_disk(&app_state).await, "a\n", "nothing was saved");
 }
 
 #[gpui::test]
@@ -91,6 +130,7 @@ async fn an_agents_write_does_not_hide_the_unsaved_text(cx: &mut TestAppContext)
         editor,
         agents,
     } = file_in_both_windows(cx).await;
+    turn_autosave_off(cx);
     type_in_editor(editor, "typed ", cx);
     press(editor, "cmd-i", cx);
     app_state
@@ -100,4 +140,5 @@ async fn an_agents_write_does_not_hide_the_unsaved_text(cx: &mut TestAppContext)
         .await;
     wait(cx);
     assert_eq!(text_in_panel(agents, cx).as_deref(), Some("typed a\n"));
+    assert_eq!(text_on_disk(&app_state).await, "written\n");
 }
