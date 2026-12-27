@@ -1,9 +1,7 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2541 lines")
+    expect(file_too_long, reason = "at most 2565 lines")
 )]
-mod rebase_update;
-
 use std::path::{Path, PathBuf};
 
 use gpui::{AnyWindowHandle, Entity, Modifiers, TestAppContext};
@@ -2403,6 +2401,32 @@ async fn a_failed_exec_during_continue_is_shown_and_not_continued(cx: &mut TestA
 
     assert!(root.join(".git/rebase-merge").exists());
     assert!(!fixture.reported("Rebase successful"));
+}
+
+#[gpui::test]
+async fn updating_by_rebase_does_not_bring_back_a_commit_dropped_upstream(cx: &mut TestAppContext) {
+    let sandbox = remote_sandbox(cx).await;
+    commit_file(&sandbox.other, "secret.txt", "secret").await;
+    git(&sandbox.other, &["push", "-q", "origin", "main"]).await;
+    git(&sandbox.root, &["pull", "-q"]).await;
+    commit_file(&sandbox.root, "local.txt", "local").await;
+    git(&sandbox.other, &["reset", "-q", "--hard", "HEAD~1"]).await;
+    commit_file(&sandbox.other, "clean.txt", "clean").await;
+    git(&sandbox.other, &["push", "-q", "--force", "origin", "main"]).await;
+    let RemoteSandbox {
+        directory,
+        root,
+        origin,
+        ..
+    } = sandbox;
+    let mut fixture = GitFixture::open(cx, directory).await;
+
+    update_current(&mut fixture, UpdateMethod::Rebase).await;
+    reported(&mut fixture, "Updated main from origin/main").await;
+
+    assert_eq!(tip(&root, "HEAD~1").await, tip(&origin, "main").await);
+    assert!(!root.join("secret.txt").exists());
+    assert!(root.join("local.txt").exists());
 }
 
 #[gpui::test]

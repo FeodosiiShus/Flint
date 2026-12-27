@@ -26,7 +26,7 @@ Click the branch name at the right end of the title bar. From this popup you can
 
 - **Files that aren't in Git**: checkout, merge, rebase, pull, cherry-pick, revert, reset and unstash never replace an untracked or ignored file, such as your own `.env`. Flint stops before anything changes and lists the files. Move or rename them, then repeat the operation.
 - **Checkout and merge**: if your local changes are in the way, Flint offers to stash them, run the operation and bring them back.
-- **Rebase and update**: Flint stashes local changes when it needs to, without asking, and restores them afterwards. If conflicts stop it, or the changes can't be restored, they stay in the stash and a notification links to it.
+- **Rebase and update**: Flint stashes local changes when it needs to, without asking, and restores them afterwards.
 - **Updating a branch of another worktree**: a branch that another worktree has checked out is fast-forwarded there, together with its files. A branch with commits of its own is left as it is.
 - **Unfinished merge, cherry-pick or revert**: Flint doesn't stash until you complete or abort it, because stashing would make Git forget it.
 - **Merge without a commit**: if `branch.<name>.mergeOptions` contains `--no-commit`, Flint says that the merge isn't committed yet and keeps your stashed changes. Abort Merge brings them back; after a commit, restore them from the stash.
