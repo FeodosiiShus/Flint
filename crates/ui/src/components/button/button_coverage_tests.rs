@@ -364,6 +364,36 @@ fn filled_button_keeps_its_fill_on_glass_of_the_same_colour(cx: &mut TestAppCont
     assert_eq!(filled, 2, "both buttons are still told from the glass");
 }
 
+struct LoadingButtons;
+
+impl Render for LoadingButtons {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let pull = |id: &'static str| {
+            Button::new(id, "Pull")
+                .size(crate::ButtonSize::Medium)
+                .start_icon(Icon::new(IconName::ArrowDown))
+        };
+        let placed = |selector: &'static str, button: Button| {
+            div()
+                .debug_selector(move || selector.into())
+                .flex_none()
+                .child(button)
+        };
+        v_flex()
+            .items_start()
+            .child(placed("at-rest", pull("at-rest")))
+            .child(placed("loading", pull("loading").loading(true)))
+    }
+}
+
+#[gpui::test]
+fn a_button_that_waits_keeps_its_width(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| LoadingButtons);
+    let mut width = |selector| cx.debug_bounds(selector).expect("it is drawn").size.width;
+    assert_eq!(width("loading"), width("at-rest"));
+}
+
 #[test]
 fn button_builder_preserves_label() {
     let button = Button::new("id", "Label")

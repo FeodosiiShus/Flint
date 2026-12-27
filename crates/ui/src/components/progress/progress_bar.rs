@@ -29,6 +29,11 @@ impl ProgressBar {
         }
     }
 
+    /// A bar for work that is under way with no end in sight.
+    pub fn indeterminate(id: impl Into<ElementId>, cx: &App) -> Self {
+        Self::new(id, 0., 1., cx)
+    }
+
     /// Sets the current value of the progress bar.
     pub fn value(mut self, value: f32) -> Self {
         self.value = value;
@@ -140,3 +145,7 @@ impl Component for ProgressBar {
         .into_any_element()
     }
 }
+
+#[cfg(test)]
+#[path = "progress_bar_tests.rs"]
+mod tests;
