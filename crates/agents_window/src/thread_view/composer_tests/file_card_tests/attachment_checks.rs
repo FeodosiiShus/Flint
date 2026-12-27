@@ -178,10 +178,24 @@ async fn a_pasted_screenshot_is_not_lost_with_an_agent_without_pictures(cx: &mut
         png(),
     )));
     cx.simulate_keystrokes("cmd-v");
+    cx.simulate_input("look");
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+    assert_bounds(cx, "pictures-not-taken");
+
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    assert!(
-        !composer_text(&view, cx).is_empty() || cx.has_pending_prompt(),
-        "nothing was attached and nothing was said"
+    assert!(prompts(&launcher).is_empty(), "nothing is sent");
+    assert_eq!(composer_text(&view, cx), "[Image #1] look");
+
+    click_at(cx, "remove-attached-image-1");
+    draw(cx);
+    assert!(!has_bounds(cx, "pictures-not-taken"));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        prompts(&launcher),
+        [json!([{"type": "text", "text": "look"}])]
     );
 }
 
@@ -263,17 +277,40 @@ async fn a_text_file_of_the_answer_opens(cx: &mut TestAppContext) {
     assert_eq!(clicked_open("notes.txt", b"notes", cx).await, Ok(()));
 }
 
+/// Clicks the card of a file that the editor cannot show, and says what the system was asked
+/// to open.
+async fn opened_by_the_system(name: &str, cx: &mut TestAppContext) -> Vec<PathBuf> {
+    let app_state = init(cx);
+    let path = Path::new("/code/app").join(name);
+    write(&app_state, &path, BINARY).await;
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    send(&launcher, says(link(&path)), cx);
+    click_at(cx, "answer-0-file-0");
+    cx.run_until_parked();
+    cx.opened_with_system()
+}
+
 #[gpui::test]
 async fn a_pdf_of_the_answer_opens(cx: &mut TestAppContext) {
-    assert_eq!(clicked_open("report.pdf", BINARY, cx).await, Ok(()));
+    assert_eq!(
+        opened_by_the_system("report.pdf", cx).await,
+        [PathBuf::from("/code/app/report.pdf")]
+    );
 }
 
 #[gpui::test]
 async fn an_archive_of_the_answer_opens(cx: &mut TestAppContext) {
-    assert_eq!(clicked_open("build.zip", BINARY, cx).await, Ok(()));
+    assert_eq!(
+        opened_by_the_system("build.zip", cx).await,
+        [PathBuf::from("/code/app/build.zip")]
+    );
 }
 
 #[gpui::test]
 async fn a_sound_of_the_answer_opens(cx: &mut TestAppContext) {
-    assert_eq!(clicked_open("sound.wav", BINARY, cx).await, Ok(()));
+    assert_eq!(
+        opened_by_the_system("sound.wav", cx).await,
+        [PathBuf::from("/code/app/sound.wav")]
+    );
 }

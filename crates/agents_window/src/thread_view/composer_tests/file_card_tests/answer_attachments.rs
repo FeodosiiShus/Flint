@@ -200,6 +200,11 @@ async fn a_deleted_session_takes_the_pictures_of_its_answers_along(cx: &mut Test
     cx.simulate_keystrokes("cmd-shift-h");
     cx.run_until_parked();
     draw_window(cx);
+    // A row shows its buttons under the pointer only.
+    let row = assert_bounds(cx, &format!("agents-history-row-{session}")).center();
+    cx.simulate_mouse_move(row, None::<MouseButton>, Modifiers::none());
+    cx.run_until_parked();
+    draw_window(cx);
     let selector = format!("agents-history-delete-{session}");
     let delete = assert_bounds(cx, &selector).center();
     cx.simulate_click(delete, gpui::Modifiers::none());
