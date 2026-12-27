@@ -1,3 +1,5 @@
+mod preview;
+
 use crate::{
     CloseButton, CloseButtonSize, DIALOG_METRICS, IconButtonShape, component_corner_radii,
     prelude::*,
@@ -7,7 +9,7 @@ use gpui::{prelude::FluentBuilder, *};
 use smallvec::SmallVec;
 use theme::ActiveTheme;
 
-#[derive(IntoElement)]
+#[derive(IntoElement, RegisterComponent)]
 pub struct Modal {
     id: ElementId,
     header: ModalHeader,
@@ -302,16 +304,23 @@ impl RenderOnce for ModalFooter {
             .pt(DIALOG_METRICS.footer_padding_top)
             .pb(DIALOG_METRICS.footer_padding_bottom)
             .flex_none()
-            .justify_between()
-            .gap(DIALOG_METRICS.button_group_gap)
+            .flex_wrap()
+            .gap_x(DIALOG_METRICS.button_group_gap)
+            .gap_y(DIALOG_METRICS.button_gap)
             .child(
                 h_flex()
                     .min_w_0()
                     .when_some(self.start_slot, |this, start_slot| this.child(start_slot)),
             )
             .child(
+                // Where the start slot leaves too little room, the buttons get a line of their own.
+                // The margin puts them at the right on either line.
                 h_flex()
                     .flex_none()
+                    .max_w_full()
+                    .flex_wrap()
+                    .justify_end()
+                    .ml_auto()
                     .gap(DIALOG_METRICS.button_gap)
                     .when_some(self.end_slot, |this, end_slot| this.child(end_slot))
                     .children(self.end_buttons),
@@ -459,27 +468,23 @@ impl SectionHeader {
 
 impl RenderOnce for SectionHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        h_flex()
-            .id(self.label.clone())
-            .w_full()
-            .px(DynamicSpacing::Base08.rems(cx))
-            .child(
-                div()
-                    .h_7()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .w_full()
-                    .gap(DynamicSpacing::Base04.rems(cx))
-                    .child(
-                        div().flex_1().child(
-                            Label::new(self.label.clone())
-                                .size(LabelSize::Small)
-                                .into_element(),
-                        ),
-                    )
-                    .child(h_flex().children(self.end_slot)),
-            )
+        h_flex().id(self.label.clone()).w_full().child(
+            div()
+                .h_7()
+                .flex()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .gap(DynamicSpacing::Base04.rems(cx))
+                .child(
+                    div().flex_1().child(
+                        Label::new(self.label.clone())
+                            .size(LabelSize::Small)
+                            .into_element(),
+                    ),
+                )
+                .child(h_flex().children(self.end_slot)),
+        )
     }
 }
 

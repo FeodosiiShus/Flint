@@ -11,7 +11,7 @@ const BALLOON_HOVER_GROUP: &str = "notification-balloon";
 
 /// IntelliJ's notification balloon, the one notification surface of the app: a severity icon,
 /// a title that wraps, an optional message, action links and a close (×) that shows on hover.
-#[derive(IntoElement)]
+#[derive(IntoElement, RegisterComponent)]
 pub struct Balloon {
     id: ElementId,
     icon: Icon,
@@ -287,6 +287,103 @@ impl RenderOnce for BalloonLink {
             .when_some(self.on_click, |this, on_click| {
                 this.on_click(move |event, window, cx| on_click(event, window, cx))
             })
+    }
+}
+
+impl Component for Balloon {
+    fn scope() -> ComponentScope {
+        ComponentScope::Notification
+    }
+
+    fn name() -> &'static str {
+        "Balloon"
+    }
+
+    fn description() -> &'static str {
+        "A notification in the corner of the window."
+    }
+
+    fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
+        let balloon = |name: &'static str, severity| {
+            Balloon::new(example_id("balloon", name), severity).on_close(|_, _, _| {})
+        };
+        let full = |name| {
+            balloon(name, Severity::Success)
+                .title("Pushed 2 commits")
+                .message("feature/css-modules is now on origin.")
+                .action("Create pull request", |_, _, _| {})
+                .action("Show log", |_, _, _| {})
+        };
+        v_flex()
+            .child(
+                example_group_with_title(
+                    "Parts",
+                    vec![
+                        single_example(
+                            "Title",
+                            balloon("title", Severity::Info)
+                                .title("The index is up to date")
+                                .into_any_element(),
+                        ),
+                        single_example(
+                            "Title and text",
+                            balloon("text", Severity::Info)
+                                .title("Indexing is done")
+                                .message("3,310 files can be searched now.")
+                                .into_any_element(),
+                        ),
+                        single_example(
+                            "Title and an action",
+                            balloon("action", Severity::Info)
+                                .title("An update is ready")
+                                .action("Restart", |_, _, _| {})
+                                .into_any_element(),
+                        ),
+                        single_example("All of them", full("all").into_any_element()),
+                        single_example(
+                            "Long text wraps",
+                            balloon("long", Severity::Info)
+                                .title("The branch feature/css-modules-for-every-button was renamed")
+                                .message("Its 12 commits stay as they are, and the branch on origin keeps its old name.")
+                                .into_any_element(),
+                        ),
+                    ],
+                )
+                .description("360 px wide, at most two actions."),
+            )
+            .child(example_group_with_title(
+                "Kinds",
+                vec![
+                    single_example(
+                        "Went well",
+                        balloon("success", Severity::Success)
+                            .title("Fetched")
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "Warning",
+                        balloon("warning", Severity::Warning)
+                            .title("2 files were skipped")
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "Error",
+                        balloon("error", Severity::Error)
+                            .title("The push failed")
+                            .message("The branch on origin has newer commits.")
+                            .action("Pull", |_, _, _| {})
+                            .into_any_element(),
+                    ),
+                ],
+            ))
+            .child(example_group_with_title(
+                "States",
+                vec![
+                    single_example("Mouse over it", full("hovered").into_any_element())
+                        .state(ExampleState::Hovered),
+                ],
+            ))
+            .into_any_element()
     }
 }
 

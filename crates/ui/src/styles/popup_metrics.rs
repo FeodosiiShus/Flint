@@ -1,6 +1,6 @@
 use gpui::{Pixels, px};
 
-use crate::GLASS_RADIUS_SMALL;
+use crate::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL};
 
 const LIST_POPOVER_VERTICAL_PADDING: f32 = 7.;
 
@@ -106,7 +106,7 @@ pub struct TooltipMetrics {
 }
 
 pub const TOOLTIP_METRICS: TooltipMetrics = TooltipMetrics {
-    corner_radius: px(6.),
+    corner_radius: GLASS_RADIUS_MEDIUM,
     padding_top: px(8.),
     padding_x: px(12.),
     padding_bottom: px(9.),

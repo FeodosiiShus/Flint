@@ -14,7 +14,7 @@ What to use for what. The pictures are in [`elements/dark`](elements/dark) and [
 | Menu, popover, picker | `popup_surface` | glass: blur 20, half of `elevated_surface` over it, 1 px outline, radius 12, shadow | done |
 | Dialog | `dialog_surface` | the same glass, radius 16, 480, 540 or 720 px wide, 32 px to the window's edges | done |
 | Notification | `balloon_surface` | the same glass, radius 12, 360 px wide | done |
-| Tooltip | `tooltip_surface` | opaque, radius 8 | 4 |
+| Tooltip | `tooltip_surface` | opaque, radius 8 | done |
 | Header over scrolling content | `bar_surface` | glass without outline and shadow | done |
 
 ## Buttons
@@ -95,10 +95,10 @@ The picture is `RowTitle.webp`. From the left: the room for the window buttons o
 | --- | --- | --- | --- |
 | Menu | `ContextMenu` in a `PopoverMenu` or `right_click_menu` | rows of 28 px, radius 6, 6 px to the edges, keys at the right in placeholder colour; a text that is cut off is whole in a tooltip | done |
 | Free content beside a control | `Popover` | 12 px inside; `for_list()` for a list whose rows reach its edges | done |
-| Dialog | `Modal` with `ModalHeader`, `Section` and `ModalFooter` | title 13 px semibold, 12 px inside, buttons at the right, the main one last | 4 |
-| Question with two or three answers | `AlertModal` | 480 px, the icon beside the title | 4 |
-| Notification | `Balloon` | icon, title, text, at most two actions | 4 |
-| Hint for a control | `Tooltip` | 13 px, keys after the text, explanation of 12 px under it, at most 250 px wide | 4 |
+| Dialog | `Modal` with `ModalHeader`, `Section` and `ModalFooter` | title 13 px semibold, 12 px inside, buttons at the right, the main one last | done |
+| Question with two or three answers | `AlertModal` | 480 px, the icon beside the title | done |
+| Notification | `Balloon` | icon, title, text, at most two actions | done |
+| Hint for a control | `Tooltip` | 13 px, keys after the text, explanation of 12 px under it, at most 250 px wide | done |
 
 ## State
 
