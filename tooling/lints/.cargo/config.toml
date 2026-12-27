@@ -1,2 +1,5 @@
 [target.'cfg(all())']
 linker = "dylint-link"
+
+[env]
+CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS = "fallback"
