@@ -11,13 +11,20 @@
 mod agents;
 mod editor_window;
 
-use std::{cell::RefCell, fmt::Write as _, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    fmt::Write as _,
+    rc::Rc,
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
 
 use buffer_diff::BufferDiff;
 use editor::Editor;
 use gpui::{
     AppContext as _, BenchAppContext, BenchWindowContext, Entity, Focusable as _, Task,
-    UpdateGlobal as _, point,
+    UpdateGlobal as _, WeakEntity, point,
 };
 use language::{Buffer, Capability, Language, ToPoint as _};
 use multi_buffer::{MultiBuffer, PathKey};
@@ -30,6 +37,8 @@ const LINES_PER_FUNCTION: usize = 8;
 const LINES_PER_CHANGE: usize = 40;
 const CONTEXT_LINE_COUNT: u32 = 3;
 const MAXIMUM_FRAMES_PER_ACTION: usize = 10;
+/// The longest timer of an editor takes two seconds.
+const TIMERS_OF_EDITOR_TIMEOUT: Duration = Duration::from_secs(3);
 
 type AppContext = BenchAppContext<'static, 'static>;
 type WindowContext = BenchWindowContext<'static, 'static>;
@@ -38,12 +47,14 @@ pub struct ClosedEditor {
     app: AppContext,
     window: WindowContext,
     content: Entity<MultiBuffer>,
+    closed_editors: Vec<WeakEntity<Editor>>,
 }
 
 pub struct OpenEditor {
     app: AppContext,
     window: WindowContext,
     editor: Entity<Editor>,
+    closed_editors: Vec<WeakEntity<Editor>>,
 }
 
 impl ClosedEditor {
@@ -97,7 +108,38 @@ impl ClosedEditor {
             app,
             window,
             content,
+            closed_editors: Vec::new(),
         }
+    }
+
+    /// Waits until the timers of the closed editors are over, which keep memory until then, and
+    /// makes sure that nothing keeps one of the editors.
+    pub fn wait_for_timers(&mut self) {
+        let deadline = Instant::now() + TIMERS_OF_EDITOR_TIMEOUT;
+        loop {
+            self.app.settle();
+            let last_timer_due = self
+                .app
+                .background_executor()
+                .dispatcher()
+                .as_threaded()
+                .expect("benchmarks run on the threaded dispatcher")
+                .last_timer_due();
+            let Some(due) = last_timer_due else {
+                break;
+            };
+            assert!(
+                due <= deadline,
+                "a closed editor keeps timers for more than {TIMERS_OF_EDITOR_TIMEOUT:?}"
+            );
+            thread::sleep(due.saturating_duration_since(Instant::now()));
+        }
+        let kept = self
+            .closed_editors
+            .drain(..)
+            .filter(|editor| editor.upgrade().is_some())
+            .count();
+        assert_eq!(kept, 0, "closed editors are still there after their timers");
     }
 
     pub fn open(mut self) -> OpenEditor {
@@ -114,6 +156,7 @@ impl ClosedEditor {
             app: self.app,
             window: self.window,
             editor,
+            closed_editors: self.closed_editors,
         }
     }
 }
@@ -168,6 +211,7 @@ impl OpenEditor {
         let content = self
             .editor
             .read_with(&self.app, |editor, _| editor.buffer().clone());
+        self.closed_editors.push(self.editor.downgrade());
         drop(self.editor);
         self.window
             .update(|window, cx| window.replace_root(cx, |_, _| gpui::Empty));
@@ -176,6 +220,7 @@ impl OpenEditor {
             app: self.app,
             window: self.window,
             content,
+            closed_editors: self.closed_editors,
         }
     }
 
