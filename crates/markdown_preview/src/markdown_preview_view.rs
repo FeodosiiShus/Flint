@@ -15,7 +15,7 @@ use editor::{
     PreviewLayout,
 };
 use gpui::{
-    App, AsyncWindowContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, ImageSource,
+    App, AsyncWindowContext, Context, Entity, FocusHandle, Focusable, ImageSource,
     InteractiveElement, IntoElement, IsZero, Pixels, Render, Resource, RetainAllImageCache,
     ScrollHandle, SharedString, SharedUri, Subscription, Task, WeakEntity, Window, point, px,
 };
@@ -27,9 +27,7 @@ use project::{Project, ProjectPath, image_store};
 use settings::{Settings, update_settings_file};
 use theme_settings::ThemeSettings;
 use ui::utils::WithRemSize;
-use ui::{
-    ContextMenu, LinkPreview, ScrollAxes, Scrollbars, WithScrollbar, prelude::*, right_click_menu,
-};
+use ui::{LinkPreview, ScrollAxes, Scrollbars, WithScrollbar, prelude::*};
 use util::{
     ResultExt,
     markdown::{source_position_from_fragment, split_local_url_fragment},
@@ -452,7 +450,7 @@ impl MarkdownPreview {
 
         MarkdownElement::new(
             self.markdown.clone(),
-            MarkdownStyle::themed(MarkdownFont::Preview, window, cx),
+            crate::reading_page::style(MarkdownStyle::themed(MarkdownFont::Preview, window, cx)),
         )
         .input_focus_handle(self.focus_handle.clone())
         .code_block_renderer(CodeBlockRenderer::Default {
@@ -977,74 +975,14 @@ impl Render for MarkdownPreview {
                 true,
                 gpui::Corners::default(),
             ))
-            .child(
-                WithRemSize::new(preview_font_size).size_full().child(
-                    div()
-                        .id("markdown-preview-scroll-container")
-                        .size_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll_handle)
-                        .restrict_scroll_to_axis()
-                        .p_4()
-                        .child({
-                            let markdown_element = self.render_markdown_element(window, cx);
-                            let markdown = self.markdown.clone();
-                            right_click_menu("markdown-preview-context-menu")
-                                .trigger(move |_, _, _| markdown_element)
-                                .maybe_menu(move |window, cx| {
-                                    let focus = window.focused(cx);
-                                    let markdown = markdown.read(cx);
-                                    let context_menu_link = markdown.context_menu_link().cloned();
-                                    let selected_text =
-                                        markdown.context_menu_selected_text().cloned();
-                                    let selected_markdown =
-                                        markdown.context_menu_selected_markdown().cloned();
-                                    if context_menu_link.is_none()
-                                        && selected_text.is_none()
-                                        && selected_markdown.is_none()
-                                    {
-                                        return None;
-                                    }
-                                    Some(ContextMenu::build(window, cx, move |menu, _, _cx| {
-                                        menu.when_some(focus, |menu, focus| menu.context(focus))
-                                            .when_some(selected_text, |menu, text| {
-                                                menu.entry(
-                                                    "Copy",
-                                                    Some(Box::new(markdown::Copy)),
-                                                    move |_, cx| {
-                                                        cx.write_to_clipboard(
-                                                            ClipboardItem::new_string(
-                                                                text.to_string(),
-                                                            ),
-                                                        );
-                                                    },
-                                                )
-                                            })
-                                            .when_some(selected_markdown, |menu, text| {
-                                                menu.entry(
-                                                    "Copy as Markdown",
-                                                    Some(Box::new(markdown::CopyAsMarkdown)),
-                                                    move |_, cx| {
-                                                        cx.write_to_clipboard(
-                                                            ClipboardItem::new_string(
-                                                                text.to_string(),
-                                                            ),
-                                                        );
-                                                    },
-                                                )
-                                            })
-                                            .when_some(context_menu_link, |menu, url| {
-                                                menu.entry("Copy Link", None, move |_, cx| {
-                                                    cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(url.to_string()),
-                                                    );
-                                                })
-                                            })
-                                    }))
-                                })
-                        }),
+            .child(WithRemSize::new(preview_font_size).size_full().child(
+                crate::reading_page::scroll_area(
+                    self.render_markdown_element(window, cx),
+                    self.markdown.clone(),
+                    self.scroll_handle.clone(),
+                    background_color,
                 ),
-            )
+            ))
             .custom_scrollbars(
                 Scrollbars::for_settings::<EditorSettingsScrollbarProxy>()
                     .show_along(ScrollAxes::Vertical)
