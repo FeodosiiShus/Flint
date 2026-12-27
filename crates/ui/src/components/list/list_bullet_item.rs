@@ -1,4 +1,4 @@
-use crate::{ButtonLink, ListItem, prelude::*};
+use crate::{ButtonLink, prelude::*};
 use component::{Component, ComponentScope, example_group, single_example};
 use gpui::{IntoElement, ParentElement, SharedString};
 
@@ -31,11 +31,13 @@ impl ParentElement for ListBulletItem {
 }
 
 impl RenderOnce for ListBulletItem {
-    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let line_height = window.line_height() * 0.85;
 
-        ListItem::new("list-item")
-            .selectable(false)
+        div()
+            .w_full()
+            .px(DynamicSpacing::Base06.rems(cx))
+            .overflow_hidden()
             .child(
                 h_flex()
                     .w_full()
@@ -84,6 +86,7 @@ impl Component for ListBulletItem {
             single_example(
                 "Multiple Lines",
                 v_flex()
+                    .w(px(240.))
                     .child(ListBulletItem::new("First item"))
                     .child(ListBulletItem::new("Second item"))
                     .child(ListBulletItem::new("Third item"))

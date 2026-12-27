@@ -439,6 +439,12 @@ async fn a_checkpoint_goes_back_to_its_turn_although_a_message_joined_one(cx: &m
         cx.run_until_parked();
     }
     send(&thread, "/checkpoint restore 2", cx);
+    let folder = thread.read_with(cx, |thread, _| thread.directory.clone());
+    assert!(
+        cx.update(|cx| language::noted_user_restores(cx))
+            .contains(&folder),
+        "editors are told that the user put the files back"
+    );
     let forks = requests(&launcher, "session/fork");
     let notices = thread.read_with(cx, |thread, _| notices(thread));
     assert_eq!(forks.len(), 1, "{notices:?}");
