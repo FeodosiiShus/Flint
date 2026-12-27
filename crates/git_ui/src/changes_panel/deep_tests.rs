@@ -547,7 +547,12 @@ async fn a_commit_moves_the_diff_base_without_file_events(cx: &mut TestAppContex
 async fn a_reset_moves_the_diff_base_back_without_file_events(cx: &mut TestAppContext) {
     let (project, cx) = open_one_change_without_file_events(cx).await;
     let diff = committed_side_of_changed_file(&project, cx).await;
+    let fs = project.read_with(cx, |project, _| project.fs().as_fake());
+    fs.unpause_events_and_flush();
     stage_and_commit(&project, cx).await;
+    let base = diff.read_with(cx, |diff, cx| diff.base_text_string(cx));
+    assert_eq!(base.as_deref(), Some("after\n"));
+    fs.pause_events();
 
     repository_of(&project, cx)
         .update(cx, |repository, cx| {
