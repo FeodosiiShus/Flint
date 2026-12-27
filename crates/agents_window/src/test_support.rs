@@ -111,7 +111,13 @@ pub fn open_with_working_agent(
     code_window: AnyWindowHandle,
     cx: &mut App,
 ) -> anyhow::Result<AnyWindowHandle> {
-    open_with(Arc::new(SilentLauncher), "work", code_window, cx)
+    open_with(
+        Arc::new(SilentLauncher),
+        "work",
+        Vec::new(),
+        code_window,
+        cx,
+    )
 }
 
 pub fn open_with_conversation(
@@ -121,6 +127,7 @@ pub fn open_with_conversation(
     open_with(
         Arc::new(ConversationLauncher),
         "Fix the sum and run the tests",
+        Vec::new(),
         code_window,
         cx,
     )
@@ -129,6 +136,7 @@ pub fn open_with_conversation(
 fn open_with(
     launcher: Arc<dyn AgentLauncher>,
     prompt: &str,
+    arguments: Vec<String>,
     code_window: AnyWindowHandle,
     cx: &mut App,
 ) -> anyhow::Result<AnyWindowHandle> {
@@ -143,7 +151,7 @@ fn open_with(
                 harness,
                 command: AgentCommand {
                     program: PathBuf::from(harness.program()),
-                    arguments: Vec::new(),
+                    arguments,
                     environment: Vec::new(),
                 },
                 directory: directory.clone(),
@@ -175,7 +183,9 @@ fn open_with(
 struct DesignLauncher {
     session: &'static str,
     title: &'static str,
+    /// Notifications of the session, and requests of the agent, which have a `method`.
     updates: Vec<Value>,
+    ends_turn: bool,
 }
 
 impl AgentLauncher for DesignLauncher {
@@ -188,6 +198,7 @@ impl AgentLauncher for DesignLauncher {
         let (to_client, incoming) = mpsc::unbounded::<String>();
         let (outgoing, mut from_client) = mpsc::unbounded::<String>();
         let session = self.session;
+        let ends_turn = self.ends_turn;
         let updates =
             std::iter::once(json!({"sessionUpdate": "session_info_update", "title": self.title}))
                 .chain(self.updates.iter().cloned())
@@ -206,12 +217,16 @@ impl AgentLauncher for DesignLauncher {
                     Some("session/prompt") => updates
                         .iter()
                         .map(|update| {
+                            if update.get("method").is_some() {
+                                return update.clone();
+                            }
                             json!({
                                 "jsonrpc": "2.0",
                                 "method": "session/update",
                                 "params": {"sessionId": session, "update": update},
                             })
                         })
+                        .chain(ends_turn.then(|| answer(json!({"stopReason": "end_turn"}))))
                         .collect(),
                     _ => Vec::new(),
                 };
@@ -273,6 +288,28 @@ fn design_conversation() -> Vec<Value> {
     ]
 }
 
+impl AgentsWindow {
+    /// The design pictures show every agent as installed, so none of them is faded.
+    fn find_every_harness(&mut self, cx: &mut Context<Self>) {
+        // A search still running would replace what is set here.
+        self._detect_harnesses = Task::ready(());
+        self.installed = Harness::ALL
+            .iter()
+            .map(|harness| {
+                let command = AgentCommand {
+                    program: PathBuf::from(harness.program()),
+                    arguments: Vec::new(),
+                    environment: Vec::new(),
+                };
+                (*harness, Some(command))
+            })
+            .collect();
+        self.harnesses_detected = true;
+        self.harnesses_searched_at = Some(cx.background_executor().now());
+        cx.notify();
+    }
+}
+
 /// Opens the Agents window with the sessions and the conversation of its design pictures
 /// (`design/conversation.webp`), with made-up data.
 pub fn open_design_conversation(
@@ -281,6 +318,7 @@ pub fn open_design_conversation(
 ) -> anyhow::Result<AnyWindowHandle> {
     open_agents_window(Vec::new(), Some(code_window), cx);
     let agents_window = agents_window_handle(cx).context("the agents window did not open")?;
+    agents_window.update(cx, |this, _, cx| this.find_every_harness(cx))?;
     let prompt = "See what else in the repo we can prepare and update\n\
         https://github.com/example/project/pull/40";
     let sessions = [
@@ -311,6 +349,7 @@ pub fn open_design_conversation(
             } else {
                 Vec::new()
             },
+            ends_turn: false,
         });
         let id = agents_window.update(cx, |this, window, cx| {
             this.services.launcher = launcher;
@@ -357,4 +396,27 @@ pub fn open_design_conversation(
         this.activate_session(review, window, cx)
     })?;
     Ok(agents_window.into())
+}
+
+/// Opens the Agents window on one made-up session of omp that has sent `updates`, for the
+/// pictures of the parts of the design sheets.
+pub fn open_design_parts(
+    updates: Vec<Value>,
+    ends_turn: bool,
+    code_window: AnyWindowHandle,
+    cx: &mut App,
+) -> anyhow::Result<AnyWindowHandle> {
+    open_with(
+        Arc::new(DesignLauncher {
+            session: "parts",
+            title: "Review repo updates",
+            updates,
+            ends_turn,
+        }),
+        "See what else we can prepare",
+        // Without this omp runs every command unasked, and no question would show.
+        vec!["--approval-mode=write".into()],
+        code_window,
+        cx,
+    )
 }

@@ -43,6 +43,8 @@ use crate::{
 const JOINED_ROW_LIFETIME: Duration = Duration::from_millis(300);
 const LIST_OVERDRAW: Pixels = px(400.);
 /// What the rows keep free at each side, beside the gap of the window's frame.
+mod bottom_bar;
+
 const SIDE_INSET: Pixels = px(4.);
 const RING_PERIOD: Duration = Duration::from_millis(900);
 const RING_ARC_DOTS: usize = 10;
@@ -1034,7 +1036,7 @@ impl AgentsSidebar {
                     .child(
                         Icon::new(IconName::Warning)
                             .size(IconSize::XSmall)
-                            .color(Color::Warning),
+                            .color(ui::waiting_color(cx)),
                     )
                     .tooltip(Tooltip::text(message))
                     .into_any_element(),
@@ -1371,39 +1373,6 @@ impl AgentsSidebar {
         search_field(&self.filter_editor, Some(clear), window, cx)
             .mx(SIDE_INSET)
             .debug_selector(|| "agents-sidebar-filter".into())
-    }
-
-    fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let shows_history = self.history.is_some();
-        h_flex().flex_none().pl(px(1.)).pr_2().pb_2().pt_1().child(
-            div()
-                .debug_selector(|| "toggle-agents-history".into())
-                .child(
-                    Button::new("toggle-agents-history", "History")
-                        .style(ButtonStyle::Subtle)
-                        .size(ButtonSize::Medium)
-                        .label_size(LabelSize::Default)
-                        .color(Color::Muted)
-                        .start_icon(
-                            Icon::new(IconName::Clock)
-                                .size(IconSize::Medium)
-                                .color(Color::Muted),
-                        )
-                        .toggle_state(shows_history)
-                        .aria_label("History")
-                        .tooltip(Tooltip::for_action_title(
-                            if shows_history {
-                                "Hide History"
-                            } else {
-                                "Show History"
-                            },
-                            &ToggleHistory,
-                        ))
-                        .on_click(
-                            cx.listener(|_, _, _, cx| cx.emit(AgentsSidebarEvent::ToggleHistory)),
-                        ),
-                ),
-        )
     }
 
     fn render_list(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

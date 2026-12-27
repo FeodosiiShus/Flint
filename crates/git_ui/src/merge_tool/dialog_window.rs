@@ -499,7 +499,7 @@ impl Render for DialogWindowShell {
             }))
             .font(ui_font)
             .text_color(cx.theme().colors().text)
-            .bg(cx.theme().colors().elevated_surface_background)
+            .bg(ui::dialog_fill(cx))
             .child(self.content.clone())
             .when(self.blocking_children > 0, |this| {
                 this.child(div().absolute().top_0().left_0().size_full().occlude())

@@ -17,7 +17,7 @@
       "background.appearance": "opaque",
       "background": "#26282c",
       "surface.background": "#212326",
-      "elevated_surface.background": "#26282c",
+      "elevated_surface.background": "#2b2c30",
       "border": "#40434a",
       "border.variant": "#33353b",
       "border.focused": "#3871e1",
@@ -52,7 +52,9 @@
       // islands stand out from the frame around them even under a background image.
       "editor.background": "#191a1c",
       "editor.gutter.background": "#191a1c",
-      "editor.active_line.background": "#1f2024",
+      // A light fill, so that the line of the cursor is lighter than the island and than a
+      // background picture behind it.
+      "editor.active_line.background": "#ffffff0a",
       "editor.highlighted_line.background": "#1f2024",
       "toolbar.background": "#191a1c",
       "tab_bar.background": "#191a1c",
@@ -60,11 +62,11 @@
       "tab.active_background": "#233558",
       "panel.background": "#191a1c",
       "panel.focused_border": "#3871e1",
-      "scrollbar.thumb.background": "#80808059",
-      "scrollbar.thumb.hover_background": "#8080808c",
-      "scrollbar.thumb.active_background": "#808080c0",
+      "scrollbar.thumb.background": "#80808033",
+      "scrollbar.thumb.hover_background": "#80808066",
+      "scrollbar.thumb.active_background": "#80808099",
       "terminal.background": "#191a1c00",
-      "tab.test_file_background": "#1c261c",
+      "tab.test_file_background": "#98c3791a",
       // IntelliJ's Islands Dark scheme draws the gutter separator, the breadcrumbs border, the
       // indent guides and the right margin in `INDENT_GUIDE` and `RIGHT_MARGIN_COLOR`, both a step
       // above the island colour. It highlights a guide only while the caret sits on its column,
