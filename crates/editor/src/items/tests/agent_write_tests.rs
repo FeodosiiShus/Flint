@@ -611,3 +611,25 @@ async fn restoring_after_the_tab_was_closed_opens_the_users_version(cx: &mut gpu
     });
     assert_eq!(fs.load(PATH.as_ref()).await.unwrap(), "original\n");
 }
+
+#[gpui::test]
+async fn an_edit_that_one_write_kept_is_still_protected_after_the_next_save(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (fs, editor, cx) = open_with_room(cx).await;
+    type_and_save_at_the_top(&fs, cx).await;
+    agent_writes(&fs, "mine original\n\nend\nmiddle\n").await;
+    cx.run_until_parked();
+    cx.dispatch_action(crate::actions::MoveToEnd);
+    cx.simulate_input("tail\n");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+
+    agent_writes(&fs, "original\n\nend\nmiddle\ntail\n").await;
+    cx.run_until_parked();
+    restore_edits(cx);
+
+    editor.read_with(cx, |editor, cx| {
+        assert_eq!(editor.text(cx), "mine original\n\nend\nmiddle\ntail\n");
+    });
+}

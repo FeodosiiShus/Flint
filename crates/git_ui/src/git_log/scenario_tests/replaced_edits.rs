@@ -201,3 +201,22 @@ async fn checking_out_a_branch_into_the_worktree_offers_nothing(cx: &mut TestApp
 
     scenario.expect_reload_without_an_offer(&editor).await;
 }
+
+#[gpui::test]
+async fn the_discard_of_a_forced_checkout_offers_nothing(cx: &mut TestAppContext) {
+    let (mut scenario, repository, editor) = edited_file(cx).await;
+
+    let discarded =
+        scenario
+            .repository_at(&repository)
+            .update(&mut scenario.cx, |repository, _| {
+                let path = git::repository::repo_path("file.txt");
+                repository.discard_for_checkout(vec![path])
+            });
+    discarded
+        .await
+        .expect("the discard job runs")
+        .expect("the change is discarded");
+
+    scenario.expect_reload_without_an_offer(&editor).await;
+}
