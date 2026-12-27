@@ -1061,7 +1061,7 @@ mod tests {
                 cx.theme()
                     .colors()
                     .elevated_surface_background
-                    .opacity(ui::GLASS_TINT),
+                    .opacity(ui::DARK_SURFACE_TINT),
             )
         });
         let (painted_quads, scale_factor) =

@@ -479,7 +479,7 @@ impl RenderOnce for ThreadItem {
             Some(
                 Icon::new(IconName::Warning)
                     .size(IconSize::XSmall)
-                    .color(Color::Warning),
+                    .color(crate::waiting_color(cx)),
             )
         } else if self.notified {
             Some(

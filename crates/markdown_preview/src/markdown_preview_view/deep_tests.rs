@@ -926,6 +926,31 @@ fn open_preview_url_without_workspace_opens_decoded_path(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn open_preview_url_without_workspace_asks_about_an_unfamiliar_address(cx: &mut TestAppContext) {
+    struct TestWindow;
+    impl Render for TestWindow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+    let (_, cx) = cx.add_window_view(|_, _| TestWindow);
+    cx.update(|window, cx| {
+        open_preview_url(
+            SharedString::from("x-app://run"),
+            None,
+            None,
+            WeakEntity::new_invalid(),
+            None,
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url(), None);
+    assert!(cx.has_pending_prompt(), "the user is asked");
+}
+
+#[gpui::test]
 async fn handle_url_click_fragment_only_with_invalid_preview_is_safe(cx: &mut TestAppContext) {
     struct TestWindow;
     impl Render for TestWindow {

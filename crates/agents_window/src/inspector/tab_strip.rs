@@ -62,6 +62,7 @@ impl Inspector {
                 .child(
                     Label::new(name)
                         .size(LabelSize::Default)
+                        .when(tab.is_deleted, |this| this.strikethrough())
                         .when_some(self.change_status(&tab.path), |this, color| {
                             this.color(color)
                         }),

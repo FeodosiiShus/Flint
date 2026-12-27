@@ -710,7 +710,7 @@ impl Timeline {
                         .update(cx, |markdown, cx| markdown.replace(text, cx));
                 }
                 Entry::Vacant(entry) => {
-                    let markdown = cx.new(|cx| Markdown::new(text, None, None, cx));
+                    let markdown = AgentThread::reply_markdown(text, Some(&self.thread), cx);
                     let parsed = cx.observe(&markdown, |this, _, cx| {
                         if let Some(opened) = &this.opened {
                             opened.list.remeasure_items(0..opened.list.item_count());

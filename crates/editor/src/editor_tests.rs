@@ -48235,7 +48235,7 @@ async fn test_tsx_nested_jsx_member_expression_highlights(cx: &mut TestAppContex
     );
 
     let component_color = Hsla::green();
-    let theme = Arc::new(SyntaxTheme::new_test(vec![
+    let theme = Arc::new(theme::SyntaxTheme::new_test(vec![
         ("tag.component.jsx", component_color),
         ("type", Hsla::blue()),
         ("property", Hsla::red()),
@@ -48267,8 +48267,8 @@ async fn test_tsx_nested_jsx_member_expression_highlights(cx: &mut TestAppContex
 fn setup_syntax_highlighting(
     language: Arc<Language>,
     cx: &mut EditorTestContext,
-) -> Arc<SyntaxTheme> {
-    let syntax = Arc::new(SyntaxTheme::new_test(vec![
+) -> Arc<theme::SyntaxTheme> {
+    let syntax = Arc::new(theme::SyntaxTheme::new_test(vec![
         ("keyword", Hsla::red()),
         ("function", Hsla::blue()),
         ("variable", Hsla::green()),
@@ -48284,7 +48284,7 @@ fn setup_syntax_highlighting(
 
 fn setup_syntax_highlighting_with_theme(
     language: Arc<Language>,
-    syntax: Arc<SyntaxTheme>,
+    syntax: Arc<theme::SyntaxTheme>,
     cx: &mut EditorTestContext,
 ) {
     language.set_theme(&syntax);

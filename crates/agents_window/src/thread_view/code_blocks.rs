@@ -614,11 +614,12 @@ fn code_panel(cx: &App) -> Div {
     v_flex()
         .w_full()
         .min_w_0()
-        .p_3()
+        .px_3()
+        .py_2p5()
         .gap_1()
         .rounded(GLASS_RADIUS_MEDIUM)
         .bg(ui::flat_card_fill(cx))
-        .agent_text(AgentText::Code, cx)
+        .agent_text(AgentText::Output, cx)
 }
 
 #[derive(IntoElement)]
