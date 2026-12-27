@@ -223,7 +223,6 @@ def wait_for_measurement(code: str) -> None:
 
 
 def find(names: list[str], numbers: Path, wait_for: str | None = None) -> int:
-    """Downloads the newest numbers with the first of the names that has any."""
     artifacts_path = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/artifacts"
     found = False
     try:
