@@ -2050,15 +2050,10 @@ impl ContextMenu {
                                         })
                                         .unwrap_or_else(|| KeyBinding::for_action(&**action, cx));
 
-                                    div()
-                                        .ml_4()
-                                        .child(
-                                            binding.color(Color::Placeholder).disabled(*disabled),
-                                        )
-                                        .when(
-                                            *disabled && documentation_aside.is_some(),
-                                            |parent| parent.invisible(),
-                                        )
+                                    div().ml_4().child(binding.disabled(*disabled)).when(
+                                        *disabled && documentation_aside.is_some(),
+                                        |parent| parent.invisible(),
+                                    )
                                 }))
                                 .when(*disabled && documentation_aside.is_some(), |parent| {
                                     parent.child(

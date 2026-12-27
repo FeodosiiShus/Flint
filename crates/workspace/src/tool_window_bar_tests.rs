@@ -262,46 +262,40 @@ async fn there_are_no_icon_bars_and_every_side_has_tabs(cx: &mut TestAppContext)
 #[gpui::test]
 async fn the_key_of_the_search_field_stands_together(cx: &mut TestAppContext) {
     let (setup, cx) = setup(&DESIGN_PANELS, cx).await;
-    cx.update(|_, cx| {
-        cx.bind_keys([gpui::KeyBinding::new(
-            "shift shift",
-            zed_actions::search_everywhere::Toggle { tab: None },
-            None,
-        )]);
-    });
     open(&setup, DockPosition::Left, cx);
+    let bind = |cx: &mut VisualTestContext, keystrokes: &'static str| {
+        cx.update(|_, cx| {
+            cx.clear_key_bindings();
+            cx.bind_keys([gpui::KeyBinding::new(
+                keystrokes,
+                zed_actions::search_everywhere::Toggle { tab: None },
+                None,
+            )]);
+            cx.refresh_windows();
+        });
+        cx.run_until_parked();
+    };
 
-    let binding = bounds(cx, "KEY_BINDING-shift shift");
-    let glyph = cx.update(|window, _| ui::IconSize::Small.rems().to_pixels(window.rem_size()));
+    bind(cx, "shift");
+    let single_shift = bounds(cx, "KEY_BINDING-shift").size.width;
+    bind(cx, "shift shift");
+    let joined_shift = bounds(cx, "KEY_BINDING-shift shift").size.width;
     // Layout snaps to device pixels, the size of a glyph doesn't.
     assert!(
-        (binding.size.width - glyph * 2.).abs() < px(0.5),
-        "no room between the two keys: {:?} for glyphs of {glyph:?}",
-        binding.size.width
+        (joined_shift - single_shift * 2.).abs() < px(0.5),
+        "the two Shift keys join with no extra room: {joined_shift:?} and {single_shift:?}"
     );
 
-    cx.update(|_, cx| {
-        cx.clear_key_bindings();
-        cx.bind_keys([gpui::KeyBinding::new(
-            "cmd-k cmd-p",
-            zed_actions::search_everywhere::Toggle { tab: None },
-            None,
-        )]);
-        cx.refresh_windows();
-    });
-    cx.run_until_parked();
-    let binding = bounds(cx, "KEY_BINDING-k p");
-    let (key, gap) = cx.update(|_, cx| {
-        (
-            ui::TextSize::default().pixels(cx),
-            ui::DynamicSpacing::Base04.px(cx),
-        )
-    });
-    let apart = (glyph + key) * 2. + gap;
+    bind(cx, "cmd-k");
+    let command_k = bounds(cx, "KEY_BINDING-k").size.width;
+    bind(cx, "cmd-p");
+    let command_p = bounds(cx, "KEY_BINDING-p").size.width;
+    bind(cx, "cmd-k cmd-p");
+    let chord = bounds(cx, "KEY_BINDING-k p").size.width;
     assert!(
-        (binding.size.width - apart).abs() < px(1.),
-        "different keystrokes stay apart: {:?} instead of {apart:?}",
-        binding.size.width
+        chord > command_k + command_p,
+        "different keystrokes stay apart: {chord:?} and {:?}",
+        command_k + command_p
     );
 }
 

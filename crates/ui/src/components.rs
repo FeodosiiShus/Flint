@@ -39,6 +39,7 @@ mod redistributable_columns;
 mod resize_handle;
 mod right_click_menu;
 mod scrollbar;
+mod scrollbar_preview;
 mod shell_tabs;
 mod spinner;
 mod stack;

@@ -292,3 +292,11 @@ pub fn editor_content_with_blocks_and_size(
     }
     lines.join("\n")
 }
+
+impl Editor {
+    /// The text that the last drawn frame shows a part of.
+    pub fn painted_text(&self) -> Option<String> {
+        let position_map = self.last_position_map.as_ref()?;
+        Some(position_map.snapshot.buffer_snapshot().text())
+    }
+}

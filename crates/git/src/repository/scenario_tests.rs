@@ -1,9 +1,10 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 3098 lines")
+    expect(file_too_long, reason = "at most 3043 lines")
 )]
 mod contract_tests;
 mod fast_forward;
+mod merge;
 
 use super::*;
 use crate::status::DiffStat;
@@ -2040,40 +2041,6 @@ fn conflicting_linked_worktree(sandbox: &Sandbox) -> (PathBuf, PathBuf) {
 }
 
 #[gpui::test]
-async fn a_merge_conflict_in_a_linked_worktree_is_reported_only_there_and_aborts_cleanly(
-    cx: &mut TestAppContext,
-) {
-    let sandbox = Sandbox::new(cx);
-    let (main, linked) = conflicting_linked_worktree(&sandbox);
-    let main_head = head(&main);
-    let feature_head = head(&linked);
-    let main_repository = open(&main, cx);
-    let repository = open(&linked, cx);
-
-    let outcome = repository
-        .merge("main".to_string(), environment())
-        .await
-        .unwrap();
-
-    assert!(matches!(outcome, MergeOutcome::Conflicted { .. }));
-    assert_eq!(
-        repository.operation_in_progress().await.unwrap(),
-        Some(RepositoryOperation::Merge)
-    );
-    assert_eq!(main_repository.operation_in_progress().await.unwrap(), None);
-    assert!(repository.merge_message().await.unwrap().contains("main"));
-    assert_eq!(main_repository.merge_message().await, None);
-
-    repository.merge_abort(environment()).await.unwrap();
-
-    assert_eq!(repository.operation_in_progress().await.unwrap(), None);
-    assert_eq!(head(&linked), feature_head);
-    assert_eq!(read(&linked, "file.txt"), "feature\n");
-    assert_eq!(head(&main), main_head);
-    assert_eq!(porcelain(&main), "");
-}
-
-#[gpui::test]
 async fn a_rebase_conflict_in_a_linked_worktree_is_resolved_and_continued_there(
     cx: &mut TestAppContext,
 ) {
@@ -2085,7 +2052,6 @@ async fn a_rebase_conflict_in_a_linked_worktree_is_resolved_and_continued_there(
     let start = RebaseAction::Start {
         upstream: "main".to_string(),
         branch: None,
-        fork_point: false,
     };
 
     let outcome = repository.rebase(start, environment()).await.unwrap();
@@ -2143,7 +2109,6 @@ async fn rebasing_onto_a_branch_that_shares_its_name_with_a_tag_uses_the_branch(
             RebaseAction::Start {
                 upstream: "release".to_string(),
                 branch: None,
-                fork_point: false,
             },
             environment(),
         )
