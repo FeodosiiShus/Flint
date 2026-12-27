@@ -37,7 +37,7 @@ Accepting a side writes the file at once. The files are staged when the dialog c
 
 If you were writing a commit message before a cherry-pick or revert, it comes back when that commit window closes.
 
-**Close** stages the resolved files. If a file is only partly resolved, Flint asks first and then puts the original conflict back. `Esc`, `⌘W` and the window's close button don't ask, and leave the partial result you saved in the file.
+**Close**, `Esc`, `⌘W` and the window's close button stage the resolved files. If a file is only partly resolved, Flint asks first and then puts the original conflict back.
 
 If conflicts remain, a notification with a Resolve… link brings you back. After opening the dialog from the command palette there is no such notification.
 

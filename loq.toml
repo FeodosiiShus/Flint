@@ -588,7 +588,7 @@ max_lines = 2943
 
 [[rules]]
 path = "crates/git_ui/src/merge_tool/conflicts_dialog/flows.rs"
-max_lines = 1655
+max_lines = 1635
 
 [[rules]]
 path = "crates/git_ui/src/merge_tool/conflicts_dialog/state.rs"
