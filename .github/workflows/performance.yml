@@ -42,6 +42,43 @@ jobs:
           script/ci-plan plan --base HEAD^1 --output "${RUNNER_TEMP}/plan.json"
           >> "$GITHUB_OUTPUT"
 
+  build:
+    name: Build scenarios
+    needs: plan
+    if: needs.plan.outputs.performance == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_RELEASE_FAST_DEBUG: line-tables-only
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Set up Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          cache-key: linux-performance
+
+      - name: Build the scenarios
+        run: script/ci-performance build "${RUNNER_TEMP}/head"
+
+      # upload-artifact does not preserve executable permissions. A tar archive keeps the mode for
+      # the jobs that run the same binary for each group of scenarios.
+      - name: Archive the scenarios
+        run: tar -C "${RUNNER_TEMP}" -cf "${RUNNER_TEMP}/foreground.tar" head
+
+      - name: Share the scenarios
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: performance-foreground
+          path: ${{ runner.temp }}/foreground.tar
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
   memory:
     name: Memory and redraws
     needs: plan
@@ -75,7 +112,9 @@ jobs:
 
   performance:
     name: Performance (${{ matrix.part }})
-    needs: plan
+    needs:
+      - plan
+      - build
     if: needs.plan.outputs.performance == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -105,8 +144,14 @@ jobs:
         with:
           cache-key: linux-performance
 
-      - name: Build the scenarios
-        run: script/ci-performance build "${RUNNER_TEMP}/head"
+      - name: Download the scenarios
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: performance-foreground
+          path: ${{ runner.temp }}
+
+      - name: Restore the scenarios
+        run: tar -xf "${RUNNER_TEMP}/foreground.tar" -C "${RUNNER_TEMP}"
 
       - name: Install gungraun-runner and Valgrind
         uses: gungraun/setup-gungraun@c4b0ee72531e780f10f46002e9fbca5d2e31558b
@@ -181,6 +226,7 @@ jobs:
     name: Performance result
     needs:
       - plan
+      - build
       - memory
       - performance
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && (!cancelled() || contains(needs.*.result, 'failure')) }}
@@ -191,6 +237,7 @@ jobs:
         if: >-
           always() && (
             needs.plan.result != 'success'
+            || (needs.plan.outputs.performance == 'true' && needs.build.result != 'success')
             || (needs.plan.outputs.memory == 'true' && needs.memory.result != 'success')
             || (needs.plan.outputs.performance == 'true' && needs.performance.result != 'success')
           )
