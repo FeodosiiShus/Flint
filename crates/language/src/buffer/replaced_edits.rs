@@ -216,7 +216,7 @@ pub fn edit_history_written(cx: &App) -> impl Future<Output = ()> + use<> {
     }
 }
 
-/// Why the history could not be written.
+/// What to tell the user when the history could not be written or removed.
 pub struct EditHistoryFailure(pub String);
 
 impl gpui::Global for EditHistoryFailure {}
@@ -297,7 +297,11 @@ impl Buffer {
         cx.spawn(async move |cx| {
             if let Some(error) = written.await {
                 log::error!("writing the edit history: {error}");
-                cx.update(|cx| cx.set_global(EditHistoryFailure(error)));
+                cx.update(|cx| {
+                    let message =
+                        format!("The file is saved, but its edit history is not: {error}");
+                    cx.set_global(EditHistoryFailure(message));
+                });
             }
         })
         .detach();

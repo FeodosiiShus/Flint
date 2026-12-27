@@ -50,8 +50,16 @@ fn follow_settings(cx: &mut App) {
     };
     history.keep(is_kept);
     if !is_kept {
-        cx.background_spawn(async move { history.remove_unless_kept() })
-            .detach_and_log_err(cx);
+        let removed = cx.background_spawn(async move { history.remove_unless_kept() });
+        cx.spawn(async move |cx| {
+            if let Err(error) = removed.await {
+                log::error!("removing the edit history: {error:#}");
+                let message =
+                    format!("File history is off, but the copies could not be removed: {error:#}");
+                cx.update(|cx| cx.set_global(language::EditHistoryFailure(message)));
+            }
+        })
+        .detach();
     }
 }
 
@@ -61,11 +69,8 @@ fn report_failure(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     let Some(failure) = cx.try_global::<language::EditHistoryFailure>() else {
         return;
     };
-    let message = format!(
-        "The file is saved, but its edit history is not: {}",
-        failure.0
-    );
-    let toast = Toast::new(NotificationId::unique::<HistoryFailureToast>(), message);
+    let id = NotificationId::unique::<HistoryFailureToast>();
+    let toast = Toast::new(id, failure.0.clone());
     workspace.show_toast(toast, cx);
 }
 
