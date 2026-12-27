@@ -36,11 +36,13 @@ use util::paths::{PathExt as _, PathStyle};
 use workspace::{ModalView, Workspace, dock::DockPosition};
 use zed_actions::NewWorktreeBranchTarget;
 
+use self::refs_state::RefsState;
 use crate::notifications::show_error_toast;
 use crate::worktree_service::RemoteBranchName;
 
 #[cfg(test)]
 mod deep_tests;
+mod refs_state;
 
 actions!(
     git,
@@ -918,26 +920,6 @@ enum FormField {
     BranchList,
     Folder,
     Location,
-}
-
-#[derive(Debug)]
-enum RefsState {
-    NoRepository,
-    Loading,
-    Loaded(Arc<LoadedRefs>),
-    Failed(SharedString),
-}
-
-impl RefsState {
-    /// The refs, or why the form cannot ask for a worktree before they are read.
-    fn loaded(&self) -> Result<&Arc<LoadedRefs>, String> {
-        match self {
-            RefsState::Loaded(refs) => Ok(refs),
-            RefsState::Loading => Err("Loading branches…".to_string()),
-            RefsState::Failed(error) => Err(format!("Cannot read the branches: {error}")),
-            RefsState::NoRepository => Err("Choose a repository".to_string()),
-        }
-    }
 }
 
 /// The fields of a new worktree: repository, branch, folder and location. Hosts give it a surface

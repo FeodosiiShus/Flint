@@ -450,3 +450,70 @@ async fn one_folded_step_says_what_it_was_about_once_opened(cx: &mut TestAppCont
     draw(cx);
     assert_bounds(cx, "thread-tool-title-0");
 }
+
+fn knows_rust(markdown: &Entity<markdown::Markdown>, cx: &App) -> bool {
+    let languages = &markdown.read(cx).parsed_markdown().languages_by_name;
+    languages.get(&SharedString::from("rust")).is_some()
+}
+
+#[gpui::test]
+async fn code_outside_the_answer_is_highlighted_too(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let registry = Arc::new(language::LanguageRegistry::test(cx.executor()));
+    registry.add(language::rust_lang());
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    view.update(cx, |view, cx| {
+        view.thread.update(cx, |thread, _| {
+            thread.language_registry = Some(registry);
+        });
+    });
+    let code = "```rust\nfn main() {}\n```";
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    let agent = launcher.agent();
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "agent_thought_chunk",
+            "content": {"type": "text", "text": code}}),
+    );
+    agent.update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "plan", "title": "Plan",
+            "kind": "switch_mode", "status": "pending", "rawInput": {"plan": code}}),
+    );
+    agent.ask(
+        "ask-1",
+        "elicitation/create",
+        json!({"mode": "form", "sessionId": "session-1", "message": code,
+            "requestedSchema": {"type": "object", "properties": {
+                "value": {"type": "string"}}}}),
+    );
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        let thought = view
+            .thread
+            .read(cx)
+            .shown_entries()
+            .iter()
+            .position(|entry| matches!(entry, ThreadEntry::Thought { .. }));
+        view.timeline.update(cx, |timeline, cx| {
+            timeline.toggle_entry(thought.expect("the thought is shown"), cx)
+        });
+    });
+    draw(cx);
+
+    view.read_with(cx, |view, cx| {
+        let timeline = view.timeline.read(cx);
+        let thoughts = timeline.thoughts.values().collect::<Vec<_>>();
+        assert_eq!(thoughts.len(), 1);
+        assert!(knows_rust(thoughts[0], cx), "thought");
+        let plan = timeline.card_texts.values().next().expect("the plan");
+        assert!(knows_rust(plan, cx), "plan");
+        let card = view.composer_area.read(cx).elicitation_cards[0].read(cx);
+        let elicitation_card::ElicitationSubject::Question(question) = &card.subject else {
+            panic!("a question");
+        };
+        assert!(knows_rust(question, cx), "question");
+    });
+}

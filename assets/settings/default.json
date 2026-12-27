@@ -576,6 +576,8 @@
   "wrap_guides": [],
   // Hide the values of in variables from visual display in private files
   "redact_private_values": false,
+  // Keep copies of what you save for 5 days, and the newest one of each file for longer.
+  "keep_file_history": true,
   // The default number of lines to expand excerpts in the multibuffer by.
   "expand_excerpt_lines": 5,
   // The default number of context lines shown in multibuffer excerpts.

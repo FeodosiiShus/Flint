@@ -23,10 +23,9 @@ impl Inspector {
                         // that plays.
                         let is_shown =
                             matches!(tab.content, FileContent::Image(_) | FileContent::Video(_));
-                        if is_shown && tab.modified == Some(metadata.mtime) {
+                        if is_shown && tab.identity == Some(FileIdentity::of(&metadata)) {
                             return;
                         }
-                        tab.modified = Some(metadata.mtime);
                         if kind == FileKind::Video {
                             FileContent::Video(cx.new(|cx| VideoView::for_file(path.clone(), cx)))
                         } else {
@@ -88,10 +87,18 @@ impl Inspector {
             }
             FileKind::Image | FileKind::Video | FileKind::Audio | FileKind::Other => {}
         }
-        let fs = self.fs.clone();
-        let language_registry = self.language_registry.clone();
+        let unsaved = editor_files::unsaved_text(&path, cx);
+        let text = cx.background_spawn({
+            let (fs, path) = (self.fs.clone(), path.clone());
+            async move {
+                match unsaved {
+                    Some(text) => Ok(text.to_string()),
+                    None => load_text(fs.as_ref(), &path).await,
+                }
+            }
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let text = match load_text(fs.as_ref(), &path).await {
+            let text = match text.await {
                 Ok(text) => text,
                 Err(error) => {
                     this.update_in(cx, |this, window, cx| {
@@ -129,31 +136,11 @@ impl Inspector {
             }
 
             let buffer = cx.new(|cx| Buffer::local(text, cx));
-            let colored = cx.spawn({
-                let (buffer, path) = (buffer.clone(), path.clone());
-                async move |cx| {
-                    // Files of no known language stay plain text.
-                    let Some(language_registry) = language_registry
-                        .filter(|registry| registry.language_for_file_path(&path).is_some())
-                    else {
-                        return;
-                    };
-                    let Some(language) = language_registry
-                        .load_language_for_file_path(&path)
-                        .await
-                        .log_err()
-                    else {
-                        return;
-                    };
-                    buffer
-                        .update(cx, |buffer, cx| {
-                            buffer.set_language_registry(language_registry);
-                            buffer.set_language(Some(language), cx);
-                            buffer.parsing_idle()
-                        })
-                        .await;
-                }
-            });
+            let Ok(colored) =
+                this.update(cx, |this, cx| this.color(buffer.clone(), path.clone(), cx))
+            else {
+                return;
+            };
             // The colors come with the text unless they take longer than a reader would wait.
             let deadline = cx.background_executor().timer(COLORS_DEADLINE);
             let late_colors = match futures::future::select(colored, deadline).await {
@@ -170,6 +157,43 @@ impl Inspector {
             if let Some(colored) = late_colors {
                 colored.detach();
             }
+        })
+    }
+
+    /// Gives the text the colors of the language that the file's name stands for.
+    pub(super) fn color(
+        &self,
+        buffer: Entity<Buffer>,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let language_registry = self.language_registry.clone();
+        cx.spawn(async move |_, cx| {
+            // Files of no known language stay plain text.
+            let Some(language_registry) = language_registry
+                .filter(|registry| registry.language_for_file_path(&path).is_some())
+            else {
+                buffer.update(cx, |buffer, cx| {
+                    if buffer.language().is_some() {
+                        buffer.set_language(None, cx);
+                    }
+                });
+                return;
+            };
+            let Some(language) = language_registry
+                .load_language_for_file_path(&path)
+                .await
+                .log_err()
+            else {
+                return;
+            };
+            buffer
+                .update(cx, |buffer, cx| {
+                    buffer.set_language_registry(language_registry);
+                    buffer.set_language(Some(language), cx);
+                    buffer.parsing_idle()
+                })
+                .await;
         })
     }
 }

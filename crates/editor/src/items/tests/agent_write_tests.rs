@@ -1,6 +1,7 @@
 //! An agent writes a file that it read before the user's last edit, straight to the disk.
 
 use super::*;
+use std::sync::Arc;
 
 const PATH: &str = path!("/dir/file.txt");
 
@@ -651,4 +652,333 @@ async fn a_clean_restore_keeps_blank_lines_at_the_start_and_the_end(cx: &mut gpu
     restore_edits(cx);
 
     editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), saved));
+}
+
+/// Real files for the history, in a directory of its own.
+fn keep_history(cx: &mut VisualTestContext) -> (tempfile::TempDir, Arc<edit_history::History>) {
+    cx.executor().allow_parking();
+    let directory = tempfile::tempdir().expect("a directory");
+    let history = Arc::new(edit_history::History::new(
+        directory.path().join("history"),
+        edit_history::SIZE_LIMIT,
+    ));
+    cx.update(|_, cx| language::set_edit_history(history.clone(), cx));
+    (directory, history)
+}
+
+/// What another start of Flint would read, and whether it was written over.
+fn kept(directory: &tempfile::TempDir) -> Vec<(edit_history::Texts, bool)> {
+    let history =
+        edit_history::History::new(directory.path().join("history"), edit_history::SIZE_LIMIT);
+    history
+        .versions(PATH.as_ref())
+        .expect("the versions")
+        .iter()
+        .map(|version| (version.texts().expect("the texts"), version.is_overwritten))
+        .collect()
+}
+
+fn mine() -> edit_history::Texts {
+    edit_history::Texts {
+        before: "original\n".into(),
+        saved: "mine original\n".into(),
+    }
+}
+
+#[gpui::test]
+async fn an_edit_is_on_disk_when_another_program_writes_over_it(cx: &mut gpui::TestAppContext) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (directory, _history) = keep_history(cx);
+    fs.pause_events();
+    type_and_save(&fs, cx).await;
+    agent_writes(&fs, "original\n").await;
+
+    // Flint has noticed nothing yet, so a kill here leaves this.
+    assert_eq!(kept(&directory), [(mine(), false)]);
+
+    fs.unpause_events_and_flush();
+    cx.run_until_parked();
+
+    assert_eq!(kept(&directory), [(mine(), true)]);
+}
+
+#[gpui::test]
+async fn a_write_that_keeps_the_edit_marks_nothing(cx: &mut gpui::TestAppContext) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (directory, _history) = keep_history(cx);
+    fs.unpause_events_and_flush();
+    type_and_save(&fs, cx).await;
+
+    agent_writes(&fs, "mine original\nagent\n").await;
+    cx.run_until_parked();
+
+    assert_eq!(kept(&directory), [(mine(), false)]);
+}
+
+#[gpui::test]
+async fn a_private_file_is_not_written_to_the_history(cx: &mut gpui::TestAppContext) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (_directory, history) = keep_history(cx);
+    fs.insert_file(path!("/dir/.env"), b"KEY=1\n".to_vec())
+        .await;
+    fs.unpause_events_and_flush();
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/dir/.env"), cx)
+        })
+        .await
+        .expect("the file opens");
+
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "SECRET=2\n")], None, cx)
+    });
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .expect("the file is saved");
+    cx.run_until_parked();
+
+    assert!(history.paths().expect("the paths").is_empty());
+}
+
+#[gpui::test]
+async fn a_history_that_cannot_be_written_is_reported_and_the_file_is_saved(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (directory, _history) = keep_history(cx);
+    std::fs::write(directory.path().join("history"), "a file").expect("written");
+    fs.unpause_events_and_flush();
+
+    type_and_save(&fs, cx).await;
+    cx.run_until_parked();
+
+    let workspace = cx
+        .update(|window, _| window.root::<MultiWorkspace>().flatten())
+        .expect("the window has a workspace");
+    let shown = workspace.read_with(cx, |multi_workspace, cx| {
+        multi_workspace
+            .workspace()
+            .read(cx)
+            .notification_ids()
+            .len()
+    });
+    assert_eq!(shown, 1);
+}
+
+async fn save_an_edit(
+    fs: &Arc<FakeFs>,
+    cx: &mut VisualTestContext,
+) -> (Entity<Project>, Entity<language::Buffer>) {
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| project.open_local_buffer(PATH, cx))
+        .await
+        .expect("the file opens");
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "mine ")], None, cx));
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .expect("the file is saved");
+    (project, buffer)
+}
+
+#[gpui::test]
+async fn a_save_right_before_quitting_is_in_the_history(cx: &mut gpui::TestAppContext) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (directory, _history) = keep_history(cx);
+    let _open = save_an_edit(&fs, cx).await;
+
+    // The app as a whole, since quitting closes the window.
+    gpui::TestAppContext::update(cx, |cx| cx.shutdown());
+
+    assert_eq!(kept(&directory), [(mine(), false)]);
+}
+
+#[gpui::test(iterations = 20)]
+async fn the_saved_version_is_in_the_history_before_the_file_is_read_again(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (directory, _history) = keep_history(cx);
+    fs.unpause_events_and_flush();
+    let (_project, buffer) = save_an_edit(&fs, cx).await;
+    let kept_at_reload = Arc::new(std::sync::Mutex::new(None));
+    cx.update(|_, cx| {
+        let kept_at_reload = kept_at_reload.clone();
+        let path = directory.path().join("history");
+        cx.subscribe(&buffer, move |_, event, _| {
+            if matches!(event, language::BufferEvent::Reloaded) {
+                let history = edit_history::History::new(path.clone(), edit_history::SIZE_LIMIT);
+                let count = history.paths().expect("the paths").len();
+                *kept_at_reload.lock().expect("not poisoned") = Some(count);
+            }
+        })
+        .detach();
+    });
+
+    agent_writes(&fs, "original\n").await;
+    cx.run_until_parked();
+
+    assert_eq!(*kept_at_reload.lock().expect("not poisoned"), Some(1));
+}
+
+#[gpui::test]
+async fn a_save_that_takes_an_edit_back_is_in_the_history(cx: &mut gpui::TestAppContext) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (directory, _history) = keep_history(cx);
+    fs.unpause_events_and_flush();
+    type_and_save(&fs, cx).await;
+
+    // As often as it takes to take all of the typing back.
+    for _ in 0.."mine ".len() {
+        cx.dispatch_action(crate::actions::Undo);
+    }
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(fs.load(PATH.as_ref()).await.unwrap(), "original\n");
+
+    let newest = kept(&directory).pop().expect("a version");
+    assert_eq!(newest.0.saved, "original\n");
+}
+
+#[gpui::test]
+async fn versions_that_are_too_old_go_when_flint_starts(cx: &mut gpui::TestAppContext) {
+    let (_fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    cx.executor().allow_parking();
+    let directory = tempfile::tempdir().expect("a directory");
+    let history = Arc::new(edit_history::History::new(
+        directory.path().join("history"),
+        edit_history::SIZE_LIMIT,
+    ));
+    history
+        .record(PATH.as_ref(), &mine(), std::time::SystemTime::UNIX_EPOCH)
+        .expect("recorded");
+    let later = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(20);
+    history
+        .record(PATH.as_ref(), &mine(), later)
+        .expect("recorded");
+
+    cx.update(|_, cx| language::set_edit_history(history.clone(), cx));
+    cx.run_until_parked();
+
+    assert_eq!(kept(&directory).len(), 1);
+}
+
+#[gpui::test]
+async fn switching_the_history_off_removes_it_and_records_no_more(cx: &mut gpui::TestAppContext) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (directory, history) = keep_history(cx);
+    fs.unpause_events_and_flush();
+    type_and_save(&fs, cx).await;
+    assert_eq!(kept(&directory).len(), 1);
+
+    cx.update_global(|store: &mut settings::SettingsStore, cx| {
+        store.update_user_settings(cx, |content| {
+            content.keep_file_history = Some(false);
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_input("more ");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+
+    assert!(history.paths().expect("the paths").is_empty());
+    assert!(!directory.path().join("history").exists());
+}
+
+#[gpui::test]
+async fn a_private_file_opened_on_its_own_is_not_written_to_the_history(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (_directory, history) = keep_history(cx);
+    fs.insert_file(path!("/dir/.env"), b"KEY=1\n".to_vec())
+        .await;
+    fs.unpause_events_and_flush();
+    let project = Project::test(fs.clone(), [path!("/dir/.env").as_ref()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/dir/.env"), cx)
+        })
+        .await
+        .expect("the file opens");
+
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "SECRET=2\n")], None, cx)
+    });
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .expect("the file is saved");
+    cx.run_until_parked();
+
+    assert!(history.paths().expect("the paths").is_empty());
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_link_to_a_private_file_is_not_written_to_the_history(cx: &mut gpui::TestAppContext) {
+    let (_fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (_directory, history) = keep_history(cx);
+    // Links are followed on the real disk, so the same paths are made there.
+    let real = tempfile::tempdir().expect("a directory");
+    std::fs::write(real.path().join(".env"), "KEY=1\n").expect("written");
+    let link = real.path().join("link.txt");
+    std::os::unix::fs::symlink(".env", &link).expect("linked");
+    let fs = FakeFs::new(cx.executor());
+    fs.create_dir(real.path()).await.expect("a directory");
+    fs.insert_file(&link, b"KEY=1\n".to_vec()).await;
+    let project = Project::test(fs.clone(), [real.path()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| project.open_local_buffer(&link, cx))
+        .await
+        .expect("the file opens");
+
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "SECRET=2\n")], None, cx)
+    });
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .expect("the file is saved");
+    cx.run_until_parked();
+
+    assert!(history.paths().expect("the paths").is_empty());
+}
+
+#[gpui::test]
+async fn copies_that_could_not_be_removed_are_reported(cx: &mut gpui::TestAppContext) {
+    let (_fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (directory, _history) = keep_history(cx);
+    // Not a directory, so removing it as one fails.
+    std::fs::write(directory.path().join("history"), "a file").expect("written");
+
+    cx.update_global(|store: &mut settings::SettingsStore, cx| {
+        store.update_user_settings(cx, |content| {
+            content.keep_file_history = Some(false);
+        });
+    });
+    cx.run_until_parked();
+
+    let workspace = cx
+        .update(|window, _| window.root::<MultiWorkspace>().flatten())
+        .expect("the window has a workspace");
+    let shown = workspace.read_with(cx, |multi_workspace, cx| {
+        multi_workspace
+            .workspace()
+            .read(cx)
+            .notification_ids()
+            .len()
+    });
+    assert_eq!(shown, 1);
+}
+
+/// Measurement programs set their data directory after this, which fails once it was read.
+#[gpui::test]
+async fn the_editor_alone_starts_no_history(cx: &mut gpui::TestAppContext) {
+    init_test(cx, |_| {});
+
+    assert!(cx.update(|cx| language::edit_history(cx).is_none()));
 }
