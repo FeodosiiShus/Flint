@@ -1757,7 +1757,7 @@ fn component_corner_radii_differ_only_in_compact() {
     assert_eq!(compact.input, px(3.));
     assert_eq!(compact.banner, px(4.));
     assert_eq!(compact.button, px(8.));
-    assert_eq!(compact.checkbox, px(3.));
+    assert_eq!(compact.checkbox, px(4.));
     assert_eq!(compact.selection, px(6.));
     assert_eq!(compact.toolbar_widget, px(6.));
     assert_eq!(
