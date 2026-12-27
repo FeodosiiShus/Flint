@@ -60,6 +60,8 @@ A worktree is a second folder with another branch of the same repository checked
 
 By default the folder goes into `../worktrees` next to the repository. `git.worktree_directory` changes that, and the dialog remembers the last place you chose for each repository.
 
+The **Git: Worktree** picker also lists, opens and deletes worktrees. Creating one right away with `⌘Enter` (**Create Now**) makes no branch: the worktree starts with a detached HEAD, and the row shows its folder. Deleting a worktree closes the project that shows it. A locked worktree (`git worktree lock`) is not deleted, and Flint shows the reason; unlock it first.
+
 ## The Git tool window
 
 `⌘9` opens it.
