@@ -49,7 +49,7 @@ standard_field_case!(
 standard_field_case!(
     tooltip_standard_stays_opaque,
     SurfaceKind::Tooltip,
-    6.,
+    8.,
     1.,
     12.,
     8.,
@@ -532,38 +532,38 @@ macro_rules! dialog_width_pixels_case {
     };
 }
 
-dialog_width_pixels_case!(dialog_small_at_ten_rem, DialogWidth::Small, 10., 300.);
+dialog_width_pixels_case!(dialog_small_at_ten_rem, DialogWidth::Small, 10., 320.);
 dialog_width_pixels_case!(dialog_medium_at_10_rem, DialogWidth::Medium, 10., 360.);
 dialog_width_pixels_case!(dialog_large_at_10_rem, DialogWidth::Large, 10., 480.);
-dialog_width_pixels_case!(dialog_small_at_12_rem, DialogWidth::Small, 12., 360.);
+dialog_width_pixels_case!(dialog_small_at_12_rem, DialogWidth::Small, 12., 384.);
 dialog_width_pixels_case!(dialog_medium_at_12_rem, DialogWidth::Medium, 12., 432.);
 dialog_width_pixels_case!(dialog_large_at_12_rem, DialogWidth::Large, 12., 576.);
-dialog_width_pixels_case!(dialog_small_at_13_rem, DialogWidth::Small, 13., 390.);
+dialog_width_pixels_case!(dialog_small_at_13_rem, DialogWidth::Small, 13., 416.);
 dialog_width_pixels_case!(dialog_medium_at_13_rem, DialogWidth::Medium, 13., 468.);
 dialog_width_pixels_case!(dialog_large_at_13_rem, DialogWidth::Large, 13., 624.);
-dialog_width_pixels_case!(dialog_small_at_14_rem, DialogWidth::Small, 14., 420.);
+dialog_width_pixels_case!(dialog_small_at_14_rem, DialogWidth::Small, 14., 448.);
 dialog_width_pixels_case!(dialog_medium_at_14_rem, DialogWidth::Medium, 14., 504.);
 dialog_width_pixels_case!(dialog_large_at_14_rem, DialogWidth::Large, 14., 672.);
-dialog_width_pixels_case!(dialog_small_at_15_rem, DialogWidth::Small, 15., 450.);
+dialog_width_pixels_case!(dialog_small_at_15_rem, DialogWidth::Small, 15., 480.);
 dialog_width_pixels_case!(dialog_medium_at_15_rem, DialogWidth::Medium, 15., 540.);
 dialog_width_pixels_case!(dialog_large_at_15_rem, DialogWidth::Large, 15., 720.);
-dialog_width_pixels_case!(dialog_small_at_16_rem, DialogWidth::Small, 16., 480.);
+dialog_width_pixels_case!(dialog_small_at_16_rem, DialogWidth::Small, 16., 512.);
 dialog_width_pixels_case!(dialog_medium_at_16_rem, DialogWidth::Medium, 16., 576.);
 dialog_width_pixels_case!(dialog_large_at_16_rem, DialogWidth::Large, 16., 768.);
-dialog_width_pixels_case!(dialog_small_at_18_rem, DialogWidth::Small, 18., 540.);
+dialog_width_pixels_case!(dialog_small_at_18_rem, DialogWidth::Small, 18., 576.);
 dialog_width_pixels_case!(dialog_medium_at_18_rem, DialogWidth::Medium, 18., 648.);
 dialog_width_pixels_case!(dialog_large_at_18_rem, DialogWidth::Large, 18., 864.);
-dialog_width_pixels_case!(dialog_small_at_20_rem, DialogWidth::Small, 20., 600.);
+dialog_width_pixels_case!(dialog_small_at_20_rem, DialogWidth::Small, 20., 640.);
 dialog_width_pixels_case!(dialog_medium_at_20_rem, DialogWidth::Medium, 20., 720.);
 dialog_width_pixels_case!(dialog_large_at_20_rem, DialogWidth::Large, 20., 960.);
-dialog_width_pixels_case!(dialog_small_at_24_rem, DialogWidth::Small, 24., 720.);
+dialog_width_pixels_case!(dialog_small_at_24_rem, DialogWidth::Small, 24., 768.);
 dialog_width_pixels_case!(dialog_medium_at_24_rem, DialogWidth::Medium, 24., 864.);
 dialog_width_pixels_case!(dialog_large_at_24_rem, DialogWidth::Large, 24., 1152.);
 dialog_width_pixels_case!(
     dialog_small_at_13_5_rem_rounds,
     DialogWidth::Small,
     13.5,
-    405.
+    432.
 );
 dialog_width_pixels_case!(
     dialog_medium_at_13_5_rem_rounds,
@@ -581,7 +581,7 @@ dialog_width_pixels_case!(
     dialog_small_at_15_5_rem_rounds,
     DialogWidth::Small,
     15.5,
-    465.
+    496.
 );
 dialog_width_pixels_case!(
     dialog_medium_at_15_5_rem_rounds,

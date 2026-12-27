@@ -1549,7 +1549,7 @@ surface_standard_case!(
 surface_standard_case!(
     surface_tooltip_standard,
     SurfaceKind::Tooltip,
-    6.,
+    8.,
     12.,
     8.,
     SurfaceMaterial::Opaque,
@@ -1654,7 +1654,7 @@ concentric_radius_case!(concentric_zero_radius, 0., 0., 0.);
 #[test]
 fn dialog_widths_use_rems_and_round_pixels() {
     for (width, rems_value) in [
-        (DialogWidth::Small, 30.),
+        (DialogWidth::Small, 32.),
         (DialogWidth::Medium, 36.),
         (DialogWidth::Large, 48.),
     ] {

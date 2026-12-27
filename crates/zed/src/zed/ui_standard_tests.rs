@@ -1301,14 +1301,14 @@ fn close_button_hover_alpha_matches_the_new_ui() {
 
 #[test]
 fn dialog_width_small_medium_large_pixels() {
-    assert_eq!(ui::DialogWidth::Small.pixels(px(16.)), px(480.));
+    assert_eq!(ui::DialogWidth::Small.pixels(px(16.)), px(512.));
     assert_eq!(ui::DialogWidth::Medium.pixels(px(16.)), px(576.));
     assert_eq!(ui::DialogWidth::Large.pixels(px(16.)), px(768.));
 }
 
 #[test]
 fn dialog_width_rounds_pixels_for_fractional_rem_sizes() {
-    assert_eq!(ui::DialogWidth::Small.pixels(px(13.3)), px(399.));
+    assert_eq!(ui::DialogWidth::Small.pixels(px(13.3)), px(426.));
     assert_eq!(ui::DialogWidth::Medium.pixels(px(13.3)), px(479.));
 }
 

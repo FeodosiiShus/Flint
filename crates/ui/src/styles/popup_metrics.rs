@@ -1,5 +1,7 @@
 use gpui::{Pixels, px};
 
+use crate::GLASS_RADIUS_MEDIUM;
+
 const MENU_VERTICAL_PADDING: f32 = 7.;
 // IntelliJ menu rows are `List.rowHeight` plus the 1 px `PopupMenu.Selection.outerInsets` above
 // and below the pill, inside the 6 px `PopupMenu.borderInsets`, so the first pill still starts
@@ -104,7 +106,7 @@ pub struct TooltipMetrics {
 }
 
 pub const TOOLTIP_METRICS: TooltipMetrics = TooltipMetrics {
-    corner_radius: px(6.),
+    corner_radius: GLASS_RADIUS_MEDIUM,
     padding_top: px(8.),
     padding_x: px(12.),
     padding_bottom: px(9.),

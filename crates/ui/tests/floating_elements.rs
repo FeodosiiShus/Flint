@@ -17,8 +17,8 @@ use gpui::{
 };
 use settings::SettingsStore;
 use ui::{
-    ContextMenu, ContextMenuEntry, DocumentationSide, POPUP_MENU_METRICS, Popover, PopupRowMetrics,
-    PopupRowStyle, SurfaceKind, prelude::*,
+    AlertModal, ContextMenu, ContextMenuEntry, DocumentationSide, ModalFooter, POPUP_MENU_METRICS,
+    Popover, PopupRowMetrics, PopupRowStyle, SurfaceKind, Tooltip, prelude::*,
 };
 
 const POPOVER_PADDING: Pixels = px(12.);
@@ -26,10 +26,16 @@ const POPOVER_PADDING: Pixels = px(12.);
 const LIST_PADDING: Pixels = px(7.);
 const BORDER: Pixels = px(1.);
 
+const TOOLTIP_RADIUS: Pixels = px(8.);
+const ALERT_WIDTH: Pixels = px(480.);
+/// The size of the interface that `default.json` sets.
+const DEFAULT_REM_SIZE: Pixels = px(15.);
+
 struct Probe<F>(F);
 
 impl<F: Fn(&mut Window, &mut App) -> AnyElement + 'static> Render for Probe<F> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window.set_rem_size(DEFAULT_REM_SIZE);
         div().flex().items_start().p_4().child((self.0)(window, cx))
     }
 }
@@ -271,4 +277,97 @@ fn a_note_in_a_menu_reacts_neither_to_the_mouse_nor_to_the_keyboard(cx: &mut Tes
             "the note has no fill under the mouse"
         );
     });
+}
+
+#[gpui::test]
+fn a_question_is_480_px_wide(cx: &mut TestAppContext) {
+    let cx = open(cx, |_, _| {
+        AlertModal::new("question")
+            .title("Delete the branch?")
+            .child("2 commits are not pushed.")
+            .into_any_element()
+    });
+    let dialog = bounds_of(cx, SurfaceKind::Dialog.debug_selector());
+    assert_eq!(dialog.size.width, ALERT_WIDTH);
+}
+
+#[gpui::test]
+fn a_tooltip_has_corners_of_8_px(cx: &mut TestAppContext) {
+    let cx = open(cx, |window, cx| {
+        window
+            .use_keyed_state("tooltip", cx, |_, _| Tooltip::new("Close"))
+            .into_any_element()
+    });
+    let tooltip = bounds_of(cx, SurfaceKind::Tooltip.debug_selector());
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let surface = window
+            .painted_quads()
+            .into_iter()
+            .find(|quad| quad.bounds == tooltip.scale(scale))
+            .expect("the tooltip is painted");
+        assert_eq!(surface.corner_radii.top_left, TOOLTIP_RADIUS.scale(scale));
+    });
+}
+
+/// Opens a question with `choice` at the left of its buttons, and returns where these are.
+fn open_footer(
+    cx: &mut TestAppContext,
+    choice: Option<&'static str>,
+) -> (Bounds<Pixels>, Option<Bounds<Pixels>>, [Bounds<Pixels>; 2]) {
+    let button = |name: &'static str| {
+        div()
+            .debug_selector(move || name.into())
+            .child(Button::new(name, name).size(ButtonSize::Medium))
+    };
+    let cx = open(cx, move |_, _| {
+        AlertModal::new("question")
+            .title("Unrecognized project")
+            .footer(
+                ModalFooter::new()
+                    .start_slot::<Div>(choice.map(|choice| {
+                        div()
+                            .debug_selector(|| "CHOICE".into())
+                            .child(Label::new(choice))
+                    }))
+                    .end_button(button("Restricted"))
+                    .end_button(button("Trust")),
+            )
+            .into_any_element()
+    });
+    let dialog = bounds_of(cx, SurfaceKind::Dialog.debug_selector());
+    let buttons = ["Restricted", "Trust"].map(|name| bounds_of(cx, name));
+    let choice = cx.debug_bounds("CHOICE");
+    for button in &buttons {
+        assert!(
+            dialog.contains(&button.origin) && dialog.contains(&button.bottom_right()),
+            "the button {button:?} is inside the dialog {dialog:?}"
+        );
+    }
+    assert_eq!(dialog.right() - buttons[1].right(), POPOVER_PADDING);
+    (dialog, choice, buttons)
+}
+
+#[gpui::test]
+fn buttons_of_a_dialog_are_at_its_right(cx: &mut TestAppContext) {
+    open_footer(cx, None);
+}
+
+#[gpui::test]
+fn a_short_choice_shares_the_line_of_the_buttons(cx: &mut TestAppContext) {
+    let (dialog, choice, buttons) = open_footer(cx, Some("Don't ask again"));
+    let choice = choice.expect("the choice is painted");
+    assert_eq!(choice.left() - dialog.left(), POPOVER_PADDING);
+    assert!(choice.right() < buttons[0].left());
+    assert_eq!(choice.center().y, buttons[0].center().y);
+}
+
+#[gpui::test]
+fn a_long_choice_has_the_buttons_under_it(cx: &mut TestAppContext) {
+    let (_, choice, buttons) = open_footer(
+        cx,
+        Some("Trust all projects in the parent folder of this one too"),
+    );
+    let choice = choice.expect("the choice is painted");
+    assert!(choice.bottom() < buttons[0].top());
 }
