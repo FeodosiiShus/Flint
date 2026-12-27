@@ -55,7 +55,9 @@ impl AgentsWindow {
                 div()
                     .flex_initial()
                     .min_w_0()
-                    .pl(IslandMetrics::current(cx).gap)
+                    // As far in as the conversation below: the window's padding and the gap beside
+                    // the sidebar.
+                    .pl(IslandMetrics::current(cx).column_gap * 2.)
                     .child(title),
             )
             .child(div().flex_1().min_w(TITLE_ROW_MIN_GAP))

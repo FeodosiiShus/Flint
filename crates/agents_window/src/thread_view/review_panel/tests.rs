@@ -4,6 +4,7 @@ use gpui::{
     Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, TestAppContext, point, px, size,
 };
 use ui::IslandMetrics;
+use workspace::AppState;
 
 use crate::sidebar::tests::TestWindow;
 
@@ -13,6 +14,9 @@ const SHARE_KEY: &str = "agents_window_review_share";
 /// A wide window with a session whose changes are open beside the conversation.
 fn with_review(cx: &mut TestAppContext) -> TestWindow {
     let mut window = TestWindow::new(cx);
+    // Without it no panel opens.
+    let app_state = window.app_state.clone();
+    window.cx.update(|_, cx| AppState::set_global(app_state, cx));
     window.cx.simulate_resize(size(px(1900.), px(900.)));
     let session = window.add("/code/app", "one");
     window.click(&format!("agent-session-row-{session}"));
