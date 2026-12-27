@@ -2,6 +2,8 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 11738 lines")
 )]
+mod tab_colors;
+
 use crate::{
     CloseWindow, OpenOptions, OpenVisible, SplitDirection, ToggleZoom, Workspace,
     WorkspaceItemBuilder, ZoomIn, ZoomOut,
@@ -28,9 +30,9 @@ use futures::{StreamExt, stream::FuturesUnordered};
 use gpui::{
     Action, Anchor, AnyElement, AnyView, App, AsyncWindowContext, Bounds, ClickEvent, Context, Div,
     DragMoveEvent, Entity, EntityId, EventEmitter, ExternalPaths, FocusHandle, FocusOutEvent,
-    Focusable, Hsla, KeyContext, MouseButton, NavigationDirection, Pixels, Point, PromptLevel,
-    Render, ScrollHandle, Subscription, Task, TaskExt, WeakEntity, WeakFocusHandle, Window,
-    actions, anchored, canvas, deferred, prelude::*,
+    Focusable, KeyContext, MouseButton, NavigationDirection, Pixels, Point, PromptLevel, Render,
+    ScrollHandle, Subscription, Task, TaskExt, WeakEntity, WeakFocusHandle, Window, actions,
+    anchored, canvas, deferred, prelude::*,
 };
 use itertools::Itertools;
 use language::{Capability, DiagnosticSeverity};
@@ -51,6 +53,8 @@ use std::{
     },
     time::Duration,
 };
+pub use tab_colors::is_test_file_path;
+use tab_colors::{file_tab_cross_color, island_tab_file_color};
 use theme_settings::ThemeSettings;
 use ui::{
     ActivityIndicator, BackgroundImageArea, BackgroundImageTarget, CloseButton, CloseButtonSize,
@@ -60,7 +64,7 @@ use ui::{
 };
 use util::{
     ResultExt, debug_panic, markdown::MarkdownInlineCode, maybe, paths::PathStyle,
-    rel_path::RelPath, serde::default_true, truncate_and_remove_front,
+    serde::default_true, truncate_and_remove_front,
 };
 
 /// A selected entry in e.g. project panel.
@@ -3146,6 +3150,7 @@ impl Pane {
             ShowCloseButton::Always | ShowCloseButton::Hover => {
                 let close_button = CloseButton::new("close tab", CloseButtonSize::Inline)
                     .scale(close_scale.unwrap_or(1.))
+                    .icon_color(file_tab_cross_color(cx))
                     .on_click(cx.listener(move |pane, _, window, cx| {
                         pane.close_item_by_id(item_id, SaveIntent::Close, window, cx)
                             .detach_and_log_err(cx);
@@ -3490,7 +3495,6 @@ impl Pane {
         cx: &mut Context<Pane>,
     ) -> TabBar {
         tab_bar
-            .islands(true)
             .in_header(self.shows_tab_bar_in_tool_window_header())
             .when(
                 self.display_nav_history_buttons.unwrap_or_default(),
@@ -3611,7 +3615,6 @@ impl Pane {
             .child(pinned_tab_bar)
             .child(
                 TabBar::new("unpinned_tab_bar")
-                    .islands(true)
                     .child(self.render_unpinned_tabs_container(unpinned_tabs, tab_count, cx))
                     .fade_cut_tabs(&self.tab_bar_scroll_handle, self.unpinned_tab_count()),
             )
@@ -3753,7 +3756,7 @@ impl Pane {
         div()
             .id("tab_bar_drop_target")
             .min_w_6()
-            .h(TabBar::strip_height(true, cx))
+            .h(TabBar::strip_height(cx))
             .flex_grow_1()
             // HACK: This empty child is currently necessary to force the drop target to appear
             // despite us setting a min width above.
@@ -3797,7 +3800,7 @@ impl Pane {
             .id("pinned_tabs_border")
             .debug_selector(|| "pinned_tabs_border".into())
             .min_w_6()
-            .h(TabBar::strip_height(true, cx))
+            .h(TabBar::strip_height(cx))
             .flex_grow_1()
             // HACK: This empty child is currently necessary to force the drop target to appear
             // despite us setting a min width above.
@@ -5105,32 +5108,6 @@ pub fn item_indicator_color(item: &dyn ItemHandle, cx: &App) -> Option<Color> {
         (_, true) => Some(Color::Accent),
         (false, false) => None,
     }
-}
-
-const TEST_FILE_NAME_MARKERS: [&str; 2] = ["spec", "test"];
-const TEST_DIRECTORY_NAME: &str = "__tests__";
-
-fn is_test_file_path(path: &RelPath) -> bool {
-    let mut components = path.components();
-    let Some(file_name) = components.next_back() else {
-        return false;
-    };
-    let marked_file_name = file_name.rsplit_once('.').is_some_and(|(stem, _)| {
-        stem.split('.')
-            .skip(1)
-            .any(|segment| TEST_FILE_NAME_MARKERS.contains(&segment))
-    });
-    marked_file_name || components.any(|directory| directory == TEST_DIRECTORY_NAME)
-}
-
-fn island_tab_file_color(item: &dyn ItemHandle, cx: &App) -> Option<Hsla> {
-    if !ItemSettings::get_global(cx).file_colors
-        || item.buffer_kind(cx) == ItemBufferKind::Multibuffer
-    {
-        return None;
-    }
-    let project_path = item.project_path(cx)?;
-    is_test_file_path(&project_path.path).then(|| cx.theme().colors().tab_test_file_background)
 }
 
 fn island_tab_label_size(window: &Window, cx: &App) -> LabelSize {
@@ -9209,7 +9186,7 @@ mod tests {
 
         add_described_items(&pane, &HIDDEN_TABS_LABELS, cx);
 
-        let strip_height = cx.update(|_, cx| TabBar::strip_height(true, cx));
+        let strip_height = cx.update(|_, cx| TabBar::strip_height(cx));
         let tab = cx
             .debug_bounds("TAB-0")
             .expect("the first tab should be painted");

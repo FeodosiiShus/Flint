@@ -1,7 +1,7 @@
 #![forbid(clippy::mod_module_files)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 12854 lines")
+    expect(file_too_long, reason = "at most 12733 lines")
 )]
 #![allow(rustdoc::private_intra_doc_links)]
 //! This is the place where everything editor-related is stored (data-wise) and displayed (ui-wise).
@@ -26,8 +26,10 @@ mod document_colors;
 mod document_links;
 mod document_symbols;
 mod editor_settings;
+mod editor_style;
 mod element;
 mod emmet_ext;
+mod erased_editor;
 mod fold;
 mod folding_ranges;
 mod git;
@@ -44,7 +46,7 @@ mod lsp_ext;
 mod mouse_context_menu;
 pub mod movement;
 mod persistence;
-mod replaced_edits;
+pub mod replaced_edits;
 mod rust_analyzer_ext;
 pub mod scroll;
 mod selections_collection;
@@ -92,6 +94,20 @@ mod signature_help;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
 
+use crate::{
+    bookmarks::BookmarksTabState,
+    code_context_menus::CompletionsMenuSource,
+    editor_settings::MultiCursorModifier,
+    hover_links::{find_url, find_url_from_range},
+    inlays::{
+        InlineValueCache,
+        inlay_hints::{LspInlayHintData, inlay_hint_settings},
+    },
+    scroll::ScrollOffset,
+    selections_collection::resolve_selections_wrapping_blocks,
+    semantic_tokens::SemanticTokenState,
+    signature_help::{SignatureHelpHiddenBy, SignatureHelpState},
+};
 use ::git::{Blame, status::FileStatus};
 pub(crate) use actions::*;
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, BuildError};
@@ -131,6 +147,7 @@ pub use editor_settings::{
     DocumentColorsRenderMode, EditorSettings, EditorSettingsScrollbarProxy, OpenResultsIn,
     ScrollBeyondLastLine, ScrollbarAxes, SearchSettings, ui_scrollbar_settings_from_raw,
 };
+pub use editor_style::EditorStyle;
 pub use element::{
     CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine, PointForPosition,
     file_status_label_color, render_breadcrumb_text,
@@ -256,9 +273,7 @@ use std::{
 pub use text::Bias;
 use text::{BufferId, FromAnchor, OffsetUtf16, Rope, ToOffset as _, ToPoint as _};
 pub use text_editor_with_preview::{EditorPreview, PreviewLayout};
-use theme::{
-    AccentColors, ActiveTheme, GlobalTheme, PlayerColor, StatusColors, SyntaxTheme, Theme,
-};
+use theme::{AccentColors, ActiveTheme, GlobalTheme, PlayerColor, Theme};
 use theme_settings::{ThemeSettings, observe_buffer_font_size_adjustment};
 use ui::{
     CloseButton, CloseButtonSize, ContextMenu, IconButtonShape, Indicator, KeyBinding, Tooltip,
@@ -277,21 +292,6 @@ use workspace::{
 };
 pub use zed_actions::editor::RevealInFileManager;
 use zed_actions::editor::{MoveDown, MoveUp};
-
-use crate::{
-    bookmarks::BookmarksTabState,
-    code_context_menus::CompletionsMenuSource,
-    editor_settings::MultiCursorModifier,
-    hover_links::{find_url, find_url_from_range},
-    inlays::{
-        InlineValueCache,
-        inlay_hints::{LspInlayHintData, inlay_hint_settings},
-    },
-    scroll::ScrollOffset,
-    selections_collection::resolve_selections_wrapping_blocks,
-    semantic_tokens::SemanticTokenState,
-    signature_help::{SignatureHelpHiddenBy, SignatureHelpState},
-};
 
 pub const FILE_HEADER_HEIGHT: u32 = 2;
 pub const BUFFER_HEADER_PADDING: Rems = rems(0.25);
@@ -341,6 +341,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(GlobalBlameRenderer(Arc::new(())));
     cx.set_global(breadcrumbs::RenderBreadcrumbText(render_breadcrumb_text));
 
+    replaced_edits::init(cx);
     workspace::register_project_item::<Editor>(cx);
     workspace::FollowableViewRegistry::register::<Editor>(cx);
     workspace::register_serializable_item::<Editor>(cx);
@@ -508,45 +509,6 @@ pub enum SoftWrap {
     EditorWidth,
     /// Soft wrap line at the preferred line length or the editor width (whichever is smaller).
     Bounded(u32),
-}
-
-#[derive(Clone)]
-pub struct EditorStyle {
-    pub background: Hsla,
-    pub border: Hsla,
-    pub local_player: PlayerColor,
-    pub text: TextStyle,
-    pub scrollbar_width: Pixels,
-    pub syntax: Arc<SyntaxTheme>,
-    pub status: StatusColors,
-    pub inlay_hints_style: HighlightStyle,
-    pub unnecessary_code_fade: f32,
-    pub show_underlines: bool,
-}
-
-impl Default for EditorStyle {
-    fn default() -> Self {
-        static NONE_SYNTAX: std::sync::LazyLock<Arc<SyntaxTheme>> =
-            std::sync::LazyLock::new(|| Arc::new(SyntaxTheme::default()));
-        // Views build a style on every render, and these colors are parsed from their hex codes.
-        static DARK_STATUS: std::sync::LazyLock<StatusColors> =
-            std::sync::LazyLock::new(StatusColors::dark);
-        Self {
-            background: Hsla::default(),
-            border: Hsla::default(),
-            local_player: PlayerColor::default(),
-            text: TextStyle::default(),
-            scrollbar_width: Pixels::default(),
-            syntax: NONE_SYNTAX.clone(),
-            // HACK: Status colors don't have a real default.
-            // We should look into removing the status colors from the editor
-            // style and retrieve them directly from the theme.
-            status: DARK_STATUS.clone(),
-            inlay_hints_style: HighlightStyle::default(),
-            unnecessary_code_fade: Default::default(),
-            show_underlines: true,
-        }
-    }
 }
 
 pub fn make_inlay_hints_style(cx: &App) -> HighlightStyle {
@@ -1735,7 +1697,7 @@ impl Editor {
     }
 
     pub fn erased(&self, cx: &Context<Self>) -> Arc<dyn ErasedEditor> {
-        Arc::new(ErasedEditorImpl(cx.entity()))
+        Arc::new(erased_editor::ErasedEditorImpl(cx.entity()))
     }
 
     pub fn multi_line(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -11143,6 +11105,7 @@ impl Editor {
             inlay_hints_style: make_inlay_hints_style(cx),
             unnecessary_code_fade: settings.unnecessary_code_fade,
             show_underlines: self.diagnostics_enabled(),
+            placeholder_inset: Pixels::ZERO,
         }
     }
 
@@ -12286,128 +12249,6 @@ impl<T: InvalidationRegion> InvalidationStack<T> {
     }
 }
 
-#[derive(Clone)]
-struct ErasedEditorImpl(Entity<Editor>);
-
-impl ui_input::ErasedEditor for ErasedEditorImpl {
-    fn text(&self, cx: &App) -> String {
-        self.0.read(cx).text(cx)
-    }
-
-    fn set_text(&self, text: &str, window: &mut Window, cx: &mut App) {
-        self.0.update(cx, |this, cx| {
-            this.set_text(text, window, cx);
-        })
-    }
-
-    fn clear(&self, window: &mut Window, cx: &mut App) {
-        self.0.update(cx, |this, cx| this.clear(window, cx));
-    }
-
-    fn set_placeholder_text(&self, text: &str, window: &mut Window, cx: &mut App) {
-        self.0.update(cx, |this, cx| {
-            this.set_placeholder_text(text, window, cx);
-        });
-    }
-
-    fn set_multiline(&self, max_lines: Option<usize>, _window: &mut Window, cx: &mut App) {
-        self.0.update(cx, |this, cx| {
-            if let Some(max_lines) = max_lines {
-                this.set_mode(EditorMode::AutoHeight {
-                    min_lines: 1,
-                    max_lines: Some(max_lines),
-                });
-                this.set_soft_wrap_mode(language_settings::SoftWrap::EditorWidth, cx);
-            } else {
-                this.set_mode(EditorMode::SingleLine);
-            }
-            cx.notify();
-        });
-    }
-
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.0.read(cx).focus_handle(cx)
-    }
-
-    fn render(&self, window: &mut Window, cx: &App) -> AnyElement {
-        self.render_with_text_color(cx.theme().colors().text, window, cx)
-    }
-
-    fn render_with_text_color(&self, text_color: Hsla, _: &mut Window, cx: &App) -> AnyElement {
-        let settings = ThemeSettings::get_global(cx);
-        let theme_color = cx.theme().colors();
-
-        let text_style = TextStyle {
-            font_family: settings.ui_font.family.clone(),
-            font_features: settings.ui_font.features.clone(),
-            font_size: rems(0.875).into(),
-            font_weight: settings.ui_font.weight,
-            font_style: FontStyle::Normal,
-            line_height: relative(1.2),
-            color: text_color,
-            ..Default::default()
-        };
-        let editor_style = EditorStyle {
-            background: theme_color.ghost_element_background,
-            local_player: cx.theme().players().local(),
-            syntax: cx.theme().syntax().clone(),
-            text: text_style,
-            ..Default::default()
-        };
-        EditorElement::new(&self.0, editor_style).into_any()
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        &self.0
-    }
-
-    fn move_selection_to_end(&self, window: &mut Window, cx: &mut App) {
-        self.0.update(cx, |editor, cx| {
-            let editor_offset = editor.buffer().read(cx).len(cx);
-            editor.change_selections(
-                SelectionEffects::scroll(Autoscroll::Next),
-                window,
-                cx,
-                |s| s.select_ranges(Some(editor_offset..editor_offset)),
-            );
-        });
-    }
-
-    fn select_all(&self, window: &mut Window, cx: &mut App) {
-        self.0.update(cx, |editor, cx| {
-            editor.select_all(&Default::default(), window, cx);
-        });
-    }
-
-    fn subscribe(
-        &self,
-        mut callback: Box<dyn FnMut(ui_input::ErasedEditorEvent, &mut Window, &mut App) + 'static>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Subscription {
-        window.subscribe(&self.0, cx, move |_, event: &EditorEvent, window, cx| {
-            let event = match event {
-                EditorEvent::BufferEdited => ui_input::ErasedEditorEvent::BufferEdited,
-                EditorEvent::Blurred => ui_input::ErasedEditorEvent::Blurred,
-                _ => return,
-            };
-            (callback)(event, window, cx);
-        })
-    }
-
-    fn set_masked(&self, masked: bool, _window: &mut Window, cx: &mut App) {
-        self.0.update(cx, |editor, cx| {
-            editor.set_masked(masked, cx);
-        });
-    }
-
-    fn set_read_only(&self, read_only: bool, cx: &mut App) {
-        self.0.update(cx, |editor, cx| {
-            editor.set_read_only(read_only);
-            cx.notify();
-        });
-    }
-}
 impl<T> Default for InvalidationStack<T> {
     fn default() -> Self {
         Self(Default::default())

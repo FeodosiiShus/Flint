@@ -1,7 +1,7 @@
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::{AnyElement, Context, SharedString, Window};
 use theme::ActiveTheme as _;
-use ui::{GLASS_RADIUS_SMALL, Tooltip, prelude::*};
+use ui::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, Tooltip, prelude::*};
 use util::paths::PathWithPosition;
 
 use super::{
@@ -88,6 +88,14 @@ impl Timeline {
                 .w_full()
                 .min_w_0()
                 .gap_2()
+                // The command of a question is opaque, so that the warmth of its card stays out.
+                .when(
+                    needs_answer && !cx.theme().appearance().is_light(),
+                    |this| {
+                        this.rounded(GLASS_RADIUS_MEDIUM)
+                            .bg(colors.editor_background)
+                    },
+                )
                 .when(!needs_answer, |this| {
                     this.ml(px(7.))
                         .my_1()
@@ -130,10 +138,8 @@ impl Timeline {
                     IntoElement::into_any_element,
                 );
                 design::question_card(cx)
-                    .p_3()
-                    .gap_3()
                     .child(
-                        question_header(title, None)
+                        question_header(title, None, cx)
                             .debug_selector(move || format!("thread-tool-header-{index}")),
                     )
                     .children(context)
@@ -185,14 +191,18 @@ impl Timeline {
             .w_full()
             .min_w_0()
             .child(header)
-            .children(self.render_tool_sections(
-                index,
-                tool,
-                &prepared,
-                Some(&prepared.summary.label),
-                window,
-                cx,
-            ))
+            .children(
+                self.render_tool_sections(
+                    index,
+                    tool,
+                    &prepared,
+                    Some(&prepared.summary.label),
+                    window,
+                    cx,
+                )
+                // Room between the line of a command and what it printed.
+                .map(|sections| sections.pt_1()),
+            )
             .into_any_element()
     }
 

@@ -23,11 +23,6 @@ pub use format_distance::*;
 pub use search_input::*;
 pub use with_rem_size::*;
 
-/// Returns true if the current theme is light or vibrant light.
-pub fn is_light(cx: &mut App) -> bool {
-    cx.theme().appearance.is_light()
-}
-
 pub fn buffer_text_style(cx: &App) -> gpui::TextStyle {
     let settings = theme::theme_settings(cx);
     let buffer_font = settings.buffer_font(cx);

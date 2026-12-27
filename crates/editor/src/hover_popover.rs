@@ -1883,7 +1883,9 @@ mod tests {
                 let popup_fill = if cx.should_reduce_transparency() {
                     colors.elevated_surface_background
                 } else {
-                    colors.elevated_surface_background.opacity(ui::GLASS_TINT)
+                    colors
+                        .elevated_surface_background
+                        .opacity(ui::DARK_SURFACE_TINT)
                 };
                 window
                     .painted_quads()
@@ -1895,13 +1897,12 @@ mod tests {
                             && visible_bounds.top() >= popover_bounds.top()
                             && visible_bounds.right() <= popover_bounds.right()
                             && visible_bounds.bottom() <= popover_bounds.bottom()
-                            && (quad.border_color == colors.border_variant
+                            && (quad.border_color == ui::surface_border(cx)
                                 || quad.background.as_solid() == Some(popup_fill))
                     })
                     .count()
             })
         }
-
         cx.update_editor(|editor, window, cx| {
             let snapshot = editor.snapshot(window, cx);
             let anchor = snapshot
@@ -1913,7 +1914,6 @@ mod tests {
             .advance_clock(Duration::from_millis(get_hover_popover_delay(&cx) + 100));
         requests.next().await;
         cx.condition(|editor, _| editor.hover_state.visible()).await;
-
         cx.update_editor(|editor, _window, cx| {
             let popover = editor
                 .hover_state

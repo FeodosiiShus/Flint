@@ -415,7 +415,6 @@ pub enum RebaseAction {
     Start {
         upstream: String,
         branch: Option<String>,
-        fork_point: bool,
     },
     Continue,
     Skip,
@@ -2079,18 +2078,13 @@ async fn rebase_in_worktree(
     let rebase_was_in_progress =
         probe_operation_in_progress(&git_dir) == Some(RepositoryOperation::Rebase);
     let args = match &action {
-        RebaseAction::Start {
-            upstream,
-            branch,
-            fork_point,
-        } => {
+        RebaseAction::Start { upstream, branch } => {
             let upstream = qualify_ambiguous_reference(&git, upstream.clone(), &env).await?;
             if !rebase_was_in_progress {
                 ensure_rebase_keeps_local_files(&git, "rebase", &upstream, branch.as_deref(), &env)
                     .await?;
             }
             let mut args = vec!["rebase".to_string()];
-            args.extend(fork_point.then(|| "--fork-point".to_string()));
             args.push(upstream);
             args.extend(branch.iter().cloned());
             args
@@ -14357,7 +14351,6 @@ exit 2
                 RebaseAction::Start {
                     upstream: "main".to_string(),
                     branch: Some("feature".to_string()),
-                    fork_point: false,
                 },
                 Arc::new(test_commit_envs()),
             )
@@ -14390,7 +14383,6 @@ exit 2
                 RebaseAction::Start {
                     upstream: "no-such-ref".to_string(),
                     branch: None,
-                    fork_point: false,
                 },
                 Arc::new(test_commit_envs()),
             )
@@ -14416,7 +14408,6 @@ exit 2
                 RebaseAction::Start {
                     upstream: "main".to_string(),
                     branch: Some("feature".to_string()),
-                    fork_point: false,
                 },
                 env.clone(),
             )
@@ -14458,7 +14449,6 @@ exit 2
                 RebaseAction::Start {
                     upstream: "main".to_string(),
                     branch: Some("feature".to_string()),
-                    fork_point: false,
                 },
                 env.clone(),
             )
@@ -14515,7 +14505,6 @@ exit 2
                 RebaseAction::Start {
                     upstream: "main".to_string(),
                     branch: Some("feature".to_string()),
-                    fork_point: false,
                 },
                 env.clone(),
             )
@@ -16196,7 +16185,6 @@ printf 'Writing objects: 100%% (2/2), done.\nTo origin\n   abc..def  main -> mai
                 RebaseAction::Start {
                     upstream: "main".into(),
                     branch: Some("release".into()),
-                    fork_point: false,
                 },
                 Arc::new(HashMap::default()),
             )

@@ -995,11 +995,7 @@ fn fake_rebase(
     action: RebaseAction,
 ) -> Result<(RebaseOutcome, ConflictFiles)> {
     match action {
-        RebaseAction::Start {
-            upstream,
-            branch,
-            fork_point: _,
-        } => {
+        RebaseAction::Start { upstream, branch } => {
             let upstream = if upstream == "HEAD" {
                 state.current_branch_name.clone().unwrap_or(upstream)
             } else {

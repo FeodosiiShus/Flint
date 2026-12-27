@@ -11,9 +11,9 @@ What to use for what. The pictures are in [`elements/dark`](elements/dark) and [
 | Content of a window | `island`; `outlined_island` below a title row | radius 10, 6 px between islands; the second has its 1 px edge in `separator_color` | done |
 | Card the user acts on | `raised_card` | white 6 % (light: black 4 %), 1 px outline, radius 8 to 16 | done |
 | Code and output | `flat_card` | darker than its background, radius 8, no outline | done |
-| Menu, popover, picker | `popup_surface` | glass: blur 20, half of `elevated_surface` over it, 1 px outline, radius 12, shadow | done |
-| Dialog | `dialog_surface` | the same glass, radius 16, 480, 540 or 720 px wide, 32 px to the window's edges | done |
-| Notification | `balloon_surface` | the same glass, radius 12, 360 px wide | done |
+| Menu, popover, picker | `popup_surface` | dark: `elevated_surface`, solid (macOS: 94 % over a blur); light: glass, blur 20 with half of it. 1 px outline, radius 12, shadow | done |
+| Dialog | `dialog_surface` | the same surface, in a dark theme filled with `background`, radius 16, 480, 540 or 720 px wide, 32 px to the window's edges | done |
+| Notification | `balloon_surface` | the same surface, radius 12, 360 px wide | done |
 | Tooltip | `tooltip_surface` | opaque, radius 8 | 4 |
 | Header over scrolling content | `bar_surface` | glass without outline and shadow | done |
 
@@ -45,28 +45,28 @@ A button that waits for its own action shows `Spinner` in place of its icon and 
 | Search or filter | `InputField` with `search()` | the same with a magnifier, a cross once there is text, and options at the right; 30 px in a sidebar, 46 px in Search Everywhere | 2 |
 | Several lines | `InputField` with `lines(…)` | the same, grows to its limit and then scrolls | 2 |
 | Number | `NumberField` | an `InputField` with − and + | 2 |
-| Yes or no, in a form | `Checkbox` | 16 px, radius 4, 1 px outline; blue with a white mark when on | 2 |
-| Yes or no, takes effect at once | `Switch` | 26 × 16 px, blue when on | 2 |
-| One of a few, with explanations | `Radio` | 16 px circle, blue with a white dot when chosen | 2 |
+| Yes or no, in a form | `Checkbox` | 16 px, radius 4, 1 px outline; blue with a white mark when on | done |
+| Yes or no, takes effect at once | `Switch` | 26 × 16 px, blue when on | done |
+| One of a few, with explanations | `Radio` | 16 px circle, blue with a white dot when chosen | done |
 | One of many | `DropdownMenu` | looks like a field with a chevron, opens a menu as wide as itself | 2 |
-| Choice that needs a picture or a sentence | `ChoiceCard` | `raised_card`, the chosen one with a blue outline | 2 |
+| Choice that needs a picture or a sentence | `ChoiceCard` | `raised_card`, the chosen one with a blue outline | done |
 
 ## Navigation and lists
 
 | What | Use | Look | Group |
 | --- | --- | --- | --- |
 | Tab of a project, a file or a terminal | `PillTab` | 28 px, radius 8, light fill when open. The close cross always has its room, so a long name ends before it | done |
-| What a window shows, in its title row | `RowTitle` | 32 px, 15 px semibold in the strong text colour, icon 18 px; gets as narrow as its icon | done |
-| The actions of a window or a panel, in its title row | `ActionGroup` with `ActionGroupButton` | one light fill with a hairline and the light of glass along its upper edge, 32 px, radius 8; each action 32 × 28 px with an icon of 18 px; what is open has a fill; a line before the action that closes | done |
-| Row that holds the tabs of a pane | `TabBar` | 40 px, no line under it | 3 |
+| What a window shows, in its title row | `RowTitle` | 32 px, 13 px in the strong text colour, icon 16 px (light themes: 15 px semibold, icon 18 px); gets as narrow as its icon | done |
+| The actions of a window or a panel, in its title row | `ActionGroup` with `ActionGroupButton` | plain icons 4 px apart, without a frame; each action 28 × 28 px with an icon of 16 px; what is open has a fill (light themes keep one framed group) | done |
+| Row that holds the tabs of a pane | `TabBar` | 40 px, no line under it | done |
 | Tab of a side or a dialog | `SideTab` | bare word, 14 px apart, strong when open | done |
 | Row of a list | `ListItem` | 28 px, or dense, 24 px; radius 6, 8 px to the edges; with `tab_index` the keyboard reaches it | done |
 | Row of a tree | `ListItem` with `indent_level` and `toggle` | 16 px per level; `leaf()` keeps the room of the chevron | done |
-| Heading of a part of a list | `ListSubHeader` | 12 px, muted, no line | done |
+| Heading of a part of a list, of a whole list | `ListSubHeader`, `ListHeader` | 12 px, muted, no line | done |
 | Fold | `Disclosure` | chevron of 16 px that turns | done |
-| Table | `Table` | rows of 28 px, muted heading of 12 px, lines only under the heading | 3 |
+| Table | `Table` | rows of 28 px, muted heading of 12 px, lines only under the heading | done |
 | Edge the user drags | `ResizeHandle` | 6 px to grab, a blue line of 2 px under the mouse and while dragged; at rest nothing, or a line of 1 px where nothing else separates the parts | done |
-| Scrollbar | `Scrollbars` | 6 px, shows while scrolling as the system does | 3 |
+| Scrollbar | `Scrollbars` | 6 px, shows while scrolling as the system does | done |
 | Line between parts | `Divider` | 1 px `separator_color`, which also shows on the frame of a light theme | done |
 
 ### The height of a row
@@ -80,7 +80,7 @@ Both have the same fills: 6 % under the mouse, 9 % selected, 14 % pressed. The r
 
 ### The title row of a session
 
-The picture is `RowTitle.webp`. From the left: the room for the window buttons of macOS (`TRAFFIC_LIGHT_PADDING`, on Ubuntu 8 px), the sidebar and plus buttons, `RowTitle` from the left edge of the content, at least `TITLE_ROW_MIN_GAP` of free room, and `ActionGroup` 8 px before the right edge.
+The picture is `RowTitle.webp`. From the left: the room for the window buttons of macOS (`TRAFFIC_LIGHT_PADDING`, on Ubuntu 8 px), the sidebar and plus buttons, `RowTitle` from the left edge of the content, at least `TITLE_ROW_MIN_GAP` of free room, and `ActionGroup` 12 px before the right edge.
 
 - The row stays 40 px high (`title_bar_extent`), so that nothing jumps when `⌘I` changes the window. The parts are 32 px (`TITLE_ROW_ITEM_HEIGHT`).
 - In a narrow window the free room shrinks first, to 24 px, then the title, with an ellipsis, down to its icon. The actions never shrink and never disappear.
@@ -93,8 +93,8 @@ The picture is `RowTitle.webp`. From the left: the room for the window buttons o
 
 | What | Use | Look | Group |
 | --- | --- | --- | --- |
-| Menu | `ContextMenu` in a `PopoverMenu` or `right_click_menu` | rows of 28 px, radius 6, 6 px to the edges, keys at the right in placeholder colour | 4 |
-| Free content beside a control | `Popover` | 12 px inside | 4 |
+| Menu | `ContextMenu` in a `PopoverMenu` or `right_click_menu` | rows of 28 px, radius 6, 6 px to the edges, muted icons, keys at the right in placeholder colour; a text that is cut off is whole in a tooltip | done |
+| Free content beside a control | `Popover` | 12 px inside; `for_list()` for a list whose rows reach its edges | done |
 | Dialog | `Modal` with `ModalHeader`, `Section` and `ModalFooter` | title 13 px semibold, 12 px inside, buttons at the right, the main one last | 4 |
 | Question with two or three answers | `AlertModal` | 480 px, the icon beside the title | 4 |
 | Notification | `Balloon` | icon, title, text, at most two actions | 4 |
@@ -109,14 +109,14 @@ The picture is `RowTitle.webp`. From the left: the room for the window buttons o
 | Works, end known | `ProgressBar`, in a row `CircularProgress` | 4 px, blue, empty while nothing is done, red over its limit; the ring has a line of 2 px | done |
 | Works, in place of a bar | `ProgressBar::indeterminate` | the same bar, a blue piece runs through it from left to right; with Reduce Motion the whole bar is a muted blue | done |
 | Content isn't there yet | `LoadingGate` | nothing for a moment, then `Spinner` | done |
-| Nothing to show | `EmptyState` | icon of 24 px, a sentence, a second one in muted text, one action, centred | 5 |
-| Failed to load | `EmptyState` with `error()` | the same with the warning icon and "Try again" | 5 |
-| Note on top of content | `Banner` | radius 8, fill of 10 % in the colour of its severity, icon, text, actions at the right | 5 |
-| Small fact beside a name | `Chip` | 18 px, radius 4, 12 px text, light fill | 5 |
+| Nothing to show | `EmptyState` | icon of 24 px, a sentence, a second one in muted text, one action, centred | done |
+| Failed to load | `EmptyState` with `error()` | the same with the warning icon and "Try again" | done |
+| Note on top of content | `Banner` | radius 8, fill of 10 % in the colour of its severity, icon, text, actions at the right as buttons of 28 px; 12 px at both sides | done |
+| Small fact beside a name | `Chip` | 18 px, radius 4, 12 px text, light fill, no outline; `monospace()` for a hash or code; only a branch in the Git graph has one, in its colour | done |
 | Number beside a name | `Label` of 12 px, for errors in red | no fill; `SideTab` and `SidebarButton` draw it themselves | done |
-| Added and removed lines | `DiffStat` | `+12 −3`, 12 px, green and red | 5 |
-| Dot | `Indicator` | 6 px | 5 |
-| Keys | `KeyBinding`, with words `KeybindingHint` | 12 px, placeholder colour, no boxes | 5 |
+| Added and removed lines | `DiffStat` | `+12 −3`, 12 px, green and red | done |
+| Dot | `Indicator` | 6 px | done |
+| Keys | `KeyBinding`, with words `KeybindingHint` | 12 px, placeholder colour, no boxes; on a selected row the muted text colour in light themes and the text colour in dark themes, with Reduce Transparency the text colour; `ListItem` sees to it, and `row_content` in a row drawn by hand | done |
 
 ## Going away
 

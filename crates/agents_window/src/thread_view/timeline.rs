@@ -167,7 +167,7 @@ pub(crate) struct Timeline {
     disclosed: HashMap<EntryKey, bool>,
     /// The finished thoughts that are or were open, as Markdown.
     pub(super) thoughts: HashMap<EntryKey, Entity<Markdown>>,
-    card_texts: HashMap<CardKey, Entity<Markdown>>,
+    pub(super) card_texts: HashMap<CardKey, Entity<Markdown>>,
     pub(super) permission_prompts: Entity<PermissionPrompts>,
     pub(super) tools: ToolCache,
     pub(super) pulses: Pulses,
@@ -666,7 +666,7 @@ impl Timeline {
                     Entry::Occupied(entry) => entry.get().clone(),
                     Entry::Vacant(entry) => {
                         let text = SharedString::from(text.clone());
-                        let markdown = cx.new(|cx| Markdown::new(text, None, None, cx));
+                        let markdown = AgentThread::reply_markdown(text, Some(&self.thread), cx);
                         entry.insert(markdown.clone());
                         markdown
                     }
@@ -799,7 +799,7 @@ impl Timeline {
                 markdown
             }
             Entry::Vacant(entry) => {
-                let markdown = cx.new(|cx| Markdown::new(plan, None, None, cx));
+                let markdown = AgentThread::reply_markdown(plan, Some(&self.thread), cx);
                 entry.insert(markdown.clone());
                 markdown
             }
@@ -1423,7 +1423,7 @@ impl Timeline {
         location: Option<&PathWithPosition>,
         cx: &App,
     ) -> AnyElement {
-        let error = design::failure_color(cx);
+        let error = ui::danger_color(cx);
         let words = |text: SharedString, failed: Option<Range<usize>>| {
             div()
                 .min_w_0()
@@ -1758,7 +1758,6 @@ impl Timeline {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let colors = cx.theme().colors();
         if let Some((run, key)) = self.folded_run_at(index) {
             if run.rows.start == index {
                 let line = self.render_steps_line(index, run, &key, cx);
@@ -1869,7 +1868,7 @@ impl Timeline {
                         .px(px(14.))
                         .py(px(10.))
                         .agent_text(AgentText::Message, cx)
-                        .text_color(colors.text)
+                        .text_color(design::message_color(cx))
                         .child(body)
                         .children(toggle)
                 });

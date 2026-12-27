@@ -89,12 +89,20 @@ pub struct Button {
     key_binding_position: KeybindingPosition,
     alpha: Option<f32>,
     truncate: bool,
+    natural_width: bool,
     loading: bool,
-    spread_content: bool,
     leading: Option<AnyElement>,
+    icon_gap: Option<Pixels>,
 }
 
 impl Button {
+    /// Between the label and the icons beside it, where the design leaves more room than the
+    /// size of the button gives.
+    pub fn icon_gap(mut self, gap: Pixels) -> Self {
+        self.icon_gap = Some(gap);
+        self
+    }
+
     /// Creates a new [`Button`] with a specified identifier and label.
     ///
     /// This is the primary constructor for a [`Button`] component. It initializes
@@ -115,9 +123,10 @@ impl Button {
             key_binding_position: KeybindingPosition::default(),
             alpha: None,
             truncate: false,
+            natural_width: false,
             loading: false,
-            spread_content: false,
             leading: None,
+            icon_gap: None,
         }
     }
 
@@ -238,6 +247,13 @@ impl Button {
         self
     }
 
+    /// As wide as its text and padding, without the least width of a form button: for a plain
+    /// word beside other buttons, which that width would set apart from them.
+    pub fn natural_width(mut self) -> Self {
+        self.natural_width = true;
+        self
+    }
+
     /// Shows a [`Spinner`] in place of the `start_icon`, or of the label if there is no icon. The
     /// button keeps its width, and its label stays its name for screen readers.
     pub fn loading(mut self, loading: bool) -> Self {
@@ -252,16 +268,6 @@ impl Button {
 
     pub(crate) fn leading(mut self, element: Option<AnyElement>) -> Self {
         self.leading = element;
-        self
-    }
-
-    pub(crate) fn spread_content(mut self, spread: bool) -> Self {
-        self.spread_content = spread;
-        self
-    }
-
-    pub(crate) fn horizontal_padding(mut self, left: Pixels, right: Pixels) -> Self {
-        self.base = self.base.horizontal_padding(left, right);
         self
     }
 
@@ -507,11 +513,11 @@ impl RenderOnce for Button {
         let replaced_icon_width = self.start_icon.as_ref().map(Icon::size_rems);
 
         let metrics = ButtonMetrics::for_size(self.base.size, ui_density(cx));
-        let icon_gap = match metrics.icon_gap {
+        let icon_gap = match self.icon_gap.or(metrics.icon_gap) {
             Some(gap) => DefiniteLength::from(gap),
             None => DefiniteLength::from(DynamicSpacing::Base04.rems(cx)),
         };
-        if let Some(minimum_width) = metrics.minimum_width {
+        if let Some(minimum_width) = metrics.minimum_width.filter(|_| !self.natural_width) {
             self.base.base = self.base.base.min_w(minimum_width).justify_center();
         }
 
@@ -534,7 +540,6 @@ impl RenderOnce for Button {
             h_flex()
                 .when(self.truncate, |this| this.min_w_0().overflow_hidden())
                 .gap(icon_gap)
-                .when(self.spread_content, |this| this.w_full().justify_between())
                 .map(|this| match spinner_as_icon {
                     Some((width, spinner)) => this.child(
                         h_flex()

@@ -1,8 +1,8 @@
 use gpui::{App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, Window};
 use menu::{Cancel, Confirm};
 use ui::{
-    Checkbox, ContextMenu, DialogButton, DialogWidth, DropdownMenu, DropdownStyle, Modal,
-    ModalFooter, ModalHeader, Section, prelude::*,
+    Checkbox, ContextMenu, DialogButton, DialogWidth, DropdownMenu, Modal, ModalFooter,
+    ModalHeader, Section, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::ModalView;
@@ -121,7 +121,6 @@ impl Render for FindUsagesDialog {
                                             current_scope.display_name(),
                                             scope_menu,
                                         )
-                                        .style(DropdownStyle::Outlined)
                                         .full_width(true),
                                     ),
                                 ),

@@ -8,6 +8,8 @@ const MENU_ROW_INSET_Y: f32 = 1.;
 
 pub const POPOVER_Y_PADDING: Pixels = px(MENU_VERTICAL_PADDING * 2.);
 pub const POPOVER_VERTICAL_PADDING: Pixels = px(MENU_VERTICAL_PADDING);
+/// With the border of 1 px, the content of a popover starts 12 px from its edges.
+pub const POPOVER_CONTENT_PADDING: Pixels = px(11.);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PopupSurfaceMetrics {
@@ -47,12 +49,12 @@ impl PopupRowMetrics {
                 content_padding_x: px(8.),
             },
             PopupRowStyle::Menu => Self {
-                pill_height: px(24.),
-                pill_inset_x: px(7.),
+                pill_height: px(26.),
+                pill_inset_x: px(6.),
                 pill_inset_y: px(MENU_ROW_INSET_Y),
                 // Concentric with the 12 px popup, like macOS 26's menu selection.
-                pill_radius: px(5.),
-                content_padding_x: px(6.),
+                pill_radius: px(6.),
+                content_padding_x: px(8.),
             },
         }
     }
@@ -75,12 +77,12 @@ pub struct PopupMenuMetrics {
 
 pub const POPUP_MENU_METRICS: PopupMenuMetrics = PopupMenuMetrics {
     vertical_padding: px(MENU_VERTICAL_PADDING - MENU_ROW_INSET_Y),
-    icon_column_width: px(18.),
-    icon_column_gap: px(4.),
-    separator_height: px(9.),
-    separator_line_offset: px(4.),
+    icon_column_width: px(16.),
+    icon_column_gap: px(8.),
+    separator_height: px(13.),
+    separator_line_offset: px(6.),
     separator_line_thickness: px(1.),
-    separator_inset: px(10.),
+    separator_inset: px(13.),
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]

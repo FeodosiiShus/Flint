@@ -31,6 +31,8 @@ The rest of this page lists what comes from [JetBrains/intellij-community](https
 
 Which files of an answer are shown as cards, by their extension, in `crates/agents_window/src/thread/agent_file.rs` and `crates/agents_window/src/thread_view/file_cards.rs`, follows the idea of `packages/shared/src/mediaPreview.ts` of [T3 Code](https://github.com/pingdotgg/t3code), commit `142829be`. No code was copied. MIT, Copyright (c) 2026 T3 Tools Inc.
 
+Which files of a Git directory say that the checkout, the branches or the worktrees changed, in `crates/agents_window/src/checkout_watch/git_dir_watch.rs`, follows the behavior of `plugins/git4idea/backend/src/repo/GitRepositoryUpdater.kt` and `GitRepositoryFiles.java` of IntelliJ, as of 2026-12-27. No code was copied.
+
 ## Code and colors
 
 | In Flint                                                                                  | Source                                                                                                                                                                                                                    | Commit or tag                              |
@@ -127,4 +129,4 @@ Tag `idea/243.22562.145`. `vcs_author.svg` is the outline layer of `platform/ico
 These also carry the JetBrains copyright header, but their source files and commits weren't recorded when they were added:
 
 - `arrow_down`, `arrow_left`, `arrow_right`, `arrow_up`, `arrow_up_right`, `case_sensitive`, `check`, `chevron_down`, `chevron_down_up`, `chevron_left`, `chevron_right`, `chevron_up`, `chevron_up_down`, `close`, `copy`, `ellipsis`, `ellipsis_vertical`, `file_icons/chevron_down`, `file_icons/chevron_right`, `file_icons/folder`, `file_icons/folder_open`, `file_lock`, `folder`, `folder_open`, `general_hide`, `git_branch`, `gutter_fold`, `gutter_fold_bottom`, `gutter_unfold`, `gutter_unfold_mirrored`, `info`, `magnifying_glass`, `menu`, `pin`, `plus`, `regex`, `settings`, `trash`, `warning`, `whole_word`, `x_circle` in `assets/icons`
-- all SVG files in `assets/images/file_icons`, except `css`, `docker`, `editorconfig`, `env`, `gitignore`, `javascript`, `text`, `typescript` and `yaml` (and their `_dark` twins), which are Flint's own
+- all SVG files in `assets/images/file_icons`, except `css`, `docker`, `editorconfig`, `env`, `gitignore`, `javascript`, `text`, `typescript` and `yaml` and `typescript_test` (and their `_dark` twins) and `json_dark`, which are Flint's own

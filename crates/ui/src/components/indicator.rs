@@ -1,5 +1,5 @@
 use super::AnyIcon;
-use crate::prelude::*;
+use crate::{INDICATOR_DOT_SIZE, prelude::*};
 
 #[derive(Default)]
 enum IndicatorKind {
@@ -71,8 +71,7 @@ impl RenderOnce for Indicator {
             IndicatorKind::Icon(icon) => container
                 .child(icon.map(|icon| icon.custom_size(rems_from_px(8_f32)).color(self.color))),
             IndicatorKind::Dot => container
-                .w_1p5()
-                .h_1p5()
+                .size(INDICATOR_DOT_SIZE)
                 .rounded_full()
                 .bg(self.color.color(cx)),
             IndicatorKind::Bar => container
@@ -170,5 +169,42 @@ impl Component for Indicator {
                 ),
             ])
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    struct Dot;
+
+    impl Render for Dot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            h_flex().size_full().items_start().child(
+                div()
+                    .debug_selector(|| "DOT".into())
+                    .flex_none()
+                    .child(Indicator::dot()),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn a_dot_is_6_px_at_any_font_size_of_the_app(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Dot);
+        for rem in [13., 15., 20.] {
+            cx.update(|window, cx| {
+                window.set_rem_size(px(rem));
+                window.draw(cx).clear(cx);
+            });
+            let dot = cx.debug_bounds("DOT").expect("the dot is drawn");
+            assert_eq!(dot.size, gpui::size(px(6.), px(6.)), "at {rem} px");
+        }
     }
 }
