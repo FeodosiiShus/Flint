@@ -8,6 +8,7 @@
     expect(file_too_long, reason = "at most 9311 lines")
 )]
 mod changed_ignore_rules;
+mod linked_git_dir;
 mod worktree_settings_tests;
 
 use anyhow::Result;
