@@ -24,7 +24,6 @@ mod trusted_worktrees;
 mod worktree_removal;
 mod yarn;
 
-use remote_reset::open_real_git_project;
 use anyhow::Result;
 use async_trait::async_trait;
 use buffer_diff::{
@@ -72,6 +71,7 @@ use project::{
     *,
 };
 use rand::{Rng as _, rngs::StdRng};
+use remote_reset::open_real_git_project;
 use serde_json::json;
 use settings::{GlobalLspSettingsContent, SettingsStore, SplicingVec};
 #[cfg(target_os = "linux")]
