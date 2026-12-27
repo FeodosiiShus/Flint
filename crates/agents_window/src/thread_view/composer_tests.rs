@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 mod controls_tests;
 mod deep_ui;
 mod file_card_tests;
+mod link_menu_tests;
 mod steps_tests;
 mod strip_tests;
 mod subagent_tests;
