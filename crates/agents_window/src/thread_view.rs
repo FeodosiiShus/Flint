@@ -10,16 +10,16 @@ use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Context, DismissEvent, Element, ElementId, Entity,
     FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement, KeyDownEvent,
     LayoutId, Pixels, SharedString, Style, StyleRefinement, Subscription, Task, WeakEntity, Window,
-    actions, canvas, point, px, relative, size,
+    actions, point, px, relative, size,
 };
 use settings::{Settings as _, SettingsStore};
 use theme_settings::ThemeSettings;
-use ui::{IslandMetrics, PanelEdge, SurfaceMotion, SurfacePresence, outlined_island, prelude::*};
+use ui::{IslandMetrics, PanelEdge, SurfacePresence, outlined_island, prelude::*};
 use workspace::AppState;
 
 use crate::{
     StopTurn, ToggleReview, floating_card,
-    inspector::{self, Folder, Inspector, InspectorEvent},
+    inspector::{Folder, Inspector, InspectorEvent},
     open_in_editor,
     thread::{AgentThread, ThreadEntry, ThreadStatus},
     usage::UsageMonitor,
@@ -46,7 +46,9 @@ mod pictures;
 mod prompt_history;
 mod pulse;
 mod review_panel;
-use review_panel::{PanelPlacement, PlacedReview};
+#[cfg(test)]
+use review_panel::PanelPlacement;
+use review_panel::PlacedReview;
 mod row_menu;
 mod session_controls;
 mod steps;
@@ -727,7 +729,6 @@ impl Focusable for ThreadView {
 }
 
 impl Render for ThreadView {
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         {

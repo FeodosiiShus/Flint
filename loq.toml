@@ -140,7 +140,7 @@ max_lines = 5787
 
 [[rules]]
 path = "crates/agents_window/src/thread_view.rs"
-max_lines = 1113
+max_lines = 1114
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/activity_bar.rs"

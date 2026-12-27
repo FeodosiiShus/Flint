@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use db::kvp::KeyValueStore;
-use gpui::{DragMoveEvent, Global, MouseButton, MouseUpEvent, Task, deferred};
+use gpui::{DragMoveEvent, Global, MouseButton, MouseUpEvent, StyleRefinement, Task, deferred};
 use ui::{IslandMetrics, PanelEdge, ResizeHandle, SurfaceMotion, prelude::*};
 use util::ResultExt as _;
 
@@ -95,7 +95,7 @@ fn choose_share(share: Option<f32>, cx: &mut App) {
 }
 
 #[derive(Clone)]
-struct DraggedReviewPanel;
+pub(super) struct DraggedReviewPanel;
 
 impl Render for DraggedReviewPanel {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
