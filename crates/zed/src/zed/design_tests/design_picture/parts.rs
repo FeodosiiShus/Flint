@@ -18,9 +18,7 @@ fn step(id: &str, name: &str, kind: &str, input: Value, details: Value, output: 
 }
 
 fn steps_and_questions() -> Vec<Value> {
-    let entry = |content: &str, status: &str| {
-        json!({"content": content, "priority": "medium", "status": status})
-    };
+    let entry = |content: &str, status: &str| json!({"content": content, "priority": "medium", "status": status});
     vec![
         step(
             "read",
@@ -68,11 +66,7 @@ fn steps_and_questions() -> Vec<Value> {
     ]
 }
 
-fn open_parts(
-    project: &mut Project,
-    updates: Vec<Value>,
-    ends_turn: bool,
-) -> VisualTestContext {
+fn open_parts(project: &mut Project, updates: Vec<Value>, ends_turn: bool) -> VisualTestContext {
     let code_window = project.cx.update(|window, _| window.window_handle());
     let agents_window = TestAppContext::update(&mut project.cx, |cx| {
         agents_window::test_support::open_design_parts(updates, ends_turn, code_window, cx)

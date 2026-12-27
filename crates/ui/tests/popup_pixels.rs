@@ -16,8 +16,8 @@ use settings::{SettingsStore, ThemeColorsContent, ThemeStyleContent};
 use std::sync::Arc;
 use theme::LoadThemes;
 use ui::{
-    ActiveTheme, ContextMenu, POPUP_MENU_METRICS, POPUP_SURFACE_METRICS,
-    PopupRowMetrics, PopupRowStyle, StyledSurface, TOOLTIP_METRICS, tooltip_container,
+    ActiveTheme, ContextMenu, POPUP_MENU_METRICS, POPUP_SURFACE_METRICS, PopupRowMetrics,
+    PopupRowStyle, StyledSurface, TOOLTIP_METRICS, tooltip_container,
 };
 
 const TRANSLUCENT_ELEVATED_SURFACE: &str = "#22272f99";

@@ -41,7 +41,7 @@ use crate::{
     symbols::{self, SymbolScope},
     text,
 };
-use query_field::query_text;
+use query_field::query_row;
 
 pub(crate) const SEARCH_DEBOUNCE: Duration = Duration::from_millis(100);
 mod query_field;
@@ -51,8 +51,6 @@ const ALL_TAB_FILE_LIMIT: usize = 6;
 const ALL_TAB_SYMBOL_LIMIT: usize = 6;
 const ALL_TAB_ACTION_LIMIT: usize = 6;
 const ALL_TAB_TEXT_LIMIT: usize = 6;
-const FIELD_HEIGHT: Pixels = px(46.);
-const FIELD_GAP: Pixels = px(10.);
 const TEXT_INSET: Pixels = px(16.);
 const TABS_PADDING_BOTTOM: Pixels = px(6.);
 const ROW_HEIGHT: Pixels = px(30.);
@@ -1408,27 +1406,9 @@ impl PickerDelegate for SearchEverywhereDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Div> {
-        let field = h_flex()
-            .debug_selector(|| "search_everywhere_field".into())
-            .h(FIELD_HEIGHT)
-            .flex_none()
-            .px(TEXT_INSET)
-            .gap(FIELD_GAP)
-            .overflow_hidden()
-            .child(
-                Icon::new(IconName::MagnifyingGlass)
-                    .size(IconSize::Medium)
-                    .color(Color::Placeholder),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(query_text(editor, window, cx)),
-            );
         Some(
             v_flex()
-                .child(field)
+                .child(query_row(editor, window, cx))
                 .child(self.render_header(window, cx))
                 .child(div().h_px().w_full().bg(cx.theme().colors().border_variant)),
         )

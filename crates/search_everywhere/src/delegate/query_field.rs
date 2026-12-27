@@ -1,18 +1,40 @@
 use std::sync::Arc;
 
 use editor::{Editor, EditorElement, EditorStyle};
-use gpui::{AnyElement, App, Entity, TextStyle, Window, relative};
+use gpui::{AnyElement, App, Entity, Pixels, TextStyle, Window, px, relative};
 use picker::ErasedEditor;
 use settings::Settings as _;
 use theme_settings::ThemeSettings;
 use ui::{TextSize, prelude::*};
 
+use super::TEXT_INSET;
+
+const FIELD_HEIGHT: Pixels = px(46.);
+const FIELD_GAP: Pixels = px(10.);
+
+pub(super) fn query_row(editor: &Arc<dyn ErasedEditor>, window: &mut Window, cx: &App) -> Div {
+    h_flex()
+        .debug_selector(|| "search_everywhere_field".into())
+        .h(FIELD_HEIGHT)
+        .flex_none()
+        .px(TEXT_INSET)
+        .gap(FIELD_GAP)
+        .overflow_hidden()
+        .child(
+            Icon::new(IconName::MagnifyingGlass)
+                .size(IconSize::Medium)
+                .color(Color::Placeholder),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(query_text(editor, window, cx)),
+        )
+}
+
 /// The query is set larger than a shared editor draws its text.
-pub(super) fn query_text(
-    editor: &Arc<dyn ErasedEditor>,
-    window: &mut Window,
-    cx: &App,
-) -> AnyElement {
+fn query_text(editor: &Arc<dyn ErasedEditor>, window: &mut Window, cx: &App) -> AnyElement {
     let Some(query) = editor.as_any().downcast_ref::<Entity<Editor>>() else {
         return editor.render(window, cx);
     };

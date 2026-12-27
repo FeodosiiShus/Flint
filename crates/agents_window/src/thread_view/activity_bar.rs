@@ -13,12 +13,13 @@ use editor::{Editor, EditorEvent};
 use gpui::{AnyElement, App, Context, Entity, Focusable as _, SharedString, Stateful, Window};
 use theme::ActiveTheme as _;
 use ui::{
-    CloseButton, CloseButtonSize, ContextMenu, GLASS_RADIUS_SMALL, Spinner, Tooltip, prelude::*,
+    CloseButton, CloseButtonSize, ContextMenu, GLASS_RADIUS_SMALL, Tooltip, prelude::*,
     right_click_menu,
 };
 use util::ResultExt as _;
 use workspace::AppState;
 
+use self::plan_item::render_plan_item;
 use super::{
     attachments::{
         PastedImage, attached_images_strip, hide_image_markers, images_still_marked, shown_text,
@@ -34,10 +35,12 @@ use crate::{
     open_in_editor,
     text_style::{AgentText, text_field},
     thread::{
-        PlanItem, ThreadEntry, ThreadStatus,
+        ThreadEntry, ThreadStatus,
         message_queue::{QueuedMessageId, UserMessage},
     },
 };
+
+mod plan_item;
 
 /// How high the rows of one part get before they scroll.
 /// What stands before a message that only its Send Now lets go.
@@ -879,45 +882,6 @@ fn section_rows(id: &'static str) -> Stateful<Div> {
         .px_2()
         .pb_2()
         .gap_1()
-}
-
-fn render_plan_item((index, item): (usize, &PlanItem)) -> impl IntoElement {
-    // Only what is being done now stands out: what is done steps back, what comes next waits.
-    let (icon, color) = match item.status {
-        PlanEntryStatus::Completed => (IconName::TodoComplete, Color::Placeholder),
-        PlanEntryStatus::InProgress => (IconName::Spinner, Color::Default),
-        _ => (IconName::TodoPending, Color::Muted),
-    };
-    let mark = if item.status == PlanEntryStatus::InProgress {
-        Spinner::new(("thread-plan-ring", index))
-            .size(IconSize::Small)
-            .still()
-            .into_any_element()
-    } else {
-        Icon::new(icon)
-            .size(IconSize::Small)
-            .color(color)
-            .into_any_element()
-    };
-    h_flex()
-        .id(("thread-plan-item", index))
-        .tooltip(Tooltip::text(item.content.clone()))
-        .debug_selector(move || format!("thread-plan-item-{index}"))
-        .flex_none()
-        .w_full()
-        .min_w_0()
-        .overflow_hidden()
-        .h(design::PLAN_ROW_HEIGHT)
-        .gap_2()
-        .items_center()
-        .child(mark)
-        .child(
-            div()
-                .debug_selector(move || format!("thread-plan-item-text-{index}"))
-                .flex_1()
-                .min_w_0()
-                .child(Label::new(item.content.clone()).truncate().color(color)),
-        )
 }
 
 /// The box in place of a message that is being changed, with the keys of the composer.
