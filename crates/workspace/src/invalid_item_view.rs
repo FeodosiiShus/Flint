@@ -120,4 +120,6 @@ impl Render for InvalidItemView {
 }
 
 #[cfg(test)]
+mod link_tests;
+#[cfg(test)]
 mod tests;
