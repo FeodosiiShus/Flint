@@ -222,6 +222,8 @@ fn the_keyboard_reaches_a_row_and_presses_it(cx: &mut TestAppContext) {
     assert_eq!(bounds_of(cx, "SECOND"), before, "the ring takes no room");
 
     cx.simulate_keystrokes("enter");
+    let keystroke = gpui::Keystroke::parse("enter").expect("a key");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
     assert_eq!(clicks.get(), 1, "Enter presses the row with the focus");
 }
 
