@@ -269,7 +269,7 @@ impl Buffer {
         }
         let path = file.abs_path(cx);
         let never = cx.try_global::<NeverRecorded>();
-        if never.is_some_and(|never| is_matched(&never.0, &path)) {
+        if never.is_some_and(|never| is_matched(&never.0, Path::new(""))) {
             return;
         }
         let previous = self.own_edits.writing.take();

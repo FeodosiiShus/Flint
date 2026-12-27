@@ -916,3 +916,34 @@ async fn a_private_file_opened_on_its_own_is_not_written_to_the_history(
 
     assert!(history.paths().expect("the paths").is_empty());
 }
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_link_to_a_private_file_is_not_written_to_the_history(cx: &mut gpui::TestAppContext) {
+    let (_fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (_directory, history) = keep_history(cx);
+    // Links are followed on the real disk, so the same paths are made there.
+    let real = tempfile::tempdir().expect("a directory");
+    std::fs::write(real.path().join(".env"), "KEY=1\n").expect("written");
+    let link = real.path().join("link.txt");
+    std::os::unix::fs::symlink(".env", &link).expect("linked");
+    let fs = FakeFs::new(cx.executor());
+    fs.create_dir(real.path()).await.expect("a directory");
+    fs.insert_file(&link, b"KEY=1\n".to_vec()).await;
+    let project = Project::test(fs.clone(), [real.path()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| project.open_local_buffer(&link, cx))
+        .await
+        .expect("the file opens");
+
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "SECRET=2\n")], None, cx)
+    });
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .expect("the file is saved");
+    cx.run_until_parked();
+
+    assert!(history.paths().expect("the paths").is_empty());
+}
