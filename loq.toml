@@ -76,7 +76,7 @@ max_lines = 1160
 
 [[rules]]
 path = "crates/agents_window/src/thread/elicitation.rs"
-max_lines = 2826
+max_lines = 2785
 
 [[rules]]
 path = "crates/agents_window/src/thread/keywords.rs"
@@ -172,7 +172,7 @@ max_lines = 2277
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/elicitation_card.rs"
-max_lines = 1205
+max_lines = 1199
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/kiro_panel.rs"
