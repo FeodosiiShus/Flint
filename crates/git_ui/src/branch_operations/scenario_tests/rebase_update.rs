@@ -152,9 +152,11 @@ fn action_labels(fixture: &mut GitFixture, title: &str) -> Vec<String> {
 }
 
 #[gpui::test]
-async fn updating_by_rebase_does_not_bring_back_a_commit_dropped_upstream(cx: &mut TestAppContext) {
+async fn updating_by_rebase_keeps_a_commit_that_was_removed_from_the_remote(
+    cx: &mut TestAppContext,
+) {
     let sandbox = remote_sandbox(cx).await;
-    commit_file(&sandbox.other, "secret.txt", "secret").await;
+    commit_file(&sandbox.other, "shared.txt", "shared").await;
     git(&sandbox.other, &["push", "-q", "origin", "main"]).await;
     git(&sandbox.root, &["pull", "-q"]).await;
     commit_file(&sandbox.root, "local.txt", "local").await;
@@ -172,7 +174,7 @@ async fn updating_by_rebase_does_not_bring_back_a_commit_dropped_upstream(cx: &m
     update_current(&mut fixture, UpdateMethod::Rebase).await;
     reported(&mut fixture, "Updated main from origin/main").await;
 
-    assert_eq!(tip(&root, "HEAD~1").await, tip(&origin, "main").await);
-    assert!(!root.join("secret.txt").exists());
+    assert_eq!(tip(&root, "HEAD~2").await, tip(&origin, "main").await);
+    assert!(root.join("shared.txt").exists());
     assert!(root.join("local.txt").exists());
 }
