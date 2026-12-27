@@ -432,6 +432,7 @@ pub(crate) fn hide_image_markers(
     });
 }
 
+mod refused;
 mod thumbnails;
 
 pub(in crate::thread_view) use thumbnails::sent_images;
@@ -516,6 +517,7 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // One that the agent does not take is kept in sight, and holds the message back.
         let Some(incoming) = self.copied_attachments(cx) else {
             return false;
         };
@@ -524,9 +526,8 @@ impl ComposerArea {
     }
 
     fn copied_attachments(&self, cx: &Context<Self>) -> Option<Incoming> {
-        let takes_images = self.thread.read(cx).may_accept_images();
         let item = cx.read_from_clipboard()?;
-        Incoming::from_clipboard(item, takes_images)
+        Incoming::from_clipboard(item, true)
     }
 
     /// Pastes into the box a waiting message is changed in.
@@ -539,10 +540,10 @@ impl ComposerArea {
             return false;
         };
         let editor = editor.clone();
+        let takes_images = self.thread.read(cx).may_accept_images();
         let Some(incoming) = self.copied_attachments(cx) else {
             return false;
         };
-        let takes_images = self.thread.read(cx).may_accept_images();
         let fs = AppState::try_global(cx).map(|app_state| app_state.fs.clone());
         attach(
             self,
