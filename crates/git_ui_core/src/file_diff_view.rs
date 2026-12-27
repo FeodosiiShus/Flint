@@ -33,6 +33,8 @@ use workspace::{
 pub struct FileDiffView {
     editor: Entity<SplittableEditor>,
     old_buffer: Entity<Buffer>,
+    /// What the old text is, if it isn't a file.
+    old_title: Option<&'static str>,
     new_buffer: Entity<Buffer>,
     buffer_changes_tx: watch::Sender<()>,
     _recalculate_diff_task: Task<Result<()>>,
@@ -180,6 +182,7 @@ impl FileDiffView {
         Self {
             editor,
             buffer_changes_tx,
+            old_title: None,
             old_buffer,
             new_buffer,
             _recalculate_diff_task: cx.spawn(async move |this, cx| {
@@ -217,6 +220,58 @@ impl FileDiffView {
             }),
         }
     }
+}
+
+const ON_DISK: &str = "On disk";
+
+/// Shows how `buffer` differs from its file on disk.
+pub fn open_difference_with_disk(
+    buffer: Entity<Buffer>,
+    workspace: &Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Task<Result<()>> {
+    let Some(on_disk) = buffer
+        .read(cx)
+        .file()
+        .and_then(|file| file.as_local())
+        .map(|file| file.load(cx))
+    else {
+        return Task::ready(Ok(()));
+    };
+    let project = workspace.project().clone();
+    cx.spawn_in(window, async move |workspace, cx| {
+        let on_disk = on_disk.await?;
+        let old_buffer = cx.new(|cx| {
+            let mut old_buffer = Buffer::local(on_disk, cx);
+            old_buffer.set_language(buffer.read(cx).language().cloned(), cx);
+            old_buffer
+        });
+        let diff = build_buffer_diff(&old_buffer, &buffer, cx).await?;
+        workspace.update_in(cx, |workspace, window, cx| {
+            let include_root = project.read(cx).visible_worktrees(cx).count() > 1;
+            let file = buffer
+                .read(cx)
+                .snapshot()
+                .resolve_file_path(include_root, cx)
+                .unwrap_or_default();
+            let this = cx.entity();
+            let view = cx.new(|cx| {
+                let mut view =
+                    FileDiffView::new(old_buffer, buffer, diff, project, this, window, cx);
+                view.old_title = Some(ON_DISK);
+                view.editor
+                    .read(cx)
+                    .rhs_editor()
+                    .clone()
+                    .update(cx, |editor, _| {
+                        editor.set_breadcrumb_header(format!("{ON_DISK} ↔ {file}"));
+                    });
+                view
+            });
+            workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+        })
+    })
 }
 
 #[ztracing::instrument(skip_all)]
@@ -282,7 +337,9 @@ impl Item for FileDiffView {
                 })
                 .unwrap_or_else(|| MultiBuffer::DEFAULT_TITLE.into())
         };
-        let old_filename = title_text(&self.old_buffer);
+        let old_filename = self
+            .old_title
+            .map_or_else(|| title_text(&self.old_buffer), str::to_string);
         let new_filename = title_text(&self.new_buffer);
 
         format!("{old_filename} ↔ {new_filename}").into()
@@ -296,7 +353,9 @@ impl Item for FileDiffView {
                 .map(|file| file.full_path(cx).compact().to_string_lossy().into_owned())
                 .unwrap_or_else(|| MultiBuffer::DEFAULT_TITLE.into())
         };
-        let old_path = path(&self.old_buffer);
+        let old_path = self
+            .old_title
+            .map_or_else(|| path(&self.old_buffer), str::to_string);
         let new_path = path(&self.new_buffer);
 
         Some(format!("{old_path} ↔ {new_path}").into())

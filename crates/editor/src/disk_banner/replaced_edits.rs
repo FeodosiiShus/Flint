@@ -1,15 +1,22 @@
 //! Offers back what the user typed when another program's write of the file took it away.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use gpui::{App, AppContext as _, Context, Entity, TaskExt as _, WeakEntity, Window};
 use language::{Buffer, Language};
-use workspace::{Toast, Workspace, notifications::NotificationId};
+use ui::prelude::*;
+use workspace::{
+    Toast, Workspace,
+    notifications::{NotificationId, simple_message_notification::MessageNotification},
+};
 
-use crate::Editor;
+use crate::{Editor, disk_banner};
 
 struct ReplacedEditsToast;
 struct OverlapToast;
@@ -50,8 +57,10 @@ pub(crate) fn offer(editor: &Editor, event: &multi_buffer::Event, cx: &mut Conte
                     let Some(buffer) = weak_buffer.upgrade() else {
                         return;
                     };
-                    let offer = Offer::new(&buffer, replaced, cx);
-                    show_offer(Arc::new(offer), weak_workspace, cx);
+                    let offer = Arc::new(Offer::new(&buffer, replaced, cx));
+                    weak_workspace
+                        .update(cx, |workspace, cx| show_offer(workspace, offer, cx))
+                        .ok();
                 });
             }
         })
@@ -59,12 +68,14 @@ pub(crate) fn offer(editor: &Editor, event: &multi_buffer::Event, cx: &mut Conte
     }
 }
 
-/// What a notification holds on to: it outlives the tab, and the buffer, of its file.
+/// What a strip or a notification holds on to: it outlives the tab, and the buffer, of its file.
 pub(crate) struct Offer {
+    was_asked_for: bool,
     buffer: WeakEntity<Buffer>,
     name: String,
     language: Option<Arc<Language>>,
-    replaced: language::ReplacedEdits,
+    replaced: Arc<language::ReplacedEdits>,
+    path: Option<PathBuf>,
 }
 
 impl Offer {
@@ -75,37 +86,136 @@ impl Offer {
     ) -> Self {
         let read = buffer.read(cx);
         Self {
+            was_asked_for: false,
             buffer: buffer.downgrade(),
             name: read
                 .file()
                 .map_or_else(String::new, |file| file.file_name(cx).to_string()),
             language: read.language().cloned(),
-            replaced,
+            replaced: Arc::new(replaced),
+            path: read
+                .file()
+                .and_then(|file| Some(file.as_local()?.abs_path(cx))),
+        }
+    }
+
+    /// For edits that the user gave up for the text on disk, and may want back.
+    pub(crate) fn after_loading(
+        buffer: &Entity<Buffer>,
+        mine: language::ReplacedEdits,
+        cx: &App,
+    ) -> Self {
+        Self {
+            was_asked_for: true,
+            ..Self::new(buffer, mine, cx)
+        }
+    }
+
+    pub(crate) fn buffer(&self) -> Option<Entity<Buffer>> {
+        self.buffer.upgrade()
+    }
+
+    /// The same offer for the file opened anew.
+    fn for_buffer(&self, buffer: &Entity<Buffer>) -> Self {
+        Self {
+            buffer: buffer.downgrade(),
+            was_asked_for: self.was_asked_for,
+            name: self.name.clone(),
+            language: self.language.clone(),
+            replaced: self.replaced.clone(),
+            path: self.path.clone(),
+        }
+    }
+
+    pub(crate) fn message(&self) -> String {
+        if self.was_asked_for {
+            format!("{} was loaded from disk without your edits.", self.name)
+        } else {
+            format!("Another program removed your edits to {}.", self.name)
         }
     }
 }
 
+/// Shows the offer above its file, or as a notification if no tab has the file.
+pub(crate) fn show_offer(
+    workspace: &mut Workspace,
+    offer: Arc<Offer>,
+    cx: &mut Context<Workspace>,
+) {
+    if !disk_banner::add_offer(offer.clone(), cx) {
+        show_as_notification(workspace, offer, cx);
+    }
+}
+
 /// Each loss has a notification of its own, so that a later one takes nothing from an earlier.
-fn show_offer(offer: Arc<Offer>, workspace: WeakEntity<Workspace>, cx: &mut App) {
-    let Some(shown_in) = workspace.upgrade() else {
-        return;
-    };
+pub(crate) fn show_as_notification(
+    workspace: &mut Workspace,
+    offer: Arc<Offer>,
+    cx: &mut Context<Workspace>,
+) {
     let number = OFFERS.fetch_add(1, Ordering::Relaxed);
     let id = NotificationId::composite::<ReplacedEditsToast>(("offer", number));
-    let message = format!("Another program removed your edits to {}", offer.name);
-    let toast = Toast::new(id, message).on_click("Restore my edits", move |window, cx| {
-        if let Some(workspace) = workspace.upgrade() {
-            workspace.update(cx, |workspace, cx| {
-                restore(workspace, offer.clone(), window, cx)
-            });
-        }
+    let this = cx.weak_entity();
+    let restore_in = this.clone();
+    let restored = offer.clone();
+    workspace.show_notification(id, cx, |cx| {
+        cx.new(|cx| {
+            MessageNotification::new(offer.message(), cx)
+                .primary_message("Restore My Edits")
+                .primary_on_click(move |window, cx| {
+                    if let Some(workspace) = restore_in.upgrade() {
+                        workspace.update(cx, |workspace, cx| {
+                            restore(workspace, restored.clone(), window, cx)
+                        });
+                    }
+                })
+                .when_some(offer.path.clone(), |this_notification, path| {
+                    this_notification
+                        .secondary_message("Show File")
+                        .secondary_on_click(move |window, cx| {
+                            show_file(this.clone(), path.clone(), offer.clone(), window, cx)
+                        })
+                })
+        })
     });
-    shown_in.update(cx, |workspace, cx| workspace.show_toast(toast, cx));
+}
+
+/// Opens the file again, with the offer above it.
+fn show_file(
+    workspace: WeakEntity<Workspace>,
+    path: PathBuf,
+    offer: Arc<Offer>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window
+        .spawn(cx, async move |cx| {
+            let opened = workspace
+                .update_in(cx, |workspace, window, cx| {
+                    workspace.open_abs_path(path, Default::default(), window, cx)
+                })?
+                .await;
+            workspace.update(cx, |workspace, cx| {
+                let buffer = match opened {
+                    Ok(item) => item
+                        .act_as::<Editor>(cx)
+                        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton()),
+                    Err(error) => {
+                        workspace.show_error(error, cx);
+                        None
+                    }
+                };
+                let offer =
+                    buffer.map_or(offer.clone(), |buffer| Arc::new(offer.for_buffer(&buffer)));
+                show_offer(workspace, offer, cx);
+            })
+        })
+        .detach_and_log_err(cx);
 }
 
 /// Puts the edits back into the file while a tab shows it. Elsewhere they would sit unseen or
 /// be gone, so then, as where they overlap newer changes, the user's version opens by itself.
-fn restore(
+pub(crate) fn restore(
     workspace: &mut Workspace,
     offer: Arc<Offer>,
     window: &mut Window,
@@ -200,7 +310,11 @@ pub(crate) fn show_draft(
         Err(error) => {
             workspace.show_error(error, cx);
             let workspace = cx.weak_entity();
-            cx.defer(move |cx| show_offer(offer, workspace, cx));
+            cx.defer(move |cx| {
+                workspace
+                    .update(cx, |workspace, cx| show_offer(workspace, offer, cx))
+                    .ok();
+            });
             return;
         }
     };
