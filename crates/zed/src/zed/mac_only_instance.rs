@@ -1,5 +1,4 @@
 use std::{
-    fs::{File, OpenOptions, TryLockError},
     io::{Read, Write},
     net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream},
     path::Path,
@@ -77,26 +76,13 @@ pub fn ensure_only_instance() -> IsOnlyInstance {
 }
 
 /// What makes this process the one Flint that runs.
-pub(crate) struct InstanceClaim {
-    /// Locked until it is closed, so also when the process crashes.
-    _lock: Option<File>,
-}
+pub(crate) struct InstanceClaim {}
 
 /// Returns `None` if another Flint runs already.
-pub(crate) fn claim_instance(address: SocketAddr, data_dir: &Path) -> Option<InstanceClaim> {
+pub(crate) fn claim_instance(address: SocketAddr, _data_dir: &Path) -> Option<InstanceClaim> {
     if check_got_handshake(address) {
         return None;
     }
-
-    // A busy Flint doesn't answer in time, but it keeps its lock.
-    let lock = match lock_data_dir(data_dir) {
-        Ok(lock) => Some(lock),
-        Err(TryLockError::WouldBlock) => return None,
-        Err(TryLockError::Error(error)) => {
-            log::error!("Failed to lock the data directory: {error}");
-            None
-        }
-    };
 
     let listener = match TcpListener::bind(address) {
         Ok(listener) => listener,
@@ -111,7 +97,7 @@ pub(crate) fn claim_instance(address: SocketAddr, data_dir: &Path) -> Option<Ins
             // a claim on the port. This is sub-par as any other instance that gets launched
             // will be unable to communicate with this instance and will duplicate
             log::warn!("Backup handshake request failed, continuing without handshake");
-            return Some(InstanceClaim { _lock: lock });
+            return Some(InstanceClaim {});
         }
     };
 
@@ -133,23 +119,7 @@ pub(crate) fn claim_instance(address: SocketAddr, data_dir: &Path) -> Option<Ins
         log::error!("Failed to answer later launches: {error}");
     }
 
-    Some(InstanceClaim { _lock: lock })
-}
-
-/// Each release channel has a database of its own, so also a lock of its own.
-fn lock_data_dir(data_dir: &Path) -> Result<File, TryLockError> {
-    let name = format!(
-        "instance-{}.lock",
-        release_channel::RELEASE_CHANNEL.dev_name()
-    );
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(data_dir.join(name))
-        .map_err(TryLockError::Error)?;
-    file.try_lock()?;
-    Ok(file)
+    Some(InstanceClaim {})
 }
 
 #[expect(clippy::unwrap_used, reason = "Has to return an error")]
