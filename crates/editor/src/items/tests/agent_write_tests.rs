@@ -823,3 +823,37 @@ async fn the_saved_version_is_in_the_history_before_the_file_is_read_again(
 
     assert_eq!(*kept_at_reload.lock().expect("not poisoned"), Some(1));
 }
+
+#[gpui::test]
+async fn a_save_that_takes_an_edit_back_is_in_the_history(cx: &mut gpui::TestAppContext) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (directory, _history) = keep_history(cx);
+    fs.unpause_events_and_flush();
+    type_and_save(&fs, cx).await;
+
+    cx.dispatch_action(crate::actions::Undo);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+
+    let newest = kept(&directory).pop().expect("a version");
+    assert_eq!(newest.0.saved, "original\n");
+}
+
+#[gpui::test]
+async fn versions_that_are_too_old_go_when_flint_starts(cx: &mut gpui::TestAppContext) {
+    let (_fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    cx.executor().allow_parking();
+    let directory = tempfile::tempdir().expect("a directory");
+    let history = Arc::new(edit_history::History::new(
+        directory.path().join("history"),
+        edit_history::SIZE_LIMIT,
+    ));
+    history
+        .record(PATH.as_ref(), &mine(), std::time::SystemTime::UNIX_EPOCH)
+        .expect("recorded");
+
+    cx.update(|_, cx| language::set_edit_history(history.clone(), cx));
+    cx.run_until_parked();
+
+    assert!(kept(&directory).is_empty());
+}

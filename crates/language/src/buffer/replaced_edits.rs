@@ -221,7 +221,7 @@ impl Buffer {
                 return Ok(());
             };
             let texts = newest.texts()?;
-            if newest.is_overwritten || has_edits(&now.to_string(), &texts.before, &texts.saved) {
+            if newest.is_overwritten || !has_edits(&now.to_string(), &texts.before, &texts.saved) {
                 return Ok(());
             }
             newest.mark_overwritten()
