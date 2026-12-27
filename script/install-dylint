@@ -8,5 +8,23 @@ toolchain="$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml
 
 rustup toolchain install "${toolchain}" --profile minimal --component rustc-dev,rust-src,llvm-tools-preview
 if [[ "${1:-}" != "--only-toolchain" ]]; then
-  cargo install --locked "cargo-dylint@${DYLINT_VERSION}" "dylint-link@${DYLINT_VERSION}"
+  root="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}"
+  if [[ "$("${root}/bin/cargo-dylint" dylint --version 2>/dev/null || true)" != "cargo-dylint ${DYLINT_VERSION}" || ! -x "${root}/bin/dylint-link" ]]; then
+    host="$(rustc -vV | awk '/^host:/ {print $2}')"
+    temp="$(mktemp -d)"
+    trap 'rm -rf "${temp}"' EXIT
+    mkdir -p "${root}/bin"
+    for tool in cargo-dylint dylint-link; do
+      archive="${tool}-${host}-v${DYLINT_VERSION}.tar.gz"
+      url="https://github.com/trailofbits/dylint/releases/download/v${DYLINT_VERSION}/${archive}"
+      if curl --fail --location --silent --show-error --output "${temp}/${archive}" "${url}" &&
+        curl --fail --location --silent --show-error --output "${temp}/${archive}.sha256" "${url}.sha256" &&
+        (cd "${temp}" && if command -v sha256sum >/dev/null 2>&1; then sha256sum --check --status "${archive}.sha256"; else shasum -a 256 --check --status "${archive}.sha256"; fi); then
+        tar --extract --gzip --file "${temp}/${archive}" --directory "${temp}" --strip-components=1
+        install -m 755 "${temp}/${tool}" "${root}/bin/${tool}"
+      else
+        cargo install --locked --root "${root}" "${tool}@${DYLINT_VERSION}"
+      fi
+    done
+  fi
 fi

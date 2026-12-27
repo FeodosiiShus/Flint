@@ -138,7 +138,7 @@ jobs:
   dylint:
     name: Dylint
     if: inputs.dylint || inputs.lint-tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
       - name: Check out repository
@@ -146,7 +146,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # Restored before the install, so `cargo install` finds the cached dylint binaries.
+      # Restored before the install, so the install can skip the cached dylint binaries.
       - name: Set up Rust
         id: setup
         uses: ./.github/actions/setup-rust
