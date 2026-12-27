@@ -2,6 +2,7 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 10546 lines")
 )]
+mod draw_guard;
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;
 #[cfg(any(feature = "inspector", debug_assertions))]
@@ -29,6 +30,7 @@ use crate::{
     WindowOptions, WindowParams, WindowTextSystem, WindowVisibility, point, prelude::*, px, rems,
     size, transparent_black,
 };
+use draw_guard::draw_in_progress;
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
 use crate::interactive::TouchEvent;
@@ -361,20 +363,6 @@ thread_local! {
     /// This allows multiple test Apps to have isolated arenas, preventing
     /// cross-session corruption when the scheduler interleaves their tasks.
     static CURRENT_ELEMENT_ARENA: Cell<Option<*const RefCell<Arena>>> = const { Cell::new(None) };
-}
-
-/// Whether a window draw is currently in progress on this thread.
-///
-/// This holds exactly while an `ElementArenaScope` is active: nested scopes
-/// restore the previous (still set) arena pointer, so `CURRENT_ELEMENT_ARENA`
-/// is `Some` from the outermost draw's start to its end.
-///
-/// The `on_request_frame` callback uses this to defer draw requests that
-/// arrive re-entrantly while a draw is already on the stack (e.g. via nested
-/// message pumping in the Windows window procedure), instead of running a
-/// nested draw or panicking on the already-borrowed App.
-fn draw_in_progress() -> bool {
-    CURRENT_ELEMENT_ARENA.with(|current| current.get().is_some())
 }
 
 /// Allocates an element in the current arena. Uses the app-specific arena if one

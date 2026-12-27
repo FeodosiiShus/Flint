@@ -2,6 +2,8 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1193 lines")
 )]
+mod placement;
+use placement::panel_placement;
 use std::{cell::Cell, rc::Rc};
 
 use agent_client_protocol_schema::v1::PermissionOptionKind;
@@ -164,18 +166,6 @@ pub(crate) fn named(selector: impl Into<String>, element: impl IntoElement) -> D
 pub(crate) enum PanelPlacement {
     Beside(Pixels),
     OverConversation,
-}
-
-fn panel_placement(room: Pixels, preferred: Pixels, gap: Pixels) -> PanelPlacement {
-    if room <= px(0.) {
-        return PanelPlacement::Beside(preferred);
-    }
-    let beside = room - gap - MIN_CONVERSATION_WIDTH;
-    if beside >= px(inspector::INSPECTOR_MIN_WIDTH) {
-        PanelPlacement::Beside(preferred.min(beside))
-    } else {
-        PanelPlacement::OverConversation
-    }
 }
 
 /// A side panel whose island has its place from the first frame on, and whose content comes in on
