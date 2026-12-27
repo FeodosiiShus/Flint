@@ -171,14 +171,16 @@ async fn create_now_says_that_it_detaches_head_and_where(cx: &mut TestAppContext
 async fn deleting_a_locked_worktree_says_why_it_cannot(cx: &mut TestAppContext) {
     let mut fixture = fixture(cx).await;
     let worktree_path = fixture.worktree_path.clone();
+    let dot_git = fixture
+        .fs
+        .load(&worktree_path.join(".git"))
+        .await
+        .expect("the worktree has a .git file");
+    let entry = PathBuf::from(dot_git.trim_start_matches("gitdir:").trim());
     fixture
         .fs
-        .with_git_state(path!("/root/project/.git").as_ref(), false, |state| {
-            state
-                .locked_worktrees
-                .insert(worktree_path.clone(), "test lock".to_string());
-        })
-        .expect("the repository exists");
+        .insert_file(entry.join("locked"), b"test lock\n".to_vec())
+        .await;
     let picker = open_picker(&mut fixture);
 
     delete(&picker, &worktree_path, false, &mut fixture.cx);

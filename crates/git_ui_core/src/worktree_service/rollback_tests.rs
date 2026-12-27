@@ -48,6 +48,23 @@ fn linked_worktrees(repository: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Git hooks run only in a trusted repository.
+fn trust_project(project: &Entity<Project>, cx: &mut TestAppContext) {
+    let worktree_store = project.read_with(cx, |project, _| project.worktree_store());
+    let paths = worktree_store.read_with(cx, |store, cx| {
+        store
+            .worktrees()
+            .map(|worktree| PathTrust::Worktree(worktree.read(cx).id()))
+            .collect::<HashSet<_>>()
+    });
+    cx.update(|cx| {
+        let trusted_worktrees = TrustedWorktrees::try_get_global(cx).expect("initialized");
+        trusted_worktrees.update(cx, |trusted_worktrees, cx| {
+            trusted_worktrees.trust(&worktree_store, paths, cx)
+        });
+    });
+}
+
 /// Creates a worktree of two repositories, where the hook of the second one fails.
 async fn create_worktree_that_fails(
     first_hook: &str,
@@ -55,16 +72,19 @@ async fn create_worktree_that_fails(
 ) -> (TempTree, PathBuf, PathBuf, String) {
     cx.executor().allow_parking();
     init_service_test(cx);
+    cx.update(|cx| project::trusted_worktrees::init(Default::default(), cx));
     let tree = TempTree::new(serde_json::json!({}));
     let first = repository_with_hook(tree.path(), "alpha", first_hook);
     let second = repository_with_hook(tree.path(), "beta", "exit 1");
 
     let fs: Arc<dyn Fs> = fs::RealFs::new(None, cx.executor());
     cx.update(|cx| <dyn Fs>::set_global(fs.clone(), cx));
-    let project = Project::test(fs, [first.as_path(), second.as_path()], cx).await;
+    let project =
+        Project::test_with_worktree_trust(fs, [first.as_path(), second.as_path()], cx).await;
     project
         .update(cx, |project, cx| project.git_scans_complete(cx))
         .await;
+    trust_project(&project, cx);
     cx.run_until_parked();
     let (multi_workspace, cx) =
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));

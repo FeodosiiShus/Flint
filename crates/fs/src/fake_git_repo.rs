@@ -1,7 +1,9 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 4557 lines")
+    expect(file_too_long, reason = "at most 4543 lines")
 )]
+mod worktree_entry;
+
 use std::path::Path;
 
 use crate::{FakeFs, FakeFsEntry, Fs, RemoveOptions, RenameOptions};
@@ -91,8 +93,6 @@ pub struct FakeGitRepositoryState {
     pub simulated_graph_error: Option<String>,
     pub branches_requiring_force_delete: HashSet<String>,
     pub worktrees_requiring_force_delete: HashSet<PathBuf>,
-    /// Locked worktrees with the reason given to `git worktree lock`.
-    pub locked_worktrees: HashMap<PathBuf, String>,
     pub refs: HashMap<String, String>,
     pub graph_commits: Vec<Arc<InitialGraphCommitData>>,
     pub commit_data: HashMap<Oid, FakeCommitDataEntry>,
@@ -146,7 +146,6 @@ impl FakeGitRepositoryState {
             simulated_graph_error: None,
             branches_requiring_force_delete: Default::default(),
             worktrees_requiring_force_delete: Default::default(),
-            locked_worktrees: Default::default(),
             refs: HashMap::from_iter([("HEAD".into(), "abc".into())]),
             merge_base_contents: Default::default(),
             merge_base_commits: Default::default(),
@@ -2465,17 +2464,6 @@ impl GitRepository for FakeGitRepository {
         async move {
             executor.simulate_random_delay().await;
 
-            // Like git, a lock refuses the removal even with `--force`.
-            fs.with_git_state(&common_dir_path, false, |state| {
-                if let Some(reason) = state.locked_worktrees.get(&path) {
-                    bail!(
-                        "fatal: cannot remove a locked working tree, lock reason: {reason}\n\
-                         use 'remove -f -f' to override or unlock first"
-                    );
-                }
-                Ok::<(), anyhow::Error>(())
-            })??;
-
             if !force {
                 fs.with_git_state(&common_dir_path, false, |state| {
                     if state.worktrees_requiring_force_delete.contains(&path) {
@@ -2488,23 +2476,7 @@ impl GitRepository for FakeGitRepository {
                 })??;
             }
 
-            // Try to read the worktree's .git file to find its entry
-            // directory. If the working tree is already gone (e.g. the
-            // caller deleted it before asking git to clean up), fall back
-            // to scanning `.git/worktrees/*/gitdir` for a matching path,
-            // mirroring real git's behavior with `--force`.
-            let dot_git_file = path.join(".git");
-            let worktree_entry_dir = if let Ok(content) = fs.load(&dot_git_file).await {
-                let gitdir = content
-                    .strip_prefix("gitdir:")
-                    .context("invalid .git file in worktree")?
-                    .trim();
-                PathBuf::from(gitdir)
-            } else {
-                self.find_worktree_entry_dir_by_path(&path)
-                    .await
-                    .with_context(|| format!("no worktree found at path: {}", path.display()))?
-            };
+            let worktree_entry_dir = self.unlocked_worktree_entry_dir(&path).await?;
 
             // Remove the worktree checkout directory if it still exists.
             fs.remove_dir(

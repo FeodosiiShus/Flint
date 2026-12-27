@@ -25,7 +25,6 @@ mod worktree_removal;
 mod yarn;
 
 use remote_reset::open_real_git_project;
-
 use anyhow::Result;
 use async_trait::async_trait;
 use buffer_diff::{

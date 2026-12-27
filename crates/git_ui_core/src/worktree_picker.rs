@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 3395 lines")
+    expect(file_too_long, reason = "at most 3081 lines")
 )]
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -23,7 +23,13 @@ use ui::{
 use util::{ResultExt as _, paths::PathExt};
 use workspace::{ModalView, MultiWorkspace, RemovalIntent, Workspace, dock::DockPosition};
 
-use crate::notifications::show_error_toast;
+mod create_row;
+mod removal;
+
+use create_row::create_new_list_item;
+#[cfg(test)]
+use removal::{force_delete_prompt_for_worktree_remove_error, remove_worktree_command};
+
 use crate::worktree_dialog::{BranchMode, NewWorktreePrefill};
 use crate::worktree_service::{DefaultBranch, WorktreeCreateTarget, worktree_create_targets};
 use zed_actions::{
@@ -358,51 +364,6 @@ fn worktree_name_anchor<'a>(
         .find(|worktree| worktree.is_main)
         .map(|worktree| worktree.path.as_path())
         .or(repository_identity_path)
-}
-
-fn remove_worktree_command(path: &Path, force: bool) -> String {
-    if force {
-        format!("worktree remove --force {}", path.display())
-    } else {
-        format!("worktree remove {}", path.display())
-    }
-}
-
-struct WorktreeRemoveForceDeletePrompt {
-    required_error_substrings: &'static [&'static str],
-    message: fn(&str) -> String,
-}
-
-impl WorktreeRemoveForceDeletePrompt {
-    fn matches(&self, normalized_error_message: &str) -> bool {
-        self.required_error_substrings
-            .iter()
-            .all(|substring| normalized_error_message.contains(substring))
-    }
-}
-
-const WORKTREE_REMOVE_FORCE_DELETE_PROMPTS: &[WorktreeRemoveForceDeletePrompt] =
-    &[WorktreeRemoveForceDeletePrompt {
-        required_error_substrings: &[
-            "contains modified or untracked files",
-            "use --force to delete it",
-        ],
-        message: dirty_worktree_force_delete_prompt,
-    }];
-
-fn dirty_worktree_force_delete_prompt(display_name: &str) -> String {
-    format!("Worktree \"{display_name}\" contains modified or untracked files. Force delete it?")
-}
-
-fn force_delete_prompt_for_worktree_remove_error(
-    error: &anyhow::Error,
-    display_name: &str,
-) -> Option<String> {
-    let normalized_error_message = error.to_string().to_lowercase();
-    WORKTREE_REMOVE_FORCE_DELETE_PROMPTS
-        .iter()
-        .find(|prompt| prompt.matches(&normalized_error_message))
-        .map(|prompt| (prompt.message)(display_name))
 }
 
 /// The picker names a worktree after the query, with spaces turned into dashes.
@@ -740,250 +701,6 @@ impl WorktreePickerDelegate {
         self.modifiers.alt && self.hovered_delete_index == Some(index)
     }
 
-    fn delete_worktree(
-        &mut self,
-        ix: usize,
-        force: bool,
-        window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) {
-        let Some(entry) = self.matches.get(ix) else {
-            return;
-        };
-        let WorktreeEntry::Worktree { worktree, .. } = entry else {
-            return;
-        };
-        if !self.can_delete_worktree(worktree)
-            || self.deleting_worktree_paths.contains(&worktree.path)
-        {
-            return;
-        }
-
-        let repo = self.project.read(cx).active_repository(cx);
-        let Some(repo) = repo else {
-            return;
-        };
-        let path = worktree.path.clone();
-        let display_name = worktree.directory_name(self.worktree_name_anchor());
-        let workspace = self.workspace.clone();
-
-        self.deleting_worktree_paths.insert(path.clone());
-        if self.hovered_delete_index == Some(ix) {
-            self.hovered_delete_index = None;
-        }
-        cx.notify();
-
-        cx.spawn_in(window, async move |picker, cx| {
-            let initial_result = match repo
-                .update(cx, |repo, _| repo.remove_worktree(path.clone(), force))
-                .await
-            {
-                Ok(result) => result,
-                Err(error) => {
-                    picker.update_in(cx, |picker, _window, cx| {
-                        if picker.delegate.deleting_worktree_paths.remove(&path) {
-                            cx.notify();
-                        }
-                    })?;
-                    return Err(error.into());
-                }
-            };
-
-            let (result, attempted_force) = match initial_result {
-                Ok(()) => (Ok(()), force),
-                Err(error) => {
-                    log::error!("Failed to remove worktree: {}", error);
-
-                    let force_delete_prompt = (!force)
-                        .then(|| {
-                            force_delete_prompt_for_worktree_remove_error(&error, &display_name)
-                        })
-                        .flatten();
-
-                    if let Some(prompt_message) = force_delete_prompt {
-                        picker.update_in(cx, |picker, _window, cx| {
-                            if picker.delegate.deleting_worktree_paths.remove(&path) {
-                                cx.notify();
-                            }
-                        })?;
-
-                        let answer = cx.update(|window, cx| {
-                            window.prompt(
-                                PromptLevel::Warning,
-                                &prompt_message,
-                                None,
-                                &["Force Delete", "Cancel"],
-                                cx,
-                            )
-                        })?;
-
-                        if answer.await != Ok(0) {
-                            return Ok(());
-                        }
-
-                        let should_retry = picker.update_in(cx, |picker, _window, cx| {
-                            let worktree_still_exists = picker
-                                .delegate
-                                .all_worktrees
-                                .iter()
-                                .any(|worktree| worktree.path == path);
-                            if !worktree_still_exists
-                                || !picker.delegate.deleting_worktree_paths.insert(path.clone())
-                            {
-                                return false;
-                            }
-                            cx.notify();
-                            true
-                        })?;
-
-                        if !should_retry {
-                            return Ok(());
-                        }
-
-                        let retry = match repo
-                            .update(cx, |repo, _| repo.remove_worktree(path.clone(), true))
-                            .await
-                        {
-                            Ok(result) => result,
-                            Err(error) => {
-                                picker.update_in(cx, |picker, _window, cx| {
-                                    if picker.delegate.deleting_worktree_paths.remove(&path) {
-                                        cx.notify();
-                                    }
-                                })?;
-                                return Err(error.into());
-                            }
-                        };
-
-                        if let Err(error) = &retry {
-                            log::error!("Failed to force remove worktree: {error}");
-                        }
-
-                        (retry, true)
-                    } else {
-                        (Err(error), force)
-                    }
-                }
-            };
-
-            if let Err(error) = result {
-                picker.update_in(cx, |picker, _window, cx| {
-                    if picker.delegate.deleting_worktree_paths.remove(&path) {
-                        cx.notify();
-                    }
-                })?;
-
-                if let Some(workspace) = workspace.upgrade() {
-                    cx.update(|_window, cx| {
-                        show_error_toast(
-                            workspace,
-                            remove_worktree_command(&path, attempted_force),
-                            error,
-                            cx,
-                        )
-                    })?;
-                }
-
-                return Ok(());
-            }
-
-            picker.update_in(cx, |picker, _window, cx| {
-                picker.delegate.deleting_worktree_paths.remove(&path);
-                picker.delegate.matches.retain(|e| {
-                    !matches!(e, WorktreeEntry::Worktree { worktree, .. } if worktree.path == path)
-                });
-                picker.delegate.all_worktrees.retain(|w| w.path != path);
-                if picker.delegate.matches.is_empty() {
-                    picker.delegate.selected_index = 0;
-                } else if picker.delegate.selected_index >= picker.delegate.matches.len() {
-                    picker.delegate.selected_index = picker.delegate.matches.len() - 1;
-                }
-                picker.delegate.hovered_delete_index = None;
-                cx.notify();
-            })?;
-
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
-    }
-
-    /// Finds the workspace in this window (other than the picker's own
-    /// workspace) that has `worktree_path` open as a visible worktree.
-    fn workspace_for_open_worktree(
-        &self,
-        worktree_path: &Path,
-        window: &Window,
-        cx: &App,
-    ) -> Option<Entity<Workspace>> {
-        if self.active_worktree_paths.contains(worktree_path) {
-            return None;
-        }
-        let multi_workspace = window.root::<MultiWorkspace>().flatten()?;
-        let workspace = self.workspace.upgrade()?;
-        let group_key = workspace.read(cx).project_group_key(cx);
-        multi_workspace
-            .read(cx)
-            .workspaces_for_project_group(&group_key, cx)
-            .into_iter()
-            .find(|group_workspace| {
-                *group_workspace != workspace
-                    && group_workspace
-                        .read(cx)
-                        .project()
-                        .read(cx)
-                        .visible_worktrees(cx)
-                        .any(|worktree| {
-                            let abs_path = worktree.read(cx).abs_path();
-                            abs_path.as_ref() == worktree_path
-                                || self
-                                    .resolved_paths
-                                    .get(abs_path.as_ref())
-                                    .is_some_and(|resolved| resolved == worktree_path)
-                        })
-            })
-    }
-
-    fn remove_worktree_from_window(
-        &mut self,
-        worktree_path: &Path,
-        window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) {
-        if self.deleting_worktree_paths.contains(worktree_path) {
-            return;
-        }
-        let Some(workspace_to_remove) = self.workspace_for_open_worktree(worktree_path, window, cx)
-        else {
-            return;
-        };
-        let Some(window_handle) = window.window_handle().downcast::<MultiWorkspace>() else {
-            return;
-        };
-
-        cx.spawn_in(window, async move |picker, cx| {
-            let removed = window_handle
-                .update(cx, |multi_workspace, window, cx| {
-                    multi_workspace.remove(
-                        [workspace_to_remove.clone()],
-                        RemovalIntent::CloseProject,
-                        window,
-                        cx,
-                    )
-                })?
-                .await?;
-
-            if removed {
-                picker.update_in(cx, |picker, window, cx| {
-                    picker.delegate.refresh_project_worktree_paths(window, cx);
-                    picker.refresh(window, cx);
-                })?;
-            }
-
-            anyhow::Ok(())
-        })
-        .detach_and_log_err(cx);
-    }
-
     fn sync_selected_index(&mut self, has_query: bool) {
         if has_query {
             self.selected_index = selected_index_while_filtering(&self.matches);
@@ -1297,6 +1014,7 @@ impl PickerDelegate for WorktreePickerDelegate {
                     SharedString::new_static("create-from-current"),
                     label.into(),
                     self.creation_blocked_reason(cx),
+                    self.create_now_outcome(None, cx),
                     selected,
                 );
 
@@ -1314,6 +1032,7 @@ impl PickerDelegate for WorktreePickerDelegate {
                     SharedString::new_static("create-from-main"),
                     label.into(),
                     self.creation_blocked_reason(cx),
+                    self.create_now_outcome(None, cx),
                     selected,
                 );
 
@@ -1550,6 +1269,7 @@ impl PickerDelegate for WorktreePickerDelegate {
                     element_id.into(),
                     label.into(),
                     disabled_tooltip,
+                    self.create_now_outcome(Some(name), cx),
                     selected,
                 );
 
@@ -1704,42 +1424,6 @@ impl PickerDelegate for WorktreePickerDelegate {
             None
         }
     }
-}
-
-fn create_new_list_item(
-    id: SharedString,
-    label: SharedString,
-    disabled_tooltip: Option<SharedString>,
-    selected: bool,
-) -> AnyElement {
-    let is_disabled = disabled_tooltip.is_some();
-
-    ListItem::new(id)
-        .inset(true)
-        .spacing(ListItemSpacing::Sparse)
-        .toggle_state(selected)
-        .disabled(is_disabled)
-        .child(
-            h_flex()
-                .w_full()
-                .gap_2p5()
-                .child(
-                    Icon::new(IconName::Plus)
-                        .map(|this| {
-                            if is_disabled {
-                                this.color(Color::Disabled)
-                            } else {
-                                this.color(Color::Muted)
-                            }
-                        })
-                        .size(IconSize::Small),
-                )
-                .child(Label::new(label).when(is_disabled, |this| this.color(Color::Disabled))),
-        )
-        .when_some(disabled_tooltip, |this, reason| {
-            this.tooltip(Tooltip::text(reason))
-        })
-        .into_any_element()
 }
 
 #[cfg(test)]

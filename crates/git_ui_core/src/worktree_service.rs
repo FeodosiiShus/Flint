@@ -1,7 +1,10 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2865 lines")
+    expect(file_too_long, reason = "at most 2866 lines")
 )]
+mod preserved_paths;
+
+use preserved_paths::preserved_repository_paths;
 use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -1059,11 +1062,7 @@ fn create_worktree_workspace_inner(
         Some(only_repository) => vec![only_repository.clone()],
         None => all_git_repos.clone(),
     };
-    let preserved_git_paths: Vec<PathBuf> = all_git_repos
-        .iter()
-        .filter(|repo| !git_repos.iter().any(|selected| selected == *repo))
-        .map(|repo| repo.read(cx).work_directory_abs_path.to_path_buf())
-        .collect();
+    let preserved_git_paths = preserved_repository_paths(&all_git_repos, &git_repos, cx);
 
     if git_repos.is_empty() {
         let toast_workspace = cx.entity();
