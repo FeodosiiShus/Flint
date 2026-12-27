@@ -6,33 +6,45 @@ use super::*;
 
 const FILE: &str = "/code/app/a.rs";
 
+struct BothWindows {
+    app_state: Arc<AppState>,
+    editor: AnyWindowHandle,
+    agents: WindowHandle<AgentsWindow>,
+}
+
 /// The editor with `FILE` open, and the agents window with the same file in its side panel.
-async fn file_in_both_windows(cx: &mut TestAppContext) -> (Setup, WindowHandle<AgentsWindow>) {
-    let setup = setup(cx).await;
-    press(setup.editor, "cmd-i", cx);
+async fn file_in_both_windows(cx: &mut TestAppContext) -> BothWindows {
+    let Setup { app_state, editor } = setup(cx).await;
+    editor
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("the editor is open");
+    cx.run_until_parked();
+    // The app opens files like this, so that its other windows know of them.
+    let editor: AnyWindowHandle = cx
+        .update(|cx| {
+            workspace::open_paths(
+                &[PathBuf::from("/code/app"), PathBuf::from(FILE)],
+                app_state.clone(),
+                OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .expect("the file opens")
+        .window
+        .into();
+    cx.run_until_parked();
+    assert_eq!(open_file(editor, cx), Some(PathBuf::from(FILE)));
+    press(editor, "cmd-i", cx);
     let agents = agents_window(cx);
     start_session(agents, "/code/app", "hello", cx);
     inspect_file(agents, FILE, cx);
     press(agents.into(), "cmd-i", cx);
-    let open = setup
-        .editor
-        .downcast::<MultiWorkspace>()
-        .expect("an editor window")
-        .update(cx, |multi_workspace, window, cx| {
-            multi_workspace.workspace().update(cx, |workspace, cx| {
-                workspace.open_abs_path(
-                    PathBuf::from(FILE),
-                    workspace::OpenOptions::default(),
-                    window,
-                    cx,
-                )
-            })
-        })
-        .expect("the editor is open");
-    cx.run_until_parked();
-    open.await.expect("the file opens");
-    cx.run_until_parked();
-    (setup, agents)
+    BothWindows {
+        app_state,
+        editor,
+        agents,
+    }
 }
 
 fn text_in_panel(agents: WindowHandle<AgentsWindow>, cx: &mut TestAppContext) -> Option<String> {
@@ -57,24 +69,31 @@ fn type_in_editor(editor: AnyWindowHandle, text: &str, cx: &mut TestAppContext) 
 
 #[gpui::test]
 async fn unsaved_text_of_the_editor_is_in_the_panel(cx: &mut TestAppContext) {
-    let (setup, agents) = file_in_both_windows(cx).await;
-    type_in_editor(setup.editor, "typed ", cx);
-    press(setup.editor, "cmd-i", cx);
+    let BothWindows {
+        app_state: _,
+        editor,
+        agents,
+    } = file_in_both_windows(cx).await;
+    type_in_editor(editor, "typed ", cx);
+    press(editor, "cmd-i", cx);
     assert_eq!(text_in_panel(agents, cx).as_deref(), Some("typed a\n"));
 
     // The windows can also stand side by side.
-    type_in_editor(setup.editor, "more ", cx);
+    type_in_editor(editor, "more ", cx);
     wait(cx);
     assert_eq!(text_in_panel(agents, cx).as_deref(), Some("typed more a\n"));
 }
 
 #[gpui::test]
 async fn an_agents_write_does_not_hide_the_unsaved_text(cx: &mut TestAppContext) {
-    let (setup, agents) = file_in_both_windows(cx).await;
-    type_in_editor(setup.editor, "typed ", cx);
-    press(setup.editor, "cmd-i", cx);
-    setup
-        .app_state
+    let BothWindows {
+        app_state,
+        editor,
+        agents,
+    } = file_in_both_windows(cx).await;
+    type_in_editor(editor, "typed ", cx);
+    press(editor, "cmd-i", cx);
+    app_state
         .fs
         .as_fake()
         .insert_file(FILE, b"written\n".to_vec())

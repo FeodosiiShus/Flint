@@ -109,7 +109,7 @@ impl Inspector {
             }),
             // Its unsaved text is gone with it.
             cx.observe_release(buffer, move |this, _, _| {
-                this.file_changed_in_editor(released_path.clone())
+                this.file_changed_in_editor(released_path)
             }),
         ]
     }
