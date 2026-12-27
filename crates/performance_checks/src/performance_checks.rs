@@ -11,7 +11,14 @@
 mod agents;
 mod editor_window;
 
-use std::{cell::RefCell, fmt::Write as _, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    fmt::Write as _,
+    rc::Rc,
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
 
 use buffer_diff::BufferDiff;
 use editor::Editor;
@@ -103,10 +110,25 @@ impl ClosedEditor {
 
     /// Waits until the timers of the closed editors are over, which keep memory until then.
     pub fn wait_for_timers(&mut self) {
-        assert!(
-            self.app.settle_with_timers(TIMERS_OF_EDITOR_TIMEOUT),
-            "a closed editor keeps timers for more than {TIMERS_OF_EDITOR_TIMEOUT:?}"
-        );
+        let deadline = Instant::now() + TIMERS_OF_EDITOR_TIMEOUT;
+        loop {
+            self.app.settle();
+            let last_timer_due = self
+                .app
+                .background_executor()
+                .dispatcher()
+                .as_threaded()
+                .expect("benchmarks run on the threaded dispatcher")
+                .last_timer_due();
+            let Some(due) = last_timer_due else {
+                return;
+            };
+            assert!(
+                due <= deadline,
+                "a closed editor keeps timers for more than {TIMERS_OF_EDITOR_TIMEOUT:?}"
+            );
+            thread::sleep(due.saturating_duration_since(Instant::now()));
+        }
     }
 
     pub fn open(mut self) -> OpenEditor {
