@@ -92,12 +92,10 @@ impl RenderOnce for Banner {
                 cx.theme().status().success.opacity(0.1),
                 cx.theme().status().success.opacity(0.2),
             ),
-            Severity::Warning => (
-                IconName::Warning,
-                Color::Warning,
-                cx.theme().status().warning_background.opacity(0.5),
-                cx.theme().status().warning_border.opacity(0.4),
-            ),
+            Severity::Warning => {
+                let (fill, outline, icon) = crate::styles::warning_colors(cx);
+                (IconName::Warning, icon, fill, outline)
+            }
             Severity::Error => (
                 IconName::XCircle,
                 Color::Error,
