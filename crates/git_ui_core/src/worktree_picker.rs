@@ -1747,6 +1747,8 @@ fn create_new_list_item(
 mod worktree_creation_tests;
 
 #[cfg(test)]
+mod issue_tests;
+#[cfg(test)]
 mod tests {
     use super::*;
     use fs::FakeFs;

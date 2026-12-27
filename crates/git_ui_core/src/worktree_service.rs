@@ -1900,6 +1900,8 @@ async fn open_worktree_workspace(
 }
 
 #[cfg(test)]
+mod nested_repository_tests;
+#[cfg(test)]
 mod rollback_tests;
 #[cfg(test)]
 #[path = "worktree_service_tests.rs"]

@@ -91,6 +91,8 @@ pub struct FakeGitRepositoryState {
     pub simulated_graph_error: Option<String>,
     pub branches_requiring_force_delete: HashSet<String>,
     pub worktrees_requiring_force_delete: HashSet<PathBuf>,
+    /// Locked worktrees with the reason given to `git worktree lock`.
+    pub locked_worktrees: HashMap<PathBuf, String>,
     pub refs: HashMap<String, String>,
     pub graph_commits: Vec<Arc<InitialGraphCommitData>>,
     pub commit_data: HashMap<Oid, FakeCommitDataEntry>,
@@ -144,6 +146,7 @@ impl FakeGitRepositoryState {
             simulated_graph_error: None,
             branches_requiring_force_delete: Default::default(),
             worktrees_requiring_force_delete: Default::default(),
+            locked_worktrees: Default::default(),
             refs: HashMap::from_iter([("HEAD".into(), "abc".into())]),
             merge_base_contents: Default::default(),
             merge_base_commits: Default::default(),
@@ -2461,6 +2464,17 @@ impl GitRepository for FakeGitRepository {
         let common_dir_path = self.common_dir_path.clone();
         async move {
             executor.simulate_random_delay().await;
+
+            // Like git, a lock refuses the removal even with `--force`.
+            fs.with_git_state(&common_dir_path, false, |state| {
+                if let Some(reason) = state.locked_worktrees.get(&path) {
+                    bail!(
+                        "fatal: cannot remove a locked working tree, lock reason: {reason}\n\
+                         use 'remove -f -f' to override or unlock first"
+                    );
+                }
+                Ok::<(), anyhow::Error>(())
+            })??;
 
             if !force {
                 fs.with_git_state(&common_dir_path, false, |state| {
