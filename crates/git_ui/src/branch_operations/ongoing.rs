@@ -1,3 +1,7 @@
+mod update_notification;
+
+use std::rc::Rc;
+
 use anyhow::Result;
 use db::kvp::KeyValueStore;
 use git::Oid;
@@ -9,6 +13,7 @@ use gpui::{Action as _, App, AsyncWindowContext, Entity, PromptLevel, Window};
 use project::git_store::Repository;
 use util::ResultExt as _;
 
+use self::update_notification::resolve_update_action;
 use super::integrate;
 use super::smart_operation::{
     RestoreLabels, UPDATE_OPERATION_TITLE, forget_operation_stash,
@@ -568,9 +573,15 @@ async fn complete_rebase(
     integrate::notify(context, notice, cx);
 }
 
-fn rebase_conflict_params(report: &RebaseReport) -> ConflictParams {
+fn rebase_conflict_params(context: &BranchContext, report: &RebaseReport) -> ConflictParams {
     if report.update.is_some() {
-        return ConflictParams::for_update_by_rebase();
+        return ConflictParams {
+            resolve_again: Some(Rc::new(resolve_update_action(
+                context.clone(),
+                report.clone(),
+            ))),
+            ..ConflictParams::for_update_by_rebase()
+        };
     }
     ConflictParams::for_rebase_process(RebaseCustomizerSpec {
         upstream: report.onto.as_deref().map(RebaseUpstream::from_ref_string),
@@ -616,7 +627,7 @@ pub(super) async fn resolve_stopped_rebase(
 ) -> Result<()> {
     let resolution = cx.update(|window, app| {
         context.resolve_conflicts(
-            rebase_conflict_params(report),
+            rebase_conflict_params(context, report),
             ResolverBehavior::ContinueRebase,
             ResolveMode::Initial,
             window,
@@ -628,6 +639,8 @@ pub(super) async fn resolve_stopped_rebase(
     } else if conflicts_remain(context, cx).await {
         if report.update.is_none() {
             integrate::notify(context, rebase_conflict_notice(context, report), cx);
+        } else {
+            report_kept_stash(context, report, cx);
         }
     } else {
         report_kept_stash(context, report, cx);

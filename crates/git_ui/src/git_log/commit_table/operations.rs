@@ -226,13 +226,11 @@ fn conflict_description(operation: ApplyOperation, commit: &CommitDescription) -
 
 fn conflict_params(operation: ApplyOperation, commit: &CommitDescription) -> ConflictParams {
     ConflictParams {
-        reverse: false,
         error_notification_title: performed_with_conflicts_title(operation).into(),
-        error_notification_additional_description: SharedString::default(),
-        customizer: CustomizerKind::DescriptionOverride(
-            conflict_description(operation, commit).into(),
-        ),
         unresolved_notice: UnresolvedNotice::Suppressed,
+        ..ConflictParams::forward(CustomizerKind::DescriptionOverride(
+            conflict_description(operation, commit).into(),
+        ))
     }
 }
 
