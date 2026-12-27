@@ -40,19 +40,19 @@ impl PopupRowMetrics {
     pub const fn for_style(style: PopupRowStyle) -> Self {
         match style {
             PopupRowStyle::List => Self {
-                pill_height: px(24.),
-                pill_inset_x: px(8.),
+                pill_height: crate::LIST_ROW_HEIGHT,
+                pill_inset_x: crate::SIDEBAR_INSET,
                 pill_inset_y: px(0.),
-                pill_radius: px(4.),
+                pill_radius: crate::SELECTED_ROW_RADIUS,
                 content_padding_x: px(8.),
             },
             PopupRowStyle::Menu => Self {
-                pill_height: px(24.),
-                pill_inset_x: px(7.),
+                pill_height: px(26.),
+                pill_inset_x: px(6.),
                 pill_inset_y: px(MENU_ROW_INSET_Y),
                 // Concentric with the 12 px popup, like macOS 26's menu selection.
-                pill_radius: px(5.),
-                content_padding_x: px(6.),
+                pill_radius: px(6.),
+                content_padding_x: px(8.),
             },
         }
     }
@@ -75,12 +75,12 @@ pub struct PopupMenuMetrics {
 
 pub const POPUP_MENU_METRICS: PopupMenuMetrics = PopupMenuMetrics {
     vertical_padding: px(MENU_VERTICAL_PADDING - MENU_ROW_INSET_Y),
-    icon_column_width: px(18.),
-    icon_column_gap: px(4.),
-    separator_height: px(9.),
-    separator_line_offset: px(4.),
+    icon_column_width: px(16.),
+    icon_column_gap: px(8.),
+    separator_height: px(13.),
+    separator_line_offset: px(6.),
     separator_line_thickness: px(1.),
-    separator_inset: px(10.),
+    separator_inset: px(13.),
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]

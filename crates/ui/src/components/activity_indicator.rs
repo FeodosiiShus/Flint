@@ -61,7 +61,7 @@ impl RenderOnce for ActivityIndicator {
                 .into_any_element(),
             ActivityIndicatorKind::NeedsAttention => Icon::new(IconName::Warning)
                 .size(self.size)
-                .color(Color::Warning)
+                .color(crate::waiting_color(cx))
                 .into_any_element(),
             ActivityIndicatorKind::Failed => Icon::new(IconName::XCircle)
                 .size(self.size)

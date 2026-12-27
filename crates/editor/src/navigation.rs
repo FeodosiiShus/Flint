@@ -1171,7 +1171,7 @@ impl Editor {
             };
 
             if let Some(url) = url {
-                cx.update(|_, cx| cx.open_url(&url))?;
+                cx.update(|window, cx| workspace::follow_link(&url, window, cx))?;
             }
 
             anyhow::Ok(())
@@ -1860,7 +1860,7 @@ impl Editor {
                 // If there is one url or file, open it directly
                 match first_url_or_file {
                     Some(Either::Left(url)) => {
-                        cx.update(|_, cx| cx.open_url(&url))?;
+                        cx.update(|window, cx| workspace::follow_link(&url, window, cx))?;
                         Ok(Navigated::Yes)
                     }
                     Some(Either::Right(file_target)) => {

@@ -38,3 +38,30 @@ async fn a_program_behind_a_link_is_shown_in_its_folder_instead_of_opened(cx: &m
     assert!(cx.opened_with_system().is_empty());
     assert_eq!(cx.revealed_paths(), [program]);
 }
+
+#[cfg(unix)]
+#[gpui::test]
+async fn a_file_link_to_a_program_is_not_handed_to_the_system(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let settings_store = SettingsStore::test(cx);
+        cx.set_global(settings_store);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+    });
+    let directory = tempfile::tempdir().expect("a temporary folder");
+    let program = directory.path().join("tool.sh");
+    std::fs::write(&program, "#!/bin/sh\n").expect("the program can be written");
+    let program = std::fs::canonicalize(program).expect("the program is there");
+
+    let project = Project::test(FakeFs::new(cx.executor()), [], cx).await;
+    let (workspace, cx) =
+        cx.add_window_view(|window, cx| Workspace::test_new(project.clone(), window, cx));
+    // Nothing here can show the file, so the workspace falls back to the system.
+    let link = format!("FILE://{}", program.display());
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_url_or_file(&link, None, window, cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(cx.opened_url(), None);
+    assert_eq!(cx.revealed_paths(), [program]);
+}

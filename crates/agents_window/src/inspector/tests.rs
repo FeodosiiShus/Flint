@@ -28,6 +28,7 @@ fn path(relative: &str) -> PathBuf {
     root().join(relative)
 }
 
+mod disk;
 mod media;
 
 fn init(cx: &mut TestAppContext) {
@@ -2027,132 +2028,6 @@ async fn a_filtered_tree_keeps_its_rows_until_the_new_search_is_done(cx: &mut Te
     draw(cx);
     assert_bounds(cx, "inspector-tree-later.rs");
     assert_bounds(cx, "inspector-tree-later_still.rs");
-}
-
-async fn window_with_a_reviewed_file(
-    cx: &mut TestAppContext,
-) -> (
-    crate::sidebar::tests::TestWindow,
-    crate::thread_store::ThreadId,
-    crate::thread_store::ThreadId,
-    Entity<Inspector>,
-) {
-    let mut window = crate::sidebar::tests::TestWindow::new(cx);
-    let app_state = window.app_state.clone();
-    let fs = app_state.fs.clone();
-    window
-        .cx
-        .update(|_, cx| AppState::set_global(app_state, cx));
-    fs.as_fake()
-        .insert_tree(ROOT, json!({"a.rs": "old\n", "docs": {}}))
-        .await;
-    window.cx.simulate_resize(gpui::size(px(1900.), px(900.)));
-    let first = window.add(ROOT, "one");
-    let second = window.add(ROOT, "two");
-    window.click(&format!("agent-session-row-{first}"));
-    window
-        .cx
-        .executor()
-        .advance_clock(Duration::from_millis(400));
-    window.draw();
-    window.click("toggle-review");
-    window
-        .cx
-        .executor()
-        .advance_clock(Duration::from_millis(400));
-    window.draw();
-    window.expect_bounds("inspector-tree-a.rs");
-    window.click("inspector-tree-a.rs");
-    window
-        .cx
-        .executor()
-        .advance_clock(Duration::from_millis(400));
-    window.draw();
-    let inspector = window.view.read_with(&window.cx, |this, cx| {
-        this.session(first)
-            .expect("the first session is there")
-            .view
-            .read(cx)
-            .review_panel()
-            .expect("the review is open")
-            .clone()
-    });
-    assert_eq!(
-        inspector.read_with(&window.cx, |inspector, cx| tab_text(
-            inspector,
-            &path("a.rs"),
-            cx
-        )),
-        Some("old\n".to_string())
-    );
-    (window, first, second, inspector)
-}
-
-#[gpui::test]
-async fn stepping_between_sessions_shows_the_open_file_and_tree_as_they_are_now(
-    cx: &mut TestAppContext,
-) {
-    let (mut window, first, second, inspector) = window_with_a_reviewed_file(cx).await;
-    window.press("cmd-}");
-    assert_eq!(window.active(), Some(second));
-    let fs = window.app_state.fs.clone();
-    fs.as_fake()
-        .insert_file(path("a.rs"), b"new\n".to_vec())
-        .await;
-    fs.as_fake().insert_file(path("b.rs"), Vec::new()).await;
-    window.press("cmd-}");
-    assert_eq!(window.active(), Some(first));
-    window
-        .cx
-        .executor()
-        .advance_clock(Duration::from_millis(400));
-    window.draw();
-
-    assert_eq!(
-        inspector.read_with(&window.cx, |inspector, cx| tab_text(
-            inspector,
-            &path("a.rs"),
-            cx
-        )),
-        Some("new\n".to_string())
-    );
-    window.expect_bounds("inspector-tree-b.rs");
-}
-
-#[gpui::test]
-async fn returning_from_the_session_switcher_shows_the_open_file_and_tree_as_they_are_now(
-    cx: &mut TestAppContext,
-) {
-    let (mut window, first, _second, inspector) = window_with_a_reviewed_file(cx).await;
-    let fs = window.app_state.fs.clone();
-    fs.as_fake()
-        .insert_file(path("a.rs"), b"new\n".to_vec())
-        .await;
-    fs.as_fake().insert_file(path("b.rs"), Vec::new()).await;
-
-    window
-        .cx
-        .simulate_modifiers_change(gpui::Modifiers::control());
-    window.press("ctrl-tab");
-    window.press("ctrl-escape");
-    window.cx.simulate_modifiers_change(gpui::Modifiers::none());
-    window.draw();
-    assert_eq!(window.active(), Some(first));
-    window
-        .cx
-        .executor()
-        .advance_clock(Duration::from_millis(400));
-    window.draw();
-
-    assert_eq!(
-        inspector.read_with(&window.cx, |inspector, cx| tab_text(
-            inspector,
-            &path("a.rs"),
-            cx
-        )),
-        Some("new\n".to_string())
-    );
-    window.expect_bounds("inspector-tree-b.rs");
 }
 
 #[gpui::test]

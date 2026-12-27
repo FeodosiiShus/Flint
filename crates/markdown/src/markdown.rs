@@ -7,12 +7,13 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 8363 lines")
 )]
+mod code_chips;
 pub mod html;
+pub mod link_opener;
 pub mod parser;
 mod path_range;
 mod selection;
 mod streaming;
-
 use base64::Engine as _;
 use gpui::EdgesRefinement;
 use gpui::HitboxBehavior;
@@ -109,6 +110,9 @@ pub struct MarkdownStyle {
     pub code_block: StyleRefinement,
     pub code_block_overflow_x_scroll: bool,
     pub inline_code: TextStyleRefinement,
+    /// How far the plate behind inline code reaches beyond its text on each side. The layout
+    /// reserves no room for it, so it has to stay narrower than the space between words.
+    pub inline_code_outset: Pixels,
     pub block_quote: TextStyleRefinement,
     pub link: TextStyleRefinement,
     pub link_callback: Option<LinkStyleCallback>,
@@ -140,6 +144,7 @@ impl Default for MarkdownStyle {
             code_block: Default::default(),
             code_block_overflow_x_scroll: false,
             inline_code: Default::default(),
+            inline_code_outset: px(1.),
             block_quote: Default::default(),
             link: Default::default(),
             link_callback: None,
@@ -1720,7 +1725,7 @@ impl MarkdownElement {
                         if let Some(ref on_url_click) = url_click {
                             on_url_click(click_url.clone(), window, cx);
                         } else {
-                            cx.open_url(&click_url);
+                            link_opener::follow(&click_url, window, cx);
                         }
                     })
                     .capture_any_mouse_down(move |event, _window, cx| {
@@ -2247,7 +2252,7 @@ impl MarkdownElement {
                         if let Some(open_url) = on_open_url.as_ref() {
                             open_url(pressed_link.destination_url, window, cx);
                         } else {
-                            cx.open_url(&pressed_link.destination_url);
+                            link_opener::follow(&pressed_link.destination_url, window, cx);
                         }
                     }
                 } else if markdown.selection.pending {
@@ -2395,6 +2400,7 @@ impl Element for MarkdownElement {
             parsed_markdown.code_block_highlights.clone(),
             self.text_highlights.clone(),
         );
+        builder.code_chip_outset = self.style.inline_code_outset;
         let markdown_end = if let Some(last) = parsed_markdown.events.last() {
             last.0.end
         } else {
@@ -3148,7 +3154,7 @@ fn image_fallback_element(
         ))
         .when(open_image_url_on_click, |this| {
             this.cursor_pointer()
-                .on_click(move |_, _, cx| cx.open_url(&dest_url))
+                .on_click(move |_, window, cx| link_opener::follow(&dest_url, window, cx))
         })
         .into_any_element()
 }
@@ -3440,6 +3446,7 @@ struct MarkdownElementBuilder {
     table: TableState,
     syntax_theme: Arc<SyntaxTheme>,
     highlights: MarkdownHighlights,
+    code_chip_outset: Pixels,
 }
 
 struct MarkdownHighlights {
@@ -3563,6 +3570,7 @@ impl MarkdownElementBuilder {
             table: TableState::default(),
             syntax_theme,
             highlights,
+            code_chip_outset: px(1.),
         }
     }
 
@@ -3953,6 +3961,7 @@ impl MarkdownElementBuilder {
             text_align,
             highlights,
             code_chips: line.code_chips.into_iter().collect(),
+            code_chip_outset: self.code_chip_outset,
         });
         self.rendered_lines.push(rendered_line.clone());
         self.append_child(
@@ -4062,55 +4071,10 @@ struct RenderedLine {
     highlights: SmallVec<[(Range<usize>, Hsla); 1]>,
     /// Inline code chip ranges intersecting this line, in rendered indices
     code_chips: SmallVec<[(Range<usize>, Hsla); 1]>,
+    code_chip_outset: Pixels,
 }
 
 impl RenderedLine {
-    /// Painted before the glyphs so the text renders on top of the chips
-    fn paint_code_chips(&self, window: &mut Window) {
-        const CHIP_CORNER_RADIUS: Pixels = px(4.);
-
-        if self.code_chips.is_empty() {
-            return;
-        }
-        let wrapped_line_segments = self.wrapped_line_segments();
-        if wrapped_line_segments.is_empty() {
-            return;
-        }
-
-        for (rendered_range, color) in &self.code_chips {
-            self.for_each_bounds_in_rendered_range(
-                &wrapped_line_segments,
-                rendered_range.clone(),
-                |bounds| {
-                    // Kept to a hair since the layout reserves no padding and
-                    // anything wider eats the gap to neighboring words
-                    let horizontal_outset = px(1.);
-                    // Inset vertically so the chip hugs the glyphs like a badge
-                    // instead of filling the whole line box
-                    let vertical_inset = bounds.size.height * 0.1;
-                    let chip_bounds = Bounds {
-                        origin: point(
-                            bounds.origin.x - horizontal_outset,
-                            bounds.origin.y + vertical_inset,
-                        ),
-                        size: size(
-                            bounds.size.width + horizontal_outset * 2.,
-                            bounds.size.height - vertical_inset * 2.,
-                        ),
-                    };
-                    window.paint_quad(quad(
-                        chip_bounds,
-                        CHIP_CORNER_RADIUS,
-                        *color,
-                        Edges::default(),
-                        Hsla::transparent_black(),
-                        BorderStyle::default(),
-                    ));
-                },
-            );
-        }
-    }
-
     /// Painted between the text run backgrounds and the glyphs, so opaque highlight
     /// colors neither hide the text nor get hidden by run backgrounds
     fn paint_highlights(&self, window: &mut Window) {

@@ -1,18 +1,20 @@
 use super::*;
 
 #[track_caller]
-fn assert_snake_beside_the_cross(project: &mut Project) {
+fn assert_cross_over_the_snake(project: &mut Project) {
     let tab = painted(project, "PROJECT_TAB-ui-standard");
+    painted(project, "PROJECT_TAB_SNAKE-ui-standard");
     project
         .cx
         .simulate_mouse_move(tab.center(), None, Modifiers::none());
     settle(project);
-    let snake = painted(project, "PROJECT_TAB_SNAKE-ui-standard");
-    let close = painted(project, "PROJECT_TAB_CLOSE-ui-standard");
-    assert!(
-        snake.right() <= close.left(),
-        "the cross stands beside the snake: {snake:?}, {close:?}"
+    assert_eq!(
+        painted(project, "PROJECT_TAB-ui-standard"),
+        tab,
+        "the cross takes no room"
     );
+    let close = painted(project, "PROJECT_TAB_CLOSE-ui-standard");
+    assert!(tab.contains(&close.center()), "{close:?} in {tab:?}");
     leave(project);
 }
 
@@ -40,7 +42,7 @@ fn an_agent_in_a_terminal_tab_shows_on_its_project_tab() {
             "the project without an agent stays quiet"
         );
         painted(&mut project, "TAB_ACTIVITY-Running");
-        assert_snake_beside_the_cross(&mut project);
+        assert_cross_over_the_snake(&mut project);
 
         click_project_tab(&mut project, "second-project");
         assert_eq!(active_workspace(&mut project), second);

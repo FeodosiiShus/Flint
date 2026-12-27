@@ -1,6 +1,7 @@
 use super::*;
 
-const CLOSE_GAP: Pixels = px(4.);
+/// From the cross to the right edge of its tab.
+const CLOSE_FROM_EDGE: Pixels = px(7.);
 const SHORT_NAME: &str = "zed";
 const LONG_NAME: &str = "an-extraordinarily-long-project-name";
 const OTHER_LONG_NAME: &str = "another-extraordinarily-long-project-name";
@@ -28,9 +29,10 @@ fn titles(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<Stri
     })
 }
 
-/// Hovers each tab in turn: nothing moves, and the cross stands beside the name.
+/// Hovers each tab in turn: nothing moves, and the cross lies at the end of the tab, past its
+/// middle.
 #[track_caller]
-fn assert_crosses_stand_beside_the_names(cx: &mut VisualTestContext) {
+fn assert_crosses_lie_at_the_ends(cx: &mut VisualTestContext) {
     let names = ["flint", SHORT_NAME, LONG_NAME, OTHER_LONG_NAME];
     let drawn_tabs = |cx: &mut VisualTestContext| {
         names.map(|name| {
@@ -44,7 +46,7 @@ fn assert_crosses_stand_beside_the_names(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     let at_rest = drawn_tabs(cx);
     for (name, (tab, label)) in names.into_iter().zip(at_rest) {
-        let (Some(tab), Some(label)) = (tab, label) else {
+        let (Some(tab), Some(_)) = (tab, label) else {
             panic!("the {name} tab is drawn");
         };
         cx.simulate_mouse_move(
@@ -56,20 +58,20 @@ fn assert_crosses_stand_beside_the_names(cx: &mut VisualTestContext) {
         assert_eq!(drawn_tabs(cx), at_rest, "hovering {name} moves nothing");
         let close = drawn(cx, format!("PROJECT_TAB_CLOSE-{name}"))
             .unwrap_or_else(|| panic!("the hovered {name} tab shows its cross"));
+        assert_eq!(tab.right() - close.right(), CLOSE_FROM_EDGE, "{name}");
         assert!(
-            close.left() - label.right() >= CLOSE_GAP,
-            "the cross of {name} leaves a gap after the name: {label:?}, {close:?}"
+            close.left() > tab.center().x,
+            "a click in the middle of {name} opens it: {close:?} in {tab:?}"
         );
-        assert!(close.right() <= tab.right(), "{close:?} in {tab:?}");
     }
 }
 
 #[gpui::test]
-async fn the_cross_of_a_project_tab_never_covers_its_name(cx: &mut TestAppContext) {
+async fn the_cross_of_a_project_tab_lies_at_its_end(cx: &mut TestAppContext) {
     let (workspace, cx) = open_tabs(cx).await;
     cx.simulate_resize(size(px(1400.), px(600.)));
     cx.run_until_parked();
-    assert_crosses_stand_beside_the_names(cx);
+    assert_crosses_lie_at_the_ends(cx);
 
     for name in [SHORT_NAME, LONG_NAME] {
         let tab = drawn(cx, format!("PROJECT_TAB-{name}")).expect("the tab is drawn");
@@ -88,7 +90,7 @@ async fn the_cross_of_a_project_tab_never_covers_its_name(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn a_squeezed_project_tab_cuts_its_name_before_the_cross(cx: &mut TestAppContext) {
+async fn a_squeezed_project_tab_keeps_its_cross_in_view(cx: &mut TestAppContext) {
     let (_workspace, cx) = open_tabs(cx).await;
     cx.simulate_resize(size(px(900.), px(600.)));
     cx.run_until_parked();
@@ -98,5 +100,31 @@ async fn a_squeezed_project_tab_cuts_its_name_before_the_cross(cx: &mut TestAppC
         long_tab.size.width < PROJECT_TAB_MAX_WIDTH && long_tab.right() <= tabs.right(),
         "the long tabs are squeezed and in view: {long_tab:?} in {tabs:?}"
     );
-    assert_crosses_stand_beside_the_names(cx);
+    assert_crosses_lie_at_the_ends(cx);
+}
+
+#[gpui::test]
+async fn a_click_in_the_middle_of_a_short_project_tab_opens_it(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_tabs(cx).await;
+    cx.simulate_resize(size(px(1400.), px(600.)));
+    cx.run_until_parked();
+    let multi_workspace = multi_workspace_of(&workspace, cx);
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.activate(workspace.clone(), None, window, cx);
+    });
+    cx.run_until_parked();
+    let tab = drawn(cx, format!("PROJECT_TAB-{SHORT_NAME}")).expect("the short tab");
+    cx.simulate_mouse_move(tab.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_click(tab.center(), Modifiers::none());
+    cx.run_until_parked();
+    let shown = multi_workspace.read_with(cx, |multi_workspace, cx| {
+        multi_workspace
+            .project_tabs(cx)
+            .into_iter()
+            .find(|tab| &tab.workspace == multi_workspace.workspace())
+            .map(|tab| tab.title.to_string())
+    });
+    assert_eq!(shown.as_deref(), Some(SHORT_NAME));
+    assert_eq!(titles(&workspace, cx).len(), 4, "no project was closed");
 }

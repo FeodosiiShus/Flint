@@ -59,7 +59,7 @@ pub(super) fn add_omp_menu_entries(
     let models_view = view.clone();
     menu = menu.item(
         ContextMenuEntry::new("Models…")
-            .icon(IconName::Sparkle)
+            .icon(IconName::AiClaude)
             .handler(move |window, cx| {
                 models_view
                     .update(cx, |view, cx| view.open_model_hub(window, cx))

@@ -3,6 +3,7 @@
     expect(file_too_long, reason = "at most 4008 lines")
 )]
 mod missing_file;
+mod tab_icon;
 
 use missing_file::{UnsavedEditsWithoutFile, refuse_removed_file};
 
@@ -767,14 +768,7 @@ impl Item for Editor {
     }
 
     fn tab_icon(&self, _: &Window, cx: &App) -> Option<Icon> {
-        ItemSettings::get_global(cx)
-            .file_icons
-            .then(|| {
-                path_for_buffer(&self.buffer, 0, true, cx)
-                    .and_then(|path| FileIcons::get_icon(Path::new(&*path), cx))
-            })
-            .flatten()
-            .map(Icon::from_path)
+        tab_icon::of(&self.buffer, cx)
     }
 
     fn tab_content(&self, params: TabContentParams, _: &Window, cx: &App) -> AnyElement {
@@ -2706,7 +2700,7 @@ pub(crate) fn handle_lsp_show_document(
 ) -> Task<()> {
     let request = request.clone();
     if request.external {
-        cx.open_url(request.uri.as_str());
+        workspace.open_url_or_file(request.uri.as_str(), None, window, cx);
         request.respond(true);
         return Task::ready(());
     }
@@ -2762,11 +2756,10 @@ pub(crate) fn handle_lsp_show_document(
 
 #[cfg(test)]
 mod tests {
+    mod agent_write_tests;
+    use super::*;
     use crate::editor_tests::init_test;
     use fs::Fs;
-    use workspace::MultiWorkspace;
-
-    use super::*;
     use fs::MTime;
     use gpui::{App, UpdateGlobal as _, VisualTestContext};
     use language::TestFile;
@@ -2781,6 +2774,7 @@ mod tests {
         paths::PathWithPosition,
         rel_path::{RelPath, rel_path},
     };
+    use workspace::MultiWorkspace;
     use workspace::path_link::{OpenTarget, OpenTargetFoundBy};
 
     #[gpui::test]

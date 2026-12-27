@@ -1992,7 +1992,7 @@ pub struct AgentThread {
     hibernated: bool,
     reattaching: bool,
     session_id: Option<schema::SessionId>,
-    language_registry: Option<Arc<LanguageRegistry>>,
+    pub(crate) language_registry: Option<Arc<LanguageRegistry>>,
     fs: Option<Arc<dyn Fs>>,
     _events: Task<()>,
     _turn: Task<()>,
