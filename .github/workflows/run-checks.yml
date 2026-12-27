@@ -46,6 +46,8 @@ jobs:
     if: inputs.format || inputs.audit
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -138,7 +140,7 @@ jobs:
   dylint:
     name: Dylint
     if: inputs.dylint || inputs.lint-tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
       - name: Check out repository
@@ -146,7 +148,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # Restored before the install, so `cargo install` finds the cached dylint binaries.
+      # Restored before the install, so the install can skip the cached dylint binaries.
       - name: Set up Rust
         id: setup
         uses: ./.github/actions/setup-rust
