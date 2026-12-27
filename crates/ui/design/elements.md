@@ -93,8 +93,8 @@ The picture is `RowTitle.webp`. From the left: the room for the window buttons o
 
 | What | Use | Look | Group |
 | --- | --- | --- | --- |
-| Menu | `ContextMenu` in a `PopoverMenu` or `right_click_menu` | rows of 28 px, radius 6, 6 px to the edges, keys at the right in placeholder colour | 4 |
-| Free content beside a control | `Popover` | 12 px inside | 4 |
+| Menu | `ContextMenu` in a `PopoverMenu` or `right_click_menu` | rows of 28 px, radius 6, 6 px to the edges, keys at the right in placeholder colour; a text that is cut off is whole in a tooltip | done |
+| Free content beside a control | `Popover` | 12 px inside; `for_list()` for a list whose rows reach its edges | done |
 | Dialog | `Modal` with `ModalHeader`, `Section` and `ModalFooter` | title 13 px semibold, 12 px inside, buttons at the right, the main one last | 4 |
 | Question with two or three answers | `AlertModal` | 480 px, the icon beside the title | 4 |
 | Notification | `Balloon` | icon, title, text, at most two actions | 4 |
