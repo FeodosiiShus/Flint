@@ -268,7 +268,7 @@ max_lines = 2858
 
 [[rules]]
 path = "crates/editor/src/completions.rs"
-max_lines = 1631
+max_lines = 1505
 
 [[rules]]
 path = "crates/editor/src/cursor_animation.rs"
@@ -1100,7 +1100,7 @@ max_lines = 1645
 
 [[rules]]
 path = "crates/search_everywhere/src/delegate.rs"
-max_lines = 1524
+max_lines = 1514
 
 [[rules]]
 path = "crates/settings/src/keymap_file.rs"

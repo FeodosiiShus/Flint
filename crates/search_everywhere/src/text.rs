@@ -27,7 +27,7 @@ pub(crate) fn location(project: &Project, search_match: &SearchMatch, cx: &App) 
     let path: &RelPath = &search_match.path.path;
     let full_path = match root_name {
         Some(root_name) => root_name.join(path),
-        None => path.into(),
+        None => path.to_owned(),
     };
     format!(
         "{}:{}",

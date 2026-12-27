@@ -1,6 +1,6 @@
 use std::{ops::Range, sync::Arc};
 
-use gpui::IntoElement as _;
+use gpui::{InteractiveElement as _, IntoElement as _};
 use multi_buffer::{Anchor, ToPoint as _};
 use project::bookmark_store::BookmarkStore;
 use rope::Point;
