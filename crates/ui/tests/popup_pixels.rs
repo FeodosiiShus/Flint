@@ -16,8 +16,8 @@ use settings::{SettingsStore, ThemeColorsContent, ThemeStyleContent};
 use std::sync::Arc;
 use theme::LoadThemes;
 use ui::{
-    ActiveTheme, ContextMenu, GLASS_TINT, POPUP_MENU_METRICS, POPUP_SURFACE_METRICS,
-    PopupRowMetrics, PopupRowStyle, StyledSurface, TOOLTIP_METRICS, tooltip_container,
+    ActiveTheme, ContextMenu, POPUP_MENU_METRICS, POPUP_SURFACE_METRICS, PopupRowMetrics,
+    PopupRowStyle, StyledSurface, TOOLTIP_METRICS, tooltip_container,
 };
 
 const TRANSLUCENT_ELEVATED_SURFACE: &str = "#22272f99";
@@ -222,27 +222,25 @@ fn pixels_an_opaque_surface_stays_opaque_when_the_theme_override_is_translucent(
 }
 
 #[test]
-fn pixels_context_menu_rows_and_separators_follow_the_popup_metrics() {
+fn pixels_context_menu_rows_and_separators_follow_the_intellij_popup_metrics() {
     let mut cx = headless_app_with_popup_overrides();
-    // The menu is Liquid Glass: the surface color over the blurred red backdrop, at the
-    // glass tint.
+    // On a dark theme the menu is solid, or on macOS nearly so: the blurred backdrop barely
+    // shows through it.
     let (surface, selection, separator) = cx.update(|cx| {
         let colors = cx.theme().colors();
-        let surface = rgb_channels(colors.elevated_surface_background);
+        let own = rgb_channels(colors.elevated_surface_background);
         let backdrop = rgb_channels(gpui::rgb(BACKDROP).into());
-        let glass: [f32; 3] = std::array::from_fn(|index| {
-            surface[index] * GLASS_TINT + backdrop[index] * (1. - GLASS_TINT)
+        let surface: [f32; 3] = std::array::from_fn(|index| {
+            own[index] * ui::DARK_SURFACE_TINT + backdrop[index] * (1. - ui::DARK_SURFACE_TINT)
         });
-        let over_glass = |color: Hsla| {
-            let channels = rgb_channels(color);
-            to_pixel(std::array::from_fn(|index| {
-                channels[index] * color.a + glass[index] * (1. - color.a)
-            }))
-        };
+        let fill = ui::window_fills(cx).open;
+        let fill_channels = rgb_channels(fill);
         (
-            to_pixel(glass),
-            over_glass(ui::window_fills(cx).open),
-            over_glass(ui::separator_color(cx)),
+            to_pixel(surface),
+            to_pixel(std::array::from_fn(|index| {
+                fill_channels[index] * fill.a + surface[index] * (1. - fill.a)
+            })),
+            opaque_pixel(ui::surface_border(cx)),
         )
     });
     let window = cx
@@ -278,7 +276,7 @@ fn pixels_context_menu_rows_and_separators_follow_the_popup_metrics() {
     assert_position_near(
         pill_top,
         expected_pill_top,
-        "the first pill starts below the 1px border and the 6px menu padding",
+        "the first pill starts below the 1px border, the menu padding and the 1px row inset",
     );
     assert_pixel_near(
         pixel_at(&image, center_column, pill_top - 1),
@@ -292,26 +290,29 @@ fn pixels_context_menu_rows_and_separators_follow_the_popup_metrics() {
     assert_position_near(
         pill_bottom - pill_top,
         scale.physical(row.pill_height),
-        "a single-line menu pill is 28px tall",
+        "a single-line menu pill is 26px tall",
     );
 
     let pill_middle_row = pill_top + scale.pixel(row.pill_height) / 2;
-    let pill_left = (0..image.width())
+    // The outline is nearly as light as the fill of the pill, so the search starts inside it.
+    let inside = scale.pixel(menu_left + border)..scale.pixel(menu_right - border);
+    let pill_left = inside
+        .clone()
         .find(|&column| is_selection(column, pill_middle_row))
         .expect("the pill has a left edge");
-    let pill_right = (0..image.width())
+    let pill_right = inside
         .rev()
         .find(|&column| is_selection(column, pill_middle_row))
         .expect("the pill has a right edge");
     assert_position_near(
         pill_left,
         scale.physical(menu_left + border + row.pill_inset_x),
-        "the pill is 7px from the popup's outer left edge",
+        "the pill keeps its inset from the popup's outer left edge",
     );
     assert_position_near(
         pill_right + 1,
         scale.physical(menu_right - border - row.pill_inset_x),
-        "the pill is 7px from the popup's outer right edge",
+        "the pill keeps its inset from the popup's outer right edge",
     );
     assert_pixel_near(
         pixel_at(
@@ -339,7 +340,7 @@ fn pixels_context_menu_rows_and_separators_follow_the_popup_metrics() {
     assert_pixel_near(
         pixel_at(&image, center_column, separator_line_row),
         separator,
-        "the separator line is drawn 4px into the 9px separator",
+        "the separator line is drawn 6px into the 13px separator",
     );
     assert_pixel_near(
         pixel_at(&image, center_column, separator_line_row - 1),
@@ -358,22 +359,22 @@ fn pixels_context_menu_rows_and_separators_follow_the_popup_metrics() {
     assert_pixel_near(
         pixel_at(&image, line_left, separator_line_row),
         separator,
-        "the separator line starts 10px inside the left border",
+        "the separator line starts 13px inside the left border",
     );
     assert_pixel_near(
         pixel_at(&image, line_left - 1, separator_line_row),
         surface,
-        "the separator line is inset 10px from the left border",
+        "the separator line is inset 13px from the left border",
     );
     assert_pixel_near(
         pixel_at(&image, line_right - 1, separator_line_row),
         separator,
-        "the separator line ends 10px inside the right border",
+        "the separator line ends 13px inside the right border",
     );
     assert_pixel_near(
         pixel_at(&image, line_right, separator_line_row),
         surface,
-        "the separator line is inset 10px from the right border",
+        "the separator line is inset 13px from the right border",
     );
 }
 
@@ -384,7 +385,7 @@ fn pixels_tooltip_is_a_bordered_opaque_surface_with_intellij_insets() {
         let colors = cx.theme().colors();
         (
             opaque_pixel(colors.elevated_surface_background),
-            opaque_pixel(colors.border_variant),
+            opaque_pixel(ui::surface_border(cx)),
         )
     });
 

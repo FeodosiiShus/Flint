@@ -2,7 +2,7 @@ use gpui::{Action, AnyView, ClickEvent};
 
 use crate::{
     SIDEBAR_BUTTON_HEIGHT, SIDEBAR_BUTTON_RADIUS, SIDEBAR_INSET, TOOLBAR_ICON_SIDE, danger_color,
-    exact_icon_size, prelude::*,
+    exact_icon_size, prelude::*, strong_text,
 };
 
 /// The button at the foot of a sidebar, as wide as the sidebar: `Tool windows`, `History`.
@@ -12,6 +12,7 @@ pub struct SidebarButton {
     icon: IconName,
     label: SharedString,
     errors: usize,
+    open: bool,
 }
 
 impl SidebarButton {
@@ -29,6 +30,7 @@ impl SidebarButton {
             icon,
             label,
             errors: 0,
+            open: false,
         }
     }
 
@@ -50,6 +52,7 @@ impl SidebarButton {
 
 impl Toggleable for SidebarButton {
     fn toggle_state(mut self, open: bool) -> Self {
+        self.open = open;
         self.base = self.base.toggle_state(open);
         self
     }
@@ -67,6 +70,17 @@ impl Clickable for SidebarButton {
     }
 }
 
+/// The colour of what stands on a button at the foot of a sidebar. Dark themes say that what it
+/// opens is open with the strong text colour, not by the fill alone, which hardly shows over a
+/// background picture.
+pub fn sidebar_button_color(open: bool, cx: &App) -> Color {
+    if open && !cx.theme().appearance().is_light() {
+        Color::Custom(strong_text(cx))
+    } else {
+        Color::Muted
+    }
+}
+
 impl RenderOnce for SidebarButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let errors = (self.errors > 0).then(|| {
@@ -74,6 +88,7 @@ impl RenderOnce for SidebarButton {
                 .size(LabelSize::Small)
                 .color(Color::Custom(danger_color(cx)))
         });
+        let color = sidebar_button_color(self.open, cx);
         self.base.child(
             h_flex()
                 .w_full()
@@ -82,13 +97,13 @@ impl RenderOnce for SidebarButton {
                 .child(
                     Icon::new(self.icon)
                         .size(exact_icon_size(TOOLBAR_ICON_SIDE, window.rem_size()))
-                        .color(Color::Muted),
+                        .color(color),
                 )
                 .child(
                     h_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(Label::new(self.label).color(Color::Muted).truncate()),
+                        .child(Label::new(self.label).color(color).truncate()),
                 )
                 .children(errors),
         )

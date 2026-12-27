@@ -3,6 +3,7 @@
     expect(file_too_long, reason = "at most 4008 lines")
 )]
 mod missing_file;
+mod tab_icon;
 
 use missing_file::{UnsavedEditsWithoutFile, refuse_removed_file};
 
@@ -767,14 +768,7 @@ impl Item for Editor {
     }
 
     fn tab_icon(&self, _: &Window, cx: &App) -> Option<Icon> {
-        ItemSettings::get_global(cx)
-            .file_icons
-            .then(|| {
-                path_for_buffer(&self.buffer, 0, true, cx)
-                    .and_then(|path| FileIcons::get_icon(Path::new(&*path), cx))
-            })
-            .flatten()
-            .map(Icon::from_path)
+        tab_icon::of(&self.buffer, cx)
     }
 
     fn tab_content(&self, params: TabContentParams, _: &Window, cx: &App) -> AnyElement {

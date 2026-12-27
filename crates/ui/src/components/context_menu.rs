@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2966 lines")
+    expect(file_too_long, reason = "at most 3011 lines")
 )]
 use crate::{
     ButtonCommon, ButtonStyle, IconButtonShape, KeyBinding, ListItem, ListItemSpacing,
@@ -1848,8 +1848,8 @@ impl ContextMenu {
         let menu = cx.entity().downgrade();
 
         let icon_color = if *disabled {
-            Color::Disabled
-        } else if toggle.is_some() {
+            Color::Muted
+        } else if toggle.is_some() || !cx.theme().appearance().is_light() {
             icon_color.unwrap_or(Color::Muted)
         } else {
             icon_color.unwrap_or(Color::Default)
@@ -2838,6 +2838,47 @@ mod tests {
                 "Should wrap around to first selectable entry"
             );
         });
+    }
+
+    #[gpui::test]
+    fn menu_rows_have_intellij_popup_menu_pitch(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let (_menu, cx) = cx.add_window_view(|window, cx| {
+            ContextMenu::new(window, cx, |menu, _, _| {
+                menu.entry("First", None, |_, _| {})
+                    .entry("Second", None, |_, _| {})
+            })
+        });
+        cx.run_until_parked();
+
+        let first = cx
+            .debug_bounds("MENU_ITEM-First")
+            .expect("the first entry is painted");
+        let second = cx
+            .debug_bounds("MENU_ITEM-Second")
+            .expect("the second entry is painted");
+        assert_eq!(
+            second.top() - first.top(),
+            px(28.),
+            "rows are a pill of 26 px with 1 px above and below it"
+        );
+
+        let row = PopupRowMetrics::for_style(PopupRowStyle::Menu);
+        assert_eq!(row.pill_height, px(26.));
+        assert_eq!(
+            POPUP_MENU_METRICS.vertical_padding,
+            px(6.),
+            "PopupMenu.borderInsets top and bottom"
+        );
+        assert_eq!(
+            POPUP_MENU_METRICS.vertical_padding + row.pill_inset_y,
+            px(7.),
+            "the first pill still starts 7 px below the border"
+        );
     }
 
     #[test]

@@ -1,8 +1,6 @@
 use gpui::{AnyView, AppContext as _, EmptyView, StyledText};
 
-use crate::{
-    LabelLike, ListItem, POPUP_MENU_METRICS, PopupRowStyle, Tooltip, prelude::*, separator_color,
-};
+use crate::{LabelLike, ListItem, POPUP_MENU_METRICS, PopupRowStyle, Tooltip, prelude::*};
 
 /// The text of an entry, which ends with an ellipsis where the menu is too narrow for it, and
 /// the tooltip for its row, which then has the whole text and otherwise shows nothing. Whether
@@ -51,7 +49,7 @@ pub(super) fn menu_separator(cx: &App) -> AnyElement {
             div()
                 .w_full()
                 .h(POPUP_MENU_METRICS.separator_line_thickness)
-                .bg(separator_color(cx)),
+                .bg(crate::surface_border(cx)),
         )
         .into_any_element()
 }

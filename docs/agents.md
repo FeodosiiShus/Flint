@@ -127,6 +127,19 @@ When Claude Code or Codex stops because a limit is used up, the conversation say
 
 The files and pictures also work on the page where you start a session. `@` works there too, and `/` (and `$` for Codex) lists the commands that agent last reported for the chosen folder. Until a session of it has run in that folder since you started Flint, there is no list. `^` needs a running agent.
 
+## Goals
+
+A goal is a condition the agent keeps working towards across turns. The agent itself checks it and decides when it is met; Flint sends your command to the agent as you typed it and shows what the agent prints. Flint doesn't show the state of a goal: there is no indicator above the message field.
+
+| Agent       | Commands                                                                  |
+| ----------- | ------------------------------------------------------------------------- |
+| Claude Code | `/goal <condition>` sets a goal, `/goal` shows it, `/goal clear` ends it  |
+| Codex       | `/goal <objective>` sets a goal, `/goal pause`, `/goal resume` and `/goal clear` control it, `/goal` alone says how to use it |
+| omp         | Its `/goal` works only in omp's terminal                                   |
+| Kiro CLI    | Has a `/goal` command of its own, described in Kiro's documentation |
+
+Like every command of an agent, `/goal clear` waits for the running turn to end. To stop an agent that works on a goal at once, stop it first. If Codex doesn't offer `/goal`, turn it on with `codex features enable goals`.
+
 ## Choose a model with `/model`
 
 In an omp session, `/model` or `/models`, or Models… in the menu of the plus button, opens a card above the message field. It has two tabs:
@@ -200,10 +213,10 @@ Limits: videos don't play in the conversation itself, and pictures larger than 3
 
 ### Review the changes
 
-`⇧⌘R` opens a panel with the changed files, whole diffs included, and the files of the session's folder. **Browse Files** in the session's header opens the panel with the folder's tree, and closes the panel when the tree is already on screen. `A` stands for an added file, `M` for a changed one and `D` for a deleted one. Open files and folders are read again after each command of the agent, and when you come back to the window, the session or the panel.
+`⇧⌘R` opens a panel with the changed files, whole diffs included, and the files of the session's folder. **Browse Files** in the session's header opens the panel with the folder's tree, and closes the panel when the tree is already on screen. `A` stands for an added file, `M` for a changed one and `D` for a deleted one. While the panel is on screen, its open files and folders follow the disk, whichever program changes them. A file with unsaved changes in the editor shows the text that the editor has. A file that was renamed or moved within the session's folder stays open under its new name, unless it went deep into a folder of more than 20,000 files. The name of a deleted one is crossed out.
 
 - Drag the edge between the conversation and the panel to resize it, and double-click the edge to get the usual width back. The panel keeps its share of the window, also when you hide the sidebar. **Expand Panel** beside the tabs gives it the place of the conversation until you click **Restore Panel**. A question from the agent brings the conversation back until you answer it. In a narrow window the panel covers the conversation anyway.
-- To find a file, click the plus sign beside the tabs and type a part of its name or path. `↑` and `↓` choose a file, `Enter` opens it and `Esc` clears the field. Clicking a row chooses it too, and an open search finds files that came or went when the folder is read again. The panel tells you when a search leaves files out: it shows the best 200 matches and stops after 20,000 files and folders.
+- To find a file, click the plus sign beside the tabs and type a part of its name or path. `↑` and `↓` choose a file, `Enter` opens it and `Esc` clears the field. Clicking a row chooses it too, and an open search looks for files that came or went after each command of the agent and when you come back to the window. The panel tells you when a search leaves files out: it shows the best 200 matches and stops after 20,000 files and folders.
 - Right-click a changed file, a row of the Files Changed list or a row of the tree to reveal it in Finder or to copy its path. Files can also be opened there, in the panel or in Flint.
 
 ## Keys

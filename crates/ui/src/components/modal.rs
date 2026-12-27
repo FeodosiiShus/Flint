@@ -310,6 +310,7 @@ impl RenderOnce for ModalFooter {
             .child(
                 h_flex()
                     .min_w_0()
+                    .line_height(relative(1.))
                     .when_some(self.start_slot, |this, start_slot| this.child(start_slot)),
             )
             .child(

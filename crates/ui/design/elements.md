@@ -11,9 +11,9 @@ What to use for what. The pictures are in [`elements/dark`](elements/dark) and [
 | Content of a window | `island`; `outlined_island` below a title row | radius 10, 6 px between islands; the second has its 1 px edge in `separator_color` | done |
 | Card the user acts on | `raised_card` | white 6 % (light: black 4 %), 1 px outline, radius 8 to 16 | done |
 | Code and output | `flat_card` | darker than its background, radius 8, no outline | done |
-| Menu, popover, picker | `popup_surface` | glass: blur 20, half of `elevated_surface` over it, 1 px outline, radius 12, shadow | done |
-| Dialog | `dialog_surface` | the same glass, radius 16, 480, 540 or 720 px wide, 32 px to the window's edges | done |
-| Notification | `balloon_surface` | the same glass, radius 12, 360 px wide | done |
+| Menu, popover, picker | `popup_surface` | dark: `elevated_surface`, solid (macOS: 94 % over a blur); light: glass, blur 20 with half of it. 1 px outline, radius 12, shadow | done |
+| Dialog | `dialog_surface` | the same surface, in a dark theme filled with `background`, radius 16, 480, 540 or 720 px wide, 32 px to the window's edges | done |
+| Notification | `balloon_surface` | the same surface, radius 12, 360 px wide | done |
 | Tooltip | `tooltip_surface` | opaque, radius 8 | done |
 | Header over scrolling content | `bar_surface` | glass without outline and shadow | done |
 
@@ -56,8 +56,8 @@ A button that waits for its own action shows `Spinner` in place of its icon and 
 | What | Use | Look | Group |
 | --- | --- | --- | --- |
 | Tab of a project, a file or a terminal | `PillTab` | 28 px, radius 8, light fill when open. The close cross always has its room, so a long name ends before it | done |
-| What a window shows, in its title row | `RowTitle` | 32 px, 15 px semibold in the strong text colour, icon 18 px; gets as narrow as its icon | done |
-| The actions of a window or a panel, in its title row | `ActionGroup` with `ActionGroupButton` | one light fill with a hairline and the light of glass along its upper edge, 32 px, radius 8; each action 32 × 28 px with an icon of 18 px; what is open has a fill; a line before the action that closes | done |
+| What a window shows, in its title row | `RowTitle` | 32 px, 13 px in the strong text colour, icon 16 px (light themes: 15 px semibold, icon 18 px); gets as narrow as its icon | done |
+| The actions of a window or a panel, in its title row | `ActionGroup` with `ActionGroupButton` | plain icons 4 px apart, without a frame; each action 28 × 28 px with an icon of 16 px; what is open has a fill (light themes keep one framed group) | done |
 | Row that holds the tabs of a pane | `TabBar` | 40 px, no line under it | 3 |
 | Tab of a side or a dialog | `SideTab` | bare word, 14 px apart, strong when open | done |
 | Row of a list | `ListItem` | 28 px, or dense, 24 px; radius 6, 8 px to the edges; with `tab_index` the keyboard reaches it | done |
@@ -80,7 +80,7 @@ Both have the same fills: 6 % under the mouse, 9 % selected, 14 % pressed. The r
 
 ### The title row of a session
 
-The picture is `RowTitle.webp`. From the left: the room for the window buttons of macOS (`TRAFFIC_LIGHT_PADDING`, on Ubuntu 8 px), the sidebar and plus buttons, `RowTitle` from the left edge of the content, at least `TITLE_ROW_MIN_GAP` of free room, and `ActionGroup` 8 px before the right edge.
+The picture is `RowTitle.webp`. From the left: the room for the window buttons of macOS (`TRAFFIC_LIGHT_PADDING`, on Ubuntu 8 px), the sidebar and plus buttons, `RowTitle` from the left edge of the content, at least `TITLE_ROW_MIN_GAP` of free room, and `ActionGroup` 12 px before the right edge.
 
 - The row stays 40 px high (`title_bar_extent`), so that nothing jumps when `⌘I` changes the window. The parts are 32 px (`TITLE_ROW_ITEM_HEIGHT`).
 - In a narrow window the free room shrinks first, to 24 px, then the title, with an ellipsis, down to its icon. The actions never shrink and never disappear.
@@ -93,7 +93,7 @@ The picture is `RowTitle.webp`. From the left: the room for the window buttons o
 
 | What | Use | Look | Group |
 | --- | --- | --- | --- |
-| Menu | `ContextMenu` in a `PopoverMenu` or `right_click_menu` | rows of 28 px, radius 6, 6 px to the edges, keys at the right in placeholder colour; a text that is cut off is whole in a tooltip | done |
+| Menu | `ContextMenu` in a `PopoverMenu` or `right_click_menu` | rows of 28 px, radius 6, 6 px to the edges, muted icons, keys at the right in placeholder colour; a text that is cut off is whole in a tooltip | done |
 | Free content beside a control | `Popover` | 12 px inside; `for_list()` for a list whose rows reach its edges | done |
 | Dialog | `Modal` with `ModalHeader`, `Section` and `ModalFooter` | title 13 px semibold, 12 px inside, buttons at the right, the main one last | done |
 | Question with two or three answers | `AlertModal` | 480 px, the icon beside the title | done |

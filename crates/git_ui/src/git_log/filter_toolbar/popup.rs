@@ -7,8 +7,8 @@ use gpui::{
     anchored, canvas, deferred, point, px,
 };
 use ui::{
-    HighlightedLabel, ListItem, POPUP_MENU_METRICS, PopupRowStyle, SurfaceMotion, Tooltip,
-    prelude::*, separator_color,
+    HighlightedLabel, ListItem, POPUP_MENU_METRICS, PopupRowMetrics, PopupRowStyle, SurfaceMotion,
+    Tooltip, prelude::*, separator_color,
 };
 
 use crate::branches_popup::tree::match_query;
@@ -465,21 +465,24 @@ impl FilterPopup {
         );
         let selected = self.selected == Some(index);
         let element = match row {
-            Row::Separator(Some(text)) => h_flex()
-                .w_full()
-                .px(ADVERTISER_HORIZONTAL_INSET)
-                .pt_1()
-                .gap(DynamicSpacing::Base06.rems(cx))
-                .when(reserve_icon_column, |this| {
-                    this.child(div().flex_none().w(POPUP_MENU_METRICS.icon_column_width))
-                })
-                .child(
-                    Label::new(text.clone())
-                        .size(LabelSize::Small)
-                        .weight(FontWeight::SEMIBOLD)
-                        .color(Color::Muted),
-                )
-                .into_any_element(),
+            Row::Separator(Some(text)) => {
+                let row_metrics = PopupRowMetrics::for_style(PopupRowStyle::Menu);
+                h_flex()
+                    .w_full()
+                    .px(row_metrics.pill_inset_x + row_metrics.content_padding_x)
+                    .pt_1()
+                    .gap(DynamicSpacing::Base06.rems(cx))
+                    .when(reserve_icon_column, |this| {
+                        this.child(div().flex_none().w(POPUP_MENU_METRICS.icon_column_width))
+                    })
+                    .child(
+                        Label::new(text.clone())
+                            .size(LabelSize::Small)
+                            .weight(FontWeight::SEMIBOLD)
+                            .color(Color::Muted),
+                    )
+                    .into_any_element()
+            }
             Row::Separator(None) => div()
                 .w_full()
                 .flex_none()

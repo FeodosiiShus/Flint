@@ -524,11 +524,13 @@ impl CommitModal {
                 h_flex()
                     .debug_selector(|| "commit-modal-branch".into())
                     .gap_1()
-                    .flex_shrink_1()
+                    .flex_1()
+                    .min_w_0()
                     .overflow_x_hidden()
                     .child(
                         h_flex()
-                            .flex_shrink_1()
+                            .flex_1()
+                            .min_w_0()
                             .overflow_x_hidden()
                             .child(branch_picker),
                     ),

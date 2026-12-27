@@ -17,12 +17,11 @@ use gpui::{
 };
 use settings::SettingsStore;
 use ui::{
-    AlertModal, ContextMenu, ContextMenuEntry, DocumentationSide, ModalFooter, Popover,
-    SurfaceKind, Tooltip, prelude::*,
+    AlertModal, ContextMenu, ContextMenuEntry, DocumentationSide, ModalFooter, POPUP_MENU_METRICS,
+    Popover, PopupRowMetrics, PopupRowStyle, SurfaceKind, Tooltip, prelude::*,
 };
 
 const ROW_HEIGHT: Pixels = px(28.);
-const ROW_RADIUS: Pixels = px(6.);
 const ROW_TO_EDGE: Pixels = px(6.);
 const POPOVER_PADDING: Pixels = px(12.);
 /// The editor subtracts it, twice, from the height of its lists.
@@ -124,12 +123,20 @@ fn rows_of_a_menu_are_28_px_high_and_6_px_from_its_edges(cx: &mut TestAppContext
         "the mouse changes a colour, never a size"
     );
     let scale = cx.update(|window, _| window.scale_factor());
+    let row = PopupRowMetrics::for_style(PopupRowStyle::Menu);
     let expected = Bounds::new(
-        menu.origin + gpui::point(ROW_TO_EDGE + BORDER, ROW_TO_EDGE + BORDER),
-        size(menu.size.width - (ROW_TO_EDGE + BORDER) * 2., ROW_HEIGHT),
+        menu.origin
+            + gpui::point(
+                BORDER + row.pill_inset_x,
+                BORDER + POPUP_MENU_METRICS.vertical_padding + row.pill_inset_y,
+            ),
+        size(
+            menu.size.width - (BORDER + row.pill_inset_x) * 2.,
+            row.pill_height,
+        ),
     );
     assert_eq!(fill.bounds, expected.scale(scale));
-    assert_eq!(fill.corner_radii.top_left, ROW_RADIUS.scale(scale));
+    assert_eq!(fill.corner_radii.top_left, row.pill_radius.scale(scale));
 }
 
 #[gpui::test]
