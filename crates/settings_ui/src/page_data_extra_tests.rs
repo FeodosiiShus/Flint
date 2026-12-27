@@ -570,3 +570,94 @@ fn dynamic_variants_for_autosave_setting_has_four_variants() {
 fn dynamic_variants_for_shell_has_non_empty_variants() {
     assert!(!dynamic_variants::<settings::Shell>().is_empty());
 }
+
+/// Settings texts are read in the settings window, and on hovering a key in `settings.json`
+/// or reading the default settings.
+#[gpui::test]
+fn test_settings_texts_name_flint(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        crate::test::register_settings(cx);
+        // The page about languages lists those the app knows.
+        let app_state = workspace::AppState::test(cx);
+        workspace::AppState::set_global(app_state, cx);
+    });
+    let mut texts = cx.update(|cx| {
+        let mut texts = Vec::new();
+        for page in settings_data(cx) {
+            texts.push(page.title.to_string());
+            for item in &page.items {
+                let settings: Vec<&SettingItem> = match item {
+                    SettingsPageItem::SectionHeader(header) => {
+                        texts.push(header.to_string());
+                        Vec::new()
+                    }
+                    SettingsPageItem::SettingItem(setting) => vec![setting],
+                    SettingsPageItem::DynamicItem(dynamic) => {
+                        std::iter::once(&dynamic.discriminant)
+                            .chain(dynamic.fields.iter().flatten())
+                            .collect()
+                    }
+                    SettingsPageItem::SubPageLink(link) => {
+                        texts.push(link.title.to_string());
+                        texts.extend(link.description.as_ref().map(ToString::to_string));
+                        Vec::new()
+                    }
+                    SettingsPageItem::ActionLink(link) => {
+                        texts.push(link.title.to_string());
+                        texts.push(link.button_text.to_string());
+                        texts.extend(link.description.as_ref().map(ToString::to_string));
+                        Vec::new()
+                    }
+                };
+                for setting in settings {
+                    texts.push(setting.title.to_string());
+                    texts.push(setting.description.to_string());
+                }
+            }
+        }
+        texts
+    });
+
+    let schema =
+        serde_json::to_value(schemars::schema_for!(SettingsContent)).expect("the schema is JSON");
+    let mut values = vec![&schema];
+    while let Some(value) = values.pop() {
+        match value {
+            serde_json::Value::Object(object) => {
+                for (key, value) in object {
+                    match value.as_str() {
+                        Some(text) if key == "description" => texts.push(text.to_string()),
+                        _ => values.push(value),
+                    }
+                }
+            }
+            serde_json::Value::Array(array) => values.extend(array),
+            _ => {}
+        }
+    }
+
+    texts.extend(
+        settings::default_settings()
+            .lines()
+            .filter_map(|line| line.trim_start().strip_prefix("//"))
+            .map(str::to_string),
+    );
+
+    // As a word of its own it is the name of the app. In paths, action names and quoted
+    // values it isn't.
+    let naming_upstream = texts
+        .iter()
+        .filter(|text| {
+            text.split(|character: char| {
+                character.is_whitespace() || matches!(character, '`' | '(' | ')')
+            })
+            .any(|word| {
+                matches!(
+                    word.trim_end_matches(['.', ',', '?', '!']),
+                    "Zed" | "Zed's" | "zed"
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    assert!(naming_upstream.is_empty(), "{naming_upstream:#?}");
+}

@@ -6,6 +6,7 @@
     expect(file_too_long, reason = "at most 2505 lines")
 )]
 
+mod usage_table;
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap, HashSet},
@@ -14,6 +15,7 @@ use std::{
     rc::Rc,
     time::Duration,
 };
+use usage_table::usage_details_table;
 
 use agent_client_protocol_schema::v1::PlanEntryStatus;
 use chrono::Utc;
@@ -894,6 +896,7 @@ impl ComposerArea {
                         &format!("permission-{}", permission.request_id),
                         &sections,
                         &thread.directory,
+                        None,
                         None,
                         window,
                         cx,
@@ -2397,40 +2400,6 @@ impl Render for UsageCard {
             container.child(usage_details_table(&self.rows))
         })
     }
-}
-
-fn usage_details_table(rows: &[(SharedString, SharedString)]) -> AnyElement {
-    v_flex()
-        .w(px(306.))
-        .gap(px(2.))
-        .children(rows.iter().map(|(label, value)| {
-            if value.is_empty() {
-                Label::new(label.clone())
-                    .color(Color::Default)
-                    .into_any_element()
-            } else {
-                // A limit reads "3% · resets in 2h": the reset stands alone at the right.
-                let (amount, reset) = match value.split_once(" · ") {
-                    Some((amount, reset)) => (SharedString::from(amount.to_string()), Some(reset)),
-                    None => (value.clone(), None),
-                };
-                h_flex()
-                    .w_full()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .w(px(92.))
-                            .flex_none()
-                            .child(Label::new(limit_name(label)).color(Color::Muted)),
-                    )
-                    .child(div().flex_1().min_w_0().child(Label::new(amount)))
-                    .children(
-                        reset.map(|reset| Label::new(reset.to_string()).color(Color::Placeholder)),
-                    )
-                    .into_any_element()
-            }
-        }))
-        .into_any_element()
 }
 
 /// Paints the words `harness` acts on in `editor`, the way its terminal does, and returns the

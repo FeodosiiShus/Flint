@@ -5,6 +5,8 @@
     expect(file_too_long, reason = "at most 2433 lines")
 )]
 
+mod activity;
+pub(super) use activity::activity_line;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet, hash_map::Entry},
@@ -17,7 +19,7 @@ use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, ElementId, Entity, EntityId, EventEmitter,
     FocusHandle, FollowMode, HighlightStyle, Hsla, ListAlignment, ListOffset, ListState, Pixels,
-    Point, SharedString, StyledText, Subscription, Window, list, point, px, relative,
+    Point, SharedString, StyledText, Subscription, WeakEntity, Window, list, point, px, relative,
 };
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use theme::ActiveTheme as _;
@@ -34,7 +36,7 @@ use super::{
     code_blocks::{MAX_SHOWN_LINES, PreparedOutput, copy_button, copyable, render_output},
     file_cards,
     format::{format_duration, line_counts, thought_preview},
-    links::{self, NamedFiles},
+    links::{self, LinkMenu, NamedFiles},
     named,
     permission_prompts::{PermissionPrompts, is_in_transcript},
     pictures::render_pictures,
@@ -169,6 +171,8 @@ pub(crate) struct Timeline {
     pub(super) tools: ToolCache,
     pub(super) pulses: Pulses,
     pub(super) opened: Option<OpenedSubagent>,
+    pub(super) link_menu: Option<LinkMenu>,
+    this: WeakEntity<Self>,
     pub(super) subagent_focus: FocusHandle,
     pub(super) clocks: SubagentClocks,
     /// The height at the end of the timeline that other views float over; its last row scrolls
@@ -260,6 +264,8 @@ impl Timeline {
             tools: ToolCache::default(),
             pulses,
             opened: None,
+            link_menu: None,
+            this: cx.weak_entity(),
             subagent_focus: cx.focus_handle(),
             clocks,
             bottom_inset,
@@ -834,11 +840,14 @@ impl Timeline {
         style: &MarkdownStyle,
         cx: &App,
     ) -> MarkdownElement {
+        let timeline = self.this.clone();
         let directory = self.thread.read(cx).directory.clone();
         let named_files = self.named_files.clone();
         let named_from = directory.clone();
         MarkdownElement::new(markdown.clone(), style.clone())
-            .on_url_click(move |url, window, cx| links::open(&url, &directory, window, cx))
+            .on_url_click(move |url, window, cx| {
+                links::follow(&url, &directory, &timeline, window, cx)
+            })
             .on_code_span_link(move |code, cx| {
                 NamedFiles::link(&named_files, code, &named_from, cx)
             })
@@ -2078,7 +2087,8 @@ impl Render for Timeline {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .overflow_hidden();
+            .overflow_hidden()
+            .children(self.link_menu.as_ref().map(LinkMenu::render));
         if let Some(subagent) = self.render_opened_subagent(window, cx) {
             return timeline.child(subagent);
         }
@@ -2277,52 +2287,6 @@ pub(super) fn on_rail(content: impl IntoElement, border: Hsla) -> Div {
             .pl(px(16.))
             .child(content),
     )
-}
-
-pub(super) fn activity_line(
-    id: impl Into<ElementId>,
-    icon: AnyElement,
-    label: SharedString,
-    trailing: Option<AnyElement>,
-    expanded: Option<bool>,
-    command: bool,
-    cx: &App,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
-    h_flex()
-        .id(id)
-        .w_full()
-        .min_w_0()
-        .min_h(px(28.))
-        .gap_2()
-        .when(expanded.is_some(), |this| {
-            this.cursor_pointer().on_click(on_click)
-        })
-        .child(icon)
-        .child(if command {
-            Label::new(label)
-                .size(LabelSize::Small)
-                .buffer_font(cx)
-                .color(Color::Muted)
-                .flex_1()
-                .truncate()
-        } else {
-            Label::new(label)
-                .size(LabelSize::Default)
-                .color(Color::Muted)
-                .flex_1()
-                .truncate()
-        })
-        .children(trailing)
-        .children(expanded.map(|expanded| {
-            Icon::new(if expanded {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            })
-            .size(IconSize::Medium)
-            .color(Color::Placeholder)
-        }))
 }
 
 fn waited_tools(thread: &AgentThread) -> HashSet<SharedString> {
