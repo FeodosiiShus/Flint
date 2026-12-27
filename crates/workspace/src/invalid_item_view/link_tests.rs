@@ -82,7 +82,7 @@ impl Render for Document {
 }
 
 /// Shows `source` the way a commit message or a diagnostic is shown, and clicks its first word.
-fn click_in_document<'a>(source: String, cx: &'a mut TestAppContext) -> &'a mut VisualTestContext {
+fn click_in_document(source: String, cx: &mut TestAppContext) -> &mut VisualTestContext {
     cx.update(|cx| {
         let app_state = AppState::test(cx);
         crate::init(app_state, cx);
