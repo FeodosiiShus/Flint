@@ -4,6 +4,7 @@ use anyhow::Result;
 use collections::HashSet;
 use db::kvp::KeyValueStore;
 use gpui::{App, AsyncWindowContext, Entity, EntityId};
+use language::DiskState;
 use project::project_settings::ProjectSettings;
 use serde::{Deserialize, Serialize};
 use settings::Settings as _;
@@ -152,7 +153,7 @@ pub async fn branch_has_changed(
         .clone()
         .filter(|path| opened_during.contains(path))
         .or_else(|| saved.active_path.clone());
-    apply(
+    let missing = apply(
         &workspace,
         &saved,
         &opened_during,
@@ -162,21 +163,32 @@ pub async fn branch_has_changed(
     .await?;
 
     let rollback_workspace = workspace.downgrade();
-    let notice =
-        BranchNotice::info(restored_message(branch)).action(ROLLBACK_LABEL, move |window, cx| {
-            let Some(workspace) = rollback_workspace.upgrade() else {
-                return;
-            };
-            let before_restore = before_restore.clone();
-            window
-                .spawn(cx, async move |cx| {
-                    let active_path = before_restore.active_path.clone();
-                    apply(&workspace, &before_restore, &[], active_path.as_deref(), cx)
-                        .await
-                        .log_err();
-                })
-                .detach();
-        });
+    let mut message = restored_message(branch);
+    if !missing.is_empty() {
+        let names = missing
+            .iter()
+            .filter_map(|path| path.file_name())
+            .map(|name| name.to_string_lossy())
+            .collect::<Vec<_>>();
+        message = format!(
+            "{message}\nNot reopened, no longer on disk: {}",
+            names.join(", ")
+        );
+    }
+    let notice = BranchNotice::info(message).action(ROLLBACK_LABEL, move |window, cx| {
+        let Some(workspace) = rollback_workspace.upgrade() else {
+            return;
+        };
+        let before_restore = before_restore.clone();
+        window
+            .spawn(cx, async move |cx| {
+                let active_path = before_restore.active_path.clone();
+                apply(&workspace, &before_restore, &[], active_path.as_deref(), cx)
+                    .await
+                    .log_err();
+            })
+            .detach();
+    });
     cx.update(|_, app| context.notify(notice, app))?;
     Ok(())
 }
@@ -210,7 +222,7 @@ async fn apply(
     also_open: &[PathBuf],
     active_path: Option<&Path>,
     cx: &mut AsyncWindowContext,
-) -> Result<()> {
+) -> Result<Vec<PathBuf>> {
     let keep: HashSet<PathBuf> = target.open_paths.iter().chain(also_open).cloned().collect();
     let closing = workspace.update_in(cx, |workspace, window, cx| {
         items_to_close(workspace, &keep, cx)
@@ -232,14 +244,49 @@ async fn apply(
         .chain(also_open)
         .cloned()
         .collect::<Vec<_>>();
+    let mut missing = Vec::new();
     for path in to_open {
+        if is_removed(workspace, &path, cx).await {
+            missing.push(path);
+            continue;
+        }
         let focus = active_path == Some(path.as_path());
         open(workspace, &path, focus, cx).await;
     }
-    if let Some(active) = active_path {
+    if let Some(active) = active_path.filter(|active| !missing.iter().any(|path| path == active)) {
         open(workspace, active, true, cx).await;
     }
-    Ok(())
+    Ok(missing)
+}
+
+/// Whether `path` has no file left. Opening it would make an empty new buffer, which Save would
+/// write there, or bring back a deleted one that something still holds. A tab that is still open
+/// stays as it is.
+async fn is_removed(
+    workspace: &Entity<Workspace>,
+    path: &Path,
+    cx: &mut AsyncWindowContext,
+) -> bool {
+    let loading = workspace.update_in(cx, |workspace, _, cx| {
+        let project = workspace.project().clone();
+        let project_path = project.read(cx).find_project_path(path, cx)?;
+        let is_open = workspace
+            .items(cx)
+            .any(|item| item.project_path(cx).as_ref() == Some(&project_path));
+        (!is_open).then(|| project.update(cx, |project, cx| project.open_buffer(project_path, cx)))
+    });
+    let Some(loading) = loading.log_err().flatten() else {
+        return false;
+    };
+    // A file that can't be loaded as text is left to `open`, which reports why.
+    let Ok(buffer) = loading.await else {
+        return false;
+    };
+    buffer.read_with(cx, |buffer, _| {
+        buffer
+            .file()
+            .is_some_and(|file| matches!(file.disk_state(), DiskState::New | DiskState::Deleted))
+    })
 }
 
 async fn open(

@@ -57,18 +57,21 @@ fn tracked() -> UpstreamTracking {
     })
 }
 
-struct Fixture {
-    fs: Arc<FakeFs>,
+pub(super) struct Fixture {
+    pub(super) fs: Arc<FakeFs>,
     dot_git: PathBuf,
-    workspace: Entity<Workspace>,
+    pub(super) workspace: Entity<Workspace>,
     repository: Entity<Repository>,
-    context: BranchContext,
+    pub(super) context: BranchContext,
     window: WindowHandle<MultiWorkspace>,
-    cx: VisualTestContext,
+    pub(super) cx: VisualTestContext,
 }
 
 impl Fixture {
-    async fn open(cx: &mut TestAppContext, configure: impl FnOnce(&FakeFs, &Path)) -> Self {
+    pub(super) async fn open(
+        cx: &mut TestAppContext,
+        configure: impl FnOnce(&FakeFs, &Path),
+    ) -> Self {
         cx.update(|cx| {
             let settings_store = SettingsStore::test(cx);
             cx.set_global(settings_store);
@@ -130,7 +133,7 @@ impl Fixture {
         self.cx.update(|window, cx| operation(context, window, cx));
     }
 
-    fn run(&mut self, operation: impl FnOnce(BranchContext, &mut Window, &mut App)) {
+    pub(super) fn run(&mut self, operation: impl FnOnce(BranchContext, &mut Window, &mut App)) {
         self.start(operation);
         self.cx.run_until_parked();
     }
@@ -153,7 +156,7 @@ impl Fixture {
             .collect()
     }
 
-    fn notice_texts(&mut self) -> Vec<(Option<String>, String)> {
+    pub(super) fn notice_texts(&mut self) -> Vec<(Option<String>, String)> {
         self.notices()
             .into_iter()
             .map(|notice| {
@@ -217,7 +220,7 @@ impl Fixture {
             .expect("the repository exists")
     }
 
-    fn open_file_names(&mut self) -> Vec<String> {
+    pub(super) fn open_file_names(&mut self) -> Vec<String> {
         self.workspace.read_with(&self.cx, |workspace, cx| {
             workspace
                 .items(cx)
@@ -227,7 +230,7 @@ impl Fixture {
         })
     }
 
-    fn open_file(&mut self, name: &str) {
+    pub(super) fn open_file(&mut self, name: &str) {
         let path = PathBuf::from(ROOT).join(name);
         let opening = self
             .workspace
@@ -238,7 +241,7 @@ impl Fixture {
         drop(opening);
     }
 
-    fn close_file(&mut self, name: &str) {
+    pub(super) fn close_file(&mut self, name: &str) {
         let name = name.to_string();
         self.workspace
             .update_in(&mut self.cx, |workspace, window, cx| {
@@ -258,7 +261,7 @@ impl Fixture {
         self.cx.run_until_parked();
     }
 
-    fn update_settings(&mut self, update: impl FnOnce(&mut settings::SettingsContent)) {
+    pub(super) fn update_settings(&mut self, update: impl FnOnce(&mut settings::SettingsContent)) {
         self.cx.update(|_, cx| {
             cx.update_global::<SettingsStore, _>(|store, cx| store.update_user_settings(cx, update))
         });
@@ -1360,27 +1363,6 @@ async fn a_file_selected_while_the_checkout_ran_stays_selected_after_the_restore
             .map(|path| path.path.as_unix_str().to_string())
     });
     assert_eq!(active.as_deref(), Some("b.txt"));
-}
-
-#[gpui::test]
-async fn editors_are_left_alone_when_workspace_restoring_is_off(cx: &mut TestAppContext) {
-    let mut fixture = Fixture::open(cx, |_, _| {}).await;
-    fixture.update_settings(|settings| {
-        settings
-            .git
-            .get_or_insert_default()
-            .restore_workspace_on_branch_switch = Some(false);
-    });
-    fixture.open_file("a.txt");
-    fixture.run(|context, window, cx| {
-        checkout::checkout(context, RefTarget::local("topic"), window, cx)
-    });
-    fixture.close_file("a.txt");
-    fixture.open_file("b.txt");
-    fixture.run(|context, window, cx| {
-        checkout::checkout(context, RefTarget::local("main"), window, cx)
-    });
-    assert_eq!(fixture.open_file_names(), vec!["b.txt".to_string()]);
 }
 
 #[gpui::test]
