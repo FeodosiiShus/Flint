@@ -3,8 +3,10 @@
     expect(file_too_long, reason = "at most 1631 lines")
 )]
 use super::*;
+use crate::code_context_menus::CompletionMenuPlaceholder;
 
 mod on_type_formatting;
+mod project_provider;
 
 impl Editor {
     pub fn set_completion_provider(&mut self, provider: Option<Rc<dyn CompletionProvider>>) {
@@ -39,6 +41,7 @@ impl Editor {
             }),
             None,
             false,
+            false,
             window,
             cx,
         );
@@ -50,7 +53,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_or_update_completions_menu(None, None, false, window, cx);
+        self.open_or_update_completions_menu(None, None, false, true, window, cx);
     }
 
     pub fn confirm_completion(
@@ -129,6 +132,7 @@ impl Editor {
                     }),
                     None,
                     trigger_in_words,
+                    false,
                     window,
                     cx,
                 );
@@ -137,6 +141,7 @@ impl Editor {
                 None,
                 Some(text.to_owned()).filter(|x| !x.is_empty()),
                 trigger_in_words,
+                false,
                 window,
                 cx,
             ),
@@ -203,6 +208,7 @@ impl Editor {
         requested_source: Option<CompletionsMenuSource>,
         trigger: Option<String>,
         trigger_in_words: bool,
+        manual: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -510,6 +516,55 @@ impl Editor {
         let snippet_sort_order = EditorSettings::get_global(cx).snippet_sort_order;
 
         let id = post_inc(&mut self.next_completion_id);
+        if manual && !menu_is_open {
+            let languages = self
+                .workspace
+                .as_ref()
+                .and_then(|(workspace, _)| workspace.upgrade())
+                .map(|workspace| workspace.read(cx).app_state().languages.clone());
+            let mut loading = CompletionsMenu::new(
+                id,
+                requested_source.unwrap_or(CompletionsMenuSource::Normal),
+                sort_completions,
+                show_completion_documentation,
+                position,
+                query.clone(),
+                false,
+                buffer.clone(),
+                Vec::<Completion>::new().into_boxed_slice(),
+                self.context_menu
+                    .borrow()
+                    .as_ref()
+                    .map(|menu| menu.primary_scroll_handle()),
+                CompletionDisplayOptions::default(),
+                snippet_sort_order,
+                languages,
+                language.clone(),
+                cx,
+            );
+            loading.set_placeholder(CompletionMenuPlaceholder::Loading);
+            *self.context_menu.borrow_mut() = Some(CodeContextMenu::Completions(loading));
+            cx.notify();
+            let loading_id = id;
+            cx.spawn_in(window, async move |editor, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                editor
+                    .update_in(cx, |editor, _window, cx| {
+                        let mut menu = editor.context_menu.borrow_mut();
+                        if let Some(CodeContextMenu::Completions(menu)) = menu.as_mut()
+                            && menu.id == loading_id
+                            && menu.is_loading_placeholder()
+                        {
+                            menu.reveal_placeholder();
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+            })
+            .detach();
+        }
         let task = cx.spawn_in(window, async move |editor, cx| {
             let Ok(()) = editor.update(cx, |this, _| {
                 this.completion_tasks.retain(|(task_id, _)| *task_id >= id);
@@ -574,7 +629,8 @@ impl Editor {
             );
 
             let mut replaces_menu = false;
-            let menu = if completions.is_empty() {
+            let manual_empty = completions.is_empty() && manual;
+            let menu = if completions.is_empty() && !manual {
                 None
             } else {
                 let Ok((mut menu, matches_task)) = editor.update(cx, |editor, cx| {
@@ -583,7 +639,7 @@ impl Editor {
                         .as_ref()
                         .and_then(|(workspace, _)| workspace.upgrade())
                         .map(|workspace| workspace.read(cx).app_state().languages.clone());
-                    let menu = CompletionsMenu::new(
+                    let mut menu = CompletionsMenu::new(
                         id,
                         requested_source.unwrap_or(if load_provider_completions {
                             CompletionsMenuSource::Normal
@@ -608,6 +664,9 @@ impl Editor {
                         language,
                         cx,
                     );
+                    if manual_empty {
+                        menu.set_placeholder(CompletionMenuPlaceholder::NoSuggestions);
+                    }
 
                     let query = if filter_completions { query } else { None };
                     let matches_task = menu.do_async_filtering(
@@ -654,7 +713,11 @@ impl Editor {
                         }
                     };
 
-                    menu.set_filter_results(matches, provider, window, cx);
+                    if manual_empty {
+                        cx.notify();
+                    } else {
+                        menu.set_filter_results(matches, provider, window, cx);
+                    }
                 }) else {
                     return;
                 };
@@ -908,7 +971,7 @@ impl Editor {
             .as_ref()
             .is_some_and(|confirm| confirm(intent, window, cx));
         if show_new_completions_on_confirm {
-            self.open_or_update_completions_menu(None, None, false, window, cx);
+            self.open_or_update_completions_menu(None, None, false, false, window, cx);
         }
 
         let provider = self.completion_provider.as_ref()?;
@@ -1368,93 +1431,6 @@ fn snippet_completions(
             is_incomplete,
         })
     })
-}
-
-impl CompletionProvider for Entity<Project> {
-    fn completions(
-        &self,
-        buffer: &Entity<Buffer>,
-        buffer_position: text::Anchor,
-        options: CompletionContext,
-        _window: &mut Window,
-        cx: &mut Context<Editor>,
-    ) -> Task<Result<Vec<CompletionResponse>>> {
-        self.update(cx, |project, cx| {
-            let task = project.completions(buffer, buffer_position, options, cx);
-            cx.background_spawn(task)
-        })
-    }
-
-    fn resolve_completions(
-        &self,
-        buffer: Entity<Buffer>,
-        completion_indices: Vec<usize>,
-        completions: Rc<RefCell<Box<[Completion]>>>,
-        cx: &mut Context<Editor>,
-    ) -> Task<Result<bool>> {
-        self.update(cx, |project, cx| {
-            project.lsp_store().update(cx, |lsp_store, cx| {
-                lsp_store.resolve_completions(buffer, completion_indices, completions, cx)
-            })
-        })
-    }
-
-    fn apply_additional_edits_for_completion(
-        &self,
-        buffer: Entity<Buffer>,
-        completions: Rc<RefCell<Box<[Completion]>>>,
-        completion_index: usize,
-        push_to_history: bool,
-        all_commit_ranges: Vec<Range<language::Anchor>>,
-        cx: &mut Context<Editor>,
-    ) -> Task<Result<Option<language::Transaction>>> {
-        self.update(cx, |project, cx| {
-            project.lsp_store().update(cx, |lsp_store, cx| {
-                lsp_store.apply_additional_edits_for_completion(
-                    buffer,
-                    completions,
-                    completion_index,
-                    push_to_history,
-                    all_commit_ranges,
-                    cx,
-                )
-            })
-        })
-    }
-
-    fn is_completion_trigger(
-        &self,
-        buffer: &Entity<Buffer>,
-        position: language::Anchor,
-        text: &str,
-        trigger_in_words: bool,
-        cx: &mut Context<Editor>,
-    ) -> bool {
-        let mut chars = text.chars();
-        let char = if let Some(char) = chars.next() {
-            char
-        } else {
-            return false;
-        };
-        if chars.next().is_some() {
-            return false;
-        }
-
-        let buffer = buffer.read(cx);
-        let snapshot = buffer.snapshot();
-        let classifier = snapshot
-            .char_classifier_at(position)
-            .scope_context(Some(CharScopeContext::Completion));
-        if trigger_in_words && classifier.is_word(char) {
-            return true;
-        }
-
-        buffer.completion_triggers().contains(text)
-    }
-
-    fn show_snippets(&self) -> bool {
-        true
-    }
 }
 
 pub(crate) fn split_words(text: &str) -> impl std::iter::Iterator<Item = &str> + '_ {

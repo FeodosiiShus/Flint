@@ -726,7 +726,7 @@ impl Render for ThreadView {
             pulses: self.pulses.clone(),
             find: self.find.clone(),
         };
-        let column_gap = IslandMetrics::current(cx).column_gap;
+        let gap = IslandMetrics::current(cx).gap;
         let PlacedReview {
             covered,
             width: panel_width,
@@ -810,7 +810,7 @@ impl Render for ThreadView {
             .min_h_0()
             .items_stretch()
             .overflow_hidden()
-            .gap(column_gap)
+            .gap(gap)
             .child(self.measure_room(cx))
             .on_drag_move(cx.listener(Self::drag_review_edge))
             .when(!covered, |this| {

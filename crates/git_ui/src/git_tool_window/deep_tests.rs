@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use git::console::{GitConsoleChunk, GitConsoleContentType, GitConsoleLine};
-use gpui::{SharedString, px, rgb};
+use gpui::{SharedString, px};
 
 use super::console::{self, ConsoleDocument};
 use super::content_tabs::{
@@ -580,34 +580,29 @@ fn persisted_tabs_reject_wrong_types() {
     assert!(serde_json::from_str::<PersistedTabs>(r#"{"selected_tab":3}"#).is_err());
 }
 
-#[test]
-fn console_color_matches_intellij_palette() {
+#[gpui::test]
+async fn console_colors_follow_theme_tokens(cx: &mut gpui::TestAppContext) {
     use GitConsoleContentType::{ErrorOutput, NormalOutput, SystemOutput};
-    let expected = |value: u32| -> gpui::Hsla { rgb(value).into() };
-    assert_eq!(
-        console::console_color(ErrorOutput, false),
-        expected(0xF75464)
-    );
-    assert_eq!(
-        console::console_color(NormalOutput, false),
-        expected(0xBCBEC4)
-    );
-    assert_eq!(
-        console::console_color(SystemOutput, false),
-        expected(0xBCBEC4)
-    );
-    assert_eq!(
-        console::console_color(ErrorOutput, true),
-        expected(0x7F0000)
-    );
-    assert_eq!(
-        console::console_color(NormalOutput, true),
-        expected(0x000000)
-    );
-    assert_eq!(
-        console::console_color(SystemOutput, true),
-        expected(0x00007F)
-    );
+    use ui::ActiveTheme as _;
+    cx.update(|cx| {
+        let settings = settings::SettingsStore::test(cx);
+        cx.set_global(settings);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+    });
+    cx.update(|cx| {
+        assert_eq!(
+            console::console_color(ErrorOutput, cx),
+            cx.theme().status().error
+        );
+        assert_eq!(
+            console::console_color(NormalOutput, cx),
+            cx.theme().colors().text
+        );
+        assert_eq!(
+            console::console_color(SystemOutput, cx),
+            cx.theme().colors().text_muted
+        );
+    });
 }
 
 #[test]

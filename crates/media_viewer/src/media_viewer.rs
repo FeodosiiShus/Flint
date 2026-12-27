@@ -5,6 +5,7 @@
     clippy::too_many_lines,
     clippy::unwrap_used
 )]
+mod error_state;
 mod ffmpeg_player;
 mod image_view;
 #[cfg(test)]

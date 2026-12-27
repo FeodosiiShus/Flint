@@ -69,7 +69,7 @@ impl LineEndingSelector {
         let line_ending = buffer.read(cx).line_ending();
         let delegate =
             LineEndingSelectorDelegate::new(cx.entity().downgrade(), buffer, project, line_ending);
-        let picker = cx.new(|cx| Picker::nonsearchable_uniform_list(delegate, window, cx));
+        let picker = cx.new(|cx| Picker::uniform_list(delegate, window, cx));
         Self { picker }
     }
 }
@@ -176,11 +176,21 @@ impl PickerDelegate for LineEndingSelectorDelegate {
 
     fn update_matches(
         &mut self,
-        _query: String,
+        query: String,
         _window: &mut Window,
         _cx: &mut Context<Picker<Self>>,
     ) -> gpui::Task<()> {
-        return Task::ready(());
+        let query = query.to_lowercase();
+        self.matches = [LineEnding::Unix, LineEnding::Windows]
+            .into_iter()
+            .filter(|line_ending| {
+                query.is_empty() || line_ending.label().to_lowercase().contains(query.as_str())
+            })
+            .collect();
+        self.selected_index = self
+            .selected_index
+            .min(self.matches.len().saturating_sub(1));
+        Task::ready(())
     }
 
     fn render_match(

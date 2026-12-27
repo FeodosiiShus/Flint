@@ -20,7 +20,7 @@ use language::Buffer;
 use std::num::NonZeroU32;
 use text::{Bias, Point, Selection};
 use theme::ActiveTheme;
-use ui::prelude::*;
+use ui::{Divider, prelude::*};
 use util::paths::FILE_ROW_COLUMN_DELIMITER;
 use workspace::{DismissDecision, ModalView};
 
@@ -370,25 +370,35 @@ impl Render for GoToLine {
         };
 
         v_flex()
-            .w(rems(24.))
+            .w(px(360.))
             .popup_surface(cx)
             .key_context("GoToLine")
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::confirm))
             .child(
-                div()
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .px_2()
-                    .py_1()
-                    .child(self.line_editor.clone()),
+                h_flex()
+                    .h(px(39.))
+                    .px(px(13.))
+                    .gap(px(8.))
+                    .flex_none()
+                    .items_center()
+                    .overflow_hidden()
+                    .child(
+                        Icon::new(IconName::MagnifyingGlass)
+                            .size(IconSize::Medium)
+                            .color(Color::Placeholder),
+                    )
+                    .child(div().flex_1().min_w_0().child(self.line_editor.clone())),
             )
+            .child(Divider::horizontal())
             .child(
                 h_flex()
-                    .px_2()
-                    .py_1()
-                    .gap_1()
-                    .child(Label::new(help_text).color(Color::Muted)),
+                    .h(px(35.))
+                    .px(px(13.))
+                    .min_w_0()
+                    .flex_none()
+                    .items_center()
+                    .child(Label::new(help_text).color(Color::Muted).truncate()),
             )
     }
 }

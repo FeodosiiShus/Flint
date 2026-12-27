@@ -2280,7 +2280,7 @@ async fn form_set_mode_moves_focus(cx: &mut TestAppContext) {
     cx.run_until_parked();
     form.update_in(cx, |form, window, cx| {
         assert!(
-            form.branch_list()
+            form.branch_filter()
                 .focus_handle(cx)
                 .contains_focused(window, cx)
         );

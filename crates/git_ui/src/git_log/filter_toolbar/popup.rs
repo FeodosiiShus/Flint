@@ -17,9 +17,11 @@ pub(super) type PopupHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(super) type FavoriteHandler = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
 const KEY_CONTEXT: &str = "GitLogFilterPopup";
-const ADVERTISER_HORIZONTAL_INSET: Pixels = px(12.);
-const ADVERTISER_VERTICAL_INSET: Pixels = px(6.);
-const MAXIMUM_HEIGHT_FRACTION: f32 = 0.75;
+const POPUP_PADDING: Pixels = px(6.);
+const FOOT_HEIGHT: Pixels = px(30.);
+const FOOT_HORIZONTAL_PADDING: Pixels = px(14.);
+const QUERY_ROW_HEIGHT: Pixels = px(28.);
+const MAXIMUM_HEIGHT_FRACTION: f32 = 0.6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PopupIcon {
@@ -470,8 +472,8 @@ impl FilterPopup {
                 h_flex()
                     .w_full()
                     .px(row_metrics.pill_inset_x + row_metrics.content_padding_x)
-                    .pt_1()
-                    .gap(DynamicSpacing::Base06.rems(cx))
+                    .pt(px(4.))
+                    .gap(px(6.))
                     .when(reserve_icon_column, |this| {
                         this.child(div().flex_none().w(POPUP_MENU_METRICS.icon_column_width))
                     })
@@ -607,7 +609,6 @@ impl Render for FilterPopup {
             .enumerate()
             .map(|(index, row)| self.render_row(index, row, cx))
             .collect();
-        let colors = cx.theme().colors();
         let maximum_height = window.viewport_size().height * MAXIMUM_HEIGHT_FRACTION;
         let bounds_cell = self.bounds.clone();
         let submenu = self.submenu.as_ref().map(|submenu| {
@@ -636,36 +637,46 @@ impl Render for FilterPopup {
             .min_w(self.minimum_width)
             .max_h(maximum_height)
             .overflow_y_scroll()
-            .py(POPUP_MENU_METRICS.vertical_padding)
-            .when(!self.query.is_empty(), |this| {
-                this.child(
-                    h_flex()
-                        .px(ADVERTISER_HORIZONTAL_INSET)
-                        .pb_1()
-                        .gap_1()
-                        .border_b_1()
-                        .border_color(colors.border_variant)
-                        .child(
-                            Icon::new(IconName::MagnifyingGlass)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
+            .child(
+                v_flex()
+                    .w_full()
+                    .py(POPUP_PADDING)
+                    .when(!self.query.is_empty(), |this| {
+                        this.child(
+                            h_flex()
+                                .mx(POPUP_PADDING)
+                                .h(QUERY_ROW_HEIGHT)
+                                .px(px(8.))
+                                .gap(px(8.))
+                                .items_center()
+                                .child(
+                                    Icon::new(IconName::MagnifyingGlass)
+                                        .size(IconSize::Medium)
+                                        .color(Color::Placeholder),
+                                )
+                                .child(
+                                    Label::new(self.query.clone())
+                                        .color(Color::Custom(ui::strong_text(cx))),
+                                ),
                         )
-                        .child(Label::new(self.query.clone())),
-                )
-            })
-            .children(rows)
+                    })
+                    .children(rows),
+            )
             .when_some(self.advertisement.clone(), |this, advertisement| {
                 this.child(
-                    div()
-                        .mt_1()
-                        .px(ADVERTISER_HORIZONTAL_INSET)
-                        .py(ADVERTISER_VERTICAL_INSET)
+                    h_flex()
+                        .w_full()
+                        .h(FOOT_HEIGHT)
+                        .flex_none()
+                        .items_center()
+                        .px(FOOT_HORIZONTAL_PADDING)
                         .border_t_1()
-                        .border_color(colors.border_variant)
+                        .border_color(separator_color(cx))
                         .child(
                             Label::new(advertisement)
                                 .size(LabelSize::Small)
-                                .color(Color::Muted),
+                                .color(Color::Placeholder)
+                                .truncate(),
                         ),
                 )
             })

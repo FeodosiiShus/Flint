@@ -18,14 +18,14 @@ pub struct BalloonMetrics {
 
 pub const BALLOON_METRICS: BalloonMetrics = BalloonMetrics {
     width: px(360.),
-    icon_column_width: px(32.),
-    icon_offset_x: px(10.),
+    icon_column_width: px(16.),
+    icon_offset_x: px(0.),
     action_gap: px(16.),
     border_stroke_width: px(1.),
     corner_radius: px(12.),
     window_inset: px(8.),
     stack_gap: px(8.),
-    close_inset: px(7.),
+    close_inset: px(12.),
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,11 +38,11 @@ pub struct BalloonContentInsets {
 }
 
 pub const BALLOON_CONTENT_INSETS: BalloonContentInsets = BalloonContentInsets {
-    top: px(4.),
-    left: px(4.),
-    bottom: px(6.),
-    right: px(0.),
-    gap: px(2.),
+    top: px(11.),
+    left: px(11.),
+    bottom: px(11.),
+    right: px(11.),
+    gap: px(8.),
 };
 
 pub const BALLOON_MAX_VISIBLE_ACTIONS: usize = 2;
@@ -78,21 +78,21 @@ impl BalloonLayoutMetrics {
 }
 
 pub const BALLOON_TWO_LINE_METRICS: BalloonLayoutMetrics = BalloonLayoutMetrics {
-    top: px(11.),
-    title_to_content: px(5.),
-    content_to_actions: px(5.),
-    title_to_actions: px(5.),
-    bottom: px(14.),
-    icon_offset_y: px(11.),
+    top: px(0.),
+    title_to_content: px(4.),
+    content_to_actions: px(4.),
+    title_to_actions: px(4.),
+    bottom: px(0.),
+    icon_offset_y: px(2.),
 };
 
 pub const BALLOON_THREE_LINE_METRICS: BalloonLayoutMetrics = BalloonLayoutMetrics {
-    top: px(7.),
-    title_to_content: px(3.),
-    content_to_actions: px(7.),
-    title_to_actions: px(0.),
-    bottom: px(8.),
-    icon_offset_y: px(7.),
+    top: px(0.),
+    title_to_content: px(4.),
+    content_to_actions: px(4.),
+    title_to_actions: px(4.),
+    bottom: px(0.),
+    icon_offset_y: px(2.),
 };
 
 #[cfg(test)]
@@ -106,10 +106,11 @@ mod tests {
 
     #[test]
     fn the_icon_column_the_action_gap_and_the_margins_match_the_intellij_balloon() {
-        assert_eq!(BALLOON_METRICS.icon_column_width, px(32.));
-        assert_eq!(BALLOON_METRICS.icon_offset_x, px(10.));
+        assert_eq!(BALLOON_METRICS.icon_column_width, px(16.));
+        assert_eq!(BALLOON_METRICS.icon_offset_x, px(0.));
         assert_eq!(BALLOON_METRICS.action_gap, px(16.));
         assert_eq!(BALLOON_METRICS.window_inset, px(8.));
+        assert_eq!(BALLOON_METRICS.close_inset, px(12.));
     }
 
     #[test]
@@ -120,11 +121,11 @@ mod tests {
 
     #[test]
     fn the_content_insets_are_the_intellij_notification_border_insets() {
-        assert_eq!(BALLOON_CONTENT_INSETS.top, px(4.));
-        assert_eq!(BALLOON_CONTENT_INSETS.left, px(4.));
-        assert_eq!(BALLOON_CONTENT_INSETS.bottom, px(6.));
-        assert_eq!(BALLOON_CONTENT_INSETS.right, px(0.));
-        assert_eq!(BALLOON_CONTENT_INSETS.gap, px(2.));
+        assert_eq!(BALLOON_CONTENT_INSETS.top, px(11.));
+        assert_eq!(BALLOON_CONTENT_INSETS.left, px(11.));
+        assert_eq!(BALLOON_CONTENT_INSETS.bottom, px(11.));
+        assert_eq!(BALLOON_CONTENT_INSETS.right, px(11.));
+        assert_eq!(BALLOON_CONTENT_INSETS.gap, px(8.));
     }
 
     #[test]
@@ -134,22 +135,22 @@ mod tests {
 
     #[test]
     fn the_two_line_layout_uses_the_intellij_two_line_spacing() {
-        assert_eq!(BALLOON_TWO_LINE_METRICS.top, px(11.));
-        assert_eq!(BALLOON_TWO_LINE_METRICS.title_to_content, px(5.));
-        assert_eq!(BALLOON_TWO_LINE_METRICS.content_to_actions, px(5.));
-        assert_eq!(BALLOON_TWO_LINE_METRICS.title_to_actions, px(5.));
-        assert_eq!(BALLOON_TWO_LINE_METRICS.bottom, px(14.));
-        assert_eq!(BALLOON_TWO_LINE_METRICS.icon_offset_y, px(11.));
+        assert_eq!(BALLOON_TWO_LINE_METRICS.top, px(0.));
+        assert_eq!(BALLOON_TWO_LINE_METRICS.title_to_content, px(4.));
+        assert_eq!(BALLOON_TWO_LINE_METRICS.content_to_actions, px(4.));
+        assert_eq!(BALLOON_TWO_LINE_METRICS.title_to_actions, px(4.));
+        assert_eq!(BALLOON_TWO_LINE_METRICS.bottom, px(0.));
+        assert_eq!(BALLOON_TWO_LINE_METRICS.icon_offset_y, px(2.));
     }
 
     #[test]
     fn the_three_line_layout_uses_the_intellij_three_line_spacing() {
-        assert_eq!(BALLOON_THREE_LINE_METRICS.top, px(7.));
-        assert_eq!(BALLOON_THREE_LINE_METRICS.title_to_content, px(3.));
-        assert_eq!(BALLOON_THREE_LINE_METRICS.content_to_actions, px(7.));
-        assert_eq!(BALLOON_THREE_LINE_METRICS.title_to_actions, px(0.));
-        assert_eq!(BALLOON_THREE_LINE_METRICS.bottom, px(8.));
-        assert_eq!(BALLOON_THREE_LINE_METRICS.icon_offset_y, px(7.));
+        assert_eq!(BALLOON_THREE_LINE_METRICS.top, px(0.));
+        assert_eq!(BALLOON_THREE_LINE_METRICS.title_to_content, px(4.));
+        assert_eq!(BALLOON_THREE_LINE_METRICS.content_to_actions, px(4.));
+        assert_eq!(BALLOON_THREE_LINE_METRICS.title_to_actions, px(4.));
+        assert_eq!(BALLOON_THREE_LINE_METRICS.bottom, px(0.));
+        assert_eq!(BALLOON_THREE_LINE_METRICS.icon_offset_y, px(2.));
     }
 
     #[test]

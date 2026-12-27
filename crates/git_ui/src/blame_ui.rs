@@ -11,7 +11,7 @@ use git::{
     repository::{CommitSummary, RepoPath},
 };
 use gpui::{
-    ClipboardItem, Entity, Hsla, MouseButton, Pixels, Rems, ScrollHandle, Subscription, TextStyle,
+    ClipboardItem, Entity, Hsla, MouseButton, Pixels, ScrollHandle, Subscription, TextStyle,
     TextStyleRefinement, UnderlineStyle, WeakEntity, prelude::*,
 };
 use markdown::{Markdown, MarkdownElement};
@@ -20,14 +20,16 @@ use settings::Settings as _;
 use std::sync::Arc;
 use theme_settings::ThemeSettings;
 use time::OffsetDateTime;
-use ui::{ContextMenu, CopyButton, Divider, prelude::*, tooltip_container};
+use ui::{ContextMenu, CopyButton, prelude::*, strong_text, window_fills};
 use util::paths::PathStyle;
 use workspace::{Workspace, notifications::NotifyTaskExt as _};
 
 const GIT_BLAME_MAX_AUTHOR_CHARS_DISPLAYED: usize = 20;
-const GIT_BLAME_GUTTER_MARGIN: Rems = rems(0.5);
-const GIT_BLAME_GUTTER_GAP: Rems = rems(0.5);
-const GIT_BLAME_AVATAR_SIZE: Rems = rems(1.);
+const BLAME_COLUMN_WIDTH: f32 = 248.;
+const BLAME_COLUMN_MARGIN_LEFT: Pixels = px(16.);
+const BLAME_COLUMN_GAP: Pixels = px(8.);
+const BLAME_NAME_WIDTH: Pixels = px(104.);
+const MAX_RELATIVE_TIMESTAMP_CHARS: usize = 22;
 
 pub struct GitBlameRenderer;
 
@@ -49,20 +51,19 @@ fn format_blame_text(blame_entry: &BlameEntry, cx: &App) -> String {
 
 impl BlameRenderer for GitBlameRenderer {
     fn max_author_length(&self) -> usize {
-        GIT_BLAME_MAX_AUTHOR_CHARS_DISPLAYED
+        0
     }
 
-    fn blame_entry_non_text_width(&self, window: &Window, cx: &App) -> Pixels {
-        let show_avatar = ProjectSettings::get_global(cx).git.blame.show_avatar;
-        let gap_count = if show_avatar { 3. } else { 2. };
-        let width = GIT_BLAME_GUTTER_MARGIN.to_pixels(window.rem_size())
-            + GIT_BLAME_GUTTER_GAP.to_pixels(window.rem_size()) * gap_count;
-
-        if show_avatar {
-            width + CommitAvatar::rendered_size(GIT_BLAME_AVATAR_SIZE, window)
-        } else {
-            width
-        }
+    fn blame_entry_non_text_width(&self, _window: &Window, cx: &App) -> Pixels {
+        let settings = ThemeSettings::get_global(cx);
+        let font_id = cx.text_system().resolve_font(&settings.buffer_font);
+        let font_size = settings.buffer_font_size(cx);
+        let ch_advance = cx
+            .text_system()
+            .ch_advance(font_id, font_size)
+            .unwrap_or(px(0.));
+        let reserved_chars = git::SHORT_SHA_LENGTH + MAX_RELATIVE_TIMESTAMP_CHARS;
+        (px(BLAME_COLUMN_WIDTH) - ch_advance * reserved_chars as f32).max(px(0.))
     }
 
     fn render_blame_entry(
@@ -76,7 +77,7 @@ impl BlameRenderer for GitBlameRenderer {
         editor: Entity<Editor>,
         ix: usize,
         sha_color: Hsla,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
         let relative_timestamp = blame_entry_relative_timestamp(&blame_entry);
@@ -88,106 +89,89 @@ impl BlameRenderer for GitBlameRenderer {
             .blame()
             .is_some_and(|blame| blame.read(cx).highlighted_sha() == Some(blame_entry.sha));
 
-        let avatar = if ProjectSettings::get_global(cx).git.blame.show_avatar {
-            let author_email = blame_entry.author_mail.as_ref().map(|email| {
-                SharedString::from(
-                    email
-                        .trim_start_matches('<')
-                        .trim_end_matches('>')
-                        .to_string(),
-                )
-            });
-            Some(
-                CommitAvatar::new(
-                    &blame_entry.sha.to_string().into(),
-                    author_email,
-                    details.as_ref().and_then(|it| it.remote.as_ref()),
-                )
-                .size(GIT_BLAME_AVATAR_SIZE)
-                .render(window, cx),
-            )
-        } else {
-            None
-        };
-
+        let fills = window_fills(cx);
         Some(
-            div()
-                .mr_2()
+            h_flex()
+                .id(("blame", ix))
+                .w(px(BLAME_COLUMN_WIDTH))
+                .h(style.line_height)
+                .items_center()
+                .pl(BLAME_COLUMN_MARGIN_LEFT)
+                .gap(BLAME_COLUMN_GAP)
+                .when(is_highlighted, |this| this.bg(fills.open))
+                .hover(|style| style.bg(fills.hover))
+                .cursor_pointer()
                 .child(
-                    h_flex()
-                        .id(("blame", ix))
-                        .w_full()
-                        .gap_2()
-                        .justify_between()
-                        .font(style.font())
-                        .line_height(style.line_height)
-                        .text_color(cx.theme().status().hint)
-                        .when(is_highlighted, |this| {
-                            this.bg(cx.theme().colors().element_selected)
-                        })
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(div().text_color(sha_color).child(short_commit_id))
-                                .children(avatar)
-                                .child(name),
-                        )
-                        .child(relative_timestamp)
-                        .hover(|style| style.bg(cx.theme().colors().element_hover))
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Right, {
-                            let blame_entry = blame_entry.clone();
-                            let details = details.clone();
-                            let editor = editor.clone();
-                            let repository = repository.clone();
-                            let workspace = workspace.clone();
-                            move |event, window, cx| {
-                                cx.stop_propagation();
-
-                                deploy_blame_entry_context_menu(
-                                    &blame_entry,
-                                    details.as_ref(),
-                                    editor.clone(),
-                                    repository.clone(),
-                                    workspace.clone(),
-                                    event.position,
-                                    window,
-                                    cx,
-                                );
-                            }
-                        })
-                        .on_click({
-                            let blame_entry = blame_entry.clone();
-                            let repository = repository.clone();
-                            let workspace = workspace.clone();
-                            move |_, window, cx| {
-                                CommitView::open(
-                                    blame_entry.sha.to_string(),
-                                    repository.downgrade(),
-                                    workspace.clone(),
-                                    None,
-                                    None,
-                                    window,
-                                    cx,
-                                )
-                            }
-                        })
-                        .when(!editor.read(cx).has_mouse_context_menu(), |el| {
-                            el.hoverable_tooltip(move |_window, cx| {
-                                cx.new(|cx| {
-                                    CommitTooltip::blame_entry(
-                                        &blame_entry,
-                                        details.clone(),
-                                        tag_names.clone(),
-                                        repository.clone(),
-                                        workspace.clone(),
-                                        cx,
-                                    )
-                                })
-                                .into()
-                            })
-                        }),
+                    Label::new(short_commit_id)
+                        .size(LabelSize::Small)
+                        .color(Color::Custom(sha_color)),
                 )
+                .child(
+                    div().w(BLAME_NAME_WIDTH).flex_none().min_w_0().child(
+                        Label::new(name)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    ),
+                )
+                .child(div().flex_1().min_w_0())
+                .child(
+                    Label::new(relative_timestamp)
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder),
+                )
+                .on_mouse_down(MouseButton::Right, {
+                    let blame_entry = blame_entry.clone();
+                    let details = details.clone();
+                    let editor = editor.clone();
+                    let repository = repository.clone();
+                    let workspace = workspace.clone();
+                    move |event, window, cx| {
+                        cx.stop_propagation();
+
+                        deploy_blame_entry_context_menu(
+                            &blame_entry,
+                            details.as_ref(),
+                            editor.clone(),
+                            repository.clone(),
+                            workspace.clone(),
+                            event.position,
+                            window,
+                            cx,
+                        );
+                    }
+                })
+                .on_click({
+                    let blame_entry = blame_entry.clone();
+                    let repository = repository.clone();
+                    let workspace = workspace.clone();
+                    move |_, window, cx| {
+                        CommitView::open(
+                            blame_entry.sha.to_string(),
+                            repository.downgrade(),
+                            workspace.clone(),
+                            None,
+                            None,
+                            window,
+                            cx,
+                        )
+                    }
+                })
+                .when(!editor.read(cx).has_mouse_context_menu(), |el| {
+                    el.hoverable_tooltip(move |_window, cx| {
+                        cx.new(|cx| {
+                            CommitTooltip::blame_entry(
+                                &blame_entry,
+                                details.clone(),
+                                tag_names.clone(),
+                                repository.clone(),
+                                workspace.clone(),
+                                cx,
+                            )
+                        })
+                        .into()
+                    })
+                })
                 .into_any(),
         )
     }
@@ -204,15 +188,15 @@ impl BlameRenderer for GitBlameRenderer {
             h_flex()
                 .id("inline-blame")
                 .w_full()
+                .h(style.line_height)
                 // An annotation at the end of the line, like IntelliJ's inlays and code vision:
                 // the UI font, one pixel under the editor font.
-                .font(theme::theme_settings(cx).ui_font(cx).clone())
-                .text_size(theme::theme_settings(cx).buffer_font_size(cx) - px(1.))
-                .text_color(cx.theme().status().hint)
-                .line_height(style.line_height)
-                .child(Icon::new(IconName::FileGit).color(Color::Hint))
-                .child(text)
-                .gap_2()
+                .items_center()
+                .child(
+                    Label::new(text)
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder),
+                )
                 .into_any(),
         )
     }
@@ -255,6 +239,7 @@ impl BlameRenderer for GitBlameRenderer {
             author_email_for_avatar,
             details.as_ref().and_then(|it| it.remote.as_ref()),
         )
+        .size(px(20.))
         .render(window, cx);
 
         let short_commit_id = sha
@@ -296,8 +281,6 @@ impl BlameRenderer for GitBlameRenderer {
             .as_ref()
             .and_then(|details| details.pull_request.clone());
 
-        let ui_font_size = ThemeSettings::get_global(cx).ui_font_size(cx);
-        let message_max_height = window.line_height() * 12 + (ui_font_size / 0.4);
         let commit_summary = CommitSummary {
             sha: sha.clone(),
             subject: details
@@ -320,114 +303,102 @@ impl BlameRenderer for GitBlameRenderer {
         };
         let boundary_notice = blame
             .boundary
-            .then(|| shallow_boundary_notice(repository.clone(), workspace.clone(), window, cx))
+            .then(|| {
+                shallow_boundary_notice(repository.clone(), workspace.clone(), px(12.), window, cx)
+            })
             .flatten();
 
         Some(
-            tooltip_container(cx, |this, cx| {
-                this.occlude()
-                    .on_mouse_move(|_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        v_flex()
-                            .w(gpui::rems(30.))
-                            .child(
-                                h_flex()
-                                    .pb_1()
-                                    .gap_2()
-                                    .overflow_x_hidden()
-                                    .flex_wrap()
-                                    .border_b_1()
-                                    .border_color(cx.theme().colors().border_variant)
-                                    .child(avatar)
-                                    .child(author)
-                                    .when(!author_email.is_empty(), |this| {
-                                        this.child(
-                                            div()
-                                                .text_color(cx.theme().colors().text_muted)
-                                                .child(author_email.to_owned()),
+            v_flex()
+                .w(px(450.))
+                .p(px(11.))
+                .gap(px(12.))
+                .popup_surface(cx)
+                .occlude()
+                .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(px(8.))
+                        .child(avatar)
+                        .child(
+                            Label::new(author)
+                                .color(Color::Custom(strong_text(cx)))
+                                .truncate(),
+                        )
+                        .when(!author_email.is_empty(), |this| {
+                            this.child(
+                                Label::new(author_email.to_owned())
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder)
+                                    .truncate(),
+                            )
+                        }),
+                )
+                .children(boundary_notice)
+                .child(
+                    div()
+                        .id("inline-blame-commit-message")
+                        .w_full()
+                        .track_scroll(&scroll_handle)
+                        .max_h(window.line_height() * 12.)
+                        .overflow_y_scroll()
+                        .child(message),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .h(px(22.))
+                        .gap(px(8.))
+                        .child(
+                            Label::new(absolute_timestamp)
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder),
+                        )
+                        .child(div().flex_1().min_w_0())
+                        .children(commit_tag_chips(&tag_names))
+                        .child(
+                            h_flex()
+                                .gap(px(2.))
+                                .when_some(pull_request, |this, pr| {
+                                    this.child(
+                                        Button::new(
+                                            "pull-request-button",
+                                            format!("#{}", pr.number),
                                         )
-                                    }),
-                            )
-                            .children(boundary_notice)
-                            .child(
-                                div()
-                                    .id("inline-blame-commit-message")
-                                    .track_scroll(&scroll_handle)
-                                    .py_1p5()
-                                    .max_h(message_max_height)
-                                    .overflow_y_scroll()
-                                    .child(message),
-                            )
-                            .child(
-                                h_flex()
-                                    .text_color(cx.theme().colors().text_muted)
-                                    .w_full()
-                                    .justify_between()
-                                    .pt_1()
-                                    .gap_1()
-                                    .flex_wrap()
-                                    .border_t_1()
-                                    .border_color(cx.theme().colors().border_variant)
-                                    .child(absolute_timestamp)
-                                    .child(
-                                        h_flex()
-                                            .gap_1()
-                                            .min_w_0()
-                                            .children(commit_tag_chips(&tag_names))
-                                            .when_some(pull_request, |this, pr| {
-                                                this.child(
-                                                    Button::new(
-                                                        "pull-request-button",
-                                                        format!("#{}", pr.number),
-                                                    )
-                                                    .color(Color::Muted)
-                                                    .start_icon(
-                                                        Icon::new(IconName::PullRequest)
-                                                            .size(IconSize::Small)
-                                                            .color(Color::Muted),
-                                                    )
-                                                    .on_click(move |_, _, cx| {
-                                                        cx.stop_propagation();
-                                                        cx.open_url(pr.url.as_str())
-                                                    }),
-                                                )
-                                                .child(Divider::vertical())
-                                            })
-                                            .child(
-                                                Button::new(
-                                                    "commit-sha-button",
-                                                    short_commit_id.clone(),
-                                                )
-                                                .color(Color::Muted)
-                                                .start_icon(
-                                                    Icon::new(IconName::FileGit)
-                                                        .size(IconSize::Small)
-                                                        .color(Color::Muted),
-                                                )
-                                                .on_click(move |_, window, cx| {
-                                                    CommitView::open(
-                                                        commit_summary.sha.clone().into(),
-                                                        repository.downgrade(),
-                                                        workspace.clone(),
-                                                        None,
-                                                        None,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                    cx.stop_propagation();
-                                                }),
-                                            )
-                                            .child(Divider::vertical())
-                                            .child(
-                                                CopyButton::new("copy-blame-sha", sha.to_string())
-                                                    .tooltip_label("Copy SHA"),
-                                            ),
-                                    ),
-                            ),
-                    )
-            })
-            .into_any_element(),
+                                        .style(ButtonStyle::Ghost)
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                cx.open_url(pr.url.as_str())
+                                            },
+                                        ),
+                                    )
+                                })
+                                .child(
+                                    Button::new("commit-sha-button", short_commit_id.clone())
+                                        .style(ButtonStyle::Ghost)
+                                        .on_click(move |_, window, cx| {
+                                            CommitView::open(
+                                                commit_summary.sha.clone().into(),
+                                                repository.downgrade(),
+                                                workspace.clone(),
+                                                None,
+                                                None,
+                                                window,
+                                                cx,
+                                            );
+                                            cx.stop_propagation();
+                                        }),
+                                )
+                                .child(
+                                    CopyButton::new("copy-blame-sha", sha.to_string())
+                                        .tooltip_label("Copy SHA"),
+                                ),
+                        ),
+                )
+                .into_any_element(),
         )
     }
 

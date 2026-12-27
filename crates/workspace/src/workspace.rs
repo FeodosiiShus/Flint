@@ -6606,9 +6606,9 @@ impl Workspace {
                 .justify_end()
                 .items_end()
                 .gap(BALLOON_METRICS.stack_gap)
+                .children(background_tasks)
                 .children(self.notifications.render(cx))
-                .children(toast)
-                .children(background_tasks),
+                .children(toast),
         )
     }
 
@@ -8177,25 +8177,24 @@ impl Workspace {
         window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
-        let center = self
-            .center
-            .render(
-                self.zoomed.as_ref(),
-                self.maximized_pane.as_ref(),
-                render_cx,
-                window,
-                cx,
-            )
-            .into_any_element();
+        let a11y_active = window.is_a11y_active();
+        let center = self.center.render(
+            self.zoomed.as_ref(),
+            self.maximized_pane.as_ref(),
+            render_cx,
+            window,
+            cx,
+        );
         div()
             .id("editor-region")
             .role(gpui::Role::Main)
             .aria_label("Editor")
-            .when(window.is_a11y_active(), |this| {
+            .when(a11y_active, |this| {
                 this.track_focus(&self.region_focus_handles.editor)
             })
             .size_full()
-            .child(ui::island(center, cx).debug_selector(|| "center_island".into()))
+            .debug_selector(|| "center_island".into())
+            .child(center)
     }
 
     /// The frame around the sidebar and the islands: the sidebar reaches the window's left edge,
@@ -8920,7 +8919,6 @@ impl Render for Workspace {
                                                             cx,
                                                         )
                                                     });
-
                                                     this.right_dock.update(cx, |dock, cx| {
                                                         dock.clamp_panel_size(
                                                             bounds.size.width,
@@ -8928,7 +8926,6 @@ impl Render for Workspace {
                                                             cx,
                                                         )
                                                     });
-
                                                     this.bottom_dock.update(cx, |dock, cx| {
                                                         dock.clamp_panel_size(
                                                             bounds.size.height,
@@ -8955,7 +8952,6 @@ impl Render for Workspace {
                                             {
                                                 workspace.previous_dock_drag_coordinates =
                                                     Some(e.event.position);
-
                                                 match e.drag(cx).0 {
                                                     DockPosition::Left => {
                                                         workspace.resize_left_dock(
@@ -8968,7 +8964,9 @@ impl Render for Workspace {
                                                     DockPosition::Right => {
                                                         workspace.resize_right_dock(
                                                             workspace.bounds.right()
-                                                                - e.event.position.x,
+                                                                - e.event.position.x
+                                                                + ui::IslandMetrics::current(cx)
+                                                                    .half_gap(),
                                                             window,
                                                             cx,
                                                         );
@@ -15092,7 +15090,7 @@ mod tests {
                     (
                         "center to right side",
                         right_dock.left() - center.right(),
-                        0.,
+                        4.,
                     ),
                     (
                         "right side to window",
@@ -15928,8 +15926,8 @@ mod tests {
             "the panel actions keep their declared order"
         );
         assert_eq!(first.size, size(px(22.), px(22.)));
-        // The options button of the sidebar stands after them.
-        assert_eq!(header.right() - second.right(), px(30.));
+        // The options button of the sidebar stands after them, 2 px apart.
+        assert_eq!(header.right() - second.right(), px(32.));
     }
 
     #[gpui::test]

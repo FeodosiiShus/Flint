@@ -4,11 +4,12 @@ use fuzzy::{StringMatch, StringMatchCandidate};
 use core::cmp;
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Subscription, Task, WeakEntity, Window, rems,
+    IntoElement, ParentElement, Render, SharedString, Subscription, Task, WeakEntity, Window,
 };
 use picker::{Picker, PickerDelegate};
 use std::sync::Arc;
-use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
+use ui::{Divider, HighlightedLabel, ListItem, prelude::*};
+use ui_input::ErasedEditor;
 use util::ResultExt;
 use workspace::{ModalView, Workspace};
 
@@ -39,7 +40,7 @@ pub fn prompt(
         workspace
             .update_in(cx, |workspace, window, cx| {
                 workspace.toggle_modal(window, cx, |window, cx| {
-                    PickerPrompt::new(delegate, 34., window, cx)
+                    PickerPrompt::new(delegate, window, cx)
                 })
             })
             .ok();
@@ -49,14 +50,9 @@ pub fn prompt(
 }
 
 impl PickerPrompt {
-    fn new(
-        delegate: PickerPromptDelegate,
-        rem_width: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let picker =
-            cx.new(|cx| Picker::uniform_list(delegate, window, cx).initial_width(rems(rem_width)));
+    fn new(delegate: PickerPromptDelegate, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let width = Rems::from_pixels(px(540.), window);
+        let picker = cx.new(|cx| Picker::uniform_list(delegate, window, cx).initial_width(width));
         let _subscription = cx.subscribe(&picker, |_, _, _, cx| cx.emit(DismissEvent));
         Self {
             picker,
@@ -210,6 +206,34 @@ impl PickerDelegate for PickerPromptDelegate {
         cx.emit(DismissEvent);
     }
 
+    fn render_editor(
+        &self,
+        editor: &Arc<dyn ErasedEditor>,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<Div> {
+        Some(
+            v_flex()
+                .w_full()
+                .child(
+                    h_flex()
+                        .h(px(40.))
+                        .pl(px(14.))
+                        .pr(px(10.))
+                        .gap(px(8.))
+                        .flex_none()
+                        .overflow_hidden()
+                        .child(
+                            Icon::new(IconName::MagnifyingGlass)
+                                .size(IconSize::Medium)
+                                .color(Color::Muted),
+                        )
+                        .child(div().flex_1().min_w_0().child(editor.render(window, cx))),
+                )
+                .child(Divider::horizontal()),
+        )
+    }
+
     fn render_match(
         &self,
         ix: usize,
@@ -223,7 +247,6 @@ impl PickerDelegate for PickerPromptDelegate {
         Some(
             ListItem::new(format!("picker-prompt-menu-{ix}"))
                 .inset(true)
-                .spacing(ListItemSpacing::Sparse)
                 .toggle_state(selected)
                 .map(|el| {
                     let highlights: Vec<_> = hit

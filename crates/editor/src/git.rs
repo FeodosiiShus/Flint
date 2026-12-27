@@ -3,6 +3,7 @@
     expect(file_too_long, reason = "at most 1949 lines")
 )]
 pub(super) mod blame;
+mod uncommitted_diff;
 
 use super::*;
 use ::git::{
@@ -11,6 +12,7 @@ use ::git::{
 };
 use buffer_diff::{BufferDiff, DiffHunkStatus, DiffHunkStatusKind};
 use project::git_store::Repository;
+use ui::{ElevationIndex, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, surface_border};
 
 #[derive(Clone)]
 struct ResolvedDiffHunk {
@@ -1711,7 +1713,7 @@ pub fn render_diff_hunk_controls(
     status: &DiffHunkStatus,
     hunk_range: Range<Anchor>,
     is_created_file: bool,
-    line_height: Pixels,
+    _line_height: Pixels,
     editor: &Entity<Editor>,
     _window: &mut Window,
     cx: &mut App,
@@ -1735,19 +1737,17 @@ pub fn render_diff_hunk_controls(
         .is_some_and(|operations| operations.supports_restore());
 
     h_flex()
-        .h(line_height)
-        .mr_1()
-        .gap_1()
-        .px_0p5()
-        .pb_1()
-        .border_x_1()
-        .border_b_1()
-        .border_color(cx.theme().colors().border_variant)
-        .rounded_b_lg()
-        .bg(cx.theme().colors().editor_background)
-        .gap_1()
+        .h(px(26.))
+        .mr(px(4.))
+        .gap(px(2.))
+        .px(px(1.))
+        .py(px(1.))
         .block_mouse_except_scroll()
-        .shadow_md()
+        .rounded(GLASS_RADIUS_MEDIUM)
+        .border_1()
+        .border_color(surface_border(cx))
+        .bg(ElevationIndex::ElevatedSurface.bg(cx))
+        .shadow(ElevationIndex::ElevatedSurface.shadow(cx))
         .when(
             show_stage_restore
                 && ((status.has_secondary_hunk() && supports_staging)
@@ -1755,7 +1755,9 @@ pub fn render_diff_hunk_controls(
             |el| {
                 el.child(if status.has_secondary_hunk() {
                     Button::new(("stage", row as u64), "Stage")
-                        .alpha(if status.is_pending() { 0.66 } else { 1.0 })
+                        .style(ButtonStyle::Ghost)
+                        .corner_radius(GLASS_RADIUS_SMALL)
+                        .loading(status.is_pending())
                         .tooltip({
                             let focus_handle = editor.focus_handle(cx);
                             move |_window, cx| {
@@ -1782,7 +1784,9 @@ pub fn render_diff_hunk_controls(
                         })
                 } else {
                     Button::new(("unstage", row as u64), "Unstage")
-                        .alpha(if status.is_pending() { 0.66 } else { 1.0 })
+                        .style(ButtonStyle::Ghost)
+                        .corner_radius(GLASS_RADIUS_SMALL)
+                        .loading(status.is_pending())
                         .tooltip({
                             let focus_handle = editor.focus_handle(cx);
                             move |_window, cx| {
@@ -1813,6 +1817,9 @@ pub fn render_diff_hunk_controls(
         .when(show_stage_restore && supports_restore, |el| {
             el.child(
                 Button::new(("restore", row as u64), "Restore")
+                    .style(ButtonStyle::Ghost)
+                    .corner_radius(GLASS_RADIUS_SMALL)
+                    .loading(status.is_pending())
                     .tooltip({
                         let focus_handle = editor.focus_handle(cx);
                         move |_window, cx| {
@@ -1843,6 +1850,7 @@ pub fn render_diff_hunk_controls(
                 el.child(
                     IconButton::new(("next-hunk", row as u64), IconName::ArrowDown)
                         .shape(IconButtonShape::Square)
+                        .corner_radius(GLASS_RADIUS_SMALL)
                         .icon_size(IconSize::Small)
                         // .disabled(!has_multiple_hunks)
                         .tooltip({
@@ -1874,6 +1882,7 @@ pub fn render_diff_hunk_controls(
                 .child(
                     IconButton::new(("prev-hunk", row as u64), IconName::ArrowUp)
                         .shape(IconButtonShape::Square)
+                        .corner_radius(GLASS_RADIUS_SMALL)
                         .icon_size(IconSize::Small)
                         // .disabled(!has_multiple_hunks)
                         .tooltip({
@@ -1910,40 +1919,4 @@ pub fn render_diff_hunk_controls(
             },
         )
         .into_any_element()
-}
-
-impl Editor {
-    pub(super) fn update_uncommitted_diff_for_buffer(
-        &mut self,
-        project: &Entity<Project>,
-        buffers: impl IntoIterator<Item = Entity<Buffer>>,
-        cx: &mut Context<Self>,
-    ) -> Task<()> {
-        let mut tasks = Vec::new();
-        project.update(cx, |project, cx| {
-            let git_store = project.git_store().clone();
-            git_store.update(cx, |git_store, cx| {
-                for buffer in buffers {
-                    if project::File::from_dyn(buffer.read(cx).file()).is_some() {
-                        tasks.push(git_store.open_display_diff(buffer, cx));
-                    }
-                }
-            });
-        });
-
-        let editor = cx.entity();
-        let buffer = self.buffer.clone();
-        cx.spawn(async move |_, cx| {
-            let diffs = future::join_all(tasks).await;
-            if editor.read_with(cx, |editor, _cx| editor.diff_hunk_renderer.is_some()) {
-                return;
-            }
-
-            buffer.update(cx, |buffer, cx| {
-                for diff in diffs.into_iter().flatten() {
-                    buffer.add_diff(diff, cx);
-                }
-            });
-        })
-    }
 }

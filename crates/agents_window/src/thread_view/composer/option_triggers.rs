@@ -13,30 +13,32 @@ pub(crate) fn option_trigger_colored(
     color: Color,
 ) -> Button {
     Button::new(id, label)
-        .style(ButtonStyle::Transparent)
-        .size(ButtonSize::Compact)
+        .style(ButtonStyle::Ghost)
+        .size(ButtonSize::Medium)
+        .natural_width()
         .truncate(true)
         .color(color)
         .icon_gap(design::CHEVRON_GAP)
         .end_icon(
             Icon::new(IconName::ChevronDown)
-                .size(IconSize::XSmall)
-                .color(Color::Muted),
+                .size(IconSize::Medium)
+                .color(Color::Placeholder),
         )
 }
 
 pub(super) fn model_trigger(id: &'static str, label: SharedString, with_chevron: bool) -> Button {
     let button = Button::new(id, label)
-        .style(ButtonStyle::Transparent)
-        .size(ButtonSize::Compact)
+        .style(ButtonStyle::Ghost)
+        .size(ButtonSize::Medium)
+        .natural_width()
         .truncate(true)
         .color(Color::Default)
         .icon_gap(design::CHEVRON_GAP);
     if with_chevron {
         button.end_icon(
             Icon::new(IconName::ChevronDown)
-                .size(IconSize::XSmall)
-                .color(Color::Muted),
+                .size(IconSize::Medium)
+                .color(Color::Placeholder),
         )
     } else {
         button

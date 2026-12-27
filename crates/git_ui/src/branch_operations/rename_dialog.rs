@@ -5,15 +5,18 @@ use gpui::{
 };
 use menu::{Cancel, Confirm};
 use ui::{
-    Checkbox, DialogButton, DialogWidth, Modal, ModalFooter, ModalHeader, Section, prelude::*,
+    Button, ButtonSize, ButtonStyle, Checkbox, DIALOG_METRICS, DialogWidth, Modal, ModalFooter,
+    ModalHeader, prelude::*,
 };
+use ui_input::InputField;
 use workspace::ModalView;
 
 use super::BranchContext;
+use super::input_helpers::input_field_editor;
 use super::manage::perform_rename;
 use super::new_branch_dialog::{
-    BranchNameProblem, branch_name_editor, branch_name_row, clean_up_branch_name_on_apply,
-    clean_up_typed_name_in_editor, has_lock_suffix, under_branch_name_field,
+    BranchNameProblem, branch_name_input, clean_up_branch_name_on_apply,
+    clean_up_typed_name_in_editor, has_lock_suffix,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -77,6 +80,7 @@ pub fn validate_rename(
 pub struct RenameBranchDialog {
     context: BranchContext,
     old_name: SharedString,
+    input: Entity<InputField>,
     editor: Entity<Editor>,
     has_upstream: bool,
     unset_upstream: bool,
@@ -109,31 +113,47 @@ impl RenameBranchDialog {
             .map(|branch| SharedString::from(branch.name().to_string()))
             .collect();
 
-        let editor = cx.new(|cx| branch_name_editor(&old_name, window, cx));
+        let input = cx.new(|cx| branch_name_input(&old_name, window, cx));
+        let editor = input_field_editor(input.read(cx));
         let editor_subscription = cx.subscribe_in(
             &editor,
             window,
-            |_, editor, event: &EditorEvent, window, cx| {
+            |this, editor, event: &EditorEvent, window, cx| {
                 if !matches!(event, EditorEvent::BufferEdited) {
                     return;
                 }
                 editor.update(cx, |editor, cx| {
                     clean_up_typed_name_in_editor(editor, window, cx)
                 });
+                this.refresh_error(cx);
                 cx.notify();
             },
         );
 
-        Self {
+        let mut dialog = Self {
             context,
             old_name,
+            input,
             editor,
             has_upstream,
             unset_upstream: false,
             local_branches,
             remote_branches,
             _editor_subscription: editor_subscription,
-        }
+        };
+        dialog.refresh_error(cx);
+        dialog
+    }
+
+    fn refresh_error(&mut self, cx: &mut Context<Self>) {
+        let raw = self.editor.read(cx).text(cx);
+        let name = clean_up_branch_name_on_apply(&raw);
+        let message = match self.validation(cx) {
+            RenameValidation::Invalid(message) if name != self.old_name.as_ref() => Some(message),
+            RenameValidation::Invalid(_) | RenameValidation::Valid(_) => None,
+        };
+        self.input
+            .update(cx, |input, cx| input.set_error(message, cx));
     }
 
     fn validation(&self, cx: &App) -> RenameValidation {
@@ -173,17 +193,13 @@ impl ModalView for RenameBranchDialog {}
 
 impl Focusable for RenameBranchDialog {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor.focus_handle(cx)
+        self.input.focus_handle(cx)
     }
 }
 
 impl Render for RenameBranchDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let validation = self.validation(cx);
-        let error_message = match &validation {
-            RenameValidation::Invalid(message) => Some(message.clone()),
-            RenameValidation::Valid(_) => None,
-        };
         let can_rename = matches!(validation, RenameValidation::Valid(_));
 
         v_flex()
@@ -195,28 +211,20 @@ impl Render for RenameBranchDialog {
                 Modal::new("rename-branch-dialog", None)
                     .header(
                         ModalHeader::new()
-                            .icon(
-                                Icon::new(IconName::GitBranch)
-                                    .size(IconSize::Small)
-                                    .color(Color::Muted),
-                            )
                             .headline(format!("Rename Branch {}", self.old_name))
                             .show_dismiss_button(true),
                     )
-                    .section(
-                        Section::new()
-                            .child(branch_name_row(&self.editor, cx))
-                            .children(error_message.map(|message| {
-                                under_branch_name_field(
-                                    Label::new(message)
-                                        .size(LabelSize::Small)
-                                        .color(Color::Error),
-                                )
-                            }))
+                    .child(
+                        v_flex()
+                            .px(DIALOG_METRICS.padding_x)
+                            .gap(px(12.))
+                            .child(self.input.clone())
                             .when(self.has_upstream, |this| {
-                                this.child(under_branch_name_field(
-                                    div()
+                                this.child(
+                                    h_flex()
                                         .debug_selector(|| "RENAME_UNSET_UPSTREAM".into())
+                                        .h(px(28.))
+                                        .items_center()
                                         .child(
                                             Checkbox::new(
                                                 "rename-unset-upstream",
@@ -232,21 +240,23 @@ impl Render for RenameBranchDialog {
                                                 ),
                                             ),
                                         ),
-                                ))
+                                )
                             }),
                     )
                     .footer(
                         ModalFooter::new()
                             .end_button(
-                                DialogButton::new("rename-cancel", "Cancel")
-                                    .default_button(false)
+                                Button::new("rename-cancel", "Cancel")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Secondary)
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(DismissEvent);
                                     })),
                             )
                             .end_button(
-                                DialogButton::new("rename-confirm", "Rename")
-                                    .default_button(true)
+                                Button::new("rename-confirm", "Rename")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Primary)
                                     .disabled(!can_rename)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm(&Confirm, window, cx);
@@ -355,25 +365,25 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn the_branch_name_label_sits_left_of_the_field_with_unset_upstream_below_it(
+    async fn the_branch_name_label_sits_over_the_field_with_unset_upstream_below_it(
         cx: &mut TestAppContext,
     ) {
         let (_dialog, cx) = open_rename_dialog(cx, path!("/rename-dialog-layout"), "feature").await;
         cx.run_until_parked();
         let label = cx
-            .debug_bounds("BRANCH_NAME_LABEL")
+            .debug_bounds("INPUT_FIELD_LABEL")
             .expect("the label is painted");
         let field = cx
-            .debug_bounds("BRANCH_NAME_FIELD")
+            .debug_bounds("INPUT_FIELD")
             .expect("the field is painted");
         let unset_upstream = cx
             .debug_bounds("RENAME_UNSET_UPSTREAM")
             .expect("the unset upstream option is painted");
-        assert!(label.right() <= field.left(), "{label:?} vs {field:?}");
         assert!(
-            label.top() >= field.top() && label.bottom() <= field.bottom(),
-            "the label shares the row of the field: {label:?} vs {field:?}"
+            f32::from(label.left() - field.left()).abs() < 0.5,
+            "the label starts above the field: {label:?} vs {field:?}"
         );
+        assert!(label.bottom() <= field.top(), "{label:?} vs {field:?}");
         assert!(unset_upstream.top() >= field.bottom());
         assert!(
             f32::from(unset_upstream.left() - field.left()).abs() < 0.5,

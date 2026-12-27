@@ -4,8 +4,9 @@ use crate::tests::init_test;
 use crate::{MultiWorkspace, Workspace};
 use fs::FakeFs;
 use gpui::{
-    Context, EventEmitter, FocusHandle, Focusable, Modifiers, MouseDownEvent, MouseUpEvent, Pixels,
-    Render, TestAppContext, UpdateGlobal as _, VisualTestContext, actions, point, size,
+    Context, EventEmitter, FocusHandle, Focusable, Modifiers, MouseButton, MouseDownEvent,
+    MouseUpEvent, Pixels, Render, TestAppContext, UpdateGlobal as _, VisualTestContext, actions,
+    point, size,
 };
 use project::Project;
 use settings::SettingsStore;
@@ -320,7 +321,8 @@ async fn the_sidebar_has_the_sizes_of_the_design(cx: &mut TestAppContext) {
     assert!(content.bottom() <= button.top());
     assert_eq!(button.size.height, px(32.));
     assert_eq!(button.left() - sidebar.left(), px(8.));
-    assert_eq!(button.bottom(), editor.bottom());
+    assert_eq!(button.bottom() + ui::SIDEBAR_INSET, sidebar.bottom());
+    assert_eq!(sidebar.bottom(), editor.bottom());
     assert_eq!(
         editor.left(),
         sidebar.right(),

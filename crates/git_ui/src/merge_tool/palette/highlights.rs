@@ -7,10 +7,7 @@ use gpui::{App, Context, Hsla};
 use language::Point;
 use theme::Theme;
 
-use super::{
-    ChangeKind, MergePalette, MergePaletteKind, change_colors, hex_color, palette_kind_for_theme,
-    palette_override,
-};
+use super::{ChangeKind, change_colors};
 
 const ROW_OPTIONS: RowHighlightOptions = RowHighlightOptions {
     autoscroll: false,
@@ -47,12 +44,8 @@ impl PaneChange {
 struct RowSlot<const KIND: u8, const STATE: u8>;
 
 fn slot_color<const KIND: u8, const STATE: u8>(cx: &App) -> Hsla {
-    let colors = change_colors(cx, ChangeKind::from_index(KIND), false);
-    if STATE == STATE_FADED {
-        colors.faded
-    } else {
-        colors.solid
-    }
+    let _ = STATE;
+    change_colors(cx, ChangeKind::from_index(KIND), false).faded
 }
 
 fn highlight_slot<const KIND: u8, const STATE: u8>(
@@ -156,7 +149,6 @@ pub(crate) fn apply_pane_highlights(
             }
         }
     }
-    let override_kind = palette_override(cx);
     for kind in ChangeKind::ALL {
         let ranges = &inline_ranges[kind.index()];
         if ranges.is_empty() {
@@ -165,20 +157,25 @@ pub(crate) fn apply_pane_highlights(
         editor.highlight_background(
             INLINE_KEYS[kind.index()],
             ranges,
-            move |_, theme| inline_color(theme, override_kind, kind),
+            move |_, theme| inline_color(theme, kind),
             cx,
         );
     }
 }
 
-fn inline_color(theme: &Theme, override_kind: Option<MergePaletteKind>, kind: ChangeKind) -> Hsla {
-    hex_color(MergePalette::of(palette_kind_for_theme(theme, override_kind)).background(kind))
+fn inline_color(theme: &Theme, kind: ChangeKind) -> Hsla {
+    let colors = theme.colors();
+    match kind {
+        ChangeKind::Inserted => colors.version_control_word_added,
+        ChangeKind::Deleted => colors.version_control_word_deleted,
+        ChangeKind::Modified => colors.version_control_modified.opacity(0.35),
+        ChangeKind::Conflict => colors.version_control_conflict.opacity(0.35),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::merge_tool::palette::MergePaletteOverride;
     use editor::ToPoint;
     use gpui::{AppContext as _, TestAppContext};
     use language::Buffer;
@@ -193,7 +190,6 @@ mod tests {
             cx.set_global(settings_store);
             theme_settings::init(LoadThemes::JustBase, cx);
             editor::init(cx);
-            cx.set_global(MergePaletteOverride(Some(MergePaletteKind::IslandsDark)));
         });
     }
 
@@ -281,7 +277,10 @@ mod tests {
                 .highlighted_rows::<RowSlot<2, STATE_FULL>>(cx)
                 .map(|(_, color)| color)
                 .collect();
-            assert_eq!(modified_colors, vec![hex_color(0x385570)]);
+            assert_eq!(
+                modified_colors,
+                vec![change_colors(cx, ChangeKind::Modified, false).faded]
+            );
             assert_eq!(
                 highlighted_row_ranges::<RowSlot<0, STATE_FADED>>(editor, cx),
                 vec![Point::new(4, 0)..Point::new(5, 0)]
@@ -293,7 +292,13 @@ mod tests {
             assert!(highlighted_row_ranges::<RowSlot<1, STATE_FADED>>(editor, cx).is_empty());
             assert_eq!(
                 inline_highlights(editor, window, cx),
-                vec![(4, 0, 4, 2, hex_color(0x294436))]
+                vec![(
+                    4,
+                    0,
+                    4,
+                    2,
+                    change_colors(cx, ChangeKind::Inserted, false).stripe
+                )]
             );
             assert!(editor.has_background_highlights(HighlightKey::MergeInlineInserted));
             assert!(!editor.has_background_highlights(HighlightKey::MergeInlineModified));

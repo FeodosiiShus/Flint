@@ -2,6 +2,8 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 2157 lines")
 )]
+#[path = "code_context_menus_placeholder.rs"]
+mod placeholder;
 use crate::scroll::ScrollAmount;
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{
@@ -16,6 +18,7 @@ use lsp::{CompletionItemKind, CompletionItemTag, LanguageServerId};
 use markdown::{CopyButtonVisibility, Markdown, MarkdownElement};
 use multi_buffer::Anchor;
 use ordered_float::OrderedFloat;
+pub use placeholder::CompletionMenuPlaceholder;
 use project::lsp_store::CompletionDocumentation;
 use project::{CodeAction, Completion, CompletionGroup};
 use project::{CompletionDisplayOptions, CompletionSource};
@@ -30,8 +33,8 @@ use std::{
     rc::Rc,
 };
 use ui::{
-    Divider, ListItem, ListSubHeader, Popover, ScrollAxes, Scrollbars, Tooltip, WithScrollbar,
-    prelude::*,
+    Divider, GLASS_RADIUS_XSMALL, IconSize, ListItem, ListSubHeader, Popover, ScrollAxes,
+    Scrollbars, Tooltip, WithScrollbar, prelude::*,
 };
 use util::ResultExt;
 
@@ -46,13 +49,15 @@ use collections::{HashMap, HashSet, VecDeque};
 use settings::{CompletionDetailAlignment, CompletionMenuItemKind, Settings, SnippetSortOrder};
 
 pub const MENU_GAP: Pixels = px(4.);
-pub const MENU_ASIDE_X_PADDING: Pixels = px(16.);
 pub const MENU_ASIDE_MIN_WIDTH: Pixels = px(260.);
 pub const MENU_ASIDE_MAX_WIDTH: Pixels = px(500.);
 pub const COMPLETION_MENU_MIN_WIDTH: Pixels = px(280.);
 pub const COMPLETION_MENU_MAX_WIDTH: Pixels = px(540.);
+pub const COMPLETION_MENU_ANCHOR_OFFSET: Pixels = px(38.);
 pub const CODE_ACTION_MENU_MIN_WIDTH: Pixels = px(220.);
 pub const CODE_ACTION_MENU_MAX_WIDTH: Pixels = px(540.);
+const COMPLETION_MENU_POPOVER_PADDING: Pixels = px(5.);
+const COMPLETION_MENU_CONTENT_INSET: Pixels = px(12.);
 
 // Constants for the markdown cache. The purpose of this cache is to reduce flickering due to
 // documentation not yet being parsed.
@@ -272,6 +277,8 @@ pub struct CompletionsMenu {
     language: Option<LanguageName>,
     display_options: CompletionDisplayOptions,
     snippet_sort_order: SnippetSortOrder,
+    placeholder: Option<CompletionMenuPlaceholder>,
+    placeholder_visible: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -400,6 +407,8 @@ impl CompletionsMenu {
             language,
             display_options,
             snippet_sort_order,
+            placeholder: None,
+            placeholder_visible: false,
         };
 
         completions_menu.start_markdown_parse_for_nearby_entries(cx);
@@ -481,6 +490,8 @@ impl CompletionsMenu {
             language: None,
             display_options: CompletionDisplayOptions::default(),
             snippet_sort_order,
+            placeholder: None,
+            placeholder_visible: false,
         }
     }
 
@@ -903,6 +914,12 @@ impl CompletionsMenu {
 
     pub fn visible(&self) -> bool {
         self.entries.borrow().iter().any(|e| e.as_match().is_some())
+            || self
+                .placeholder
+                .is_some_and(|placeholder| match placeholder {
+                    CompletionMenuPlaceholder::Loading => self.placeholder_visible,
+                    CompletionMenuPlaceholder::NoSuggestions => true,
+                })
     }
 
     fn origin(&self) -> ContextMenuOrigin {
@@ -917,6 +934,10 @@ impl CompletionsMenu {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> AnyElement {
+        let entries_empty = self.entries.borrow().is_empty();
+        if entries_empty && let Some(placeholder) = self.placeholder {
+            return Self::render_placeholder(placeholder, cx);
+        }
         let show_completion_documentation = self.show_completion_documentation;
         let editor_settings = EditorSettings::get_global(cx);
         let completion_detail_alignment = editor_settings.completion_detail_alignment;
@@ -1104,7 +1125,7 @@ impl CompletionsMenu {
                                 } else {
                                     Some(
                                         Label::new(text.trim().to_string())
-                                            .ml_4()
+                                            .ml(px(12.))
                                             .size(LabelSize::Small)
                                             .color(Color::Muted),
                                     )
@@ -1118,8 +1139,8 @@ impl CompletionsMenu {
                             .map(|color| {
                                 div()
                                     .flex_shrink_0()
-                                    .size_3p5()
-                                    .rounded_xs()
+                                    .size(px(14.))
+                                    .rounded(GLASS_RADIUS_XSMALL)
                                     .bg(color)
                                     .into_any_element()
                             })
@@ -1142,13 +1163,14 @@ impl CompletionsMenu {
                                 completion.kind(),
                                 item_ix,
                                 &style,
+                                cx,
                             )),
                         };
 
                         let start_slot = match (kind_letter_slot, icon_or_color_slot) {
                             (Some(letter), Some(icon_or_color)) => Some(
                                 h_flex()
-                                    .gap_0p5()
+                                    .gap(px(2.))
                                     .child(letter)
                                     .child(icon_or_color)
                                     .into_any_element(),
@@ -1158,8 +1180,8 @@ impl CompletionsMenu {
                         };
 
                         div()
-                            .min_w(COMPLETION_MENU_MIN_WIDTH)
-                            .max_w(COMPLETION_MENU_MAX_WIDTH)
+                            .min_w(COMPLETION_MENU_MIN_WIDTH - COMPLETION_MENU_CONTENT_INSET)
+                            .max_w(COMPLETION_MENU_MAX_WIDTH - COMPLETION_MENU_CONTENT_INSET)
                             .child(
                                 ListItem::dense(mat.candidate_id)
                                     .toggle_state(item_ix == selected_item)
@@ -1216,11 +1238,12 @@ impl CompletionsMenu {
             if self.display_options.dynamic_width {
                 this.with_width_from_item(widest_completion_ix)
             } else {
-                this.w(rems(34.))
+                this.w(px(510.))
             }
         });
-
-        Popover::for_list()
+        v_flex()
+            .p(COMPLETION_MENU_POPOVER_PADDING)
+            .popup_surface(cx)
             .child(
                 div().child(list).custom_scrollbars(
                     Scrollbars::for_settings::<CompletionMenuScrollBarSetting>()
@@ -1292,14 +1315,14 @@ impl CompletionsMenu {
         };
 
         Some(
-            Popover::for_list()
+            Popover::new()
                 .child(
                     multiline_docs
                         .id("multiline_docs")
                         .debug_selector(|| "completion_documentation".into())
-                        .px(MENU_ASIDE_X_PADDING / 2.)
-                        .max_w(max_size.width)
-                        .max_h(max_size.height)
+                        .min_w((MENU_ASIDE_MIN_WIDTH - px(24.)).max(px(0.)))
+                        .max_w((max_size.width - px(24.)).max(px(0.)))
+                        .max_h((max_size.height - px(10.)).max(px(0.)))
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll_handle_aside)
                         .occlude(),
@@ -1713,13 +1736,14 @@ fn render_completion_kind_letter(
     kind: Option<CompletionItemKind>,
     item_ix: usize,
     style: &EditorStyle,
+    cx: &gpui::App,
 ) -> AnyElement {
     let badge = div()
         .flex_none()
-        .w(IconSize::XSmall.rems())
+        .w(px(16.))
         .text_center()
-        .text_size(rems_from_px(11_f32))
-        .line_height(rems_from_px(14_f32));
+        .text_size(TextSize::Small.pixels(cx))
+        .line_height(px(18.));
 
     let Some(kind) = kind else {
         return badge.into_any_element();
@@ -2009,20 +2033,18 @@ impl CodeActionsMenu {
                     .enumerate()
                     .map(|(ix, action)| {
                         let item_ix = range.start + ix;
-                        let selected = item_ix == selected_item;
-                        let colors = cx.theme().colors();
-
-                        ListItem::dense(item_ix)
-                            .toggle_state(selected)
+                        ListItem::new(item_ix)
+                            .toggle_state(item_ix == selected_item)
+                            .rounded()
+                            .horizontal_padding(px(8.), px(8.))
                             .overflow_x()
                             .child(
                                 div()
-                                    .min_w(CODE_ACTION_MENU_MIN_WIDTH)
-                                    .max_w(CODE_ACTION_MENU_MAX_WIDTH)
+                                    .min_w(CODE_ACTION_MENU_MIN_WIDTH - px(28.))
+                                    .max_w(CODE_ACTION_MENU_MAX_WIDTH - px(28.))
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .when(is_quick_action_bar, |this| this.text_ui(cx))
-                                    .when(selected, |this| this.text_color(colors.text_accent))
                                     .child(action.menu_label()),
                             )
                             .on_click(cx.listener(move |editor, _, window, cx| {
@@ -2053,7 +2075,11 @@ impl CodeActionsMenu {
         )
         .with_sizing_behavior(ListSizingBehavior::Infer);
 
-        Popover::for_list().child(list).into_any_element()
+        v_flex()
+            .p(px(5.))
+            .popup_surface(cx)
+            .child(list)
+            .into_any_element()
     }
 
     fn render_aside(
@@ -2067,14 +2093,13 @@ impl CodeActionsMenu {
         };
 
         let label = action.menu_label();
-        let text_system = window.text_system();
-        let mut line_wrapper = text_system.line_wrapper(
+        let mut line_wrapper = window.text_system().line_wrapper(
             window.text_style().font(),
             window.text_style().font_size.to_pixels(window.rem_size()),
         );
         let is_truncated = line_wrapper.should_truncate_line(
             &label,
-            CODE_ACTION_MENU_MAX_WIDTH,
+            CODE_ACTION_MENU_MAX_WIDTH - px(28.),
             "…",
             gpui::TruncateFrom::End,
         );
@@ -2084,14 +2109,13 @@ impl CodeActionsMenu {
         }
 
         Some(
-            Popover::for_list()
+            Popover::new()
                 .child(
                     div()
                         .child(label)
                         .id("code_actions_menu_extended")
-                        .px(MENU_ASIDE_X_PADDING / 2.)
-                        .max_w(max_size.width)
-                        .max_h(max_size.height)
+                        .max_w((max_size.width - px(24.)).max(px(0.)))
+                        .max_h((max_size.height - px(10.)).max(px(0.)))
                         .occlude(),
                 )
                 .into_any_element(),
@@ -2100,56 +2124,5 @@ impl CodeActionsMenu {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn bold() -> HighlightStyle {
-        FontWeight::BOLD.into()
-    }
-
-    fn colored() -> HighlightStyle {
-        HighlightStyle {
-            color: Some(gpui::red()),
-            fade_out: Some(0.5),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn test_split_completion_label_keeps_prefix_before_filter_range() {
-        let ((main_text, main_highlights), (suffix_text, suffix_highlights)) =
-            split_completion_label("&some_str: String", &(1..9), &[(11..17, colored())]);
-
-        assert_eq!(main_text, "&some_str");
-        assert_eq!(suffix_text, ": String");
-        assert_eq!(main_highlights, vec![]);
-        assert_eq!(suffix_highlights, vec![(2..8, colored())]);
-    }
-
-    #[test]
-    fn test_split_completion_label_unfades_uncolored_suffix() {
-        let faded = HighlightStyle {
-            fade_out: Some(0.35),
-            ..Default::default()
-        };
-        let (_, (_, suffix_highlights)) =
-            split_completion_label("item detail", &(0..4), &[(4..11, faded)]);
-
-        assert_eq!(suffix_highlights, vec![(0..7, HighlightStyle::default())]);
-    }
-
-    #[test]
-    fn test_split_completion_label_splits_boundary_spanning_highlight() {
-        let ((main_text, main_highlights), (suffix_text, suffix_highlights)) =
-            split_completion_label(
-                "await.as_deref_mut(&mut self)",
-                &(6..18),
-                &[(0..29, bold())],
-            );
-
-        assert_eq!(main_text, "await.as_deref_mut");
-        assert_eq!(suffix_text, "(&mut self)");
-        assert_eq!(main_highlights, vec![(0..18, bold())]);
-        assert_eq!(suffix_highlights, vec![(0..11, bold())]);
-    }
-}
+#[path = "code_context_menus_tests.rs"]
+mod tests;

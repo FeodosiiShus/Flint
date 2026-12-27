@@ -1,10 +1,8 @@
 use std::rc::Rc;
 
-use gpui::{Anchor, App, ElementId, IntoElement, RenderOnce, SharedString};
+use gpui::{App, ElementId, IntoElement, RenderOnce, SharedString};
 use heck::ToTitleCase as _;
-use ui::{ContextMenu, FluentBuilder as _, IconPosition, PopoverMenu, PopoverMenuHandle, px};
-
-use crate::components::ComboBoxTrigger;
+use ui::{ContextMenu, DropdownMenu, IconPosition};
 
 #[derive(IntoElement)]
 pub struct EnumVariantDropdown {
@@ -84,19 +82,27 @@ impl EnumVariantDropdown {
 impl RenderOnce for EnumVariantDropdown {
     fn render(self, window: &mut ui::Window, cx: &mut ui::App) -> impl gpui::IntoElement {
         let current_value_label = self.labels[self.selected_index];
+        let selected_index = self.selected_index;
+        let labels = self.labels;
+        let should_do_title_case = self.should_do_title_case;
+        let on_change = self.on_change.clone();
 
-        let context_menu = window.use_keyed_state(current_value_label, cx, |window, cx| {
+        let menu_key = (
+            self.id.clone(),
+            SharedString::from(format!("menu-{selected_index}")),
+        );
+        let menu = window.use_keyed_state(menu_key, cx, move |window, cx| {
             ContextMenu::new(window, cx, move |mut menu, _, _| {
-                for (index, &label) in self.labels.iter().enumerate() {
-                    let on_change = self.on_change.clone();
+                for (index, &label) in labels.iter().enumerate() {
+                    let on_change = on_change.clone();
                     menu = menu.toggleable_entry(
-                        if self.should_do_title_case {
+                        if should_do_title_case {
                             label.to_title_case()
                         } else {
                             label.to_string()
                         },
-                        index == self.selected_index,
-                        IconPosition::End,
+                        index == selected_index,
+                        IconPosition::Start,
                         None,
                         move |window, cx| {
                             on_change(index, window, cx);
@@ -107,38 +113,23 @@ impl RenderOnce for EnumVariantDropdown {
             })
         });
 
-        let current_label = if self.should_do_title_case {
+        let current_label: SharedString = if self.should_do_title_case {
             current_value_label.to_title_case()
         } else {
             current_value_label.to_string()
-        };
+        }
+        .into();
 
-        let handle = PopoverMenuHandle::default();
-        let menu_for_open = context_menu.clone();
-
-        PopoverMenu::new((self.id.clone(), "popover"))
-            .with_handle(handle.clone())
-            .on_open(Rc::new(move |window, cx| {
-                menu_for_open.update(cx, |menu, cx| {
-                    menu.select_toggled_or_first(window, cx);
-                });
-            }))
-            .menu(move |_window, _cx| Some(context_menu.clone()))
-            .trigger(
-                ComboBoxTrigger::new(self.id, current_label)
-                    .popover_handle(&handle)
-                    .when_some(self.aria_label, |this, label| this.aria_label(label))
-                    .when_some(self.aria_description, |this, description| {
-                        this.aria_description(description)
-                    })
-                    .when_some(self.tab_index, |this, tab_index| this.tab_index(tab_index)),
-            )
-            .anchor(Anchor::TopLeft)
-            .attach(Anchor::BottomLeft)
-            .offset(gpui::Point {
-                x: px(0.0),
-                y: px(2.0),
-            })
-            .into_any_element()
+        let mut dropdown = DropdownMenu::new(self.id, current_label, menu);
+        if let Some(tab_index) = self.tab_index {
+            dropdown = dropdown.tab_index(tab_index);
+        }
+        if let Some(aria_label) = self.aria_label {
+            dropdown = dropdown.aria_label(aria_label);
+        }
+        if let Some(aria_description) = self.aria_description {
+            dropdown = dropdown.aria_description(aria_description);
+        }
+        dropdown.into_any_element()
     }
 }

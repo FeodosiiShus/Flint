@@ -10,9 +10,7 @@ use theme::LoadThemes;
 use util::{path, rel_path::rel_path};
 use workspace::{MultiWorkspace, Workspace};
 
-use super::{
-    BannerColors, BannerKind, BannerLink, ConflictBanner, banner_kind, can_resolve_conflict,
-};
+use super::{BannerKind, BannerLink, ConflictBanner, banner_kind, can_resolve_conflict};
 use crate::merge_tool::single_file_merge::{
     cancel_active_merge_window, has_active_merge_window, open_single_file_merge,
 };
@@ -126,39 +124,12 @@ fn merge_tool_conflict_banner_texts_and_links_match_webstorm() {
 }
 
 #[test]
-fn merge_tool_conflict_banner_colours_match_the_islands_banner_theme_keys() {
+fn merge_tool_conflict_banner_severities_match_the_banner_kinds() {
     assert_eq!(
-        BannerKind::ResolveSuggested.colors(true),
-        BannerColors {
-            background: 0x44321D,
-            border: 0x694820,
-            foreground: 0xDFE1E5,
-        }
+        BannerKind::ResolveSuggested.severity(),
+        ui::Severity::Warning
     );
-    assert_eq!(
-        BannerKind::ResolveInProgress.colors(true),
-        BannerColors {
-            background: 0x233558,
-            border: 0x2E4D89,
-            foreground: 0xDFE1E5,
-        }
-    );
-    assert_eq!(
-        BannerKind::ResolveSuggested.colors(false),
-        BannerColors {
-            background: 0xFFF6E9,
-            border: 0xF4CD9A,
-            foreground: 0x000000,
-        }
-    );
-    assert_eq!(
-        BannerKind::ResolveInProgress.colors(false),
-        BannerColors {
-            background: 0xF7F8FF,
-            border: 0xBDD3FF,
-            foreground: 0x000000,
-        }
-    );
+    assert_eq!(BannerKind::ResolveInProgress.severity(), ui::Severity::Info);
 }
 
 struct Harness {

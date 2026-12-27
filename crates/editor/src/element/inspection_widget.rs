@@ -3,15 +3,15 @@
     expect(file_too_long, reason = "at most 1330 lines")
 )]
 use gpui::{
-    AnyElement, App, AvailableSpace, Context, Div, Edges, Entity, Focusable as _, Hitbox, Hsla,
-    Pixels, Render, SharedString, Size, Stateful, WeakEntity, Window, point, px,
+    AnyElement, App, AvailableSpace, Context, Entity, Focusable as _, Hitbox, Pixels, Render,
+    SharedString, Size, WeakEntity, Window, point, px,
 };
 use project::ProjectItem as _;
 use settings::Settings as _;
 use smallvec::SmallVec;
 use ui::{
-    SurfaceKind, TOOLBAR_ICON_SIDE, ToolbarWidgetColors, Tooltip, concentric_radius,
-    exact_icon_size, prelude::*,
+    ButtonLike, GLASS_RADIUS_SMALL, IconButton, IconButtonShape, ListItem, ListItemSpacing,
+    Popover, TOOLBAR_ICON_SIDE, Tooltip, exact_icon_size, prelude::*,
 };
 use util::ResultExt as _;
 
@@ -21,23 +21,13 @@ use crate::{
     actions::{GoToNextHighlightedError, GoToPreviousHighlightedError},
 };
 
-const STATUS_ICON_CELL_SIZE: Pixels = px(18.);
-const TOOLBAR_BORDER: Pixels = px(2.);
 /// Where the widget stands from the top right corner of the text.
 const WIDGET_TOP_MARGIN: Pixels = px(6.);
-const WIDGET_RIGHT_MARGIN: Pixels = px(11.);
+const WIDGET_RIGHT_MARGIN: Pixels = px(12.);
 const WIDGET_GROUP: &str = "inspection-widget";
-const CORNER_RADIUS: Pixels = px(4.);
-const BUTTON_INSET: Pixels = px(2.);
-const NAVIGATION_BUTTON_SIDE_INSET: Pixels = px(1.);
-const STATUS_EDGE_PADDING: Pixels = px(5.);
-const SEVERITY_GROUP_GAP: Pixels = px(6.);
-const ICON_COUNT_GAP: Pixels = px(3.);
-const COUNT_FONT_SIZE_REDUCTION: Pixels = px(2.);
-const POPUP_MIN_WIDTH: Pixels = px(296.);
-const POPUP_INSET: Pixels = px(10.);
-const POPUP_DETAILS_RIGHT_INSET: Pixels = px(6.);
-const POPUP_LOWER_PANEL_VERTICAL_PADDING: Pixels = px(4.);
+const SEVERITY_GROUP_GAP: Pixels = px(8.);
+const ICON_COUNT_GAP: Pixels = px(4.);
+const POPUP_CONTENT_WIDTH: Pixels = px(296.);
 
 const STATUS_OFF: &str = "OFF";
 const NO_PROBLEMS_FOUND: &str = "No problems found";
@@ -233,44 +223,37 @@ impl InspectionPopup {
         current_level: HighlightLevel,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let hover_background = control_fills(cx).hover;
-        v_flex()
-            .pt_1()
-            .children(
-                HighlightLevel::ALL
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, level)| {
-                        h_flex()
-                            .id(("inspection-popup-level", index))
-                            .gap_1()
-                            .px_1()
-                            .py_0p5()
-                            .rounded(CORNER_RADIUS)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(hover_background))
-                            .child(h_flex().w_4().flex_none().when(
-                                level == current_level,
-                                |this| {
-                                    this.child(
-                                        Icon::new(IconName::Check)
-                                            .size(IconSize::Small)
-                                            .color(Color::Accent),
-                                    )
-                                },
-                            ))
-                            .child(
-                                v_flex().child(Label::new(level.name())).child(
-                                    Label::new(level.description())
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted),
-                                ),
-                            )
-                            .on_click(cx.listener(move |popup, _, window, cx| {
-                                popup.apply_level(level, window, cx);
-                            }))
-                    }),
-            )
+        v_flex().children(
+            HighlightLevel::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(index, level)| {
+                    ListItem::new(("inspection-popup-level", index))
+                        .spacing(ListItemSpacing::Sparse)
+                        .rounded()
+                        .horizontal_padding(px(8.), px(8.))
+                        .start_slot(h_flex().w(px(16.)).flex_none().when(
+                            level == current_level,
+                            |this| {
+                                this.child(
+                                    Icon::new(IconName::Check)
+                                        .size(IconSize::Small)
+                                        .color(Color::Accent),
+                                )
+                            },
+                        ))
+                        .child(
+                            v_flex().child(Label::new(level.name())).child(
+                                Label::new(level.description())
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
+                        )
+                        .on_click(cx.listener(move |popup, _, window, cx| {
+                            popup.apply_level(level, window, cx);
+                        }))
+                }),
+        )
     }
 }
 
@@ -287,45 +270,43 @@ impl Render for InspectionPopup {
             (editor.highlight_level(), editor.diagnostic_counts(cx))
         };
         let InspectionPopupText { title, details } = inspection_popup_text(level, counts);
-        let lower_panel_background = cx.theme().colors().surface_background;
-        let popup = SurfaceKind::Popup.standard();
+        let has_title = title.is_some();
+        let summary = v_flex()
+            .when_some(title, |this, title| this.child(Label::new(title)))
+            .when_some(details, |this, details| {
+                this.child(if has_title {
+                    Label::new(details)
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder)
+                } else {
+                    Label::new(details)
+                })
+            });
 
-        let first_row_text = title.clone().or_else(|| details.clone());
-        let details_row_text = title.and(details);
-
-        v_flex()
-            .id("inspection-popup")
-            .min_w(POPUP_MIN_WIDTH)
-            .popup_surface(cx)
-            .font_ui(cx)
-            .when_some(first_row_text, |this, text| {
-                this.child(div().p(POPUP_INSET).child(Label::new(text)))
-            })
-            .when_some(details_row_text, |this, text| {
-                this.child(
-                    div()
-                        .pl(POPUP_INSET)
-                        .pr(POPUP_DETAILS_RIGHT_INSET)
-                        .pb(POPUP_INSET)
-                        .child(Label::new(text)),
-                )
-            })
+        Popover::new()
             .child(
                 v_flex()
-                    .px(POPUP_INSET)
-                    .py(POPUP_LOWER_PANEL_VERTICAL_PADDING)
-                    .rounded_b(concentric_radius(popup.corner_radius, popup.border_width))
-                    .bg(lower_panel_background)
+                    .font_ui(cx)
+                    .min_w(POPUP_CONTENT_WIDTH)
+                    .gap(px(8.))
+                    .child(summary)
                     .child(
-                        h_flex()
-                            .id("inspection-popup-highlight-level")
-                            .gap_0p5()
-                            .cursor_pointer()
-                            .child(Label::new(highlight_link_text(level)).color(Color::Accent))
+                        ButtonLike::new("inspection-popup-highlight-level")
+                            .style(ButtonStyle::Transparent)
+                            .hug_content()
+                            .height(px(20.).into())
+                            .aria_label(highlight_link_text(level))
                             .child(
-                                Icon::new(IconName::ChevronDown)
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Accent),
+                                h_flex()
+                                    .gap(px(4.))
+                                    .child(
+                                        Label::new(highlight_link_text(level)).color(Color::Accent),
+                                    )
+                                    .child(
+                                        Icon::new(IconName::ChevronDown)
+                                            .size(IconSize::XSmall)
+                                            .color(Color::Accent),
+                                    ),
                             )
                             .on_click(cx.listener(|popup, _, _, cx| popup.toggle_levels(cx))),
                     )
@@ -337,57 +318,8 @@ impl Render for InspectionPopup {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct ControlFills {
-    hover: Hsla,
-    active: Hsla,
-}
-
-fn control_fills(cx: &App) -> ControlFills {
-    let colors = ToolbarWidgetColors::on_frame(cx);
-    ControlFills {
-        hover: colors.hover,
-        active: colors.open,
-    }
-}
-
-fn toolbar_button(
-    id: &'static str,
-    insets: Edges<Pixels>,
-    content: impl IntoElement,
-    fills: ControlFills,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .group(id)
-        .flex()
-        .pt(insets.top)
-        .pr(insets.right)
-        .pb(insets.bottom)
-        .pl(insets.left)
-        .child(
-            h_flex()
-                .id("background")
-                .min_w(STATUS_ICON_CELL_SIZE)
-                .min_h(STATUS_ICON_CELL_SIZE)
-                .justify_center()
-                .rounded(CORNER_RADIUS)
-                .group_hover(id, |style| style.bg(fills.hover))
-                .group_active(id, |style| style.bg(fills.active))
-                .child(content),
-        )
-}
-
-fn icon_cell(icon: IconName, color: Color) -> impl IntoElement {
-    h_flex()
-        .flex_none()
-        .size(STATUS_ICON_CELL_SIZE)
-        .justify_center()
-        .child(Icon::new(icon).size(IconSize::Medium).color(color))
-}
-
 fn status_count_font_size(cx: &App) -> Pixels {
-    TextSize::Default.pixels(cx) - COUNT_FONT_SIZE_REDUCTION
+    TextSize::Small.pixels(cx)
 }
 
 fn render_status_content(
@@ -396,20 +328,16 @@ fn render_status_content(
     rem_size: Pixels,
     cx: &App,
 ) -> AnyElement {
-    let count_color = Color::Muted.color(cx);
     match status {
-        StatusContent::Text(text) => div()
-            .px(STATUS_EDGE_PADDING)
-            .text_size(count_font_size)
-            .text_color(count_color)
-            .child(text.clone())
+        StatusContent::Text(text) => Label::new(text.clone())
+            .size(LabelSize::Small)
+            .color(Color::Placeholder)
             .into_any_element(),
         StatusContent::Icon { icon, color } => Icon::new(*icon)
             .size(IconSize::Medium)
             .color(*color)
             .into_any_element(),
         StatusContent::Severities(severities) => h_flex()
-            .px(STATUS_EDGE_PADDING)
             .gap(SEVERITY_GROUP_GAP)
             .children(severities.iter().map(|severity| {
                 h_flex()
@@ -439,40 +367,31 @@ fn render_inspection_widget(
     cx: &App,
 ) -> AnyElement {
     let focus_handle = editor.focus_handle(cx);
-    let fills = control_fills(cx);
-
-    let status_insets = Edges {
-        top: BUTTON_INSET,
-        right: if model.shows_navigation {
-            Pixels::ZERO
-        } else {
-            BUTTON_INSET
-        },
-        bottom: BUTTON_INSET,
-        left: BUTTON_INSET,
-    };
-    let status_button = toolbar_button(
-        "inspection-widget-status",
-        status_insets,
-        render_status_content(&model.status, count_font_size, rem_size, cx),
-        fills,
-    )
-    .hoverable_tooltip({
-        let popup = popup.clone();
-        move |_window, cx| {
-            popup.update(cx, |popup, _| popup.reopen());
-            popup.clone().into()
-        }
-    })
-    .on_click({
-        let editor = editor.clone();
-        let popup = popup.clone();
-        move |_event, window, cx| {
-            popup.update(cx, |popup, cx| popup.dismiss(cx));
-            window.focus(&editor.focus_handle(cx), cx);
-            window.dispatch_action(Box::new(zed_actions::diagnostics::ToggleFileProblems), cx);
-        }
-    });
+    let status_button = ButtonLike::new("inspection-widget-status")
+        .style(ButtonStyle::Ghost)
+        .aria_label("Problems")
+        .hoverable_tooltip({
+            let popup = popup.clone();
+            move |_window, cx| {
+                popup.update(cx, |popup, _| popup.reopen());
+                popup.clone().into()
+            }
+        })
+        .on_click({
+            let editor = editor.clone();
+            let popup = popup.clone();
+            move |_event, window, cx| {
+                popup.update(cx, |popup, cx| popup.dismiss(cx));
+                window.focus(&editor.focus_handle(cx), cx);
+                window.dispatch_action(Box::new(zed_actions::diagnostics::ToggleFileProblems), cx);
+            }
+        })
+        .child(render_status_content(
+            &model.status,
+            count_font_size,
+            rem_size,
+            cx,
+        ));
 
     // The arrows show under the mouse. Their room stands before the status from the start, so
     // that the counts stay at the right edge and nothing moves.
@@ -481,18 +400,14 @@ fn render_inspection_widget(
             .block_mouse_except_scroll()
             .invisible()
             .group_hover(WIDGET_GROUP, |style| style.visible())
+            .gap(px(2.))
             .child(
-                toolbar_button(
+                IconButton::new(
                     "inspection-widget-previous-error",
-                    Edges {
-                        top: BUTTON_INSET,
-                        right: BUTTON_INSET,
-                        bottom: BUTTON_INSET,
-                        left: NAVIGATION_BUTTON_SIDE_INSET,
-                    },
-                    icon_cell(IconName::FindAndShowPrevMatches, Color::Default),
-                    fills,
+                    IconName::FindAndShowPrevMatches,
                 )
+                .shape(IconButtonShape::Square)
+                .icon_color(Color::Muted)
                 .tooltip({
                     let focus_handle = focus_handle.clone();
                     move |_window, cx| {
@@ -519,17 +434,12 @@ fn render_inspection_widget(
                 }),
             )
             .child(
-                toolbar_button(
+                IconButton::new(
                     "inspection-widget-next-error",
-                    Edges {
-                        top: BUTTON_INSET,
-                        right: NAVIGATION_BUTTON_SIDE_INSET,
-                        bottom: BUTTON_INSET,
-                        left: NAVIGATION_BUTTON_SIDE_INSET,
-                    },
-                    icon_cell(IconName::FindAndShowNextMatches, Color::Default),
-                    fills,
+                    IconName::FindAndShowNextMatches,
                 )
+                .shape(IconButtonShape::Square)
+                .icon_color(Color::Muted)
                 .tooltip({
                     let focus_handle = focus_handle.clone();
                     move |_window, cx| {
@@ -560,18 +470,17 @@ fn render_inspection_widget(
     h_flex()
         .id("inspection-widget")
         .group(WIDGET_GROUP)
-        .p(TOOLBAR_BORDER)
         .pt(WIDGET_TOP_MARGIN)
         .pr(WIDGET_RIGHT_MARGIN)
         .font_ui(cx)
         .child(
             h_flex()
                 .items_stretch()
-                .rounded(CORNER_RADIUS)
+                .rounded(GLASS_RADIUS_SMALL)
                 // At rest the counts lie straight on the code; under the mouse they get a
                 // ground, so that a long line behind them doesn't get in the way.
                 .group_hover(WIDGET_GROUP, |style| {
-                    style.bg(cx.theme().colors().editor_background.alpha(1.))
+                    style.bg(cx.theme().colors().elevated_surface_background)
                 })
                 .children(navigation)
                 // Only what is drawn takes the mouse: the room of the hidden arrows is code.
@@ -1089,16 +998,16 @@ mod tests {
         );
         let (count_only, one_group, two_groups) =
             widths.expect("the status content is laid out while drawing");
-        let count_width = count_only - 2. * f32::from(STATUS_EDGE_PADDING);
+        let count_width = count_only;
 
         assert!(
-            (one_group - count_only - 19.).abs() < 0.5,
-            "a group adds a 16 px icon and a 3 px gap to the count, got {}",
+            (one_group - count_only - 20.).abs() < 0.5,
+            "a group adds a 16 px icon and a 4 px gap to the count, got {}",
             one_group - count_only
         );
         assert!(
-            (two_groups - one_group - count_width - 25.).abs() < 0.5,
-            "a second group adds the 6 px group gap, the 16 px icon and the 3 px gap, got {}",
+            (two_groups - one_group - count_width - 28.).abs() < 0.5,
+            "a second group adds the 8 px group gap, the 16 px icon and the 4 px gap, got {}",
             two_groups - one_group - count_width
         );
     }

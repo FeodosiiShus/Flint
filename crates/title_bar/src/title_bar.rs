@@ -9,8 +9,12 @@
 )]
 mod active_repository;
 mod application_menu;
+mod project_tabs_fade;
+mod restricted_mode;
 mod title_bar_settings;
+mod title_row_drag;
 mod toolbar_widgets;
+pub(crate) use active_repository::linked_worktree_name_anchor;
 
 use crate::application_menu::{ApplicationMenu, show_menus};
 use git_ui_core::worktree_picker::WorktreePicker;
@@ -30,8 +34,8 @@ use git::status::GitSummary;
 use gpui::{
     AnyElement, App, ClickEvent, Context, DismissEvent, Entity, EntityId, Focusable,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
-    Render, Styled, Subscription, Task, TaskExt as _, WeakEntity, Window, actions, anchored,
-    deferred, div, px,
+    Render, ScrollHandle, Styled, Subscription, Task, TaskExt as _, WeakEntity, Window, actions,
+    anchored, deferred, div, point, px,
 };
 use project::{
     Project,
@@ -47,14 +51,13 @@ use title_bar_settings::TitleBarSettings;
 use toolbar_widgets::{ToolbarWidget, toolbar_widget_icon_color, upstream_tracking};
 use ui::{
     ActivityIndicator, ActivityIndicatorKind, ChromeRegion, CloseButton, CloseButtonSize,
-    ContextMenu, ContextMenuEntry, LoadingGate, PILL_TAB_GAP, PILL_TAB_HEIGHT, PILL_TAB_PADDING,
-    PillTab, PopoverMenu, StyledSurface as _, TabCloseSlot, TintColor, Tooltip, prelude::*,
-    utils::platform_title_bar_height,
+    ContextMenu, ContextMenuEntry, LoadingGate, PILL_TAB_HEIGHT, PILL_TAB_PADDING, PillTab,
+    PopoverMenu, StyledSurface as _, TabCloseSlot, Tooltip, prelude::*, tab_row_button,
 };
 use util::{ResultExt, paths::PathExt as _};
 use workspace::{
     AccessibleMode, AgentActivity, MultiWorkspace, MultiWorkspaceEvent, SidebarSide,
-    ToggleBottomDock, ToggleLeftDock, ToggleWorktreeSecurity, Workspace,
+    ToggleBottomDock, ToggleLeftDock, Workspace,
 };
 
 // `GitBranchPresentation.DEFAULT_MAX_BRANCH_NAME_LENGTH`.
@@ -67,6 +70,7 @@ const PROJECT_TAB_UNCUT_CHARACTERS: usize = 12;
 const PROJECT_TAB_MIN_WIDTH: Pixels = px(96.);
 const PROJECT_TAB_MAX_WIDTH: Pixels = px(220.);
 const PROJECT_TAB_GROUP: &str = "title_bar_project_tab";
+const ACCENT_SOFT_OPACITY: f32 = 0.14;
 const VERSION_CONTROL_SLOT_MIN_WIDTH: Pixels = px(180.);
 const VERSION_CONTROL_SLOT_SHRINK: f32 = 1000.;
 /// Between the last button and the project tabs; with the sidebar shown, the tabs start this far
@@ -82,18 +86,6 @@ const WORKTREE_AND_BRANCH_DEBUG_SELECTOR: &str = "title_bar_worktree_and_branch"
 const VERSION_CONTROL_SETUP_DEBUG_SELECTOR: &str = "title_bar_version_control_setup";
 const DETACHED_HEAD_TOOLTIP: &str = "Git: Detached HEAD doesn't point to any branch";
 const REBASE_IN_PROGRESS_TOOLTIP: &str = "Git: Rebase in progress";
-
-fn linked_worktree_name_anchor<'a>(
-    main_worktree_path: Option<&'a Path>,
-    repository_identity_path: Option<&'a Path>,
-    is_linked_worktree: bool,
-) -> Option<&'a Path> {
-    main_worktree_path.or_else(|| {
-        is_linked_worktree
-            .then_some(repository_identity_path)
-            .flatten()
-    })
-}
 
 actions!(
     collab,
@@ -171,6 +163,8 @@ pub struct TitleBar {
     application_menu: Option<Entity<ApplicationMenu>>,
     hovered_project_tab: Option<EntityId>,
     project_tab_menu: Option<ProjectTabMenu>,
+    should_move: bool,
+    project_tabs_scroll_handle: ScrollHandle,
     repository_states: HashMap<RepositoryId, RepositoryWidgetState>,
     repository_state_tasks: HashMap<RepositoryId, Task<()>>,
     head_tags: HashMap<RepositoryId, HeadTagLookup>,
@@ -312,6 +306,7 @@ impl Render for DraggedProjectTab {
             .px(PILL_TAB_PADDING)
             .justify_center()
             .popup_surface(cx)
+            .rounded(ui::GLASS_RADIUS_MEDIUM)
             .font_ui(cx)
             .child(Label::new(self.title.clone()))
     }
@@ -429,19 +424,18 @@ impl Render for TitleBar {
             .flex_none()
             .h_full()
             .gap(ui::TITLE_ROW_BUTTON_GAP)
-            .pl((ui::TITLE_ROW_EDGE_PADDING - start_padding).max(Pixels::ZERO))
             .pr(PROJECT_TABS_START_GAP)
             .when_some(start_group_width, |group, width| group.min_w(width))
             .children(application_menu)
             .when(render_project_items, |group| {
                 group
-                    .child(Self::render_sidebar_button(sidebar_width.is_some()))
+                    .child(Self::render_sidebar_button(sidebar_width.is_some(), cx))
                     .when(sidebar_width.is_none(), |group| {
                         group
                             .when(show_search, |group| {
-                                group.child(Self::render_search_everywhere_button())
+                                group.child(Self::render_search_everywhere_button(cx))
                             })
-                            .child(Self::render_tool_windows_button(bottom_side_open))
+                            .child(Self::render_tool_windows_button(bottom_side_open, cx))
                     })
             });
         let project_items = h_flex()
@@ -456,10 +450,10 @@ impl Render for TitleBar {
                         .flex_shrink(VERSION_CONTROL_SLOT_SHRINK)
                         .min_w(VERSION_CONTROL_SLOT_MIN_WIDTH * icon_scale)
                         .justify_end()
-                        .gap_1()
+                        .gap(px(4.))
                         .pl(PROJECT_TABS_START_GAP)
                         .pr(ui::TITLE_ROW_EDGE_PADDING)
-                        .children(self.render_restricted_mode(cx))
+                        .children(self.render_restricted_mode(window, cx))
                         .when_some(repository.filter(|_| is_git_enabled), |end, repository| {
                             end.children(self.render_worktree_and_branch(
                                 repository,
@@ -472,33 +466,34 @@ impl Render for TitleBar {
                         }),
                 )
             })
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .into_any_element();
 
         if show_menus {
+            let application_menu = self.application_menu.clone();
             self.platform_titlebar.update(cx, |this, _| {
                 this.set_button_layout(button_layout);
-                this.set_children(
-                    self.application_menu
-                        .clone()
-                        .map(|menu| menu.into_any_element()),
-                );
+                this.set_children(application_menu.map(|menu| menu.into_any_element()));
             });
 
-            let height = platform_title_bar_height(window, cx);
+            let height = platform_title_bar::title_bar_extent(window, cx);
             let content_opacity = ui::frame_content_opacity(window.is_window_active());
+            let title_row = h_flex()
+                .id("application-menu-title-row")
+                .h(height)
+                .pl(start_padding)
+                .w_full()
+                .child(
+                    h_flex()
+                        .size_full()
+                        .opacity(content_opacity)
+                        .child(project_items),
+                );
+            let title_row = title_row_drag::drag_area(title_row, window, cx);
 
             ui::fade_hover(v_flex(), cx)
                 .w_full()
                 .child(self.platform_titlebar.clone().into_any_element())
-                .child(
-                    h_flex().h(height).pl_2().w_full().child(
-                        h_flex()
-                            .size_full()
-                            .opacity(content_opacity)
-                            .child(project_items),
-                    ),
-                )
+                .child(title_row)
                 .into_any_element()
         } else {
             self.platform_titlebar.update(cx, |this, _| {
@@ -619,6 +614,8 @@ impl TitleBar {
             project,
             hovered_project_tab: None,
             project_tab_menu: None,
+            should_move: false,
+            project_tabs_scroll_handle: ScrollHandle::new(),
             repository_states: HashMap::default(),
             repository_state_tasks: HashMap::default(),
             head_tags: HashMap::default(),
@@ -744,10 +741,21 @@ impl TitleBar {
             // of a tab clicked in it never arrives and its hover would stick.
             self._subscriptions.push(cx.subscribe(
                 &multi_workspace,
-                |this, _, event: &MultiWorkspaceEvent, cx| {
+                |this, multi_workspace, event: &MultiWorkspaceEvent, cx| {
                     if let MultiWorkspaceEvent::ActiveWorkspaceChanged { .. } = event {
                         this.hovered_project_tab = None;
                         this.project_tab_menu = None;
+                        let active_tab = {
+                            let multi_workspace = multi_workspace.read(cx);
+                            let active = multi_workspace.workspace().entity_id();
+                            multi_workspace
+                                .project_tabs(cx)
+                                .iter()
+                                .position(|tab| tab.workspace.entity_id() == active)
+                        };
+                        if let Some(index) = active_tab {
+                            this.project_tabs_scroll_handle.scroll_to_item(index);
+                        }
                         cx.notify();
                     }
                 },
@@ -755,47 +763,15 @@ impl TitleBar {
         }
     }
 
-    pub fn render_restricted_mode(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn render_restricted_mode(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let has_restricted_worktrees =
             TrustedWorktrees::has_restricted_worktrees(&self.project.read(cx).worktree_store(), cx);
-        if !has_restricted_worktrees {
-            return None;
-        }
-
-        let button = Button::new("restricted_mode_trigger", "Restricted Mode")
-            .style(ButtonStyle::Tinted(TintColor::Warning))
-            .label_size(LabelSize::Small)
-            .color(Color::Warning)
-            .chrome_region(ui::ChromeRegion::TitleBar)
-            .start_icon(
-                Icon::new(IconName::Warning)
-                    .size(IconSize::Small)
-                    .color(Color::Warning),
-            )
-            .tooltip(|_, cx| {
-                Tooltip::with_meta(
-                    "You're in Restricted Mode",
-                    Some(&ToggleWorktreeSecurity),
-                    "Mark this project as trusted and unlock all features",
-                    cx,
-                )
-            })
-            .on_click({
-                cx.listener(move |this, _, window, cx| {
-                    this.workspace
-                        .update(cx, |workspace, cx| {
-                            workspace.show_worktree_trust_security_modal(true, window, cx)
-                        })
-                        .log_err();
-                })
-            });
-
-        if ui::utils::MACOS_SDK_26_OR_LATER {
-            // Make up for Tahoe's traffic light buttons having less spacing around them
-            Some(div().child(button).ml_0p5().into_any_element())
-        } else {
-            Some(button.into_any_element())
-        }
+        has_restricted_worktrees
+            .then(|| restricted_mode::restricted_mode_button(self.workspace.clone(), window, cx))
     }
 
     /// One tab per project of the window. A project is a folder or a worktree, not an agent session.
@@ -868,11 +844,14 @@ impl TitleBar {
                     )
             });
 
+            let close_slot = shows_close_button
+                .then(|| TabCloseSlot::over_name(icon_scale).content(close_button));
+
             let pill = PillTab::new(("project_tab", workspace_id.as_u64()))
                 .shrinkable()
                 .toggle_state(is_active)
                 .backdrop(cx.theme().colors().title_bar_background)
-                .close_slot(TabCloseSlot::over_name(icon_scale).content(close_button))
+                .when_some(close_slot, |pill, slot| pill.close_slot(slot))
                 .debug_selector(move || format!("PROJECT_TAB-{debug_title}"))
                 .tooltip(Tooltip::text(tooltip))
                 .on_click({
@@ -917,7 +896,10 @@ impl TitleBar {
                 )
                 .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                 .drag_over::<DraggedProjectTab>(move |style, _, _, cx| {
-                    style.bg(cx.theme().colors().drop_target_background)
+                    let accent = cx.theme().colors().text_accent;
+                    style
+                        .bg(accent.opacity(ACCENT_SOFT_OPACITY))
+                        .border_color(cx.theme().colors().border_focused)
                 })
                 .on_drop({
                     let multi_workspace = weak_multi_workspace.clone();
@@ -960,7 +942,7 @@ impl TitleBar {
                                     format!("PROJECT_TAB_{label}-{activity_debug_title}")
                                 })
                                 .flex_none()
-                                .child(ActivityIndicator::new(kind).size(IconSize::Small)),
+                                .child(ActivityIndicator::new(kind).size(IconSize::Medium)),
                         )
                     }
                     None => pill,
@@ -984,8 +966,9 @@ impl TitleBar {
                     cx.notify();
                 }))
                 .child(pill)
+                .into_any_element()
         });
-        let tab_elements = tab_elements.collect::<Vec<_>>();
+        let tab_elements = tab_elements.collect::<Vec<AnyElement>>();
 
         let menu = self.project_tab_menu.as_ref().map(|menu| {
             deferred(
@@ -995,25 +978,20 @@ impl TitleBar {
                     .child(menu.menu.clone()),
             )
             .with_priority(1)
+            .into_any_element()
         });
 
-        Some(
-            h_flex()
-                // With many projects the last tabs are reached by scrolling.
-                .id("project-tabs")
-                .debug_selector(|| PROJECT_TABS_DEBUG_SELECTOR.into())
-                .h_full()
-                .flex_shrink_1()
-                .min_w_0()
-                .gap(PILL_TAB_GAP)
-                .overflow_x_scroll()
-                .children(tab_elements)
-                .children(menu)
-                .into_any_element(),
-        )
+        // With many projects the last tabs are reached by scrolling.
+        Some(project_tabs_fade::project_tabs_row(
+            tab_elements,
+            menu,
+            &self.project_tabs_scroll_handle,
+            PROJECT_TABS_DEBUG_SELECTOR,
+            cx,
+        ))
     }
 
-    fn render_sidebar_button(open: bool) -> impl IntoElement {
+    fn render_sidebar_button(open: bool, cx: &App) -> impl IntoElement {
         let (icon, tooltip) = if open {
             (IconName::ThreadsSidebarLeftOpen, "Hide Sidebar")
         } else {
@@ -1025,26 +1003,29 @@ impl TitleBar {
             tooltip,
             false,
             Box::new(ToggleLeftDock),
+            cx,
         )
     }
 
-    fn render_search_everywhere_button() -> impl IntoElement {
+    fn render_search_everywhere_button(cx: &App) -> impl IntoElement {
         Self::render_title_row_button(
             SEARCH_BUTTON_DEBUG_SELECTOR,
             IconName::MagnifyingGlass,
             "Search everywhere",
             false,
             Box::new(zed_actions::search_everywhere::Toggle { tab: None }),
+            cx,
         )
     }
 
-    fn render_tool_windows_button(open: bool) -> impl IntoElement {
+    fn render_tool_windows_button(open: bool, cx: &App) -> impl IntoElement {
         Self::render_title_row_button(
             TOOL_WINDOWS_BUTTON_DEBUG_SELECTOR,
             IconName::ToolWindows,
             "Tool windows",
             open,
             Box::new(ToggleBottomDock),
+            cx,
         )
     }
 
@@ -1054,18 +1035,14 @@ impl TitleBar {
         tooltip: &'static str,
         toggled: bool,
         action: Box<dyn gpui::Action>,
+        cx: &App,
     ) -> impl IntoElement {
         let tooltip_action = action.boxed_clone();
         div()
             .debug_selector(move || selector.into())
             .flex_none()
-            .child(
+            .child(tab_row_button(
                 IconButton::new(selector, icon)
-                    .icon_size(IconSize::Medium)
-                    .icon_color(Color::Muted)
-                    .size(ButtonSize::Medium)
-                    .width(ui::TITLE_ROW_BUTTON_SIDE)
-                    .corner_radius(ui::GLASS_RADIUS_MEDIUM)
                     .chrome_region(ChromeRegion::TitleBar)
                     .toggle_state(toggled)
                     .tab_index(0_isize)
@@ -1075,7 +1052,8 @@ impl TitleBar {
                         cx.stop_propagation();
                         window.dispatch_action(action.boxed_clone(), cx)
                     }),
-            )
+                cx,
+            ))
     }
 
     fn deploy_project_tab_menu(
@@ -1107,48 +1085,49 @@ impl TitleBar {
             let move_multi_workspace = multi_workspace;
             // `mac.window.tabs.close.tab`, `mac.window.tabs.close.other.tabs` and
             // `mac.window.tabs.move.tab`
-            menu.entry("Close Tab", None, move |window, cx| {
-                close_project_tab(
-                    close_multi_workspace.clone(),
-                    close_workspace.clone(),
-                    window,
-                    cx,
-                );
-            })
-            .item(
-                ContextMenuEntry::new("Close Other Tabs")
-                    .disabled(!has_other_tabs)
-                    .handler(move |window, cx| {
-                        let workspace = other_workspace.clone();
-                        update_multi_workspace_later(
-                            other_multi_workspace.clone(),
-                            window,
-                            cx,
-                            move |multi_workspace, window, cx| {
-                                multi_workspace
-                                    .close_other_workspaces(&workspace, window, cx)
-                                    .detach_and_log_err(cx);
-                            },
-                        );
-                    }),
-            )
-            .item(
-                ContextMenuEntry::new("Move Tab to New Window")
-                    .disabled(!has_other_tabs)
-                    .handler(move |window, cx| {
-                        let workspace = move_workspace.clone();
-                        update_multi_workspace_later(
-                            move_multi_workspace.clone(),
-                            window,
-                            cx,
-                            move |multi_workspace, window, cx| {
-                                multi_workspace
-                                    .move_workspace_to_new_window(&workspace, window, cx)
-                                    .detach_and_log_err(cx);
-                            },
-                        );
-                    }),
-            )
+            menu.fixed_width(px(216.).into())
+                .entry("Close Tab", None, move |window, cx| {
+                    close_project_tab(
+                        close_multi_workspace.clone(),
+                        close_workspace.clone(),
+                        window,
+                        cx,
+                    );
+                })
+                .item(
+                    ContextMenuEntry::new("Close Other Tabs")
+                        .disabled(!has_other_tabs)
+                        .handler(move |window, cx| {
+                            let workspace = other_workspace.clone();
+                            update_multi_workspace_later(
+                                other_multi_workspace.clone(),
+                                window,
+                                cx,
+                                move |multi_workspace, window, cx| {
+                                    multi_workspace
+                                        .close_other_workspaces(&workspace, window, cx)
+                                        .detach_and_log_err(cx);
+                                },
+                            );
+                        }),
+                )
+                .item(
+                    ContextMenuEntry::new("Move Tab to New Window")
+                        .disabled(!has_other_tabs)
+                        .handler(move |window, cx| {
+                            let workspace = move_workspace.clone();
+                            update_multi_workspace_later(
+                                move_multi_workspace.clone(),
+                                window,
+                                cx,
+                                move |multi_workspace, window, cx| {
+                                    multi_workspace
+                                        .move_workspace_to_new_window(&workspace, window, cx)
+                                        .detach_and_log_err(cx);
+                                },
+                            );
+                        }),
+                )
         });
         window.focus(&menu.focus_handle(cx), cx);
         let subscription = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
@@ -1182,7 +1161,8 @@ impl TitleBar {
                                 Tooltip::simple("Configure a version control for the project", cx)
                             }),
                     )
-                    .anchor(gpui::Anchor::TopRight),
+                    .anchor(gpui::Anchor::TopRight)
+                    .offset(point(px(0.), px(4.))),
             )
     }
 
@@ -1293,6 +1273,7 @@ impl TitleBar {
                     }),
                 )
                 .anchor(gpui::Anchor::TopRight)
+                .offset(point(px(0.), px(4.)))
         });
 
         let branch_picker = presentation.and_then(|presentation| {
@@ -1312,7 +1293,7 @@ impl TitleBar {
                     .upstream(upstream),
                     BranchWidgetIcon::Warning => ToolbarWidget::new(
                         "project_branch_trigger",
-                        Icon::new(IconName::Warning).color(Color::Warning),
+                        Icon::new(IconName::Warning).color(ui::waiting_color(cx)),
                         presentation.text,
                     ),
                     BranchWidgetIcon::Tag => ToolbarWidget::new(
@@ -1329,11 +1310,14 @@ impl TitleBar {
                         root_name.as_deref(),
                         incoming_outgoing.as_deref(),
                     );
-                    match meta {
-                        Some(meta) => {
+                    let show_key = tooltip_kind == BranchWidgetTooltip::Branch
+                        && branch_tooltip_name.is_some();
+                    match (show_key, meta) {
+                        (true, Some(meta)) => {
                             Tooltip::with_meta(title, Some(&zed_actions::git::Branch), meta, cx)
                         }
-                        None => Tooltip::for_action(title, &zed_actions::git::Branch, cx),
+                        (true, None) => Tooltip::for_action(title, &zed_actions::git::Branch, cx),
+                        (false, _) => Tooltip::simple(title, cx),
                     }
                 });
 
@@ -1348,6 +1332,7 @@ impl TitleBar {
                     })
                     .trigger(trigger)
                     .anchor(gpui::Anchor::TopRight)
+                    .offset(point(px(0.), px(4.)))
             })
         });
 
@@ -1361,14 +1346,13 @@ impl TitleBar {
             h_flex()
                 .debug_selector(|| WORKTREE_AND_BRANCH_DEBUG_SELECTOR.into())
                 .min_w_0()
-                .gap_1()
+                .gap(px(4.))
                 .children(worktree_button.map(|button| div().min_w_0().child(button)))
                 .when(show_separator, |this| {
                     this.child(
                         Label::new("/")
                             .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .alpha(0.25),
+                            .color(Color::Disabled),
                     )
                 })
                 .children(branch_picker.map(|picker| div().min_w_0().child(picker)))
@@ -1524,6 +1508,7 @@ mod tests {
     };
     use settings::{SettingsContent, SettingsStore};
     use std::{cell::RefCell, path::PathBuf, rc::Rc};
+    use ui::utils::platform_title_bar_height;
     use util::paths::PathStyle;
     use workspace::{AgentActivity, AppState};
 
@@ -2291,14 +2276,16 @@ mod tests {
         cx.simulate_mouse_move(zed_tab.center(), None, Modifiers::none());
         cx.run_until_parked();
         let close_button = project_tab_bounds(cx, "PROJECT_TAB_CLOSE-zed");
+        let hovered_tab = project_tab_bounds(cx, "PROJECT_TAB-zed");
         assert_eq!(
-            project_tab_bounds(cx, "PROJECT_TAB-zed"),
-            zed_tab,
-            "showing the close button moves and resizes nothing"
+            hovered_tab.left(),
+            zed_tab.left(),
+            "showing the close button moves no tab left"
         );
         assert!(
-            close_button.right() <= zed_tab.right() && close_button.center().x > zed_tab.center().x,
-            "the close button stands at the end of its tab: {close_button:?}, {zed_tab:?}"
+            close_button.right() <= hovered_tab.right()
+                && close_button.center().x > hovered_tab.center().x,
+            "the close button stands at the end of its tab: {close_button:?}, {hovered_tab:?}"
         );
 
         cx.simulate_click(close_button.center(), Modifiers::none());
@@ -3053,11 +3040,13 @@ mod tests {
                 });
 
                 let title_bar_height =
-                    cx.update(|window, cx| platform_title_bar_height(window, cx));
+                    cx.update(|window, cx| platform_title_bar::title_bar_extent(window, cx));
                 let widget_height = cx.update(|_, cx| ui::utils::title_bar_widget_height(cx));
                 assert_eq!(
                     title_bar_height,
-                    px(configured_height as f32).max(widget_height),
+                    px(configured_height as f32)
+                        .max(widget_height)
+                        .max(ui::TITLE_ROW_BUTTON_SIDE),
                     "a title_bar.height below the controls is raised to them"
                 );
                 {
@@ -3065,7 +3054,7 @@ mod tests {
                     let widget = cx
                         .debug_bounds(selector)
                         .unwrap_or_else(|| panic!("{selector} is rendered in the title bar"));
-                    assert_eq!(widget.size.height, widget_height);
+                    assert_eq!(widget.size.height, ui::TITLE_ROW_BUTTON_SIDE);
                     assert_visible_inside_title_bar(
                         widget,
                         title_bar_height,
@@ -3081,8 +3070,8 @@ mod tests {
         let (_workspace, _title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
 
         for (density, expected_height) in [
-            (settings::UiDensity::Default, 30.),
-            (settings::UiDensity::Compact, 26.),
+            (settings::UiDensity::Default, 28.),
+            (settings::UiDensity::Compact, 28.),
         ] {
             update_user_settings(cx, |settings| {
                 settings.theme.ui_density = Some(density);
@@ -3299,9 +3288,9 @@ mod tests {
             });
             for (selector, side) in [
                 (toolbar_widgets::TOOLBAR_WIDGET_ICON_DEBUG_SELECTOR, 16.),
-                (toolbar_widgets::TOOLBAR_WIDGET_CHEVRON_DEBUG_SELECTOR, 14.),
-                ("title_bar_incoming_arrow", 14.),
-                ("title_bar_outgoing_arrow", 14.),
+                (toolbar_widgets::TOOLBAR_WIDGET_CHEVRON_DEBUG_SELECTOR, 16.),
+                ("title_bar_incoming_arrow", 12.),
+                ("title_bar_outgoing_arrow", 12.),
             ] {
                 let bounds = cx
                     .debug_bounds(selector)

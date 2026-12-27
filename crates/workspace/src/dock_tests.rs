@@ -1475,6 +1475,18 @@ fn paints_fill(bounds: Bounds<Pixels>, color: Hsla, cx: &mut VisualTestContext) 
     })
 }
 
+fn paints_accent_inside(bounds: Bounds<Pixels>, color: Hsla, cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, _| {
+        let bounds = bounds.scale(window.scale_factor());
+        window.painted_quads().iter().any(|quad| {
+            quad.background == gpui::Background::from(color)
+                && bounds.contains(&quad.bounds.center())
+                && quad.bounds.size.width < bounds.size.width
+                && quad.bounds.size.height < bounds.size.height
+        })
+    })
+}
+
 fn start_drag(from: Point<Pixels>, to: Point<Pixels>, cx: &mut VisualTestContext) {
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(
@@ -1604,24 +1616,34 @@ async fn the_resize_handle_is_accented_only_while_hovered_or_dragged(cx: &mut Te
     show_left_panel(&workspace, 0, cx);
     let accent = cx.update(|_, cx| cx.theme().colors().text_accent);
 
-    let divider = bounds_of("dock_divider_left", cx);
-    assert!(!paints_fill(divider, accent, cx));
+    let handle_bounds = bounds_of("dock_resize_handle_left", cx);
+    assert!(!paints_accent_inside(handle_bounds, accent, cx));
 
-    let handle = bounds_of("dock_resize_handle_left", cx).center();
+    let handle = handle_bounds.center();
     cx.simulate_mouse_move(handle, None, Modifiers::none());
     cx.run_until_parked();
-    assert!(paints_fill(divider, accent, cx));
+    assert!(paints_accent_inside(
+        bounds_of("dock_resize_handle_left", cx),
+        accent,
+        cx
+    ));
 
     let target = point(px(0.), handle.y);
     start_drag(handle, target, cx);
     assert!(!bounds_of("dock_resize_handle_left", cx).contains(&target));
-    let dragged_divider = bounds_of("dock_divider_left", cx);
-    assert!(paints_fill(dragged_divider, accent, cx));
+    assert!(paints_accent_inside(
+        bounds_of("dock_resize_handle_left", cx),
+        accent,
+        cx
+    ));
 
     cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
     let away = bounds_of("center_island", cx).center();
     cx.simulate_mouse_move(away, None, Modifiers::none());
     cx.run_until_parked();
-    let released_divider = bounds_of("dock_divider_left", cx);
-    assert!(!paints_fill(released_divider, accent, cx));
+    assert!(!paints_accent_inside(
+        bounds_of("dock_resize_handle_left", cx),
+        accent,
+        cx
+    ));
 }

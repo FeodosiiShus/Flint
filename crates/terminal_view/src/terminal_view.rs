@@ -1539,12 +1539,12 @@ impl Item for TerminalView {
 
             move |_, _| {
                 v_flex()
-                    .gap_1()
+                    .gap(px(2.))
                     .child(Label::new(title.clone()))
                     .child(h_flex().flex_grow_1().child(Divider::horizontal()))
                     .child(
                         Label::new(format!("Process ID (PID): {}", pid))
-                            .color(Color::Muted)
+                            .color(Color::Placeholder)
                             .size(LabelSize::Small),
                     )
                     .into_any_element()
@@ -1593,12 +1593,12 @@ impl Item for TerminalView {
                         let self_handle = self.self_handle.clone();
                         let self_handle_cancel = self.self_handle.clone();
                         this.child(
-                            div()
+                            ui::field(cx)
                                 .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .child(editor)
+                                .top(px(-4.))
+                                .left(px(-8.))
+                                .right(px(-8.))
+                                .child(div().flex_1().min_w_0().child(editor))
                                 .on_action(move |_: &menu::Confirm, window, cx| {
                                     self_handle
                                         .update(cx, |this, cx| {
@@ -4143,7 +4143,7 @@ mod tests {
     #[gpui::test]
     async fn test_short_standalone_terminal_stays_top_anchored_on_resize(cx: &mut TestAppContext) {
         let (bounds, _) = draw_standalone_terminal(b"$ ", cx).await;
-        assert_eq!(bounds.origin.y, px(0.));
+        assert_eq!(bounds.origin.y, px(4.));
     }
 
     #[gpui::test]
@@ -4156,14 +4156,14 @@ mod tests {
         )
         .await;
         assert!(bounds.origin.y > px(0.));
-        assert_eq!(bounds.bottom(), draw_size.height);
+        assert_eq!(bounds.bottom(), draw_size.height - px(4.));
     }
 
     #[gpui::test]
     async fn test_short_alt_screen_stays_bottom_anchored_on_resize(cx: &mut TestAppContext) {
         let (bounds, draw_size) = draw_standalone_terminal(b"\x1b[?1049h$ ", cx).await;
         assert!(bounds.origin.y > px(0.));
-        assert_eq!(bounds.bottom(), draw_size.height);
+        assert_eq!(bounds.bottom(), draw_size.height - px(4.));
     }
 
     #[gpui::test]

@@ -2,10 +2,10 @@ use gpui::{KeyContext, canvas, relative};
 use settings::Settings;
 use theme_settings::ThemeSettings;
 use ui::{
-    ActiveTheme, Color, Context, Disableable, DocumentationAside, DocumentationSide, FluentBuilder,
-    InteractiveElement, IntoElement, Label, LabelCommon, ListItem, ListItemSpacing, ParentElement,
-    Render, ScrollAxes, Scrollbars, Styled, Window, WithScrollbar, div, h_flex, rems_from_px,
-    utils::WithRemSize, v_flex,
+    ActiveTheme, Color, Context, DocumentationAside, DocumentationSide, FluentBuilder,
+    InteractiveElement, IntoElement, Label, LabelCommon, ParentElement, Render, ScrollAxes,
+    Scrollbars, Styled, Window, WithScrollbar, div, h_flex, rems_from_px, utils::WithRemSize,
+    v_flex,
 };
 
 use crate::shape::Shape;
@@ -25,7 +25,12 @@ use ui_input::ErasedEditor;
 
 pub mod window_controls;
 
-use super::{SHELL_LIST_PADDING, SHELL_RADIUS, SHELL_ROW_HEIGHT, SHELL_TEXT_INSET};
+use super::{
+    PICKER_CONTROL_GAP, PICKER_EMPTY_HEIGHT, PICKER_HEAD_HEIGHT, PICKER_HEAD_TRAILING_INSET,
+    PICKER_ICON_GAP, PICKER_LIST_PADDING, PICKER_SURFACE_BORDER, PICKER_TEXT_INSET,
+    SHELL_LIST_PADDING, SHELL_RADIUS, SHELL_ROW_HEIGHT, SHELL_TEXT_INSET,
+};
+use ui::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL};
 
 const PANEL_PREVIEW_HEIGHT_FRACTION: f32 = 0.4;
 const PANEL_PREVIEW_WIDTH_FRACTION: f32 = 0.5;
@@ -69,7 +74,9 @@ impl<D: PickerDelegate> Render for Picker<D> {
                 layout: Layout::Hidden,
                 ..
             })
-            | None => self.render_results(window, cx).into_any_element(),
+            | None => self
+                .render_results(window, cx, true, false)
+                .into_any_element(),
         };
 
         // The border, background and rounding wrap the whole picker (results and
@@ -132,6 +139,7 @@ impl<D: PickerDelegate> Picker<D> {
             return custom;
         }
         let editor_position = self.delegate.editor_position();
+        let border = self.surface_border();
 
         v_flex()
             .when(editor_position == PickerEditorPosition::End, |this| {
@@ -139,15 +147,29 @@ impl<D: PickerDelegate> Picker<D> {
             })
             .child(
                 h_flex()
-                    .h_9()
-                    .px_2p5()
+                    .h(PICKER_HEAD_HEIGHT - border)
+                    .pl(PICKER_TEXT_INSET - border)
+                    .pr(PICKER_HEAD_TRAILING_INSET - border)
+                    .gap(PICKER_ICON_GAP)
                     .flex_none()
+                    .items_center()
                     .overflow_hidden()
-                    .child(div().flex_1().child(editor.render(window, cx)))
-                    .children(self.delegate.searchbar_trailer(window, cx))
-                    .when(self.delegate.supports_multi_select(), |this| {
-                        this.child(self.render_multi_select_toggle(cx))
-                    }),
+                    .child(
+                        Icon::new(IconName::MagnifyingGlass)
+                            .size(IconSize::Medium)
+                            .color(Color::Placeholder),
+                    )
+                    .child(div().flex_1().min_w_0().child(editor.render(window, cx)))
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(PICKER_CONTROL_GAP)
+                            .children(self.delegate.searchbar_trailer(window, cx))
+                            .when(self.delegate.supports_multi_select(), |this| {
+                                this.child(self.render_multi_select_toggle(cx))
+                            }),
+                    ),
             )
             .when(editor_position == PickerEditorPosition::Start, |this| {
                 this.child(Divider::horizontal())
@@ -175,6 +197,8 @@ impl<D: PickerDelegate> Picker<D> {
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
+        include_footer: bool,
+        has_following_preview: bool,
     ) -> impl IntoElement {
         let ui_font_size = ThemeSettings::get_global(cx).ui_font_size(cx);
         let window_size = window.viewport_size();
@@ -183,7 +207,16 @@ impl<D: PickerDelegate> Picker<D> {
 
         let aside = self.delegate.documentation_aside(window, cx);
 
+        let border = self.surface_border();
         let editor_position = self.delegate.editor_position();
+        let editor_at_end =
+            matches!(&self.head, Head::Editor(_)) && editor_position == PickerEditorPosition::End;
+        let footer = include_footer
+            .then(|| self.render_footer(window, cx))
+            .flatten();
+        let has_footer = footer.is_some();
+        let rows_touch_border =
+            !has_footer && !has_following_preview && !editor_at_end && border > px(0.);
         let picker_bounds = self.picker_bounds.clone();
 
         let mut key_context = KeyContext::default();
@@ -196,7 +229,7 @@ impl<D: PickerDelegate> Picker<D> {
             .key_context(key_context)
             .relative()
             .map(|this| {
-                if self.is_panel() {
+                if self.is_panel() || has_following_preview {
                     this.size_full()
                 } else {
                     self.shape.apply_results_size(
@@ -268,7 +301,7 @@ impl<D: PickerDelegate> Picker<D> {
                         )
                         .overflow_hidden()
                         .children(self.delegate.render_header(window, cx))
-                        .child(self.render_element_container(cx))
+                        .child(self.render_element_container(cx, rows_touch_border))
                         .when(self.show_scrollbar, |this| {
                             let base_scrollbar_config = Scrollbars::new(ScrollAxes::Vertical);
 
@@ -301,18 +334,23 @@ impl<D: PickerDelegate> Picker<D> {
                             ),
                         );
                     }
+                    let height = if rows_touch_border {
+                        PICKER_EMPTY_HEIGHT - PICKER_SURFACE_BORDER
+                    } else {
+                        PICKER_EMPTY_HEIGHT
+                    };
                     el.child(
-                        v_flex().flex_grow_1().py_2().child(
-                            ListItem::new("empty_state")
-                                .inset(true)
-                                .spacing(ListItemSpacing::Sparse)
-                                .disabled(true)
-                                .child(Label::new(text).color(Color::Muted)),
-                        ),
+                        h_flex()
+                            .flex_none()
+                            .h(height)
+                            .w_full()
+                            .px(PICKER_TEXT_INSET - border)
+                            .items_center()
+                            .child(Label::new(text).color(Color::Placeholder).truncate()),
                     )
                 })
             })
-            .children(self.render_footer(window, cx))
+            .children(footer)
             .children(match &self.head {
                 Head::Editor(editor) => {
                     if editor_position == PickerEditorPosition::End {
@@ -334,7 +372,7 @@ impl<D: PickerDelegate> Picker<D> {
                 .occlude()
                 .popup_surface(cx)
                 .w_full()
-                .p_2()
+                .p(px(12.))
                 .overflow_hidden()
                 .when(is_wide_window, |this| this.max_w_96())
                 .when(!is_wide_window, |this| this.max_w_48())
@@ -365,10 +403,10 @@ impl<D: PickerDelegate> Picker<D> {
                         h_flex()
                             .absolute()
                             .when(aside.side == DocumentationSide::Left, |el| {
-                                el.right_full().mr_1()
+                                el.right_full().mr(px(4.))
                             })
                             .when(aside.side == DocumentationSide::Right, |el| {
-                                el.left_full().ml_1()
+                                el.left_full().ml(px(4.))
                             })
                             .top(top)
                             .h(height)
@@ -378,7 +416,7 @@ impl<D: PickerDelegate> Picker<D> {
         } else {
             v_flex()
                 .w_full()
-                .gap_1()
+                .gap(px(4.))
                 .justify_end()
                 .child(render_aside(aside, cx))
                 .child(menu)
@@ -391,16 +429,21 @@ impl<D: PickerDelegate> Picker<D> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let border_color = cx.theme().colors().border_variant;
+        let border = self.surface_border();
+        let radius = if self.shell_style {
+            GLASS_RADIUS_MEDIUM
+        } else {
+            GLASS_RADIUS_SMALL
+        };
         let results = div()
             .debug_selector(|| "picker_panel_results".into())
             .flex_1()
             .overflow_hidden()
-            .child(self.render_results(window, cx));
+            .child(self.render_results(window, cx, true, false));
         let preview_container = div()
             .debug_selector(|| "picker_panel_preview".into())
             .flex_none()
-            .border_color(border_color);
+            .overflow_hidden();
         match preview.layout {
             Layout::Right => h_flex()
                 .size_full()
@@ -409,9 +452,11 @@ impl<D: PickerDelegate> Picker<D> {
                     preview_container
                         .w(relative(PANEL_PREVIEW_WIDTH_FRACTION))
                         .h_full()
-                        .border_l_1()
-                        .overflow_hidden()
-                        .child(preview.render(cx)),
+                        .pl(PICKER_LIST_PADDING)
+                        .pr(PICKER_LIST_PADDING - border)
+                        .pt(PICKER_LIST_PADDING - border)
+                        .pb(PICKER_LIST_PADDING - border)
+                        .child(preview.render(radius, cx)),
                 )
                 .into_any_element(),
             Layout::Below | Layout::Hidden => v_flex()
@@ -420,8 +465,10 @@ impl<D: PickerDelegate> Picker<D> {
                 .child(
                     preview_container
                         .h(relative(PANEL_PREVIEW_HEIGHT_FRACTION))
-                        .border_t_1()
-                        .child(preview.render(cx)),
+                        .w_full()
+                        .px(PICKER_LIST_PADDING - border)
+                        .pb(PICKER_LIST_PADDING)
+                        .child(preview.render(radius, cx)),
                 )
                 .into_any_element(),
         }
@@ -433,34 +480,45 @@ impl<D: PickerDelegate> Picker<D> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let border = self.surface_border();
+        let radius = if self.shell_style {
+            GLASS_RADIUS_MEDIUM
+        } else {
+            GLASS_RADIUS_SMALL
+        };
+        let width = self
+            .shape
+            .width(Some(preview::Layout::Below), &self.size_bounds, window);
         h_flex()
             .relative()
             .child(
                 v_flex()
+                    .w(width)
                     .h(self
                         .shape
                         .height(Some(preview::Layout::Below), &self.size_bounds, window))
                     .child(
                         div()
-                            .h(self.shape.results_height(
-                                preview::Layout::Below,
-                                &self.size_bounds,
-                                window,
-                            ))
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
                             .overflow_hidden()
-                            .child(self.render_results(window, cx)),
+                            .child(self.render_results(window, cx, false, true)),
                     )
                     .child(
                         div()
+                            .w_full()
                             .h(self.shape.preview_height(
                                 preview::Layout::Below,
                                 &self.size_bounds,
                                 window,
                             ))
-                            .border_t_1()
-                            .border_color(cx.theme().colors().border_variant)
-                            .child(preview.render(cx)),
-                    ),
+                            .px(PICKER_LIST_PADDING - border)
+                            .pb(PICKER_LIST_PADDING)
+                            .overflow_hidden()
+                            .child(preview.render(radius, cx)),
+                    )
+                    .children(self.render_footer(window, cx)),
             )
             .when(self.is_resizable(), |this| {
                 this.child(self.render_resize(
@@ -477,6 +535,12 @@ impl<D: PickerDelegate> Picker<D> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let border = self.surface_border();
+        let radius = if self.shell_style {
+            GLASS_RADIUS_MEDIUM
+        } else {
+            GLASS_RADIUS_SMALL
+        };
         v_flex()
             .relative()
             .child(
@@ -487,9 +551,10 @@ impl<D: PickerDelegate> Picker<D> {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .h_full()
                             .overflow_hidden()
-                            .child(self.render_results(window, cx)),
+                            .child(self.render_results(window, cx, true, false)),
                     )
                     .child(
                         div()
@@ -504,10 +569,12 @@ impl<D: PickerDelegate> Picker<D> {
                                     window,
                                 )
                             })
-                            .border_l_1()
-                            .border_color(cx.theme().colors().border_variant)
+                            .pl(PICKER_LIST_PADDING)
+                            .pr(PICKER_LIST_PADDING - border)
+                            .pt(PICKER_LIST_PADDING - border)
+                            .pb(PICKER_LIST_PADDING - border)
                             .overflow_hidden()
-                            .child(preview.render(cx)),
+                            .child(preview.render(radius, cx)),
                     ),
             )
             .when(self.is_resizable(), |this| {

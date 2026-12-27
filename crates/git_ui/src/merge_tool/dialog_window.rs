@@ -3,13 +3,14 @@ mod bounds;
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use anyhow::{Context as _, Result, anyhow};
 use gpui::{
-    AnyView, AnyWindowHandle, Bounds, Entity, FocusHandle, Focusable, Global, Size, Subscription,
-    TitlebarOptions, WeakEntity, WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions,
-    point, size,
+    AnyView, AnyWindowHandle, Bounds, Entity, FocusHandle, Focusable, Global, MouseButton, Size,
+    Stateful, Subscription, TitlebarOptions, WeakEntity, WindowBounds, WindowControlArea,
+    WindowHandle, WindowId, WindowKind, WindowOptions, point, size,
 };
 use release_channel::ReleaseChannel;
 use ui::prelude::*;
@@ -224,7 +225,7 @@ fn open_dialog_window_now<V: DialogWindowContent>(
     let title_bar_height = title_bar_height(cx);
     let minimum = FrameSize {
         width: spec.min_size.width.as_f32(),
-        height: spec.min_size.height.as_f32() + title_bar_height,
+        height: spec.min_size.height.as_f32(),
     };
     let planned = plan_bounds(
         FrameSize::from_size(spec.initial_size),
@@ -264,17 +265,14 @@ fn open_dialog_window_now<V: DialogWindowContent>(
 fn window_options(
     spec: &DialogWindowSpec,
     planned: &PlannedBounds,
-    title_bar_height: f32,
+    _title_bar_height: f32,
     cx: &App,
 ) -> WindowOptions {
-    let content_size = size(
-        px(planned.frame.width),
-        px((planned.frame.height - title_bar_height).max(1.)),
-    );
+    let content_size = size(px(planned.frame.width), px(planned.frame.height));
     WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some(spec.title.clone()),
-            appears_transparent: false,
+            appears_transparent: true,
             traffic_light_position: None,
         }),
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -285,6 +283,7 @@ fn window_options(
         show: false,
         kind: WindowKind::Normal,
         is_movable: true,
+        app_owns_titlebar_drag: true,
         is_resizable: true,
         is_minimizable: false,
         display_id: planned.display,
@@ -293,6 +292,25 @@ fn window_options(
         window_min_size: Some(spec.min_size),
         ..Default::default()
     }
+}
+
+pub(crate) fn attach_window_drag(row: Stateful<Div>) -> Stateful<Div> {
+    let dragging = Rc::new(Cell::new(false));
+    let down = dragging.clone();
+    let up = dragging.clone();
+    let out = dragging.clone();
+    let moved = dragging;
+    row.window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(MouseButton::Left, move |_, window, _| {
+            down.set(!window.default_prevented());
+        })
+        .on_mouse_up(MouseButton::Left, move |_, _, _| up.set(false))
+        .on_mouse_down_out(move |_, _, _| out.set(false))
+        .on_mouse_move(move |_, window, _| {
+            if moved.replace(false) {
+                window.start_window_move();
+            }
+        })
 }
 
 struct MeasuredTitleBar {
@@ -499,7 +517,7 @@ impl Render for DialogWindowShell {
             }))
             .font(ui_font)
             .text_color(cx.theme().colors().text)
-            .bg(ui::dialog_fill(cx))
+            .bg(cx.theme().colors().background)
             .child(self.content.clone())
             .when(self.blocking_children > 0, |this| {
                 this.child(div().absolute().top_0().left_0().size_full().occlude())

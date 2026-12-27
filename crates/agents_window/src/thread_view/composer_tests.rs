@@ -1930,7 +1930,7 @@ async fn omp_tool_actions_and_subagent_views_show_details_and_rates(cx: &mut Tes
     assert_bounds(cx, "subagent-name");
     assert_bounds(cx, "subagent-role");
     assert_bounds(cx, "subagent-model");
-    assert_bounds(cx, "subagent-model-line");
+    assert!(!has_bounds(cx, "subagent-model-line"));
     let scanner_stats = assert_bounds(cx, "subagent-stats");
     assert!(scanner_stats.size.width.as_f32() > 80.);
     assert_bounds(cx, "thread-child-task-Scanner");
@@ -3329,10 +3329,10 @@ async fn timeline_viewport_is_clipped_below_the_session_header(cx: &mut TestAppC
     draw(cx);
     let inspector = assert_bounds(cx, "agents-inspector");
     let conversation = assert_bounds(cx, "thread-island");
-    let column_gap = cx.update(|_, cx| ui::IslandMetrics::current(cx).column_gap);
+    let gap = cx.update(|_, cx| ui::IslandMetrics::current(cx).gap);
     assert_eq!(inspector.top(), conversation.top());
     assert_eq!(inspector.bottom(), conversation.bottom());
-    assert!((inspector.left() - conversation.right() - column_gap).abs() < px(1.));
+    assert!((inspector.left() - conversation.right() - gap).abs() < px(1.));
     assert!(inspector.contains(&assert_bounds(cx, "inspector-changes-tab").center()));
 }
 

@@ -23,14 +23,13 @@ impl ConflictsDialog {
         let group_by_directory = self.state.group_by_directory();
         PopoverMenu::new("conflicts-view-options")
             .trigger_with_tooltip(
-                IconButton::new("conflicts-view-options-trigger", IconName::GeneralShow)
-                    .icon_size(IconSize::Small),
+                IconButton::new("conflicts-view-options-trigger", IconName::GeneralShow),
                 Tooltip::text(messages::VIEW_OPTIONS),
             )
             .menu(move |window, cx| {
                 let dialog = dialog.clone();
                 Some(ContextMenu::build(window, cx, move |menu, _, _| {
-                    menu.item(
+                    menu.fixed_width(px(220.).into()).item(
                         ContextMenuEntry::new(messages::GROUP_BY_DIRECTORY)
                             .icon(IconName::ToggleVisibility)
                             .icon_position(IconPosition::End)
@@ -76,6 +75,7 @@ impl ConflictsDialog {
         let yours_label = self.texts.yours_column.clone();
         let theirs_label = self.texts.theirs_column.clone();
         let menu = ContextMenu::build(window, cx, move |menu, _, _| {
+            let menu = menu.fixed_width(px(320.).into());
             let accept_yours_dialog = dialog.clone();
             let accept_theirs_dialog = dialog.clone();
             let revert_dialog = dialog.clone();

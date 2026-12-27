@@ -4,8 +4,7 @@ use gpui::{
     App, AvailableSpace, KeybindingKeystroke, Pixels, RenderOnce, ScrollHandle, Window, size,
 };
 use ui::{
-    Divider, DividerColor, KeyBinding, LabelSize, WithScrollbar, prelude::*,
-    text_for_keybinding_keystrokes,
+    Divider, KeyBinding, LabelSize, WithScrollbar, prelude::*, text_for_keybinding_keystrokes,
 };
 
 use crate::PendingBinding;
@@ -110,7 +109,7 @@ impl PendingBindings {
     }
 
     fn keybinding(keystrokes: Rc<[KeybindingKeystroke]>, cx: &App) -> KeyBinding {
-        KeyBinding::from_keystrokes(keystrokes, KeyBinding::is_vim_mode(cx)).color(Color::Accent)
+        KeyBinding::from_keystrokes(keystrokes, KeyBinding::is_vim_mode(cx)).color(Color::Default)
     }
 }
 
@@ -138,39 +137,43 @@ impl RenderOnce for PendingBindings {
             .fold(px(0.), Pixels::max);
         let content = h_flex()
             .items_start()
-            .gap_2()
-            .px_2()
-            .py_1()
+            .gap(px(12.))
+            .px(px(14.))
+            .py(px(6.))
             .child(
                 v_flex()
                     .w(key_column_width)
-                    .gap_1()
                     .items_end()
                     .flex_shrink_0()
                     .children(self.bindings.iter().map(|binding| {
                         h_flex()
-                            .h_6()
+                            .h(px(24.))
                             .flex_none()
+                            .items_center()
                             .child(Self::keybinding(binding.keystrokes.clone(), cx))
                     })),
             )
             .child(
                 v_flex()
-                    .gap_1()
                     .flex_1()
                     .min_w_0()
                     .children(self.bindings.iter().map(|binding| {
-                        h_flex().h_6().flex_none().w_full().min_w_0().child(
-                            Label::new(binding.action_name.clone())
-                                .size(LabelSize::Small)
-                                .color(if binding.is_group {
-                                    Color::Success
-                                } else {
-                                    Color::Default
-                                })
-                                .single_line()
-                                .truncate(),
-                        )
+                        h_flex()
+                            .h(px(24.))
+                            .flex_none()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .child(
+                                Label::new(binding.action_name.clone())
+                                    .color(if binding.is_group {
+                                        Color::Success
+                                    } else {
+                                        Color::Default
+                                    })
+                                    .single_line()
+                                    .truncate(),
+                            )
                     })),
             );
 
@@ -178,9 +181,10 @@ impl RenderOnce for PendingBindings {
             // Title section
             .child(
                 h_flex()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
+                    .h(px(36.))
+                    .px(px(14.))
+                    .gap(px(12.))
+                    .items_center()
                     .child(
                         h_flex()
                             .w(key_column_width)
@@ -196,9 +200,7 @@ impl RenderOnce for PendingBindings {
                             .truncate(),
                     ),
             )
-            .when(has_bindings, |element| {
-                element.child(Divider::horizontal().color(DividerColor::BorderFaded))
-            })
+            .when(has_bindings, |element| element.child(Divider::horizontal()))
             .when(has_bindings, |element| {
                 element.child(
                     div()

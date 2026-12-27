@@ -103,6 +103,7 @@ impl AlertModal {
 
 impl RenderOnce for AlertModal {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let has_body = !self.children.is_empty();
         let has_default_footer = self.primary_action.is_some() || self.dismiss_label.is_some();
 
         let mut modal = v_flex()
@@ -122,21 +123,20 @@ impl RenderOnce for AlertModal {
         if let Some(header) = self.header {
             modal = modal.child(header);
         } else if let Some(title) = self.title {
-            let mut header = ModalHeader::new().headline(title);
+            let mut header = ModalHeader::new().headline(title).body_below(has_body);
             if let Some(icon) = self.icon {
                 header = header.icon(icon);
             }
             modal = modal.child(header);
         }
 
-        if !self.children.is_empty() {
+        if has_body {
             modal = modal.child(
                 v_flex()
                     .px(DIALOG_METRICS.padding_x)
-                    .py(DIALOG_METRICS.section_gap)
                     .text_ui(cx)
                     .text_color(Color::Muted.color(cx))
-                    .gap_1()
+                    .gap(px(12.))
                     .children(self.children),
             );
         }
@@ -153,6 +153,7 @@ impl RenderOnce for AlertModal {
 
             modal = modal.child(
                 ModalFooter::new()
+                    .button_gap(px(8.))
                     .end_button(
                         Button::new(dismiss_label.clone(), dismiss_label)
                             .style(ButtonStyle::Secondary)
@@ -214,12 +215,14 @@ impl Component for AlertModal {
             .child("They are lost if you don't save them.")
             .footer(
                 ModalFooter::new()
+                    .button_gap(px(8.))
                     .start_slot(button("Don't save", ButtonStyle::Danger))
                     .end_button(button("Cancel", ButtonStyle::Secondary))
                     .end_button(button("Save", ButtonStyle::Primary)),
             );
         let checkbox = AlertModal::new("checkbox").title("Close 12 tabs?").footer(
             ModalFooter::new()
+                .button_gap(px(8.))
                 .start_slot(Checkbox::new("ask", ToggleState::Unselected).label("Don't ask again"))
                 .end_button(button("Cancel", ButtonStyle::Secondary))
                 .end_button(button("Close tabs", ButtonStyle::Primary)),
@@ -230,6 +233,7 @@ impl Component for AlertModal {
             .child("Projects you don't know can run commands when they open.")
             .footer(
                 ModalFooter::new()
+                    .button_gap(px(8.))
                     .start_slot(
                         Checkbox::new("trust-parent", ToggleState::Unselected)
                             .label("Trust all projects in the parent folder"),

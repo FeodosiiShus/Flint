@@ -11,12 +11,15 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Style,
     Window, fill, point, px, size,
 };
+use theme::ActiveTheme;
 use util::ResultExt as _;
 
 use self::wave::{PathCommand, Xy, connector_commands, paint_stroke, wave_stroke_width};
 use super::merge_gutter::geometry::marker_paint_range;
 use super::merge_gutter::pane::PaneGeometry;
-use super::palette::{ChangeKind, change_colors, current_palette, editor_background, hex_color};
+use super::palette::{
+    ChangeKind, RESOLVED_OUTLINE_OPACITY, change_colors, editor_background, wave_color,
+};
 
 pub(crate) const DIVIDER_WIDTH: f32 = 24.0;
 pub(crate) const CONTROL_PROXIMITY: f32 = 0.3;
@@ -438,7 +441,7 @@ impl MergeRibbons {
         Some(RibbonsScene {
             band,
             band_color: editor_background(cx),
-            wave_color: hex_color(current_palette(cx).wave),
+            wave_color: wave_color(cx.theme()),
             ribbons: self.prepare_ribbons(&left, &right, band_top, band_height, cx),
             connectors: self.prepare_connectors(&left, &right, band_top, band_height),
         })
@@ -534,8 +537,9 @@ impl Element for MergeRibbons {
                             paint_filled(window, origin, outline, centre, ribbon.color)
                         }
                         RibbonShape::Dotted { top, bottom } => {
-                            paint_dotted(window, origin, top, ribbon.color);
-                            paint_dotted(window, origin, bottom, ribbon.color);
+                            let color = ribbon.color.opacity(RESOLVED_OUTLINE_OPACITY);
+                            paint_dotted(window, origin, top, color);
+                            paint_dotted(window, origin, bottom, color);
                         }
                     }
                 }

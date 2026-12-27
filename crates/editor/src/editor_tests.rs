@@ -18715,7 +18715,7 @@ async fn test_snippet_choices_menu_survives_completion_refresh(cx: &mut TestAppC
             "Snippet choices menu should be visible after inserting the choice tabstop"
         );
 
-        editor.open_or_update_completions_menu(None, None, false, window, cx);
+        editor.open_or_update_completions_menu(None, None, false, false, window, cx);
 
         assert!(
             editor.context_menu_visible(),

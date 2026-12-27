@@ -38,6 +38,7 @@ serde_json.workspace = true
 settings.workspace = true
 terminal.workspace = true
 ui.workspace = true
+ui_input.workspace = true
 util.workspace = true
 watch.workspace = true
 workspace.workspace = true

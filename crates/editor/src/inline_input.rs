@@ -1,5 +1,11 @@
-use gpui::StyledText;
+use gpui::{Div, ElementId, StyledText};
 use language::HighlightId;
+use theme_settings::ThemeSettings;
+use ui::{
+    CloseButton, CloseButtonSize, FIELD_HEIGHT, FIELD_LINE_HEIGHT, FIELD_PADDING_X,
+    FIELD_PADDING_Y, GLASS_RADIUS_MEDIUM, IconButton, IconButtonShape, IconName, TextSize, Tooltip,
+    field_focus_ring, raised_card, utils::WithRemSize,
+};
 
 use super::*;
 
@@ -12,6 +18,7 @@ pub struct InlineInputState {
     pub(crate) preview: Option<InlineInputPreview>,
     preview_language: Option<Arc<Language>>,
     block_height: u32,
+    line_height: Pixels,
     history: Vec<SharedString>,
     history_ix: Option<usize>,
     draft: String,
@@ -39,6 +46,71 @@ pub(crate) enum InlineInputHistoryDirection {
 }
 
 const INLINE_INPUT_PREVIEW_MIN_LINES: usize = 8;
+const INLINE_INPUT_MAX_LINES: usize = 4;
+const INLINE_INPUT_VERTICAL_PADDING: Pixels = px(6.);
+const INLINE_INPUT_RIGHT_PADDING: Pixels = px(16.);
+const INLINE_INPUT_CONTROL_GAP: Pixels = px(8.);
+const INLINE_INPUT_PREVIEW_LEFT_PADDING: Pixels = px(8.);
+const INLINE_INPUT_PREVIEW_BOTTOM_PADDING: Pixels = px(6.);
+
+fn field_between_lines_height(lines: usize) -> Pixels {
+    let lines = lines.clamp(1, INLINE_INPUT_MAX_LINES) as f32;
+    FIELD_HEIGHT + FIELD_LINE_HEIGHT * (lines - 1.)
+}
+
+pub(crate) fn field_between_lines_rows(
+    lines: usize,
+    extra_height: Pixels,
+    line_height: Pixels,
+) -> u32 {
+    let height =
+        INLINE_INPUT_VERTICAL_PADDING * 2. + field_between_lines_height(lines) + extra_height;
+    ((f32::from(height) / f32::from(line_height)).ceil() as u32).max(1)
+}
+
+pub(crate) fn field_between_lines_card(cx: &App) -> Div {
+    raised_card(GLASS_RADIUS_MEDIUM, cx)
+        .border_color(gpui::transparent_black())
+        .v_flex()
+        .flex_none()
+        .min_w_0()
+        .min_h(FIELD_HEIGHT)
+        .px(FIELD_PADDING_X)
+        .py(FIELD_PADDING_Y)
+}
+
+pub(crate) fn field_between_lines_style(
+    cx: &App,
+    editor_style: &EditorStyle,
+    text_color: Hsla,
+) -> EditorStyle {
+    let settings = ThemeSettings::get_global(cx);
+    let font_size = TextSize::Default.pixels(cx);
+    EditorStyle {
+        background: cx.theme().system().transparent,
+        local_player: editor_style.local_player,
+        text: TextStyle {
+            font_family: settings.ui_font.family.clone(),
+            font_features: settings.ui_font.features.clone(),
+            font_fallbacks: settings.ui_font.fallbacks.clone(),
+            font_size: font_size.into(),
+            font_weight: settings.ui_font.weight,
+            font_style: FontStyle::Normal,
+            line_height: (font_size + px(7.)).into(),
+            color: text_color,
+            ..Default::default()
+        },
+        syntax: editor_style.syntax.clone(),
+        status: editor_style.status.clone(),
+        scrollbar_width: editor_style.scrollbar_width,
+        placeholder_inset: px(2.),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn field_between_lines_focus_ring(id: impl Into<ElementId>, cx: &App) -> Div {
+    field_focus_ring(id, GLASS_RADIUS_MEDIUM, cx.theme().system().transparent, cx)
+}
 
 impl InlineInputPreview {
     fn display_text(&self, max_lines: usize) -> (String, u32) {
@@ -127,7 +199,8 @@ impl Editor {
         self.take_inline_input(window, cx);
 
         let input = cx.new(|cx| {
-            let mut input = Editor::single_line(window, cx);
+            let mut input = Editor::auto_height(1, INLINE_INPUT_MAX_LINES, window, cx);
+            input.set_soft_wrap_mode(language::language_settings::SoftWrap::EditorWidth, cx);
             input.set_placeholder_text(placeholder, window, cx);
             if let Some(newest) = history.first() {
                 input.set_text(newest.clone(), window, cx);
@@ -135,6 +208,7 @@ impl Editor {
             }
             input
         });
+        input.update(cx, |input, _| input.is_inline_input = true);
         let subscription = cx.subscribe_in(
             &input,
             window,
@@ -158,12 +232,14 @@ impl Editor {
                 _ => {}
             },
         );
+        let line_height = self.style(cx).text.line_height_in_pixels(window.rem_size());
+        let field_lines = field_between_lines_rows(1, Pixels::ZERO, line_height);
         let block_ids = self.insert_blocks(
             [BlockProperties {
                 style: BlockStyle::Flex,
                 placement: BlockPlacement::Below(position),
-                height: Some(1),
-                render: render_inline_input_block(input.clone(), None),
+                height: Some(field_lines),
+                render: render_inline_input_block(input.clone(), cx.entity().downgrade(), None),
                 priority: 0,
             }],
             Some(reveal_block_below(
@@ -186,7 +262,8 @@ impl Editor {
             preview_task: None,
             preview: None,
             preview_language,
-            block_height: 1,
+            block_height: field_lines,
+            line_height,
             history_ix: (!history.is_empty()).then_some(0),
             history,
             draft: String::new(),
@@ -207,19 +284,26 @@ impl Editor {
         let block_id = state.block_id;
         let position = state.position;
         let input = state.editor.clone();
+        let line_height = state.line_height;
         let rendered = preview.as_ref().map(|preview| {
             RenderedPreview::new(preview, state.preview_language.as_ref(), max_lines)
         });
-        let height = 1 + rendered
-            .as_ref()
-            .map_or(0, |rendered| rendered.height_in_lines);
+        let field_line_count =
+            input.update(cx, |input, cx| input.max_point(cx).row().0 as usize + 1);
+        let preview_height = rendered.as_ref().map_or(Pixels::ZERO, |rendered| {
+            rendered.height_in_lines as f32 * line_height + INLINE_INPUT_PREVIEW_BOTTOM_PADDING
+        });
+        let height = field_between_lines_rows(field_line_count, preview_height, line_height);
         state.preview = preview;
         let resized = height != state.block_height;
         state.block_height = height;
         let autoscroll =
             resized.then(|| reveal_block_below(position, &self.buffer().read(cx).snapshot(cx)));
         self.replace_blocks(
-            HashMap::from_iter([(block_id, render_inline_input_block(input, rendered))]),
+            HashMap::from_iter([(
+                block_id,
+                render_inline_input_block(input, cx.entity().downgrade(), rendered),
+            )]),
             None,
             cx,
         );
@@ -299,30 +383,81 @@ fn reveal_block_below(position: Anchor, snapshot: &MultiBufferSnapshot) -> Autos
 
 fn render_inline_input_block(
     input: Entity<Editor>,
+    editor: WeakEntity<Editor>,
     preview: Option<RenderedPreview>,
 ) -> RenderBlock {
     Arc::new(move |cx: &mut BlockContext| {
+        let focused = input
+            .read(cx.app)
+            .focus_handle(cx.app)
+            .contains_focused(cx.window, cx.app);
+        let focus_ring =
+            focused.then(|| field_between_lines_focus_ring("inline-input-focus", cx.app));
+        let input_focus_handle = input.read(cx.app).focus_handle(cx.app);
+        let confirm_focus_handle = input_focus_handle.clone();
+        let cancel_focus_handle = input_focus_handle;
+        let confirm_editor = editor.clone();
+        let cancel_editor = editor.clone();
+        let ui_font_size = ThemeSettings::get_global(cx.app).ui_font_size(cx.app);
+        let text_color = ui::strong_text(cx.app);
+        let input_style = field_between_lines_style(cx.app, cx.editor_style, text_color);
+        let field = field_between_lines_card(cx.app)
+            .flex_1()
+            .min_w_0()
+            .when_some(focus_ring, |this, ring| this.child(ring))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .child(EditorElement::new(&input, input_style)),
+            );
+        let confirm_button = IconButton::new("inline-input-confirm", IconName::Return)
+            .icon_color(Color::Muted)
+            .shape(IconButtonShape::Square)
+            .tooltip(move |_window, cx| {
+                Tooltip::for_action_in("Confirm", &menu::Confirm, &confirm_focus_handle, cx)
+            })
+            .on_click(move |_, window, cx| {
+                confirm_editor
+                    .update(cx, |editor, cx| editor.confirm_inline_input(window, cx))
+                    .ok();
+            });
+        let close_button = CloseButton::new("inline-input-cancel", CloseButtonSize::Header)
+            .tooltip(move |_window, cx| {
+                Tooltip::for_action_in("Cancel", &menu::Cancel, &cancel_focus_handle, cx)
+            })
+            .on_click(move |_, window, cx| {
+                cancel_editor
+                    .update(cx, |editor, cx| {
+                        editor.take_inline_input(window, cx);
+                    })
+                    .ok();
+            });
         v_flex()
             .block_mouse_except_scroll()
             .w_full()
-            .bg(cx.theme().colors().elevated_surface_background)
             .pl(cx.anchor_x)
-            .child(EditorElement::new(
-                &input,
-                EditorStyle {
-                    background: cx.theme().system().transparent,
-                    local_player: cx.editor_style.local_player,
-                    text: cx.editor_style.text.clone(),
-                    scrollbar_width: cx.editor_style.scrollbar_width,
-                    syntax: cx.editor_style.syntax.clone(),
-                    status: cx.editor_style.status.clone(),
-                    ..EditorStyle::default()
-                },
-            ))
+            .pr(INLINE_INPUT_RIGHT_PADDING)
+            .child(
+                h_flex()
+                    .w_full()
+                    .py(INLINE_INPUT_VERTICAL_PADDING)
+                    .gap(INLINE_INPUT_CONTROL_GAP)
+                    .child(field)
+                    .child(
+                        WithRemSize::new(ui_font_size)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(INLINE_INPUT_CONTROL_GAP)
+                            .child(confirm_button)
+                            .child(close_button),
+                    ),
+            )
             .when_some(preview.as_ref(), |this, preview| {
                 let mut text_style = cx.editor_style.text.clone();
                 text_style.color = if preview.is_error {
-                    cx.theme().status().error
+                    ui::danger_color(cx.app)
                 } else {
                     cx.theme().colors().text_muted
                 };
@@ -334,8 +469,13 @@ fn render_inline_input_block(
                         Some((range.clone(), *syntax.get(*highlight_id)?))
                     });
                 this.child(
-                    StyledText::new(preview.text.clone())
-                        .with_default_highlights(&text_style, highlights),
+                    div()
+                        .ml(INLINE_INPUT_PREVIEW_LEFT_PADDING)
+                        .pb(INLINE_INPUT_PREVIEW_BOTTOM_PADDING)
+                        .child(
+                            StyledText::new(preview.text.clone())
+                                .with_default_highlights(&text_style, highlights),
+                        ),
                 )
             })
             .into_any_element()

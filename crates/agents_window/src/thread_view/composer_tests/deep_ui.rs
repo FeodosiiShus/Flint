@@ -151,10 +151,11 @@ async fn long_tool_output_is_not_clipped_to_a_fixed_height(cx: &mut TestAppConte
     push_entries(&view, cx, vec![ThreadEntry::Tool(tool)]);
     click_at(cx, "thread-tool-0");
     let output = assert_bounds(cx, "thread-output");
-    assert!(
-        output.size.height.as_f32() > 360.,
-        "output should grow instead of clipping at 360px: {}",
-        output.size.height
+    let row_height = cx.update(|_, cx| crate::text_style::AgentText::Code.row_height(cx));
+    assert_eq!(
+        output.size.height,
+        row_height * 12. + px(16.),
+        "long output scrolls inside twelve lines"
     );
 }
 
@@ -181,10 +182,11 @@ async fn long_kiro_command_output_is_not_clipped_to_a_fixed_height(cx: &mut Test
     push_entries(&view, cx, vec![ThreadEntry::Tool(tool)]);
     click_at(cx, "thread-tool-0");
     let body = assert_bounds(cx, "kiro-command-body");
-    assert!(
-        body.size.height.as_f32() > 360.,
-        "Kiro command output should grow instead of clipping: {}",
-        body.size.height
+    let row_height = cx.update(|_, cx| crate::text_style::AgentText::Code.row_height(cx));
+    assert_eq!(
+        body.size.height,
+        row_height * 12. + px(16.),
+        "Kiro command output scrolls inside twelve lines"
     );
 }
 
@@ -213,10 +215,11 @@ async fn long_omp_command_output_is_not_clipped_to_a_fixed_height(cx: &mut TestA
     push_entries(&view, cx, vec![ThreadEntry::Tool(tool)]);
     click_at(cx, "thread-tool-0");
     let body = assert_bounds(cx, "omp-command");
-    assert!(
-        body.size.height.as_f32() > 360.,
-        "omp command output should grow instead of clipping: {}",
-        body.size.height
+    let row_height = cx.update(|_, cx| crate::text_style::AgentText::Code.row_height(cx));
+    assert_eq!(
+        body.size.height,
+        row_height * 12. + px(16.),
+        "omp command output scrolls inside twelve lines"
     );
 }
 

@@ -15,8 +15,6 @@ pub const MAX_LINE_LENGTH_TO_SHOW: usize = 200;
 
 const CHARS_BEFORE_FIRST_MATCH: usize = 40;
 const CHARS_AFTER_FIRST_MATCH: usize = 100;
-const FOOTER_PATH_MAX_LENGTH: usize = 80;
-const FOOTER_PATH_TRUNCATION: &str = "...";
 const HOME_PREFIX: &str = "~/";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -368,20 +366,22 @@ impl<L: Clone> UsagesModel<L> {
     }
 
     pub fn initial_selection(&self) -> Option<usize> {
-        let first_row = self.display_rows.first()?;
-        let first_is_origin = match first_row {
-            DisplayRow::Usage(row_index) => {
-                self.rows.get(*row_index).is_some_and(|row| row.is_origin)
-            }
-            DisplayRow::MoreUsages | DisplayRow::OutOfScope(_) | DisplayRow::FilteredOut(_) => {
-                false
-            }
-        };
-        if first_is_origin && self.display_rows.len() > 1 {
-            Some(1)
-        } else {
-            Some(0)
-        }
+        self.display_rows.first()?;
+        let origin = self
+            .display_rows
+            .iter()
+            .position(|display_row| match display_row {
+                DisplayRow::Usage(row_index) => {
+                    self.rows.get(*row_index).is_some_and(|row| row.is_origin)
+                }
+                DisplayRow::MoreUsages | DisplayRow::OutOfScope(_) | DisplayRow::FilteredOut(_) => {
+                    false
+                }
+            });
+        Some(match origin {
+            Some(index) => (index + 1) % self.display_rows.len(),
+            None => 0,
+        })
     }
 
     pub fn file_label(&self, row: &UsageRow<L>, short_file_path: bool) -> SharedString {
@@ -566,23 +566,12 @@ pub fn second_invocation_hint(shortcut: &str, scope: UsageScope) -> Option<Strin
 }
 
 pub fn footer_path(path: &Path, home_dir: &Path) -> String {
-    let display_path = match path.strip_prefix(home_dir) {
+    match path.strip_prefix(home_dir) {
         Ok(relative_path) if !relative_path.as_os_str().is_empty() => {
             format!("{HOME_PREFIX}{}", relative_path.display())
         }
         _ => path.display().to_string(),
-    };
-    shorten_with_trailing_dots(display_path, FOOTER_PATH_MAX_LENGTH)
-}
-
-fn shorten_with_trailing_dots(text: String, max_length: usize) -> String {
-    if text.chars().count() <= max_length {
-        return text;
     }
-    let kept_length = max_length.saturating_sub(FOOTER_PATH_TRUNCATION.chars().count());
-    let mut shortened = text.chars().take(kept_length).collect::<String>();
-    shortened.push_str(FOOTER_PATH_TRUNCATION);
-    shortened
 }
 
 fn group_usages<L>(raw_usages: &[RawUsage<L>]) -> Vec<Vec<usize>> {
@@ -1072,18 +1061,16 @@ mod tests {
     }
 
     #[test]
-    fn footer_path_is_shortened_to_eighty_characters_with_trailing_dots() {
+    fn footer_path_keeps_the_file_name_for_the_start_truncating_label() {
         let path = format!("/Users/zed/{}/file.ts", "nested".repeat(20));
 
         let footer = footer_path(Path::new(&path), Path::new("/Users/zed"));
 
-        assert_eq!(footer.chars().count(), 80);
-        assert!(footer.starts_with("~/nestednested"));
-        assert!(footer.ends_with("nes..."), "got {footer:?}");
+        assert_eq!(footer, format!("~/{}/file.ts", "nested".repeat(20)));
+        assert!(footer.ends_with("/file.ts"), "got {footer:?}");
         assert_eq!(
             footer_path(Path::new("/Users/zed/short.ts"), Path::new("/Users/zed")),
-            "~/short.ts",
-            "paths within the limit are not shortened"
+            "~/short.ts"
         );
     }
 
@@ -1448,7 +1435,7 @@ mod tests {
     }
 
     #[test]
-    fn initial_selection_skips_a_top_origin_row() {
+    fn initial_selection_chooses_the_row_after_the_origin() {
         let origin_first = model(vec![
             RawUsage {
                 is_origin: true,
@@ -1457,6 +1444,16 @@ mod tests {
             usage(1, "a.ts", 1, "foo", "foo"),
         ]);
         assert_eq!(origin_first.initial_selection(), Some(1));
+
+        let origin_middle = model(vec![
+            usage(0, "a.ts", 0, "foo", "foo"),
+            RawUsage {
+                is_origin: true,
+                ..usage(1, "a.ts", 1, "foo", "foo")
+            },
+            usage(2, "a.ts", 2, "foo", "foo"),
+        ]);
+        assert_eq!(origin_middle.initial_selection(), Some(2));
 
         let origin_second = model(vec![
             usage(0, "a.ts", 0, "foo", "foo"),

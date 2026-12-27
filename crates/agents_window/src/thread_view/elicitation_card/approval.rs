@@ -143,7 +143,6 @@ impl ElicitationCard {
     }
 
     fn render_argument(&self, name: &SharedString, value: &ArgumentValue, cx: &App) -> Div {
-        let colors = cx.theme().colors();
         let selector = format!("approval-argument-{name}");
         let value = match value {
             ArgumentValue::Text(text) => div()
@@ -156,11 +155,11 @@ impl ElicitationCard {
                 .w_full()
                 .min_w_0()
                 .items_start()
-                .gap_1()
-                .p_2()
-                .rounded(GLASS_RADIUS_SMALL)
+                .gap(px(4.))
+                .p(px(8.))
+                .rounded(ui::GLASS_RADIUS_SMALL)
                 .bg(ui::flat_card_fill(cx))
-                .child(div().flex_none().text_color(colors.text_accent).child("$"))
+                .child(Label::new("$").color(Color::Accent))
                 .child(
                     div()
                         .flex_1()
@@ -174,7 +173,7 @@ impl ElicitationCard {
             .flex_none()
             .w_full()
             .min_w_0()
-            .child(div().text_color(colors.text_muted).child(name.clone()))
+            .child(Label::new(name.clone()).color(Color::Muted))
             .child(value)
     }
 }

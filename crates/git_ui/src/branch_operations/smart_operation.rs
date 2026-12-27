@@ -11,13 +11,16 @@ use git::repository::{CommitDetails, GitFailure, GitFailureKind};
 use git::stash::StashEntry;
 use gpui::{
     Action as _, App, AsyncApp, AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter,
-    FocusHandle, Focusable, SharedString, Task, Window,
+    FocusHandle, Focusable, ScrollHandle, SharedString, Task, Window,
 };
 use menu::{Cancel, Confirm};
 use project::git_store::{MissingStash, Repository, RepositoryEvent};
 use release_channel::ReleaseChannel;
 use time::OffsetDateTime;
-use ui::{DIALOG_METRICS, DialogButton, DialogWidth, Modal, ModalFooter, ModalHeader, prelude::*};
+use ui::{
+    Button, ButtonSize, ButtonStyle, DIALOG_METRICS, DialogWidth, GLASS_RADIUS_MEDIUM, ListItem,
+    ListItemSpacing, Modal, ModalFooter, ModalHeader, WithScrollbar, flat_card_fill, prelude::*,
+};
 use util::ResultExt as _;
 use workspace::ModalView;
 
@@ -470,6 +473,7 @@ pub(crate) struct SmartOperationDialog {
     explanation: SharedString,
     sender: Option<oneshot::Sender<SmartChoice>>,
     focus_handle: FocusHandle,
+    files_scroll_handle: ScrollHandle,
 }
 
 impl SmartOperationDialog {
@@ -488,6 +492,7 @@ impl SmartOperationDialog {
             explanation: operation.explanation(product_name).into(),
             sender: Some(sender),
             focus_handle: cx.focus_handle(),
+            files_scroll_handle: ScrollHandle::new(),
         }
     }
 
@@ -528,8 +533,9 @@ impl Render for SmartOperationDialog {
             .color(Color::Muted)
         });
         let force_button = force_label.map(|label| {
-            DialogButton::new("smart-operation-force", label)
-                .default_button(false)
+            Button::new("smart-operation-force", label)
+                .size(ButtonSize::Medium)
+                .style(ButtonStyle::Danger)
                 .on_click(cx.listener(|this, _, _, cx| this.choose(SmartChoice::Force, cx)))
         });
 
@@ -549,45 +555,90 @@ impl Render for SmartOperationDialog {
                     .child(
                         v_flex()
                             .px(DIALOG_METRICS.padding_x)
-                            .py_2()
-                            .gap_1()
-                            .child(Label::new(operation.problem_message()))
-                            .child(Label::new(self.explanation.clone()).color(Color::Muted))
-                            .children(force_warning),
-                    )
-                    .child(
-                        v_flex()
-                            .id("smart-operation-files")
-                            .mx(DIALOG_METRICS.padding_x)
-                            .mb_2()
-                            .p_2()
-                            .max_h(rems(14.))
-                            .overflow_y_scroll()
-                            .border_1()
-                            .border_color(cx.theme().colors().border)
-                            .rounded_md()
-                            .children(
-                                self.files
-                                    .iter()
-                                    .map(|file| Label::new(file.clone()).size(LabelSize::Small)),
+                            .gap(px(12.))
+                            .child(
+                                v_flex()
+                                    .gap(px(4.))
+                                    .child(Label::new(operation.problem_message()))
+                                    .child(Label::new(self.explanation.clone()).color(Color::Muted))
+                                    .children(force_warning),
+                            )
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .rounded(GLASS_RADIUS_MEDIUM)
+                                    .bg(flat_card_fill(cx))
+                                    .overflow_hidden()
+                                    .child(
+                                        v_flex()
+                                            .id("smart-operation-files")
+                                            .w_full()
+                                            .max_h(px(204.))
+                                            .px(px(4.))
+                                            .py(px(4.))
+                                            .overflow_y_scroll()
+                                            .track_scroll(&self.files_scroll_handle)
+                                            .children(self.files.iter().enumerate().map(
+                                                |(index, file)| {
+                                                    let (name, folder) = match file.rsplit_once('/')
+                                                    {
+                                                        Some((folder, name)) => (
+                                                            name.to_string(),
+                                                            Some(folder.to_string()),
+                                                        ),
+                                                        None => (file.to_string(), None),
+                                                    };
+                                                    ListItem::new(("smart-operation-file", index))
+                                                        .spacing(ListItemSpacing::Dense)
+                                                        .selectable(false)
+                                                        .horizontal_padding(px(8.), px(8.))
+                                                        .child(
+                                                            h_flex()
+                                                                .w_full()
+                                                                .min_w_0()
+                                                                .gap(px(6.))
+                                                                .child(Label::new(name).truncate())
+                                                                .when_some(
+                                                                    folder,
+                                                                    |this, folder| {
+                                                                        this.child(
+                                                                    Label::new("·")
+                                                                        .color(Color::Placeholder),
+                                                                )
+                                                                .child(
+                                                                    Label::new(folder)
+                                                                        .size(LabelSize::Small)
+                                                                        .color(Color::Muted)
+                                                                        .truncate(),
+                                                                )
+                                                                    },
+                                                                ),
+                                                        )
+                                                },
+                                            ))
+                                            .vertical_scrollbar_for(
+                                                &self.files_scroll_handle,
+                                                window,
+                                                cx,
+                                            ),
+                                    ),
                             ),
                     )
                     .footer(
                         ModalFooter::new()
-                            .start_slot::<DialogButton>(force_button)
+                            .when_some(force_button, |this, button| this.start_slot(button))
                             .end_button(
-                                DialogButton::new(
-                                    "smart-operation-decline",
-                                    operation.decline_label(),
-                                )
-                                .default_button(false)
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| this.choose(SmartChoice::Cancel, cx),
-                                )),
+                                Button::new("smart-operation-decline", operation.decline_label())
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Secondary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.choose(SmartChoice::Cancel, cx)
+                                    })),
                             )
                             .end_button(
-                                DialogButton::new("smart-operation-smart", operation.smart_label())
-                                    .default_button(true)
+                                Button::new("smart-operation-smart", operation.smart_label())
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Primary)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.choose(SmartChoice::Smart, cx)
                                     })),

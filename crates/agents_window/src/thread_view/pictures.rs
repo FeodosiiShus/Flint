@@ -9,7 +9,7 @@ use gpui::{
     StyledImage as _, Subscription, Task, Window, img, size,
 };
 use image::{DynamicImage, Frame};
-use ui::prelude::*;
+use ui::{GLASS_RADIUS_MEDIUM, prelude::*};
 use util::ResultExt as _;
 
 use super::picture_viewer::{ViewedPicture, viewable};
@@ -18,8 +18,10 @@ use crate::{
     thread::{AgentImage, decode_picture},
 };
 
-const MAX_WIDTH: f32 = 720.;
-const MAX_HEIGHT: f32 = 400.;
+const ANSWER_MAX_WIDTH: f32 = 736.;
+const ANSWER_MAX_HEIGHT: f32 = 480.;
+const FILE_MAX_WIDTH: f32 = 480.;
+const FILE_MAX_HEIGHT: f32 = 360.;
 /// How many pixels a decoded picture keeps for each one it is shown in, for sharp displays.
 const KEPT_SCALE: f32 = 2.;
 
@@ -95,9 +97,17 @@ pub(super) fn rendered(picture: DynamicImage, shown: Size<f32>) -> RenderImage {
 }
 
 /// The size `picture` is shown in where there is room for it.
-pub(super) fn shown_size(picture: Size<u32>) -> Size<f32> {
+pub(super) fn answer_shown_size(picture: Size<u32>) -> Size<f32> {
+    shown_size(picture, ANSWER_MAX_WIDTH, ANSWER_MAX_HEIGHT)
+}
+
+pub(super) fn file_shown_size(picture: Size<u32>) -> Size<f32> {
+    shown_size(picture, FILE_MAX_WIDTH, FILE_MAX_HEIGHT)
+}
+
+fn shown_size(picture: Size<u32>, max_width: f32, max_height: f32) -> Size<f32> {
     let (width, height) = (picture.width as f32, picture.height as f32);
-    let scale = (MAX_WIDTH / width).min(MAX_HEIGHT / height).min(1.);
+    let scale = (max_width / width).min(max_height / height).min(1.);
     size(width * scale, height * scale)
 }
 
@@ -144,6 +154,8 @@ impl RenderOnce for Picture {
             .w(px(shown.width))
             .max_w_full()
             .aspect_ratio(shown.width / shown.height)
+            .rounded(GLASS_RADIUS_MEDIUM)
+            .overflow_hidden()
             .when(picture.is_none(), |this| {
                 this.bg(cx.theme().colors().element_background)
             })
@@ -201,13 +213,10 @@ impl RenderOnce for Thumbnail {
                 cx,
             )
         });
-        let border = cx.theme().colors().border_variant;
         let card = div()
             .h(THUMBNAIL_HEIGHT)
             .flex_none()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(border)
+            .rounded(GLASS_RADIUS_MEDIUM)
             .overflow_hidden();
         match &state.read(cx).picture {
             DecodedPicture::Pending => card
@@ -236,7 +245,7 @@ pub(super) fn render_pictures(prefix: &str, images: &[AgentImage]) -> AnyElement
         .w_full()
         .min_w_0()
         .items_start()
-        .gap_2()
+        .gap(px(8.))
         .children(images.iter().enumerate().map(|(index, image)| {
             let selector = format!("{prefix}-picture-{index}");
             match image.size() {
@@ -247,7 +256,7 @@ pub(super) fn render_pictures(prefix: &str, images: &[AgentImage]) -> AnyElement
                     Picture {
                         selector: selector.into(),
                         image: image.clone(),
-                        size: shown_size(size),
+                        size: answer_shown_size(size),
                     },
                 )
                 .max_w_full()

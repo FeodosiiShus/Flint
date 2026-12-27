@@ -16,6 +16,7 @@ use crate::git_panel_settings::GitPanelSettings;
 use crate::git_tool_window::GitToolWindow;
 use crate::merge_tool::{self, conflict_resolution::ConflictContext};
 mod commit_buffer;
+pub(crate) mod commit_editor;
 
 use crate::remote_output::{self, RemoteAction, SuccessMessage};
 use crate::{picker_prompt, render_remote_button};
@@ -23,8 +24,9 @@ use anyhow::Context as _;
 use askpass::AskPassDelegate;
 use collections::{BTreeMap, HashMap};
 use commit_buffer::merge_draft;
+use commit_editor::configure_commit_message_editor;
 use db::kvp::KeyValueStore;
-use editor::{Editor, EditorMode, EditorStyle, MultiBuffer, MultiBufferOffset, RewrapOptions};
+use editor::{Editor, EditorMode, MultiBuffer, MultiBufferOffset, RewrapOptions};
 use git::repository::{
     CommitDetails, CommitOptions, FetchOptions, GitCommitTemplate, PushOptions, Remote,
     RemoteCommandOutput, Upstream, UpstreamTracking,
@@ -36,9 +38,9 @@ use git::{
     status::FileStatus,
 };
 use gpui::{
-    AbsoluteLength, Action, AnyElement, AnyView, AsyncWindowContext, DismissEvent, Entity,
-    EntityId, EventEmitter, FocusHandle, Focusable, MouseButton, Pixels, PromptLevel, Subscription,
-    Task, TaskExt, TextStyle, WeakEntity, actions,
+    Action, AnyElement, AnyView, AsyncWindowContext, DismissEvent, Entity, EntityId, EventEmitter,
+    FocusHandle, Focusable, MouseButton, Pixels, PromptLevel, Subscription, Task, TaskExt,
+    WeakEntity, actions,
 };
 use itertools::Itertools;
 use language::{Buffer, BufferEvent, File};
@@ -57,9 +59,10 @@ use std::{sync::Arc, time::Duration};
 use strum::{IntoEnumIterator, VariantNames};
 use theme_settings::ThemeSettings;
 use ui::{
-    Checkbox, ContextMenu, DIALOG_METRICS, DialogWidth, Modal, ModalHeader, PopoverMenuHandle,
-    prelude::*,
+    Checkbox, ContextMenu, DIALOG_METRICS, DialogWidth, Modal, ModalFooter, ModalHeader,
+    PopoverMenuHandle, prelude::*,
 };
+use ui_input::InputField;
 use util::{ResultExt, TryFutureExt, maybe};
 use workspace::SERIALIZATION_THROTTLE_TIME;
 use workspace::{
@@ -134,10 +137,12 @@ impl StashKind {
 /// Prompts for an optional stash name. Confirming with an empty editor stashes
 /// without `--message`, letting git generate its usual "WIP on ..." description.
 struct StashMessageModal {
-    editor: Entity<Editor>,
+    input: Entity<InputField>,
     panel: WeakEntity<GitPanel>,
     kind: StashKind,
 }
+
+const STASH_MESSAGE_PLACEHOLDER: &str = "Optionally provide a stash message";
 
 impl StashMessageModal {
     fn new(
@@ -146,16 +151,8 @@ impl StashMessageModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Optionally provide a stash message", window, cx);
-            editor
-        });
-        Self {
-            editor,
-            panel,
-            kind,
-        }
+        let input = cx.new(|cx| InputField::new(window, cx, STASH_MESSAGE_PLACEHOLDER));
+        Self { input, panel, kind }
     }
 
     fn cancel(&mut self, _: &menu::Cancel, _window: &mut Window, cx: &mut Context<Self>) {
@@ -163,7 +160,7 @@ impl StashMessageModal {
     }
 
     fn confirm(&mut self, _: &menu::Confirm, _window: &mut Window, cx: &mut Context<Self>) {
-        let message = self.editor.read(cx).text(cx).trim().to_owned();
+        let message = self.input.read(cx).text(cx).trim().to_owned();
         let message = (!message.is_empty()).then_some(message);
         let kind = self.kind;
         self.panel
@@ -177,7 +174,7 @@ impl EventEmitter<DismissEvent> for StashMessageModal {}
 impl ModalView for StashMessageModal {}
 impl Focusable for StashMessageModal {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor.focus_handle(cx)
+        self.input.focus_handle(cx)
     }
 }
 
@@ -192,20 +189,32 @@ impl Render for StashMessageModal {
                 Modal::new("stash-message-modal", None)
                     .header(
                         ModalHeader::new()
-                            .icon(
-                                Icon::new(IconName::GitBranch)
-                                    .size(IconSize::Small)
-                                    .color(Color::Muted),
-                            )
                             .headline(self.kind.title())
                             .show_dismiss_button(true),
                     )
                     .child(
-                        div()
+                        v_flex()
                             .px(DIALOG_METRICS.padding_x)
-                            .pb(DIALOG_METRICS.footer_padding_bottom)
-                            .w_full()
-                            .child(self.editor.clone()),
+                            .child(self.input.clone()),
+                    )
+                    .footer(
+                        ModalFooter::new()
+                            .end_button(
+                                Button::new("stash-cancel", "Cancel")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Secondary)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.cancel(&menu::Cancel, window, cx);
+                                    })),
+                            )
+                            .end_button(
+                                Button::new("stash-confirm", "Stash")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Primary)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm(&menu::Confirm, window, cx);
+                                    })),
+                            ),
                     ),
             )
     }
@@ -353,24 +362,8 @@ pub(crate) fn commit_message_editor(
         window,
         cx,
     );
-    commit_editor.set_collaboration_hub(Box::new(project));
-    commit_editor.set_use_autoclose(false);
-    commit_editor.set_show_gutter(false, cx);
-    commit_editor.set_use_modal_editing(true);
-    commit_editor.set_show_wrap_guides(false, cx);
-    commit_editor.set_show_indent_guides(false, cx);
+    configure_commit_message_editor(&mut commit_editor, project, cx);
     commit_editor.set_placeholder_text("Enter commit message", window, cx);
-    commit_editor.set_custom_context_menu(|editor, _point, window, cx| {
-        let has_selection = editor.has_non_empty_selection(&editor.display_snapshot(cx));
-        let focus_handle = editor.focus_handle(cx);
-
-        Some(ContextMenu::build(window, cx, |menu, _, _| {
-            menu.context(focus_handle)
-                .action_disabled_when(!has_selection, "Cut", Box::new(editor::actions::Cut))
-                .action_disabled_when(!has_selection, "Copy", Box::new(editor::actions::Copy))
-                .action("Paste", Box::new(editor::actions::Paste))
-        }))
-    });
     commit_editor
 }
 
@@ -2476,7 +2469,7 @@ impl GitPanel {
         }
         Some(
             h_flex()
-                .gap_1()
+                .gap(px(4.))
                 .flex_shrink_0()
                 .when_some(branch, |this, branch| {
                     let focus_handle = Some(self.focus_handle(cx));
@@ -2849,27 +2842,6 @@ impl Panel for GitPanel {
 
     fn extend_row_menu(&self, menu: ContextMenu, _: &Window, cx: &App) -> ContextMenu {
         crate::git_tool_window::add_row_menu_entries(menu, &self.tool_window, cx)
-    }
-}
-
-pub(crate) fn git_commit_editor_style(font_size: gpui::Pixels, cx: &App) -> EditorStyle {
-    let settings = ThemeSettings::get_global(cx);
-
-    EditorStyle {
-        background: cx.theme().colors().editor_background,
-        local_player: cx.theme().players().local(),
-        text: TextStyle {
-            color: cx.theme().colors().text,
-            font_family: settings.buffer_font.family.clone(),
-            font_fallbacks: settings.buffer_font.fallbacks.clone(),
-            font_features: settings.buffer_font.features.clone(),
-            font_size: AbsoluteLength::from(font_size),
-            font_weight: settings.buffer_font.weight,
-            line_height: (font_size * settings.buffer_line_height.value()).into(),
-            ..Default::default()
-        },
-        syntax: cx.theme().syntax().clone(),
-        ..Default::default()
     }
 }
 

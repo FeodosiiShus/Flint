@@ -1237,7 +1237,6 @@ impl Element for TerminalElement {
                 let text_system = cx.text_system();
                 let player_color = theme.players().local();
                 let match_color = theme.colors().search_match_background;
-                let gutter;
                 let (dimensions, line_height_px) = {
                     let rem_size = window.rem_size();
                     let font_pixels = text_style.font_size.to_pixels(rem_size);
@@ -1248,10 +1247,10 @@ impl Element for TerminalElement {
                         .advance(font_id, font_pixels, 'm')
                         .unwrap()
                         .width;
-                    gutter = cell_width;
 
                     let mut size = bounds.size;
-                    size.width -= gutter;
+                    size.width = (size.width - px(32.)).max(Pixels::ZERO);
+                    size.height = (size.height - px(8.)).max(Pixels::ZERO);
                     let available_height = size.height;
 
                     // https://github.com/zed-industries/zed/issues/2750
@@ -1262,7 +1261,8 @@ impl Element for TerminalElement {
                     }
 
                     let mut origin = bounds.origin;
-                    origin.x += gutter;
+                    origin.x += px(16.);
+                    origin.y += px(4.);
 
                     let should_anchor_to_bottom = {
                         let content = self.terminal.read(cx).last_content();
@@ -1524,7 +1524,7 @@ impl Element for TerminalElement {
                         let element = render(&mut block_cx);
                         let mut element = div().occlude().child(element).into_any_element();
                         let available_space = size(
-                            AvailableSpace::Definite(dimensions.width() + gutter),
+                            AvailableSpace::Definite(dimensions.width() + px(32.)),
                             AvailableSpace::Definite(
                                 block.height as f32 * dimensions.line_height(),
                             ),

@@ -23,6 +23,7 @@ use gpui::{
     Subscription, Task, TaskExt, WeakEntity, Window, actions, px,
 };
 
+use picker::highlighted_match_with_paths::search_match_style;
 use picker::{
     Picker, PickerDelegate, ScrollBehavior,
     highlighted_match_with_paths::{HighlightedMatch, HighlightedMatchWithPaths},
@@ -32,7 +33,7 @@ use settings::{DefaultOpenBehavior, Settings, WorktreeId};
 
 use ui::{
     CloseButton, CloseButtonSize, ContextMenu, Divider, HighlightedLabel, KeyBinding, ListItem,
-    ListItemSpacing, ListSubHeader, PopoverMenu, PopoverMenuHandle, TintColor, Tooltip, prelude::*,
+    ListItemSpacing, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*,
 };
 use util::{ResultExt, paths::PathExt};
 use workspace::{
@@ -379,7 +380,6 @@ impl RecentProjects {
         let picker = cx.new(|cx| {
             Picker::list(delegate, window, cx)
                 .list_measure_all()
-                .initial_width(rems(42.))
                 .show_scrollbar(true)
         });
 
@@ -854,14 +854,35 @@ impl PickerDelegate for RecentProjectsDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         match self.filtered_entries.get(ix)? {
-            ProjectPickerEntry::Header(title) => Some(
-                v_flex()
-                    .w_full()
-                    .gap_1()
-                    .when(ix > 0, |this| this.mt_1().child(Divider::horizontal()))
-                    .child(ListSubHeader::new(title.clone()).inset(true))
-                    .into_any_element(),
-            ),
+            ProjectPickerEntry::Header(title) => {
+                let mut header = v_flex().w_full();
+                if ix > 0 {
+                    header = header.child(
+                        h_flex()
+                            .w_full()
+                            .h(px(13.))
+                            .px(px(14.))
+                            .items_center()
+                            .child(Divider::horizontal()),
+                    );
+                }
+                Some(
+                    header
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .h(px(24.))
+                                .px(px(14.))
+                                .items_center()
+                                .child(
+                                    Label::new(title.clone())
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            }
             ProjectPickerEntry::OpenFolder { index, positions } => {
                 let folder = self.open_folders.get(*index)?;
                 let name = folder.name.clone();
@@ -872,7 +893,8 @@ impl PickerDelegate for RecentProjectsDelegate {
                 let positions = positions.clone();
 
                 let secondary_actions = h_flex()
-                    .gap_1()
+                    .gap(px(2.))
+                    .items_center()
                     .child(
                         CloseButton::new(
                             ("remove-folder", worktree_id.to_usize()),
@@ -902,53 +924,61 @@ impl PickerDelegate for RecentProjectsDelegate {
                     )
                     .into_any_element();
 
-                Some(
-                    ListItem::new(ix)
-                        .toggle_state(selected)
-                        .inset(true)
-                        .spacing(ListItemSpacing::Sparse)
-                        .child(
-                            h_flex()
-                                .id("open_folder_item")
-                                .w_full()
-                                .min_w_0()
-                                .gap_2p5()
-                                .child(
-                                    v_flex()
-                                        .min_w_0()
-                                        .child(
-                                            h_flex()
-                                                .gap_1()
-                                                .child(HighlightedLabel::new(
-                                                    name.to_string(),
-                                                    positions,
-                                                ))
-                                                .when_some(branch, |this, branch| {
-                                                    this.child(
-                                                        Label::new(branch)
-                                                            .color(Color::Muted)
-                                                            .truncate(),
-                                                    )
-                                                })
-                                                .when(is_active, |this| {
-                                                    this.child(
+                let item = ListItem::new(ix)
+                    .toggle_state(selected)
+                    .inset(true)
+                    .spacing(ListItemSpacing::Dense)
+                    .height(px(44.))
+                    .child(
+                        h_flex()
+                            .id("open_folder_item")
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(8.))
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .child(
+                                        h_flex()
+                                            .min_w_0()
+                                            .gap(px(6.))
+                                            .child(
+                                                HighlightedLabel::new(name.to_string(), positions)
+                                                    .highlight_style(search_match_style(cx)),
+                                            )
+                                            .when_some(branch, |this, branch| {
+                                                this.child(
+                                                    Label::new(branch)
+                                                        .size(LabelSize::Small)
+                                                        .color(Color::Placeholder)
+                                                        .truncate(),
+                                                )
+                                            })
+                                            .when(is_active, |this| {
+                                                this.child(
+                                                    h_flex().pl(px(2.)).child(
                                                         Icon::new(IconName::Check)
-                                                            .size(IconSize::Small)
-                                                            .color(Color::Accent),
-                                                    )
-                                                }),
-                                        )
-                                        .child(
-                                            Label::new(path.to_string_lossy().to_string())
-                                                .size(LabelSize::Small)
-                                                .color(Color::Muted),
-                                        ),
-                                ),
-                        )
-                        .end_slot(secondary_actions)
+                                                            .size(IconSize::Medium)
+                                                            .color(Color::Muted),
+                                                    ),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        Label::new(path.to_string_lossy().to_string())
+                                            .size(LabelSize::Small)
+                                            .color(Color::Placeholder),
+                                    ),
+                            ),
+                    );
+                Some(if selected {
+                    item.end_slot(secondary_actions).into_any_element()
+                } else {
+                    item.end_slot(secondary_actions)
                         .show_end_slot_on_hover()
-                        .into_any_element(),
-                )
+                        .into_any_element()
+                })
             }
             ProjectPickerEntry::OpenProject(hit) => {
                 let open_project = self.open_projects.get(hit.candidate_id)?;
@@ -983,7 +1013,8 @@ impl PickerDelegate for RecentProjectsDelegate {
                 let candidate_id = hit.candidate_id;
                 let has_several_projects = self.open_projects.len() >= 2;
                 let secondary_actions = h_flex()
-                    .gap_0p5()
+                    .gap(px(2.))
+                    .items_center()
                     .when(has_several_projects, |this| {
                         this.child(
                             IconButton::new("move_to_new_window", IconName::ArrowUpRight)
@@ -1039,24 +1070,28 @@ impl PickerDelegate for RecentProjectsDelegate {
                     )
                     .into_any_element();
 
-                Some(
-                    ListItem::new(ix)
-                        .inset(true)
-                        .toggle_state(selected)
-                        .spacing(ListItemSpacing::Sparse)
-                        .child(
-                            h_flex()
-                                .id("open_project_info_container")
-                                .w_full()
-                                .min_w_0()
-                                .gap_2p5()
-                                .child(highlighted_match.render(window, cx))
-                                .tooltip(Tooltip::text(tooltip_path)),
-                        )
-                        .end_slot(secondary_actions)
+                let item = ListItem::new(ix)
+                    .inset(true)
+                    .toggle_state(selected)
+                    .spacing(ListItemSpacing::Dense)
+                    .height(px(44.))
+                    .child(
+                        h_flex()
+                            .id("open_project_info_container")
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(8.))
+                            .items_center()
+                            .child(highlighted_match.render(window, cx))
+                            .tooltip(Tooltip::text(tooltip_path)),
+                    );
+                Some(if selected {
+                    item.end_slot(secondary_actions).into_any_element()
+                } else {
+                    item.end_slot(secondary_actions)
                         .show_end_slot_on_hover()
-                        .into_any_element(),
-                )
+                        .into_any_element()
+                })
             }
             ProjectPickerEntry::RecentProject(hit) => {
                 let workspace = self.workspaces.get(hit.candidate_id)?;
@@ -1112,7 +1147,8 @@ impl PickerDelegate for RecentProjectsDelegate {
                 };
 
                 let secondary_actions = h_flex()
-                    .gap_px()
+                    .gap(px(2.))
+                    .items_center()
                     .child(
                         IconButton::new("add_to_workspace", IconName::FolderInclude)
                             .icon_size(IconSize::Small)
@@ -1181,32 +1217,36 @@ impl PickerDelegate for RecentProjectsDelegate {
                     )
                     .into_any_element();
 
-                Some(
-                    ListItem::new(ix)
-                        .toggle_state(selected)
-                        .inset(true)
-                        .spacing(ListItemSpacing::Sparse)
-                        .child(
-                            h_flex()
-                                .id("project_info_container")
-                                .w_full()
-                                .min_w_0()
-                                .gap_2p5()
-                                .flex_grow_1()
-                                .child(highlighted_match.render(window, cx))
-                                .tooltip(move |_, cx| {
-                                    Tooltip::with_meta(
-                                        primary_confirm_tooltip,
-                                        None,
-                                        tooltip_path.clone(),
-                                        cx,
-                                    )
-                                }),
-                        )
-                        .end_slot(secondary_actions)
+                let item = ListItem::new(ix)
+                    .toggle_state(selected)
+                    .inset(true)
+                    .spacing(ListItemSpacing::Dense)
+                    .height(px(44.))
+                    .child(
+                        h_flex()
+                            .id("project_info_container")
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(8.))
+                            .items_center()
+                            .flex_grow_1()
+                            .child(highlighted_match.render(window, cx))
+                            .tooltip(move |_, cx| {
+                                Tooltip::with_meta(
+                                    primary_confirm_tooltip,
+                                    None,
+                                    tooltip_path.clone(),
+                                    cx,
+                                )
+                            }),
+                    );
+                Some(if selected {
+                    item.end_slot(secondary_actions).into_any_element()
+                } else {
+                    item.end_slot(secondary_actions)
                         .show_end_slot_on_hover()
-                        .into_any_element(),
-                )
+                        .into_any_element()
+                })
             }
         }
     }
@@ -1241,6 +1281,8 @@ impl PickerDelegate for RecentProjectsDelegate {
         let secondary_footer_actions: Option<AnyElement> = match selected_entry {
             Some(ProjectPickerEntry::OpenFolder { .. }) => Some(
                 Button::new("remove_selected", "Remove Folder")
+                    .style(ButtonStyle::Ghost)
+                    .color(Color::Muted)
                     .key_binding(KeyBinding::for_action_in(
                         &RemoveSelected,
                         &focus_handle,
@@ -1253,6 +1295,8 @@ impl PickerDelegate for RecentProjectsDelegate {
             ),
             Some(ProjectPickerEntry::OpenProject(_)) if !is_current_workspace_entry => Some(
                 Button::new("remove_selected", "Close Project")
+                    .style(ButtonStyle::Ghost)
+                    .color(Color::Muted)
                     .key_binding(KeyBinding::for_action_in(
                         &RemoveSelected,
                         &focus_handle,
@@ -1265,6 +1309,8 @@ impl PickerDelegate for RecentProjectsDelegate {
             ),
             Some(ProjectPickerEntry::RecentProject(_)) => Some(
                 Button::new("delete_recent", "Remove")
+                    .style(ButtonStyle::Ghost)
+                    .color(Color::Muted)
                     .key_binding(KeyBinding::for_action_in(
                         &RemoveSelected,
                         &focus_handle,
@@ -1279,171 +1325,200 @@ impl PickerDelegate for RecentProjectsDelegate {
         };
 
         Some(
-            h_flex()
-                .flex_1()
-                .p_1p5()
-                .gap_1()
-                .justify_end()
-                .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
-                .when_some(secondary_footer_actions, |this, actions| {
-                    this.child(actions)
-                })
-                .map(|this| {
-                    if is_already_open_entry {
-                        this.when(show_move_to_new_window, |this| {
-                            this.child({
-                                let open_projects = self.open_projects.clone();
-                                let selected_index = self.selected_index;
-                                let filtered_entries = self.filtered_entries.clone();
-                                Button::new("move_to_new_window", "New Window")
-                                    .key_binding(KeyBinding::for_action_in(
-                                        &menu::SecondaryConfirm,
-                                        &focus_handle,
-                                        cx,
-                                    ))
-                                    .on_click(move |_, window, cx| {
-                                        let open_project =
-                                            match filtered_entries.get(selected_index) {
-                                                Some(ProjectPickerEntry::OpenProject(hit)) => {
-                                                    open_projects.get(hit.candidate_id).cloned()
-                                                }
-                                                _ => None,
-                                            };
-                                        if let Some(open_project) = open_project {
-                                            move_open_project_to_new_window(
-                                                open_project.workspace,
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    })
-                            })
-                        })
-                        .child(
-                            Button::new("activate", "Activate")
-                                .key_binding(KeyBinding::for_action_in(
-                                    &menu::Confirm,
-                                    &focus_handle,
-                                    cx,
-                                ))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(menu::Confirm.boxed_clone(), cx)
-                                }),
-                        )
-                    } else if self.create_new_window {
-                        this.child(
-                            Button::new("open_here", "This Window")
-                                .key_binding(KeyBinding::for_action_in(
-                                    &menu::SecondaryConfirm,
-                                    &focus_handle,
-                                    cx,
-                                ))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(menu::SecondaryConfirm.boxed_clone(), cx)
-                                }),
-                        )
-                        .child(
-                            Button::new("open_new_window", "Open")
-                                .key_binding(KeyBinding::for_action_in(
-                                    &menu::Confirm,
-                                    &focus_handle,
-                                    cx,
-                                ))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(menu::Confirm.boxed_clone(), cx)
-                                }),
-                        )
-                    } else {
-                        this.child(
-                            Button::new("open_new_window", "New Window")
-                                .key_binding(KeyBinding::for_action_in(
-                                    &menu::SecondaryConfirm,
-                                    &focus_handle,
-                                    cx,
-                                ))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(menu::SecondaryConfirm.boxed_clone(), cx)
-                                }),
-                        )
-                        .child(
-                            Button::new("open_here", "Open")
-                                .key_binding(KeyBinding::for_action_in(
-                                    &menu::Confirm,
-                                    &focus_handle,
-                                    cx,
-                                ))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(menu::Confirm.boxed_clone(), cx)
-                                }),
-                        )
-                    }
-                })
-                .child(Divider::vertical())
+            v_flex()
+                .w_full()
+                .flex_none()
+                .child(Divider::horizontal())
                 .child(
-                    PopoverMenu::new("actions-menu-popover")
-                        .with_handle(self.actions_menu_handle.clone())
-                        .anchor(gpui::Anchor::BottomRight)
-                        .offset(gpui::Point {
-                            x: px(0.0),
-                            y: px(-2.0),
+                    h_flex()
+                        .w_full()
+                        .h(px(36.))
+                        .px(px(8.))
+                        .gap(px(2.))
+                        .items_center()
+                        .child(div().flex_1())
+                        .when_some(secondary_footer_actions, |this, actions| {
+                            this.child(actions)
                         })
-                        .trigger(
-                            Button::new("actions-trigger", "Actions")
-                                .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                                .key_binding(KeyBinding::for_action_in(
-                                    &ToggleActionsMenu,
-                                    &focus_handle,
-                                    cx,
-                                )),
-                        )
-                        .menu({
-                            let focus_handle = focus_handle.clone();
-                            let workspace_handle = self.workspace.clone();
-                            let create_new_window = self.create_new_window;
-                            let open_action = workspace::Open {
-                                create_new_window: Some(create_new_window),
-                            };
-                            let show_add_to_workspace = match selected_entry {
-                                Some(ProjectPickerEntry::RecentProject(hit)) => {
-                                    self.workspaces.get(hit.candidate_id).is_some()
-                                }
-                                _ => false,
-                            };
-
-                            move |window, cx| {
-                                Some(ContextMenu::build(window, cx, {
-                                    let focus_handle = focus_handle.clone();
-                                    let workspace_handle = workspace_handle.clone();
-                                    let open_action = open_action.clone();
-                                    move |menu, _, _| {
-                                        menu.context(focus_handle)
-                                            .when(show_add_to_workspace, |menu| {
-                                                menu.action(
-                                                    "Add Folder to this Project",
-                                                    AddToWorkspace.boxed_clone(),
-                                                )
-                                                .separator()
-                                            })
-                                            .entry(
-                                                "Open Local Folders",
-                                                Some(open_action.boxed_clone()),
+                        .map(|this| {
+                            if is_already_open_entry {
+                                this.when(show_move_to_new_window, |this| {
+                                    this.child({
+                                        let open_projects = self.open_projects.clone();
+                                        let selected_index = self.selected_index;
+                                        let filtered_entries = self.filtered_entries.clone();
+                                        Button::new("move_to_new_window", "New Window")
+                                            .style(ButtonStyle::Ghost)
+                                            .color(Color::Muted)
+                                            .key_binding(KeyBinding::for_action_in(
+                                                &menu::SecondaryConfirm,
+                                                &focus_handle,
+                                                cx,
+                                            ))
+                                            .on_click(move |_, window, cx| {
+                                                let open_project = match filtered_entries
+                                                    .get(selected_index)
                                                 {
-                                                    let workspace_handle = workspace_handle.clone();
-                                                    move |window, cx| {
-                                                        open_local_project(
-                                                            workspace_handle.clone(),
-                                                            create_new_window,
-                                                            window,
-                                                            cx,
-                                                        );
+                                                    Some(ProjectPickerEntry::OpenProject(hit)) => {
+                                                        open_projects.get(hit.candidate_id).cloned()
                                                     }
-                                                },
+                                                    _ => None,
+                                                };
+                                                if let Some(open_project) = open_project {
+                                                    move_open_project_to_new_window(
+                                                        open_project.workspace,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }
+                                            })
+                                    })
+                                })
+                                .child(
+                                    Button::new("activate", "Activate")
+                                        .style(ButtonStyle::Ghost)
+                                        .color(Color::Muted)
+                                        .key_binding(KeyBinding::for_action_in(
+                                            &menu::Confirm,
+                                            &focus_handle,
+                                            cx,
+                                        ))
+                                        .on_click(|_, window, cx| {
+                                            window.dispatch_action(menu::Confirm.boxed_clone(), cx)
+                                        }),
+                                )
+                            } else if self.create_new_window {
+                                this.child(
+                                    Button::new("open_here", "This Window")
+                                        .style(ButtonStyle::Ghost)
+                                        .color(Color::Muted)
+                                        .key_binding(KeyBinding::for_action_in(
+                                            &menu::SecondaryConfirm,
+                                            &focus_handle,
+                                            cx,
+                                        ))
+                                        .on_click(|_, window, cx| {
+                                            window.dispatch_action(
+                                                menu::SecondaryConfirm.boxed_clone(),
+                                                cx,
                                             )
-                                    }
-                                }))
+                                        }),
+                                )
+                                .child(
+                                    Button::new("open_new_window", "Open")
+                                        .style(ButtonStyle::Ghost)
+                                        .color(Color::Muted)
+                                        .key_binding(KeyBinding::for_action_in(
+                                            &menu::Confirm,
+                                            &focus_handle,
+                                            cx,
+                                        ))
+                                        .on_click(|_, window, cx| {
+                                            window.dispatch_action(menu::Confirm.boxed_clone(), cx)
+                                        }),
+                                )
+                            } else {
+                                this.child(
+                                    Button::new("open_new_window", "New Window")
+                                        .style(ButtonStyle::Ghost)
+                                        .color(Color::Muted)
+                                        .key_binding(KeyBinding::for_action_in(
+                                            &menu::SecondaryConfirm,
+                                            &focus_handle,
+                                            cx,
+                                        ))
+                                        .on_click(|_, window, cx| {
+                                            window.dispatch_action(
+                                                menu::SecondaryConfirm.boxed_clone(),
+                                                cx,
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    Button::new("open_here", "Open")
+                                        .style(ButtonStyle::Ghost)
+                                        .color(Color::Muted)
+                                        .key_binding(KeyBinding::for_action_in(
+                                            &menu::Confirm,
+                                            &focus_handle,
+                                            cx,
+                                        ))
+                                        .on_click(|_, window, cx| {
+                                            window.dispatch_action(menu::Confirm.boxed_clone(), cx)
+                                        }),
+                                )
                             }
-                        }),
+                        })
+                        .child(h_flex().flex_none().px(px(6.)).child(Divider::vertical()))
+                        .child(
+                            PopoverMenu::new("actions-menu-popover")
+                                .with_handle(self.actions_menu_handle.clone())
+                                .anchor(gpui::Anchor::BottomRight)
+                                .offset(gpui::Point {
+                                    x: px(0.0),
+                                    y: px(-4.0),
+                                })
+                                .trigger(
+                                    Button::new("actions-trigger", "Actions")
+                                        .style(ButtonStyle::Ghost)
+                                        .color(Color::Muted)
+                                        .selected_label_color(Color::Default)
+                                        .selected_style(ButtonStyle::Secondary)
+                                        .key_binding(KeyBinding::for_action_in(
+                                            &ToggleActionsMenu,
+                                            &focus_handle,
+                                            cx,
+                                        )),
+                                )
+                                .menu({
+                                    let focus_handle = focus_handle.clone();
+                                    let workspace_handle = self.workspace.clone();
+                                    let create_new_window = self.create_new_window;
+                                    let open_action = workspace::Open {
+                                        create_new_window: Some(create_new_window),
+                                    };
+                                    let show_add_to_workspace = match selected_entry {
+                                        Some(ProjectPickerEntry::RecentProject(hit)) => {
+                                            self.workspaces.get(hit.candidate_id).is_some()
+                                        }
+                                        _ => false,
+                                    };
+
+                                    move |window, cx| {
+                                        Some(ContextMenu::build(window, cx, {
+                                            let focus_handle = focus_handle.clone();
+                                            let workspace_handle = workspace_handle.clone();
+                                            let open_action = open_action.clone();
+                                            move |menu, _, _| {
+                                                menu.context(focus_handle)
+                                                    .when(show_add_to_workspace, |menu| {
+                                                        menu.action(
+                                                            "Add Folder to this Project",
+                                                            AddToWorkspace.boxed_clone(),
+                                                        )
+                                                        .separator()
+                                                    })
+                                                    .entry(
+                                                        "Open Local Folders",
+                                                        Some(open_action.boxed_clone()),
+                                                        {
+                                                            let workspace_handle =
+                                                                workspace_handle.clone();
+                                                            move |window, cx| {
+                                                                open_local_project(
+                                                                    workspace_handle.clone(),
+                                                                    create_new_window,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            }
+                                                        },
+                                                    )
+                                            }
+                                        }))
+                                    }
+                                }),
+                        ),
                 )
                 .into_any(),
         )

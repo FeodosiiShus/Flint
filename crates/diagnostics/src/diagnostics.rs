@@ -52,9 +52,9 @@ use std::{
 };
 use text::{BufferId, OffsetRangeExt};
 use theme::ActiveTheme;
-use toolbar_controls::DiagnosticsToolbarEditor;
 pub use toolbar_controls::ToolbarControls;
-use ui::{Icon, IconName, Label, h_flex, prelude::*};
+use toolbar_controls::render_controls;
+use ui::{Icon, IconName, Label, danger_color, h_flex, prelude::*, waiting_color};
 use util::ResultExt;
 use workspace::{
     ItemNavHistory, Workspace,
@@ -98,22 +98,20 @@ pub(crate) struct ProjectDiagnosticsEditor {
     workspace: WeakEntity<Workspace>,
     focus_handle: FocusHandle,
     editor: Entity<Editor>,
-    diagnostics: HashMap<BufferId, Vec<DiagnosticEntry<text::Anchor>>>,
+    pub(crate) diagnostics: HashMap<BufferId, Vec<DiagnosticEntry<text::Anchor>>>,
     blocks: HashMap<BufferId, Vec<CustomBlockId>>,
     summary: DiagnosticSummary,
     multibuffer: Entity<MultiBuffer>,
     paths_to_update: BTreeSet<ProjectPath>,
-    include_warnings: bool,
-    update_excerpts_task: Option<Task<Result<()>>>,
+    pub(crate) include_warnings: bool,
+    pub(crate) update_excerpts_task: Option<Task<Result<()>>>,
     diagnostic_summary_update: Task<()>,
     _subscription: Subscription,
 }
 
 impl EventEmitter<EditorEvent> for ProjectDiagnosticsEditor {}
-
 const DIAGNOSTICS_UPDATE_DEBOUNCE: Duration = Duration::from_millis(50);
 const DIAGNOSTICS_SUMMARY_UPDATE_DEBOUNCE: Duration = Duration::from_millis(30);
-
 impl Render for ProjectDiagnosticsEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let background = cx.theme().colors().editor_background;
@@ -130,13 +128,37 @@ impl Render for ProjectDiagnosticsEditor {
                 } else {
                     SharedString::new_static("No errors in workspace")
                 };
+                let icon = if self.summary.warning_count == 0 {
+                    IconName::InspectionsOk
+                } else {
+                    IconName::Warning
+                };
+                let mut empty_state = ui::EmptyState::new(icon, label);
+                if self.summary.warning_count > 0 {
+                    let plural_suffix = if self.summary.warning_count > 1 {
+                        "s"
+                    } else {
+                        ""
+                    };
+                    let label = format!(
+                        "Show {} warning{}",
+                        self.summary.warning_count, plural_suffix
+                    );
+                    empty_state = empty_state.action(
+                        Button::new("diagnostics-show-warning-label", label)
+                            .size(ButtonSize::Medium)
+                            .style(ButtonStyle::Secondary)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_warnings(&Default::default(), window, cx);
+                                cx.notify();
+                            })),
+                    );
+                }
                 v_flex()
                     .key_context("EmptyPane")
                     .size_full()
-                    .gap_1()
-                    .justify_center()
-                    .items_center()
-                    .text_center()
+                    .px(px(16.))
+                    .py(px(16.))
                     .bg(background)
                     .child(ui::background_image_layer(
                         ui::BackgroundImageTarget::EditorAndTools,
@@ -145,26 +167,7 @@ impl Render for ProjectDiagnosticsEditor {
                         true,
                         gpui::Corners::default(),
                     ))
-                    .child(Label::new(label).color(Color::Muted))
-                    .when(self.summary.warning_count > 0, |this| {
-                        let plural_suffix = if self.summary.warning_count > 1 {
-                            "s"
-                        } else {
-                            ""
-                        };
-                        let label = format!(
-                            "Show {} warning{}",
-                            self.summary.warning_count, plural_suffix
-                        );
-                        this.child(
-                            Button::new("diagnostics-show-warning-label", label).on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.toggle_warnings(&Default::default(), window, cx);
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                    })
+                    .child(empty_state)
             } else {
                 div().size_full().child(self.editor.clone())
             };
@@ -178,13 +181,11 @@ impl Render for ProjectDiagnosticsEditor {
             .child(child)
     }
 }
-
 #[derive(PartialEq, Eq, Copy, Clone, Debug)]
 enum RetainExcerpts {
     All,
     Dirty,
 }
-
 impl ProjectDiagnosticsEditor {
     fn new(
         include_warnings: bool,
@@ -373,6 +374,7 @@ impl ProjectDiagnosticsEditor {
                 let Some(path) = this.update(cx, |this, cx| {
                     let Some(path) = this.paths_to_update.pop_first() else {
                         this.update_excerpts_task = None;
+                        cx.emit(EditorEvent::TitleChanged);
                         cx.notify();
                         return None;
                     };
@@ -402,9 +404,15 @@ impl ProjectDiagnosticsEditor {
             }
             Ok(())
         }));
+        cx.emit(EditorEvent::TitleChanged);
     }
 
-    fn toggle_warnings(&mut self, _: &ToggleWarnings, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_warnings(
+        &mut self,
+        _: &ToggleWarnings,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.set_global(IncludeWarnings(!self.include_warnings));
     }
 
@@ -416,6 +424,7 @@ impl ProjectDiagnosticsEditor {
     ) {
         if self.update_excerpts_task.is_some() {
             self.update_excerpts_task = None;
+            cx.emit(EditorEvent::TitleChanged);
         } else {
             self.refresh(window, cx);
         }
@@ -436,7 +445,7 @@ impl ProjectDiagnosticsEditor {
     }
 
     /// Clears all diagnostics in this view, and refetches them from the project.
-    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.diagnostics.clear();
         self.editor.update(cx, |editor, cx| {
             for (_, block_ids) in self.blocks.drain() {
@@ -454,6 +463,7 @@ impl ProjectDiagnosticsEditor {
         });
 
         self.update_stale_excerpts(window, cx);
+        cx.emit(EditorEvent::TitleChanged);
     }
 
     fn diagnostics_are_unchanged(
@@ -749,16 +759,16 @@ impl Item for ProjectDiagnosticsEditor {
         "Diagnostics".into()
     }
 
-    fn tab_content(&self, params: TabContentParams, _window: &Window, _: &App) -> AnyElement {
+    fn tab_content(&self, params: TabContentParams, _window: &Window, cx: &App) -> AnyElement {
         h_flex()
-            .gap_1()
+            .gap(px(4.))
             .when(
                 self.summary.error_count == 0 && self.summary.warning_count == 0,
                 |then| {
                     then.child(
                         h_flex()
-                            .gap_1()
-                            .child(Icon::new(IconName::Check).color(Color::Success))
+                            .gap(px(4.))
+                            .child(Icon::new(IconName::Check).color(Color::Created))
                             .child(Label::new("No problems").color(params.text_color())),
                     )
                 },
@@ -766,8 +776,8 @@ impl Item for ProjectDiagnosticsEditor {
             .when(self.summary.error_count > 0, |then| {
                 then.child(
                     h_flex()
-                        .gap_1()
-                        .child(Icon::new(IconName::XCircle).color(Color::Error))
+                        .gap(px(4.))
+                        .child(Icon::new(IconName::XCircle).color(Color::Custom(danger_color(cx))))
                         .child(
                             Label::new(self.summary.error_count.to_string())
                                 .color(params.text_color()),
@@ -777,8 +787,8 @@ impl Item for ProjectDiagnosticsEditor {
             .when(self.summary.warning_count > 0, |then| {
                 then.child(
                     h_flex()
-                        .gap_1()
-                        .child(Icon::new(IconName::Warning).color(Color::Warning))
+                        .gap(px(4.))
+                        .child(Icon::new(IconName::Warning).color(waiting_color(cx)))
                         .child(
                             Label::new(self.summary.warning_count.to_string())
                                 .color(params.text_color()),
@@ -786,6 +796,31 @@ impl Item for ProjectDiagnosticsEditor {
                 )
             })
             .into_any_element()
+    }
+
+    fn tab_bar_actions(&self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let is_updating = self.update_excerpts_task.is_some()
+            || self
+                .project
+                .read(cx)
+                .language_servers_running_disk_based_diagnostics(cx)
+                .next()
+                .is_some();
+        Some(render_controls(
+            self.include_warnings,
+            is_updating,
+            cx,
+            |this, _, cx| {
+                this.update_excerpts_task = None;
+                cx.emit(EditorEvent::TitleChanged);
+                cx.notify();
+            },
+            |this, window, cx| this.refresh(window, cx),
+            |this, window, cx| {
+                this.toggle_warnings(&Default::default(), window, cx);
+                cx.notify();
+            },
+        ))
     }
 
     fn for_each_project_item(
@@ -911,73 +946,6 @@ impl Item for ProjectDiagnosticsEditor {
     }
 }
 
-impl DiagnosticsToolbarEditor for WeakEntity<ProjectDiagnosticsEditor> {
-    fn include_warnings(&self, cx: &App) -> bool {
-        self.read_with(cx, |project_diagnostics_editor, _cx| {
-            project_diagnostics_editor.include_warnings
-        })
-        .unwrap_or(false)
-    }
-
-    fn is_updating(&self, cx: &App) -> bool {
-        self.read_with(cx, |project_diagnostics_editor, cx| {
-            project_diagnostics_editor.update_excerpts_task.is_some()
-                || project_diagnostics_editor
-                    .project
-                    .read(cx)
-                    .language_servers_running_disk_based_diagnostics(cx)
-                    .next()
-                    .is_some()
-        })
-        .unwrap_or(false)
-    }
-
-    fn stop_updating(&self, cx: &mut App) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "The error has to be handled"
-        )]
-        let _ = self.update(cx, |project_diagnostics_editor, cx| {
-            project_diagnostics_editor.update_excerpts_task = None;
-            cx.notify();
-        });
-    }
-
-    fn refresh_diagnostics(&self, window: &mut Window, cx: &mut App) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "The error has to be handled"
-        )]
-        let _ = self.update(cx, |project_diagnostics_editor, cx| {
-            project_diagnostics_editor.refresh(window, cx);
-        });
-    }
-
-    fn toggle_warnings(&self, window: &mut Window, cx: &mut App) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "The error has to be handled"
-        )]
-        let _ = self.update(cx, |project_diagnostics_editor, cx| {
-            project_diagnostics_editor.toggle_warnings(&Default::default(), window, cx);
-        });
-    }
-
-    fn get_diagnostics_for_buffer(
-        &self,
-        buffer_id: text::BufferId,
-        cx: &App,
-    ) -> Vec<language::DiagnosticEntry<text::Anchor>> {
-        self.read_with(cx, |project_diagnostics_editor, _cx| {
-            project_diagnostics_editor
-                .diagnostics
-                .get(&buffer_id)
-                .cloned()
-                .unwrap_or_default()
-        })
-        .unwrap_or_default()
-    }
-}
 const DIAGNOSTIC_EXPANSION_ROW_LIMIT: u32 = 32;
 
 async fn context_range_for_entry(

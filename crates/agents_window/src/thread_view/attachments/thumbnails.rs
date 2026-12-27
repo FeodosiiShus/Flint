@@ -6,7 +6,7 @@ pub(in crate::thread_view) fn sent_images(row: usize, images: &[Arc<Image>]) -> 
     h_flex()
         .flex_wrap()
         .justify_end()
-        .gap_2()
+        .gap(px(8.))
         .children(images.iter().enumerate().map(|(index, image)| {
             let number = index + 1;
             div().flex_none().child(viewable(

@@ -22,7 +22,7 @@ use gpui::{
     StyledImage as _, Subscription, Task, WeakEntity, Window, img,
 };
 use pulldown_cmark::{Event, Parser, Tag, TagEnd, TextMergeStream};
-use ui::{ContextMenu, Tooltip, prelude::*, right_click_menu};
+use ui::{ContextMenu, GLASS_RADIUS_MEDIUM, ListItem, Tooltip, prelude::*, right_click_menu};
 use util::{ResultExt as _, size::format_file_size};
 use workspace::AppState;
 
@@ -31,11 +31,11 @@ mod remembered;
 use super::{
     links::{self, LinkTarget},
     picture_viewer::{ViewPictures, ViewedPicture},
-    pictures::{rendered, shown_size},
+    pictures::{file_shown_size, rendered},
     timeline::{Timeline, TimelineEvent},
 };
 use crate::{
-    design::{BLOCK_GAP, BUBBLE_RADIUS},
+    design::BLOCK_GAP,
     inspector, open_in_editor,
     text_style::{AgentText, StyledAgentText as _},
     thread::{AgentFile, FileKind, FileSource, decode_picture, size_in},
@@ -44,8 +44,8 @@ use crate::{
 /// A larger picture is not read for its thumbnail.
 const MAX_THUMBNAIL_BYTES: u64 = 32 * 1024 * 1024;
 /// The largest first frame that is kept, twice the largest size it is shown in.
-const POSTER_WIDTH: u32 = 1440;
-const POSTER_HEIGHT: u32 = 800;
+const POSTER_WIDTH: u32 = 960;
+const POSTER_HEIGHT: u32 = 720;
 const PICTURE_CANNOT_BE_READ: &str = "Can't be read";
 /// Files that are handed over rather than read as source, besides pictures, videos and sound.
 const DOCUMENT_EXTENSIONS: &[&str] = &[
@@ -311,14 +311,14 @@ fn spaced_size(size: u64) -> String {
 
 fn picture_thumbnail(bytes: &[u8]) -> Result<Thumbnail> {
     let picture = decode_picture(bytes)?;
-    let shown = shown_size(gpui::size(picture.width(), picture.height()));
+    let shown = file_shown_size(gpui::size(picture.width(), picture.height()));
     Ok((Arc::new(rendered(picture, shown)), shown))
 }
 
 fn video_thumbnail(path: &Path) -> Result<Thumbnail> {
     let poster = media_viewer::video_poster(path, POSTER_WIDTH, POSTER_HEIGHT)?;
     let pixels = poster.size(0);
-    let shown = shown_size(gpui::size(
+    let shown = file_shown_size(gpui::size(
         pixels.width.0.unsigned_abs(),
         pixels.height.0.unsigned_abs(),
     ));
@@ -561,10 +561,18 @@ fn picture(
             .justify_center()
             .child(
                 div()
-                    .p_1()
+                    .size(px(40.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .rounded_full()
-                    .bg(gpui::black().opacity(0.55))
-                    .child(Icon::new(IconName::PlayFilled).color(Color::Custom(gpui::white()))),
+                    .bg(gpui::black().opacity(0.62))
+                    .child(
+                        Icon::new(IconName::PlayFilled)
+                            .size(IconSize::Medium)
+                            .color(Color::Custom(gpui::white())),
+                    ),
             )
     });
     let ready = format!("{selector}-thumbnail-ready");
@@ -579,17 +587,14 @@ fn picture(
         .w(px(shown.width))
         .max_w_full()
         .aspect_ratio(shown.width / shown.height)
+        .rounded(GLASS_RADIUS_MEDIUM)
+        .overflow_hidden()
         .children(frame.map(|frame| {
             div()
                 .debug_selector(move || ready)
                 .absolute()
                 .inset_0()
-                .child(
-                    img(frame)
-                        .size_full()
-                        .rounded(BUBBLE_RADIUS)
-                        .object_fit(ObjectFit::Contain),
-                )
+                .child(img(frame).size_full().object_fit(ObjectFit::Contain))
         }))
         .children(play);
     (picture, Some(tooltip.into()))
@@ -612,38 +617,40 @@ fn row_of_text(
     // A video that was read and has no frame is as little to be seen as a missing file.
     let is_muted = is_missing || (kind == FileKind::Video && !detail.is_empty());
     let colors = cx.theme().colors();
-    let hover = colors.ghost_element_hover;
     let name_color = if is_muted {
         colors.text_muted
     } else {
         colors.text
     };
     let missing = format!("{selector}-missing");
-    let row = h_flex()
-        .min_w_0()
-        .ml_neg_2()
-        .px_2()
-        .py_0p5()
-        .gap_2()
-        .rounded(BUBBLE_RADIUS)
-        .hover(move |style| style.bg(hover))
-        .child(Icon::new(icon).color(Color::Muted))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .agent_text(AgentText::Body, cx)
-                .text_color(name_color)
-                .child(file.name.clone()),
-        )
-        .child(
-            div()
-                .when(is_missing, |this| this.debug_selector(move || missing))
-                .flex_none()
-                .agent_text(AgentText::Caption, cx)
-                .text_color(colors.text_muted)
-                .child(detail),
-        );
+    let row = div().min_w_0().mx(px(-8.)).child(
+        ListItem::new(SharedString::from(format!("{selector}-row")))
+            .rounded()
+            .horizontal_padding(px(8.), px(8.))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(Icon::new(icon).size(IconSize::Medium).color(Color::Muted))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .agent_text(AgentText::Body, cx)
+                            .text_color(name_color)
+                            .child(file.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .when(is_missing, |this| this.debug_selector(move || missing))
+                            .flex_none()
+                            .agent_text(AgentText::Caption, cx)
+                            .text_color(colors.text_placeholder)
+                            .child(detail),
+                    ),
+            ),
+    );
     (row, None)
 }
 
@@ -754,7 +761,7 @@ pub(super) async fn read_size(source: FileSource, fs: Arc<dyn Fs>) -> Option<Siz
         }
         FileSource::Remote(_) => None,
     };
-    size.map(shown_size)
+    size.map(file_shown_size)
 }
 
 pub(super) fn remember_size(key: u64, shown: Size<f32>, cx: &mut App) {

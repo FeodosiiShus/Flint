@@ -557,7 +557,7 @@ async fn a_picture_drawn_again_is_there_at_once_while_the_answer_is_typed(cx: &m
 /// As large as a picture is shown at all, so that a few of them fill what is kept of frames.
 fn wide_png() -> Vec<u8> {
     let mut bytes = std::io::Cursor::new(Vec::new());
-    image::RgbaImage::from_pixel(1440, 800, image::Rgba([0, 255, 0, 255]))
+    image::RgbaImage::from_pixel(960, 720, image::Rgba([0, 255, 0, 255]))
         .write_to(&mut bytes, image::ImageFormat::Png)
         .expect("a png can be written");
     bytes.into_inner()
@@ -568,7 +568,7 @@ async fn a_picture_whose_frame_was_let_go_keeps_its_place(cx: &mut TestAppContex
     let app_state = init(cx);
     let launcher = agent(json!([]), json!([]));
     let bytes = wide_png();
-    for index in 0..9 {
+    for index in 0..13 {
         write(
             &app_state,
             Path::new(&format!("/code/app/{index}.png")),
@@ -577,7 +577,7 @@ async fn a_picture_whose_frame_was_let_go_keeps_its_place(cx: &mut TestAppContex
         .await;
     }
     let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
-    for index in 0..9 {
+    for index in 0..13 {
         let picture = link(Path::new(&format!("/code/app/{index}.png")));
         send(
             &launcher,
@@ -596,7 +596,7 @@ async fn a_picture_whose_frame_was_let_go_keeps_its_place(cx: &mut TestAppContex
     });
     assert!(!has_bounds(cx, "tool-shot0-file-0-thumbnail-ready"));
     let place = assert_bounds(cx, "tool-shot0-file-0").size;
-    assert_eq!(place, gpui::size(px(720.), px(400.)));
+    assert_eq!(place, gpui::size(px(480.), px(360.)));
     cx.run_until_parked();
     draw(cx);
     assert_bounds(cx, "tool-shot0-file-0-thumbnail-ready");

@@ -5,22 +5,17 @@
 use gpui::{AnyElement, App, Context, Focusable as _, SharedString, WeakEntity, Window};
 use serde_json::json;
 use ui::{
-    CloseButton, CloseButtonSize, ContextMenu, Indicator, ProgressBar, Switch, SwitchLabelPosition,
-    ToggleState, Tooltip, prelude::*,
+    CloseButton, CloseButtonSize, ContextMenu, GLASS_RADIUS_LARGE, GLASS_RADIUS_SMALL, Indicator,
+    ListSubHeader, ProgressBar, SideTab, Spinner, Switch, SwitchLabelPosition, ToggleState,
+    Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 
 use super::{composer::ComposerArea, named};
 use crate::{
     open_in_editor,
-    thread::{
-        ThreadEntry,
-        kiro::{self, KiroTab, McpState},
-    },
+    thread::kiro::{self, KiroTab, McpState},
 };
-
-/// How much of a user message a rewind row shows.
-const REWIND_PREVIEW_CHARS: usize = 120;
 
 pub(super) fn add_kiro_menu_entries(
     menu: ContextMenu,
@@ -130,8 +125,9 @@ impl ComposerArea {
         let kiro = self.thread.read(cx).kiro()?;
         kiro.compacting.then(|| {
             status_row(
-                IconName::ArrowCircle,
+                None,
                 SharedString::new_static("Compacting the conversation…"),
+                cx,
             )
         })
     }
@@ -141,17 +137,11 @@ impl ComposerArea {
         let tabs = KiroTab::ALL
             .into_iter()
             .map(|each| {
-                named(
-                    format!("kiro-tab-{}", each.label()),
-                    Button::new(
-                        SharedString::from(format!("kiro-tab-{}", each.label())),
-                        each.label(),
-                    )
-                    .style(ButtonStyle::Subtle)
-                    .size(ButtonSize::Compact)
+                let selector = format!("kiro-tab-{}", each.label());
+                SideTab::new(selector.clone(), each.label())
                     .toggle_state(each == tab)
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_kiro_tab(each, cx))),
-                )
+                    .debug_selector(move || selector)
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_kiro_tab(each, cx)))
             })
             .collect::<Vec<_>>();
         let body = match tab {
@@ -164,16 +154,34 @@ impl ComposerArea {
             KiroTab::Rewind => self.render_kiro_rewind(cx),
         };
         Some(
-            crate::floating_card(cx)
+            v_flex()
                 .id("kiro-panel")
+                .w_full()
                 .min_h_0()
-                .p_2()
-                .gap_2()
+                .popup_surface(cx)
                 .child(
                     h_flex()
                         .flex_none()
-                        .gap_0p5()
-                        .child(h_flex().flex_1().flex_wrap().gap_0p5().children(tabs))
+                        .h(px(40.))
+                        .px(px(14.))
+                        .gap(px(8.))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .flex_wrap()
+                                .gap(px(14.))
+                                .children(tabs),
+                        )
+                        .child(named(
+                            "kiro-panel-refresh",
+                            IconButton::new("kiro-panel-refresh", IconName::RotateCw)
+                                .icon_size(IconSize::Medium)
+                                .tooltip(Tooltip::text("Read this tab again"))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.open_kiro_tab(tab, cx)),
+                                ),
+                        ))
                         .child(named(
                             "kiro-panel-close",
                             CloseButton::new("kiro-panel-close", CloseButtonSize::Header)
@@ -188,11 +196,13 @@ impl ComposerArea {
                     v_flex()
                         .id("kiro-panel-body")
                         .debug_selector(|| "kiro-panel-body".into())
-                        .h(rems(18.))
+                        .h(px(288.))
                         .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&self.harness_panel_scroll)
-                        .gap_1()
+                        .px(px(6.))
+                        .pb(px(6.))
+                        .gap(px(8.))
                         .child(body),
                 )
                 .into_any_element(),
@@ -219,6 +229,11 @@ impl ComposerArea {
                     .and_then(|breakdown| breakdown.threshold);
                 rows.push(
                     h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .h(px(28.))
+                        .px(px(8.))
+                        .gap(px(8.))
                         .justify_between()
                         .child(Label::new(format!(
                             "{percent:.1}% of the context window used"
@@ -226,12 +241,22 @@ impl ComposerArea {
                         .children(threshold.map(|threshold| {
                             Label::new(format!("Compacts at {threshold:.0}%"))
                                 .size(LabelSize::Small)
-                                .color(Color::Muted)
+                                .color(Color::Placeholder)
                         }))
                         .into_any_element(),
                 );
                 rows.push(
-                    ProgressBar::new("kiro-context-bar", percent as f32, 100., cx)
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .px(px(8.))
+                        .pb(px(8.))
+                        .child(ProgressBar::new(
+                            "kiro-context-bar",
+                            percent as f32,
+                            100.,
+                            cx,
+                        ))
                         .into_any_element(),
                 );
             }
@@ -271,20 +296,25 @@ impl ComposerArea {
                 let path = rule.path.clone();
                 rows.push(
                     h_flex()
-                        .gap_2()
-                        .child(Label::new(rule.path.clone()).size(LabelSize::Small))
+                        .w_full()
+                        .min_w_0()
+                        .h(px(24.))
+                        .px(px(8.))
+                        .gap(px(8.))
+                        .rounded(GLASS_RADIUS_SMALL)
+                        .child(Label::new(rule.path.clone()))
                         .when(!rule.matched, |row| {
                             row.child(
                                 Label::new("matches no file")
                                     .size(LabelSize::Small)
-                                    .color(Color::Warning),
+                                    .color(ui::waiting_color(cx)),
                             )
                         })
                         .child(div().flex_1())
                         .child(named(
                             format!("kiro-context-remove-{index}"),
                             IconButton::new(("kiro-context-remove", index), IconName::Trash)
-                                .icon_size(IconSize::Small)
+                                .icon_size(IconSize::Medium)
                                 .icon_color(Color::Muted)
                                 .tooltip(Tooltip::text("Remove from the context"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -305,13 +335,16 @@ impl ComposerArea {
         let compacting = kiro.compacting;
         rows.push(
             h_flex()
-                .gap_1()
-                .pt_1()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
+                .gap(px(8.))
+                .pt(px(8.))
                 .child(named(
                     "kiro-context-add",
                     Button::new("kiro-context-add", "Add path…")
-                        .style(ButtonStyle::Subtle)
-                        .size(ButtonSize::Compact)
+                        .style(ButtonStyle::Ghost)
+                        .size(ButtonSize::Default)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.prefill_composer("/context add ", window, cx)
                         })),
@@ -319,8 +352,8 @@ impl ComposerArea {
                 .child(named(
                     "kiro-context-clear",
                     Button::new("kiro-context-clear", "Clear added paths")
-                        .style(ButtonStyle::Subtle)
-                        .size(ButtonSize::Compact)
+                        .style(ButtonStyle::Ghost)
+                        .size(ButtonSize::Default)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.thread.update(cx, |thread, cx| {
                                 thread.change_kiro_context(json!({"subcommand": "clear"}), cx)
@@ -330,8 +363,8 @@ impl ComposerArea {
                 .child(named(
                     "kiro-context-compact",
                     Button::new("kiro-context-compact", "Compact")
-                        .style(ButtonStyle::Filled)
-                        .size(ButtonSize::Compact)
+                        .style(ButtonStyle::Secondary)
+                        .size(ButtonSize::Default)
                         .disabled(running || compacting)
                         .tooltip(Tooltip::text(
                             "Summarize the conversation to free context, as /compact does",
@@ -344,8 +377,8 @@ impl ComposerArea {
                 .child(named(
                     "kiro-context-compact-with",
                     Button::new("kiro-context-compact-with", "Compact with instructions…")
-                        .style(ButtonStyle::Subtle)
-                        .size(ButtonSize::Compact)
+                        .style(ButtonStyle::Ghost)
+                        .size(ButtonSize::Default)
                         .disabled(running || compacting)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.prefill_composer("/compact ", window, cx)
@@ -353,7 +386,11 @@ impl ComposerArea {
                 ))
                 .into_any_element(),
         );
-        v_flex().gap_1().children(rows).into_any_element()
+        v_flex()
+            .w_full()
+            .gap(px(2.))
+            .children(rows)
+            .into_any_element()
     }
 
     fn render_kiro_mcp(&self, cx: &Context<Self>) -> AnyElement {
@@ -370,8 +407,8 @@ impl ComposerArea {
             let (color, state) = match server.state {
                 McpState::Connected => (Color::Success, "connected"),
                 McpState::Connecting => (Color::Muted, "connecting"),
-                McpState::Failed => (Color::Error, "failed"),
-                McpState::NeedsSignIn => (Color::Warning, "needs sign-in"),
+                McpState::Failed => (Color::Custom(ui::danger_color(cx)), "failed"),
+                McpState::NeedsSignIn => (ui::waiting_color(cx), "needs sign-in"),
                 McpState::Disabled => (Color::Disabled, "disabled"),
             };
             let mut detail = vec![state.to_string()];
@@ -383,21 +420,31 @@ impl ComposerArea {
             }
             rows.push(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
                     .child(
                         h_flex()
-                            .gap_2()
+                            .w_full()
+                            .min_w_0()
+                            .min_h(px(24.))
+                            .px(px(8.))
+                            .gap(px(8.))
+                            .rounded(GLASS_RADIUS_SMALL)
                             .child(Indicator::dot().color(color))
                             .child(Label::new(server.name.clone()))
                             .child(
                                 Label::new(detail.join(" · "))
                                     .size(LabelSize::Small)
-                                    .color(Color::Muted),
+                                    .color(Color::Placeholder)
+                                    .truncate(),
                             ),
                     )
                     .children(server.error.clone().map(|error| {
-                        div()
-                            .pl_4()
-                            .child(Label::new(error).size(LabelSize::Small).color(Color::Error))
+                        div().pl(px(32.)).child(
+                            Label::new(error)
+                                .size(LabelSize::Small)
+                                .color(Color::Custom(ui::danger_color(cx))),
+                        )
                     }))
                     .into_any_element(),
             );
@@ -407,10 +454,15 @@ impl ComposerArea {
             let dismissed = request.url.clone();
             rows.push(
                 h_flex()
-                    .gap_2()
+                    .w_full()
+                    .min_w_0()
+                    .min_h(px(28.))
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .rounded(GLASS_RADIUS_SMALL)
                     .child(
                         Icon::new(IconName::Link)
-                            .size(IconSize::Small)
+                            .size(IconSize::Medium)
                             .color(Color::Accent),
                     )
                     .child(
@@ -424,8 +476,8 @@ impl ComposerArea {
                     .child(named(
                         format!("kiro-open-url-{index}"),
                         Button::new(("kiro-open-url", index), "Open")
-                            .style(ButtonStyle::Filled)
-                            .size(ButtonSize::Compact)
+                            .style(ButtonStyle::Secondary)
+                            .size(ButtonSize::Default)
                             .tooltip(Tooltip::text(url.clone()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.open_url(&url);
@@ -437,8 +489,8 @@ impl ComposerArea {
                     .child(named(
                         format!("kiro-dismiss-url-{index}"),
                         Button::new(("kiro-dismiss-url", index), "Dismiss")
-                            .style(ButtonStyle::Subtle)
-                            .size(ButtonSize::Compact)
+                            .style(ButtonStyle::Ghost)
+                            .size(ButtonSize::Default)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let url = dismissed.clone();
                                 this.thread
@@ -448,7 +500,11 @@ impl ComposerArea {
                     .into_any_element(),
             );
         }
-        v_flex().gap_1().children(rows).into_any_element()
+        v_flex()
+            .w_full()
+            .gap(px(2.))
+            .children(rows)
+            .into_any_element()
     }
 
     fn render_kiro_tools(&self, cx: &Context<Self>) -> AnyElement {
@@ -459,21 +515,33 @@ impl ComposerArea {
         let mut rows: Vec<AnyElement> = vec![
             named(
                 "kiro-trust-all",
-                Switch::new(
-                    "kiro-trust-all",
-                    if thread.approves_all_tools() {
-                        ToggleState::Selected
-                    } else {
-                        ToggleState::Unselected
-                    },
-                )
-                .label("Trust all tools for this session (/tools trust-all, needs Autopilot)")
-                .label_position(SwitchLabelPosition::End)
-                .on_click(cx.listener(|this, state: &ToggleState, _, cx| {
-                    let trust = *state == ToggleState::Selected;
-                    this.thread
-                        .update(cx, |thread, cx| thread.set_trust_all_tools(trust, cx));
-                })),
+                h_flex()
+                    .id("kiro-trust-all-row")
+                    .w_full()
+                    .h(px(28.))
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.thread.update(cx, |thread, cx| {
+                            let trust = !thread.approves_all_tools();
+                            thread.set_trust_all_tools(trust, cx);
+                        });
+                    }))
+                    .child(
+                        Switch::new(
+                            "kiro-trust-all",
+                            if thread.approves_all_tools() {
+                                ToggleState::Selected
+                            } else {
+                                ToggleState::Unselected
+                            },
+                        )
+                        .label(
+                            "Trust all tools for this session (/tools trust-all, needs Autopilot)",
+                        )
+                        .label_position(SwitchLabelPosition::End),
+                    ),
             )
             .into_any_element(),
         ];
@@ -514,33 +582,44 @@ impl ComposerArea {
         if !settings.is_empty() {
             rows.push(heading("Session settings"));
         }
-        for (option_id, name, is_on, other) in settings {
+        for (index, (option_id, name, is_on, other)) in settings.into_iter().enumerate() {
             rows.push(
                 named(
                     format!("kiro-setting-{option_id}"),
-                    Switch::new(
-                        SharedString::from(format!("kiro-setting-{option_id}")),
-                        if is_on {
-                            ToggleState::Selected
-                        } else {
-                            ToggleState::Unselected
-                        },
-                    )
-                    .label(name)
-                    .label_position(SwitchLabelPosition::End)
-                    .on_click(cx.listener(
-                        move |this, _: &ToggleState, _, cx| {
+                    h_flex()
+                        .id(("kiro-setting-row", index))
+                        .w_full()
+                        .h(px(28.))
+                        .px(px(8.))
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             let option_id = option_id.clone();
                             let value = other.clone();
                             this.thread
                                 .update(cx, |thread, cx| thread.set_option(&option_id, value, cx));
-                        },
-                    )),
+                        }))
+                        .child(
+                            Switch::new(
+                                SharedString::from(format!("kiro-setting-{index}")),
+                                if is_on {
+                                    ToggleState::Selected
+                                } else {
+                                    ToggleState::Unselected
+                                },
+                            )
+                            .label(name)
+                            .label_position(SwitchLabelPosition::End),
+                        ),
                 )
                 .into_any_element(),
             );
         }
-        v_flex().gap_1().children(rows).into_any_element()
+        v_flex()
+            .w_full()
+            .gap(px(2.))
+            .children(rows)
+            .into_any_element()
     }
 
     fn render_kiro_hooks(&self, cx: &Context<Self>) -> AnyElement {
@@ -573,8 +652,8 @@ impl ComposerArea {
             named(
                 "kiro-hooks-refresh",
                 Button::new("kiro-hooks-refresh", "Refresh")
-                    .style(ButtonStyle::Subtle)
-                    .size(ButtonSize::Compact)
+                    .style(ButtonStyle::Ghost)
+                    .size(ButtonSize::Default)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.thread
                             .update(cx, |thread, cx| thread.refresh_kiro_hooks(false, cx))
@@ -582,7 +661,11 @@ impl ComposerArea {
             )
             .into_any_element(),
         );
-        v_flex().gap_1().children(rows).into_any_element()
+        v_flex()
+            .w_full()
+            .gap(px(2.))
+            .children(rows)
+            .into_any_element()
     }
 
     fn render_kiro_steering(&self, cx: &Context<Self>) -> AnyElement {
@@ -617,8 +700,8 @@ impl ComposerArea {
                 named(
                     format!("kiro-prompt-{index}"),
                     Button::new(("kiro-prompt", index), prompt.invocation())
-                        .style(ButtonStyle::Subtle)
-                        .size(ButtonSize::Compact)
+                        .style(ButtonStyle::Ghost)
+                        .size(ButtonSize::Default)
                         .tooltip(Tooltip::text(prompt.description.clone()))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.prefill_composer(&invocation, window, cx)
@@ -627,201 +710,34 @@ impl ComposerArea {
                 .into_any_element(),
             );
         }
-        v_flex().gap_1().children(rows).into_any_element()
-    }
-
-    fn render_kiro_knowledge(&self, cx: &Context<Self>) -> AnyElement {
-        let Some(kiro) = self.thread.read(cx).kiro() else {
-            return div().into_any_element();
-        };
-        let mut rows: Vec<AnyElement> = Vec::new();
-        match &kiro.knowledge {
-            None if self.harness_panel_loading.placeholder_visible() => {
-                rows.push(muted("Loading the knowledge bases…"))
-            }
-            None => {}
-            Some(Err(error)) => rows.push(
-                div()
-                    .debug_selector(|| "kiro-knowledge-error".into())
-                    .child(
-                        Label::new(error.clone())
-                            .size(LabelSize::Small)
-                            .color(Color::Error),
-                    )
-                    .into_any_element(),
-            ),
-            Some(Ok(entries)) if entries.is_empty() => rows.push(muted(
-                "No knowledge bases. Add a folder to let Kiro search it.",
-            )),
-            Some(Ok(entries)) => {
-                for (index, entry) in entries.iter().enumerate() {
-                    let name = entry.name.clone();
-                    rows.push(
-                        h_flex()
-                            .gap_2()
-                            .child(Label::new(entry.name.clone()))
-                            .children(entry.detail.clone().map(|detail| {
-                                Label::new(detail)
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted)
-                            }))
-                            .child(div().flex_1())
-                            .child(named(
-                                format!("kiro-knowledge-remove-{index}"),
-                                IconButton::new(("kiro-knowledge-remove", index), IconName::Trash)
-                                    .icon_size(IconSize::Small)
-                                    .icon_color(Color::Muted)
-                                    .tooltip(Tooltip::text("Remove the knowledge base"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let command = format!("remove {name}");
-                                        this.thread.update(cx, |thread, cx| {
-                                            thread.run_kiro_knowledge_command(&command, cx)
-                                        });
-                                    })),
-                            ))
-                            .into_any_element(),
-                    );
-                }
-            }
-        }
-        rows.push(
-            h_flex()
-                .gap_1()
-                .pt_1()
-                .child(named(
-                    "kiro-knowledge-add",
-                    Button::new("kiro-knowledge-add", "Add…")
-                        .style(ButtonStyle::Subtle)
-                        .size(ButtonSize::Compact)
-                        .tooltip(Tooltip::text("/knowledge add <name> <path>"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.prefill_composer("/knowledge add ", window, cx)
-                        })),
-                ))
-                .child(named(
-                    "kiro-knowledge-clear",
-                    Button::new("kiro-knowledge-clear", "Clear all")
-                        .style(ButtonStyle::Subtle)
-                        .size(ButtonSize::Compact)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.thread.update(cx, |thread, cx| {
-                                thread.run_kiro_knowledge_command("clear", cx)
-                            })
-                        })),
-                ))
-                .child(named(
-                    "kiro-knowledge-refresh",
-                    Button::new("kiro-knowledge-refresh", "Refresh")
-                        .style(ButtonStyle::Subtle)
-                        .size(ButtonSize::Compact)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.thread
-                                .update(cx, |thread, cx| thread.refresh_kiro_knowledge(cx))
-                        })),
-                ))
-                .into_any_element(),
-        );
-        v_flex().gap_1().children(rows).into_any_element()
-    }
-
-    fn render_kiro_rewind(&self, cx: &Context<Self>) -> AnyElement {
-        let thread = self.thread.read(cx);
-        let mut rows: Vec<AnyElement> = Vec::new();
-        let turns: Vec<(usize, SharedString, bool)> = thread
-            .entries
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| match entry {
-                ThreadEntry::User { text } => {
-                    let preview: String = text.chars().take(REWIND_PREVIEW_CHARS).collect();
-                    Some((index, preview.into(), thread.can_rewind_kiro(index)))
-                }
-                _ => None,
-            })
-            .collect();
-        if turns.is_empty() {
-            rows.push(muted("No turns to rewind to yet."));
-        }
-        for (index, preview, can_rewind) in turns {
-            rows.push(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Label::new(preview).size(LabelSize::Small).truncate()),
-                    )
-                    .child(named(
-                        format!("kiro-rewind-{index}"),
-                        Button::new(("kiro-rewind", index), "Rewind here")
-                            .style(ButtonStyle::Subtle)
-                            .size(ButtonSize::Compact)
-                            .disabled(!can_rewind)
-                            .tooltip(Tooltip::text(
-                                "Continue in a copy of the session that ends with this turn",
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.thread
-                                    .update(cx, |thread, cx| thread.rewind_kiro(index, cx));
-                            })),
-                    ))
-                    .into_any_element(),
-            );
-        }
-        let running = thread.status.is_running();
-        rows.push(
-            h_flex()
-                .gap_1()
-                .pt_1()
-                .child(named(
-                    "kiro-new-session",
-                    Button::new("kiro-new-session", "New session")
-                        .style(ButtonStyle::Subtle)
-                        .size(ButtonSize::Compact)
-                        .disabled(running)
-                        .tooltip(Tooltip::text("Clear the conversation, as /clear does"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.thread
-                                .update(cx, |thread, cx| thread.new_conversation(cx))
-                        })),
-                ))
-                .when(thread.can_resume(), |row| {
-                    row.child(named(
-                        "kiro-past-sessions",
-                        Button::new("kiro-past-sessions", "Past sessions…")
-                            .style(ButtonStyle::Subtle)
-                            .size(ButtonSize::Compact)
-                            .disabled(running)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.history_menu.show(window, cx)
-                            })),
-                    ))
-                })
-                .into_any_element(),
-        );
-        v_flex().gap_1().children(rows).into_any_element()
+        v_flex()
+            .w_full()
+            .gap(px(2.))
+            .children(rows)
+            .into_any_element()
     }
 }
 
 fn heading(text: &'static str) -> AnyElement {
-    div()
-        .pt_1()
-        .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
-        .into_any_element()
+    ListSubHeader::new(text).into_any_element()
 }
 
-fn muted(text: &'static str) -> AnyElement {
+pub(super) fn muted(text: &'static str) -> AnyElement {
     Label::new(text)
         .size(LabelSize::Small)
         .color(Color::Muted)
         .into_any_element()
 }
 
-fn value_row(name: SharedString, value: SharedString) -> AnyElement {
+pub(super) fn value_row(name: SharedString, value: SharedString) -> AnyElement {
     h_flex()
-        .gap_2()
-        .child(Label::new(name).size(LabelSize::Small))
+        .w_full()
+        .min_w_0()
+        .h(px(24.))
+        .px(px(8.))
+        .gap(px(8.))
+        .rounded(GLASS_RADIUS_SMALL)
+        .child(Label::new(name))
         .child(
             div().flex_1().min_w_0().child(
                 Label::new(value)
@@ -833,11 +749,25 @@ fn value_row(name: SharedString, value: SharedString) -> AnyElement {
         .into_any_element()
 }
 
-fn status_row(icon: IconName, text: SharedString) -> AnyElement {
-    h_flex()
-        .gap_2()
-        .child(Icon::new(icon).size(IconSize::XSmall).color(Color::Muted))
-        .child(Label::new(text).size(LabelSize::Small).color(Color::Muted))
+fn status_row(icon: Option<IconName>, text: SharedString, cx: &App) -> AnyElement {
+    ui::raised_card(GLASS_RADIUS_LARGE, cx)
+        .w_full()
+        .min_w_0()
+        .h_flex()
+        .h(px(44.))
+        .px(px(12.))
+        .gap(px(8.))
+        .when_some(icon, |row, icon| {
+            row.child(Icon::new(icon).size(IconSize::Medium).color(Color::Muted))
+        })
+        .when(icon.is_none(), |row| {
+            row.child(
+                Spinner::new("kiro-status-spinner")
+                    .size(IconSize::Small)
+                    .color(Color::Muted),
+            )
+        })
+        .child(Label::new(text).color(Color::Muted))
         .into_any_element()
 }
 

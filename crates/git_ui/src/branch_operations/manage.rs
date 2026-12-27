@@ -225,7 +225,7 @@ pub fn pushed_tag_notice(tag: &str, remote: &str, output: &RemoteCommandOutput) 
     if output.stderr.contains("Everything up-to-date") {
         BranchNotice::info(format!("Tag {tag} is already up to date on {remote}"))
     } else {
-        BranchNotice::info(format!("Pushed tag {tag} to {remote}"))
+        BranchNotice::success(format!("Pushed tag {tag} to {remote}"))
     }
 }
 
@@ -428,7 +428,7 @@ pub fn perform_rename(
 
             cx.update(|_window, cx| {
                 context.notify(
-                    BranchNotice::info(renamed_branch_message(&old_name, &new_name)),
+                    BranchNotice::success(renamed_branch_message(&old_name, &new_name)),
                     cx,
                 );
             })

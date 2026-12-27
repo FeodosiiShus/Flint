@@ -7,18 +7,28 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 8363 lines")
 )]
+mod block_quote;
+mod code_buttons;
 mod code_chips;
+mod heading;
 pub mod html;
+mod image_fallback;
 pub mod link_opener;
 pub mod parser;
 mod path_range;
+mod reading;
+mod reading_layout;
 mod selection;
 mod streaming;
+mod table;
 use base64::Engine as _;
 use gpui::EdgesRefinement;
 use gpui::HitboxBehavior;
 use gpui::UnderlineStyle;
 use language::LanguageName;
+pub(crate) use reading::ReadingBlockKind;
+pub use reading::{ReadingBlockQuote, ReadingStyle, ReadingTable};
+use table::{TableState, finish_table, push_table, push_table_cell, push_table_head};
 
 use log::Level;
 pub use path_range::{LineCol, PathWithRange};
@@ -35,7 +45,6 @@ use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use collections::{HashMap, HashSet};
 use gpui::{
@@ -47,9 +56,7 @@ use gpui::{
     TextRun, TextStyle, TextStyleRefinement, UTF16Selection, WrappedLineLayout, actions, canvas,
     img, point, quad, relative, size,
 };
-use language::{
-    Bias, CharClassifier, Language, LanguageRegistry, OffsetUtf16, ResolvedHighlights, Rope,
-};
+use language::{Bias, Language, LanguageRegistry, OffsetUtf16, ResolvedHighlights, Rope};
 use parser::CodeBlockMetadata;
 use parser::{
     MarkdownEvent, MarkdownTag, MarkdownTagEnd, ParsedMetadataBlock, parse_links_only,
@@ -58,9 +65,11 @@ use parser::{
 use pulldown_cmark::{Alignment, BlockQuoteKind};
 use sum_tree::TreeMap;
 use theme::SyntaxTheme;
-use ui::{Checkbox, CopyButton, ScrollAxes, Scrollbars, Tooltip, WithScrollbar, prelude::*};
+use ui::{Checkbox, ScrollAxes, Scrollbars, WithScrollbar, prelude::*};
 use util::ResultExt;
 
+use crate::code_buttons::{render_copy_code_block_button, render_wrap_code_block_button};
+use crate::heading::{apply_heading_style, heading_level_style};
 use crate::parser::CodeBlockKind;
 
 /// A callback function that can be used to customize the style of links based on the destination URL.
@@ -134,6 +143,7 @@ pub struct MarkdownStyle {
     pub prevent_mouse_interaction: bool,
     pub table_columns_min_size: bool,
     pub soft_break_as_hard_break: bool,
+    pub reading: Option<ReadingStyle>,
 }
 
 impl Default for MarkdownStyle {
@@ -164,6 +174,7 @@ impl Default for MarkdownStyle {
             prevent_mouse_interaction: false,
             table_columns_min_size: false,
             soft_break_as_hard_break: false,
+            reading: None,
         }
     }
 }
@@ -345,7 +356,7 @@ impl MarkdownStyle {
         };
         self.code_block.margin.top = Some(Length::Definite(px(16.).into()));
         self.code_block.margin.bottom = Some(Length::Definite(px(16.).into()));
-        let code_block_corner_radius = AbsoluteLength::Pixels(px(6.));
+        let code_block_corner_radius = AbsoluteLength::Pixels(ui::GLASS_RADIUS_MEDIUM);
         self.code_block.corner_radii.top_left = Some(code_block_corner_radius);
         self.code_block.corner_radii.top_right = Some(code_block_corner_radius);
         self.code_block.corner_radii.bottom_left = Some(code_block_corner_radius);
@@ -1687,12 +1698,18 @@ impl MarkdownElement {
         alt_text: Option<SharedString>,
         width: Option<DefiniteLength>,
         height: Option<DefiniteLength>,
+        cx: &App,
     ) {
         let enclosing_link_url = (builder.link_depth > 0)
             .then(|| builder.rendered_links.last())
             .flatten()
             .map(|link| link.destination_url.clone());
         let fallback_opens_image_url = enclosing_link_url.is_none();
+        let image_spacing = self
+            .style
+            .reading
+            .as_ref()
+            .map(|reading| reading.image_spacing);
 
         let image_element = {
             let image_start = range.start;
@@ -1738,24 +1755,34 @@ impl MarkdownElement {
             } else {
                 wrapper
             };
-            wrapper.child(
-                img(source)
-                    .id(("markdown-image", range.start))
-                    .min_w_0()
-                    .max_w_full()
-                    .rounded_md()
-                    .mr_1()
-                    .mb_1()
-                    .when_some(height, |this, height| this.h(height))
-                    .when_some(width, |this, width| this.w(width))
-                    .with_fallback(move || {
-                        image_fallback_element(
+            let preview = img(source)
+                .id(("markdown-image", range.start))
+                .min_w_0()
+                .max_w_full()
+                .rounded(ui::GLASS_RADIUS_MEDIUM)
+                .when_some(height, |this, height| this.h(height))
+                .when_some(width, |this, width| this.w(width))
+                .with_fallback({
+                    let warning_color = ui::waiting_color(cx);
+                    move || {
+                        image_fallback::image_fallback_element(
                             dest_url.clone(),
                             alt_text.clone(),
                             fallback_opens_image_url,
+                            warning_color,
                         )
-                    }),
-            )
+                    }
+                });
+            wrapper.child(match image_spacing {
+                Some(spacing) => {
+                    if builder.mark_reading_image(spacing) {
+                        preview.mr(spacing)
+                    } else {
+                        preview.mr(spacing).mb(spacing)
+                    }
+                }
+                None => preview.mr_1().mb_1(),
+            })
         };
 
         builder.push_image_child(image_element);
@@ -1769,10 +1796,29 @@ impl MarkdownElement {
         text_align_override: Option<TextAlign>,
     ) {
         let align = text_align_override.unwrap_or(self.style.base_text_style.text_align);
-        let mut paragraph = div().when(!self.style.height_is_multiple_of_line_height, |el| {
-            el.mb(self.style.paragraph_spacing)
-                .line_height(self.style.paragraph_line_height)
-        });
+        let paragraph_spacing = if builder.block_quote_box_depth > 0 {
+            px(0.)
+        } else {
+            self.style.paragraph_spacing
+        };
+        let mut paragraph = if let Some(reading) = self.style.reading.as_ref() {
+            let gap = builder.reading_gap_before(
+                ReadingBlockKind::Paragraph,
+                reading,
+                self.style.paragraph_spacing,
+            );
+            builder.reading_paragraph_has_gap = gap.map(|gap| gap > px(0.) && range.start != 0);
+            div().when(!self.style.height_is_multiple_of_line_height, |el| {
+                el.mt(gap.unwrap_or(px(0.)))
+                    .mb(px(0.))
+                    .line_height(self.style.paragraph_line_height)
+            })
+        } else {
+            div().when(!self.style.height_is_multiple_of_line_height, |el| {
+                el.mb(paragraph_spacing)
+                    .line_height(self.style.paragraph_line_height)
+            })
+        };
 
         paragraph = match align {
             TextAlign::Center => paragraph.text_center(),
@@ -1788,6 +1834,7 @@ impl MarkdownElement {
     }
 
     fn pop_markdown_paragraph(&self, builder: &mut MarkdownElementBuilder) {
+        builder.reading_paragraph_has_gap = None;
         builder.pop_div();
         builder.pop_text_style();
     }
@@ -1818,6 +1865,26 @@ impl MarkdownElement {
         let mut heading_style = self.style.heading.clone();
         let mut heading_text_style = heading_style.text_style().clone();
         heading.style().refine(&heading_style);
+        if let Some(reading) = self.style.reading.as_ref() {
+            let kind = if matches!(
+                level,
+                pulldown_cmark::HeadingLevel::H1 | pulldown_cmark::HeadingLevel::H2
+            ) {
+                ReadingBlockKind::HeadingLarge
+            } else {
+                ReadingBlockKind::Heading
+            };
+            let gap = builder.reading_gap_before(kind, reading, self.style.paragraph_spacing);
+            heading.style().margin.top = Some(Length::Definite(gap.unwrap_or(px(0.)).into()));
+            heading.style().margin.bottom = Some(Length::Definite(
+                if gap.is_some() {
+                    reading.after_heading_spacing
+                } else {
+                    px(0.)
+                }
+                .into(),
+            ));
+        }
 
         if let Some(level_style) =
             heading_level_style(level, self.style.heading_level_styles.as_ref())
@@ -1844,51 +1911,13 @@ impl MarkdownElement {
         range: &Range<usize>,
         markdown_end: usize,
     ) {
-        let border_color = self
-            .style
-            .block_quote_kind_colors
-            .for_kind(kind, self.style.block_quote_border_color);
-
-        let header = kind.map(|kind| {
-            let (icon_name, label) = match kind {
-                BlockQuoteKind::Note => (IconName::Info, "Note"),
-                BlockQuoteKind::Tip => (IconName::Sparkle, "Tip"),
-                BlockQuoteKind::Important => (IconName::Chat, "Important"),
-                BlockQuoteKind::Warning => (IconName::Warning, "Warning"),
-                BlockQuoteKind::Caution => (IconName::Stop, "Caution"),
-            };
-            h_flex()
-                .gap_1()
-                .items_center()
-                .mb_1()
-                .child(
-                    Icon::new(icon_name)
-                        .size(IconSize::Small)
-                        .color(Color::Custom(border_color)),
-                )
-                .child(
-                    Label::new(label)
-                        .color(Color::Custom(border_color))
-                        .weight(FontWeight::BOLD),
-                )
-                .into_any_element()
-        });
-
-        let block_div = div()
-            .pl_4()
-            .mb(self.style.paragraph_spacing)
-            .border_l_4()
-            .border_color(border_color);
-        let block_div = match header {
-            Some(header) => block_div.child(header),
-            None => block_div,
-        };
-
-        builder.push_text_style(self.style.block_quote.clone());
-        builder.push_div(block_div, range, markdown_end);
+        block_quote::push_markdown_block_quote(self, builder, kind, range, markdown_end);
     }
 
     fn pop_markdown_block_quote(&self, builder: &mut MarkdownElementBuilder) {
+        if self.style.reading.is_some() {
+            builder.block_quote_box_depth = builder.block_quote_box_depth.saturating_sub(1);
+        }
         builder.pop_div();
         builder.pop_text_style();
     }
@@ -1911,7 +1940,7 @@ impl MarkdownElement {
                     .mb_2()
                     .border_1()
                     .border_color(cx.theme().colors().border)
-                    .rounded_sm()
+                    .rounded(ui::GLASS_RADIUS_XSMALL)
                     .overflow_hidden(),
                 content_range,
                 markdown_end,
@@ -1946,7 +1975,7 @@ impl MarkdownElement {
 
             builder.pop_div();
         } else {
-            let mut metadata_block = div().w_full().rounded_md();
+            let mut metadata_block = div().w_full().rounded(ui::GLASS_RADIUS_MEDIUM);
             metadata_block.style().refine(&self.style.code_block);
             builder.push_text_style(self.style.code_block.text.to_owned());
             builder.push_code_block(None);
@@ -2008,19 +2037,20 @@ impl MarkdownElement {
         range: &Range<usize>,
         markdown_end: usize,
     ) {
-        builder.push_div(
-            div()
-                .when(!self.style.height_is_multiple_of_line_height, |el| {
-                    el.mb_1()
-                        .gap_1()
-                        .line_height(self.style.paragraph_line_height)
-                })
-                .h_flex()
-                .items_start()
-                .child(bullet),
-            range,
-            markdown_end,
-        );
+        let item = div().h_flex().items_start().child(bullet);
+        let item = if let Some(reading) = self.style.reading.as_ref() {
+            item.when(!self.style.height_is_multiple_of_line_height, |el| {
+                el.mb(reading.list_item_spacing)
+                    .line_height(self.style.paragraph_line_height)
+            })
+        } else {
+            item.when(!self.style.height_is_multiple_of_line_height, |el| {
+                el.mb_1()
+                    .gap_1()
+                    .line_height(self.style.paragraph_line_height)
+            })
+        };
+        builder.push_div(item, range, markdown_end);
         // Without `w_0`, text doesn't wrap to the width of the container.
         builder.push_div(div().flex_1().w_0(), range, markdown_end);
     }
@@ -2401,6 +2431,11 @@ impl Element for MarkdownElement {
             self.text_highlights.clone(),
         );
         builder.code_chip_outset = self.style.inline_code_outset;
+        if let Some(reading) = self.style.reading.as_ref() {
+            builder.code_chip_height = Some(reading.inline_code_height);
+            builder.reading_inline_code_padding =
+                reading_layout::reading_inline_code_padding(&self.style, reading, window);
+        }
         let markdown_end = if let Some(last) = parsed_markdown.events.last() {
             last.0.end
         } else {
@@ -2453,6 +2488,7 @@ impl Element for MarkdownElement {
                                     alt_text,
                                     None,
                                     None,
+                                    cx,
                                 );
                             } else if let Some(source) = self
                                 .image_resolver
@@ -2468,6 +2504,7 @@ impl Element for MarkdownElement {
                                     alt_text,
                                     None,
                                     None,
+                                    cx,
                                 );
                             }
                         }
@@ -2538,7 +2575,7 @@ impl Element for MarkdownElement {
                                             .notify_content();
 
                                         parent_container
-                                            .rounded_lg()
+                                            .rounded(ui::GLASS_RADIUS_MEDIUM)
                                             .custom_scrollbars(scrollbars, window, cx)
                                             .into()
                                     } else {
@@ -2549,17 +2586,35 @@ impl Element for MarkdownElement {
                                         &self.code_block_renderer
                                     {
                                         parent_container = parent_container
-                                            .rounded_md()
+                                            .rounded(ui::GLASS_RADIUS_MEDIUM)
                                             .border_1()
                                             .border_color(cx.theme().colors().border_variant);
                                     }
 
-                                    parent_container.style().refine(&self.style.code_block);
+                                    if let Some(reading) = self.style.reading.as_ref() {
+                                        let gap = builder.reading_gap_before(
+                                            ReadingBlockKind::Code,
+                                            reading,
+                                            self.style.paragraph_spacing,
+                                        );
+                                        let mut style = self.style.code_block.clone();
+                                        style.margin.top =
+                                            Some(Length::Definite(gap.unwrap_or(px(0.)).into()));
+                                        style.margin.bottom = Some(Length::Definite(px(0.).into()));
+                                        parent_container.style().refine(&style);
+                                    } else if builder.block_quote_box_depth > 0 {
+                                        let mut style = self.style.code_block.clone();
+                                        style.margin.top = Some(Length::Definite(px(0.).into()));
+                                        style.margin.bottom = Some(Length::Definite(px(0.).into()));
+                                        parent_container.style().refine(&style);
+                                    } else {
+                                        parent_container.style().refine(&self.style.code_block);
+                                    }
                                     builder.push_div(parent_container, range, markdown_end);
 
                                     let code_block = div()
                                         .id(("code-block", range.start))
-                                        .rounded_lg()
+                                        .rounded(ui::GLASS_RADIUS_MEDIUM)
                                         .map(|code_block| {
                                             if let Some(scroll_handle) = scroll_handle.as_ref() {
                                                 code_block
@@ -2587,17 +2642,33 @@ impl Element for MarkdownElement {
                             }
                         }
                         MarkdownTag::List(bullet_index) => {
+                            let reading = self.style.reading.as_ref();
+                            let is_top_level = builder.list_stack.is_empty()
+                                && builder.block_quote_box_depth == 0
+                                && !builder.table.in_cell;
+                            let reading_gap = reading.and_then(|reading| {
+                                builder.reading_gap_before(
+                                    ReadingBlockKind::List,
+                                    reading,
+                                    self.style.paragraph_spacing,
+                                )
+                            });
                             builder.push_list(*bullet_index);
-                            let is_top_level = builder.list_stack.len() == 1;
-                            builder.push_div(
-                                div()
-                                    .pl_2p5()
-                                    .when(is_top_level, |this| this.mb(self.style.list_spacing)),
-                                range,
-                                markdown_end,
-                            );
+                            let list = div().when(is_top_level && reading.is_none(), |this| {
+                                this.mb(self.style.list_spacing)
+                            });
+                            let list = if let Some(reading) = reading {
+                                list.pl(reading.list_indent).when(is_top_level, |this| {
+                                    this.mt(reading_gap.unwrap_or(px(0.))).mb(px(0.))
+                                })
+                            } else {
+                                list.pl_2p5()
+                            };
+                            builder.push_div(list, range, markdown_end);
                         }
                         MarkdownTag::Item => {
+                            let reading = self.style.reading.as_ref();
+                            let marker_color = cx.theme().colors().text_muted;
                             let bullet = if let Some((task_range, checked)) =
                                 task_list_marker_for_item(&parsed_markdown.events, index)
                             {
@@ -2607,23 +2678,55 @@ impl Element for MarkdownElement {
                                     ToggleState::from(checked),
                                 );
 
-                                if let Some(on_toggle) = self.on_checkbox_toggle.clone() {
-                                    let task_source_range = task_range;
-                                    checkbox
-                                        .on_click(move |_state, window, cx| {
-                                            on_toggle(
-                                                task_source_range.clone(),
-                                                !checked,
-                                                window,
-                                                cx,
-                                            );
-                                        })
+                                let checkbox =
+                                    if let Some(on_toggle) = self.on_checkbox_toggle.clone() {
+                                        let task_source_range = task_range;
+                                        checkbox
+                                            .on_click(move |_state, window, cx| {
+                                                on_toggle(
+                                                    task_source_range.clone(),
+                                                    !checked,
+                                                    window,
+                                                    cx,
+                                                );
+                                            })
+                                            .into_any_element()
+                                    } else {
+                                        checkbox.visualization_only(true).into_any_element()
+                                    };
+                                if let Some(reading) = reading {
+                                    h_flex()
+                                        .w(reading.list_marker_width)
+                                        .flex_none()
+                                        .pt(px(4.))
+                                        .child(checkbox)
                                         .into_any_element()
                                 } else {
-                                    checkbox.visualization_only(true).into_any_element()
+                                    checkbox
                                 }
                             } else if let Some(bullet_index) = builder.next_bullet_index() {
-                                div().child(format!("{}.", bullet_index)).into_any_element()
+                                if let Some(reading) = reading {
+                                    let width = if bullet_index >= 100 {
+                                        reading.list_wide_marker_width
+                                    } else {
+                                        reading.list_marker_width
+                                    };
+                                    div()
+                                        .w(width)
+                                        .flex_none()
+                                        .text_color(marker_color)
+                                        .child(format!("{}.", bullet_index))
+                                        .into_any_element()
+                                } else {
+                                    div().child(format!("{}.", bullet_index)).into_any_element()
+                                }
+                            } else if let Some(reading) = reading {
+                                div()
+                                    .w(reading.list_marker_width)
+                                    .flex_none()
+                                    .text_color(marker_color)
+                                    .child("•")
+                                    .into_any_element()
                             } else {
                                 div().child("•").into_any_element()
                             };
@@ -2661,30 +2764,20 @@ impl Element for MarkdownElement {
                             }
                         }
                         MarkdownTag::FootnoteDefinition(label) => {
+                            let reading = self.style.reading.as_ref();
                             if !builder.rendered_footnote_separator {
                                 builder.rendered_footnote_separator = true;
-                                builder.push_div(
-                                    div()
-                                        .border_t_1()
-                                        .mt_2()
-                                        .border_color(self.style.rule_color),
+                                builder.push_footnote_separator(
+                                    reading,
+                                    self.style.rule_color,
                                     range,
                                     markdown_end,
                                 );
-                                builder.pop_div();
                             }
-                            builder.push_div(
-                                div()
-                                    .pt_1()
-                                    .mb_1()
-                                    .line_height(rems(1.3))
-                                    .text_size(rems(0.85))
-                                    .h_flex()
-                                    .items_start()
-                                    .gap_2()
-                                    .child(
-                                        div().text_size(rems(0.85)).child(format!("{}.", label)),
-                                    ),
+                            builder.push_footnote_definition(
+                                reading,
+                                label.as_ref(),
+                                cx.theme().colors().text_muted,
                                 range,
                                 markdown_end,
                             );
@@ -2705,103 +2798,24 @@ impl Element for MarkdownElement {
                             }
                         }
                         MarkdownTag::Table(alignments) => {
-                            builder.table.start(alignments.clone());
-
-                            let column_count = alignments.len();
-                            builder.push_div(div().flex(), range, markdown_end);
-                            builder.push_div(
-                                div()
-                                    .id(("table", range.start))
-                                    .debug_selector(|| "markdown_table".into())
-                                    .min_w_0()
-                                    .grid()
-                                    .when(self.style.table_columns_min_size, |this| {
-                                        this.w_full().grid_cols_min_content(column_count as u16)
-                                    })
-                                    .when(!self.style.table_columns_min_size, |this| {
-                                        this.grid_cols_max_content(column_count as u16)
-                                    })
-                                    .mb_2()
-                                    .border(px(1.5))
-                                    .border_color(cx.theme().colors().border)
-                                    .rounded_sm()
-                                    .restrict_scroll_to_axis()
-                                    .custom_scrollbars(
-                                        Scrollbars::new(ScrollAxes::Horizontal)
-                                            .id(("markdown-table-scrollbar", range.start))
-                                            .notify_content(),
-                                        window,
-                                        cx,
-                                    ),
+                            push_table(
+                                self,
+                                &mut builder,
                                 range,
                                 markdown_end,
+                                alignments,
+                                window,
+                                cx,
                             );
                         }
                         MarkdownTag::TableHead => {
-                            builder.table.start_head();
-                            builder.push_text_style(TextStyleRefinement {
-                                font_weight: Some(FontWeight::SEMIBOLD),
-                                ..Default::default()
-                            });
+                            push_table_head(self, &mut builder);
                         }
                         MarkdownTag::TableRow => {
                             builder.table.start_row();
                         }
                         MarkdownTag::TableCell => {
-                            builder.table.start_cell();
-                            let is_header = builder.table.in_head;
-                            let row_index = builder.table.row_index;
-                            let col_index = builder.table.col_index;
-                            let alignment = builder.table.current_cell_alignment();
-                            let text_align = alignment
-                                .and_then(alignment_to_text_align)
-                                .unwrap_or(self.style.base_text_style.text_align);
-
-                            let mut cell_div = div()
-                                .debug_selector(|| {
-                                    if is_header {
-                                        format!("markdown_table_header_cell_{col_index}")
-                                    } else {
-                                        format!("markdown_table_cell_{row_index}_{col_index}")
-                                    }
-                                })
-                                .flex()
-                                .flex_col()
-                                .h_full()
-                                .when(col_index > 0, |this| this.border_l_1())
-                                .when(row_index > 0, |this| this.border_t_1())
-                                .border_color(cx.theme().colors().border)
-                                .px(self.style.table_cell_padding.x)
-                                .py(self.style.table_cell_padding.y)
-                                .when(is_header, |this| {
-                                    this.bg(cx.theme().colors().title_bar_background)
-                                })
-                                .when(!is_header && row_index % 2 == 1, |this| {
-                                    this.bg(cx.theme().colors().panel_background)
-                                });
-
-                            cell_div = match alignment {
-                                Some(Alignment::Center) => cell_div.items_center(),
-                                Some(Alignment::Right) => cell_div.items_end(),
-                                _ => cell_div,
-                            };
-
-                            builder.push_text_style(TextStyleRefinement {
-                                text_align: Some(text_align),
-                                ..Default::default()
-                            });
-                            builder.push_div(cell_div, range, markdown_end);
-                            builder.push_div(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .w_full()
-                                    .justify_center()
-                                    .text_align(text_align),
-                                range,
-                                markdown_end,
-                            );
+                            push_table_cell(self, &mut builder, range, markdown_end, cx);
                         }
                         _ => log::debug!("unsupported markdown tag {:?}", tag),
                     }
@@ -2856,13 +2870,16 @@ impl Element for MarkdownElement {
                                 let use_hover = any_hover && !any_always;
 
                                 let button_row = h_flex()
-                                    .gap_0p5()
+                                    .gap(px(2.))
                                     .absolute()
-                                    .bg(cx.theme().colors().editor_background)
+                                    .rounded(ui::GLASS_RADIUS_SMALL)
+                                    .bg(cx.theme().colors().elevated_surface_background)
                                     .when_else(
                                         use_hover,
                                         |this| {
-                                            this.top_1().right_1().visible_on_hover("code_block")
+                                            this.top_1p5()
+                                                .right_1p5()
+                                                .visible_on_hover("code_block")
                                         },
                                         |this| this.top_1p5().right_1p5(),
                                     )
@@ -2917,6 +2934,7 @@ impl Element for MarkdownElement {
                         }
                     }
                     MarkdownTagEnd::Table => {
+                        finish_table(&self.style, &mut builder);
                         builder.pop_div();
                         builder.pop_div();
                         builder.table.end();
@@ -2936,8 +2954,16 @@ impl Element for MarkdownElement {
                         builder.table.end_cell();
                     }
                     MarkdownTagEnd::FootnoteDefinition => {
+                        let reading = self.style.reading.is_some();
+                        if reading {
+                            builder.footnote_definition_depth =
+                                builder.footnote_definition_depth.saturating_sub(1);
+                        }
                         builder.pop_div();
                         builder.pop_div();
+                        if reading {
+                            builder.pop_text_style();
+                        }
                     }
                     MarkdownTagEnd::MetadataBlock(_) => {}
                     _ => log::debug!("unsupported markdown tag end: {:?}", tag),
@@ -2999,14 +3025,28 @@ impl Element for MarkdownElement {
                     builder.push_text(&parsed_markdown.source[range.clone()], range.clone());
                 }
                 MarkdownEvent::Rule => {
-                    builder.push_div(
+                    let rule = if let Some(reading) = self.style.reading.as_ref() {
+                        let gap = builder.reading_gap_before(
+                            ReadingBlockKind::Rule,
+                            reading,
+                            self.style.paragraph_spacing,
+                        );
+                        div()
+                            .border_b_1()
+                            .mt(gap.unwrap_or(px(0.)))
+                            .mb(if gap.is_some() {
+                                reading.rule_spacing
+                            } else {
+                                px(0.)
+                            })
+                            .border_color(self.style.rule_color)
+                    } else {
                         div()
                             .border_b_1()
                             .my(self.style.paragraph_spacing)
-                            .border_color(self.style.rule_color),
-                        range,
-                        markdown_end,
-                    );
+                            .border_color(self.style.rule_color)
+                    };
+                    builder.push_div(rule, range, markdown_end);
                     builder.pop_div()
                 }
                 MarkdownEvent::SoftBreak if !self.style.soft_break_as_hard_break => {
@@ -3020,9 +3060,23 @@ impl Element for MarkdownElement {
                 }
                 MarkdownEvent::FootnoteReference(label) => {
                     builder.push_footnote_ref(label.clone(), range.clone());
-                    builder.push_text_style(self.style.link.clone());
-                    builder.push_text(&format!("[{label}]"), range.clone());
-                    builder.pop_text_style();
+                    if self.style.reading.is_some() {
+                        let reference = &parsed_markdown.source()[range.clone()];
+                        let content_range = reference
+                            .find(label.as_ref())
+                            .map(|offset| range.start + offset..range.start + offset + label.len())
+                            .unwrap_or_else(|| range.clone());
+                        let mut reference_style = self.style.link.clone();
+                        reference_style.underline = None;
+                        reference_style.font_size = Some(rems(12. / 15.).into());
+                        builder.push_text_style(reference_style);
+                        builder.push_text(&label, content_range);
+                        builder.pop_text_style();
+                    } else {
+                        builder.push_text_style(self.style.link.clone());
+                        builder.push_text(&format!("[{label}]"), range.clone());
+                        builder.pop_text_style();
+                    }
                 }
             }
         }
@@ -3133,151 +3187,6 @@ fn collect_image_alt_text(
     }
 }
 
-fn image_fallback_element(
-    dest_url: SharedString,
-    alt_text: Option<SharedString>,
-    open_image_url_on_click: bool,
-) -> AnyElement {
-    let link_label = alt_text
-        .filter(|alt| !alt.is_empty())
-        .unwrap_or_else(|| dest_url.clone());
-
-    let label = format!("Failed to Load: {link_label}");
-
-    div()
-        .id("image-fallback")
-        .min_w_0()
-        .child(Label::new(label).color(Color::Warning).underline())
-        .tooltip(Tooltip::text(
-            "Image failed to load. Open `zed: log` for more details.",
-        ))
-        .when(open_image_url_on_click, |this| {
-            this.cursor_pointer()
-                .on_click(move |_, window, cx| link_opener::follow(&dest_url, window, cx))
-        })
-        .into_any_element()
-}
-
-fn apply_heading_style(
-    mut heading: Div,
-    level: pulldown_cmark::HeadingLevel,
-    custom_styles: Option<&HeadingLevelStyles>,
-    border_color: Option<Hsla>,
-) -> Div {
-    heading = match level {
-        pulldown_cmark::HeadingLevel::H1 => heading.text_3xl(),
-        pulldown_cmark::HeadingLevel::H2 => heading.text_2xl(),
-        pulldown_cmark::HeadingLevel::H3 => heading.text_xl(),
-        pulldown_cmark::HeadingLevel::H4 => heading.text_lg(),
-        pulldown_cmark::HeadingLevel::H5 => heading.text_base(),
-        pulldown_cmark::HeadingLevel::H6 => heading.text_sm(),
-    };
-
-    heading = match level {
-        pulldown_cmark::HeadingLevel::H1 => heading,
-        _ => heading.mt_6(),
-    };
-
-    if let Some(border_color) = border_color {
-        heading = match level {
-            pulldown_cmark::HeadingLevel::H1 => {
-                heading.pb_2().border_b_1().border_color(border_color)
-            }
-            pulldown_cmark::HeadingLevel::H2 => {
-                heading.pb_1().border_b_1().border_color(border_color)
-            }
-            _ => heading,
-        };
-    }
-
-    if let Some(style) = heading_level_style(level, custom_styles) {
-        heading.style().text = style.clone();
-    }
-
-    heading
-}
-
-fn heading_level_style(
-    level: pulldown_cmark::HeadingLevel,
-    custom_styles: Option<&HeadingLevelStyles>,
-) -> Option<&TextStyleRefinement> {
-    let styles = custom_styles?;
-    match level {
-        pulldown_cmark::HeadingLevel::H1 => styles.h1.as_ref(),
-        pulldown_cmark::HeadingLevel::H2 => styles.h2.as_ref(),
-        pulldown_cmark::HeadingLevel::H3 => styles.h3.as_ref(),
-        pulldown_cmark::HeadingLevel::H4 => styles.h4.as_ref(),
-        pulldown_cmark::HeadingLevel::H5 => styles.h5.as_ref(),
-        pulldown_cmark::HeadingLevel::H6 => styles.h6.as_ref(),
-    }
-}
-
-fn render_wrap_code_block_button(
-    id: usize,
-    is_wrapped: bool,
-    markdown: Entity<Markdown>,
-) -> impl IntoElement {
-    let (icon, tooltip) = if is_wrapped {
-        (IconName::TextUnwrap, "Unwrap Content")
-    } else {
-        (IconName::TextWrap, "Wrap Content")
-    };
-    let button_id = ElementId::NamedChild(
-        Arc::new(ElementId::from(("wrap-code-block", markdown.entity_id()))),
-        id.to_string().into(),
-    );
-
-    IconButton::new(button_id, icon)
-        .icon_size(IconSize::Small)
-        .icon_color(Color::Muted)
-        .tooltip(Tooltip::text(tooltip))
-        .on_click(move |_event, _window, cx| {
-            markdown.update(cx, |markdown, cx| {
-                markdown.toggle_code_block_wrap(id);
-                cx.notify();
-            });
-        })
-}
-
-fn render_copy_code_block_button(
-    id: usize,
-    code: String,
-    markdown: Entity<Markdown>,
-) -> impl IntoElement {
-    let id = ElementId::NamedChild(
-        Arc::new(ElementId::from((
-            "copy-markdown-code",
-            markdown.entity_id(),
-        ))),
-        id.to_string().into(),
-    );
-
-    CopyButton::new(id.clone(), code.clone()).custom_on_click({
-        let markdown = markdown;
-        move |_window, cx| {
-            let id = id.clone();
-            markdown.update(cx, |this, cx| {
-                this.copied_code_blocks.insert(id.clone());
-
-                cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
-
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_secs(2)).await;
-
-                    cx.update(|cx| {
-                        this.update(cx, |this, cx| {
-                            this.copied_code_blocks.remove(&id);
-                            cx.notify();
-                        })
-                    })
-                    .ok();
-                })
-                .detach();
-            });
-        }
-    })
-}
-
 impl IntoElement for MarkdownElement {
     type Element = Self;
 
@@ -3327,68 +3236,6 @@ impl ParentElement for AnyDiv {
             Self::Div(div) => div.extend(elements),
             Self::Stateful(div) => div.extend(elements),
         }
-    }
-}
-
-#[derive(Default)]
-struct TableState {
-    alignments: Vec<Alignment>,
-    in_head: bool,
-    in_cell: bool,
-    row_index: usize,
-    col_index: usize,
-}
-
-impl TableState {
-    fn start(&mut self, alignments: Vec<Alignment>) {
-        self.alignments = alignments;
-        self.in_head = false;
-        self.in_cell = false;
-        self.row_index = 0;
-        self.col_index = 0;
-    }
-
-    fn end(&mut self) {
-        self.alignments.clear();
-        self.in_head = false;
-        self.in_cell = false;
-        self.row_index = 0;
-        self.col_index = 0;
-    }
-
-    fn start_head(&mut self) {
-        self.in_head = true;
-    }
-
-    fn end_head(&mut self) {
-        self.in_head = false;
-    }
-
-    fn start_row(&mut self) {
-        self.col_index = 0;
-    }
-
-    fn end_row(&mut self) {
-        self.row_index += 1;
-    }
-
-    fn start_cell(&mut self) {
-        self.in_cell = true;
-    }
-
-    fn end_cell(&mut self) {
-        self.in_cell = false;
-        self.col_index += 1;
-    }
-
-    fn current_cell_alignment(&self) -> Option<Alignment> {
-        if self.alignments.is_empty() {
-            return None;
-        }
-        if self.in_head {
-            return Some(Alignment::Center);
-        }
-        self.alignments.get(self.col_index).copied()
     }
 }
 
@@ -3446,6 +3293,12 @@ struct MarkdownElementBuilder {
     syntax_theme: Arc<SyntaxTheme>,
     highlights: MarkdownHighlights,
     code_chip_outset: Pixels,
+    code_chip_height: Option<Pixels>,
+    block_quote_box_depth: usize,
+    footnote_definition_depth: usize,
+    last_reading_block: Option<ReadingBlockKind>,
+    reading_paragraph_has_gap: Option<bool>,
+    reading_inline_code_padding: Option<SharedString>,
 }
 
 struct MarkdownHighlights {
@@ -3530,6 +3383,7 @@ struct PendingLine {
     /// Rendered (not source) indices, so chips hug the glyphs and ignore
     /// unrendered characters like the surrounding backticks
     code_chips: Vec<(Range<usize>, Hsla)>,
+    code_padding_ranges: Vec<Range<usize>>,
 }
 
 struct ListStackEntry {
@@ -3570,6 +3424,12 @@ impl MarkdownElementBuilder {
             syntax_theme,
             highlights,
             code_chip_outset: px(1.),
+            code_chip_height: None,
+            block_quote_box_depth: 0,
+            footnote_definition_depth: 0,
+            last_reading_block: None,
+            reading_paragraph_has_gap: None,
+            reading_inline_code_padding: None,
         }
     }
 
@@ -3579,15 +3439,22 @@ impl MarkdownElementBuilder {
         source_range: Range<usize>,
         chip_background: Option<Hsla>,
     ) {
+        let padding = self.reading_inline_code_padding.clone();
+        if let Some(padding) = padding.as_ref() {
+            self.push_reading_code_padding(padding);
+        }
         let chip_start = self.pending_line.text.len();
         self.push_text(text, source_range);
-        if let Some(background) = chip_background {
-            let chip_end = self.pending_line.text.len();
-            if chip_start < chip_end {
-                self.pending_line
-                    .code_chips
-                    .push((chip_start..chip_end, background));
-            }
+        let chip_end = self.pending_line.text.len();
+        if let Some(background) = chip_background
+            && chip_start < chip_end
+        {
+            self.pending_line
+                .code_chips
+                .push((chip_start..chip_end, background));
+        }
+        if let Some(padding) = padding.as_ref() {
+            self.push_reading_code_padding(padding);
         }
     }
 
@@ -3960,6 +3827,8 @@ impl MarkdownElementBuilder {
             highlights,
             code_chips: line.code_chips.into_iter().collect(),
             code_chip_outset: self.code_chip_outset,
+            code_chip_height: self.code_chip_height,
+            code_padding: line.code_padding_ranges.into(),
         });
         self.rendered_lines.push(rendered_line.clone());
         self.append_child(
@@ -4070,6 +3939,8 @@ struct RenderedLine {
     /// Inline code chip ranges intersecting this line, in rendered indices
     code_chips: SmallVec<[(Range<usize>, Hsla); 1]>,
     code_chip_outset: Pixels,
+    code_chip_height: Option<Pixels>,
+    code_padding: SmallVec<[Range<usize>; 1]>,
 }
 
 impl RenderedLine {
@@ -4224,6 +4095,12 @@ impl RenderedLine {
             .binary_search_by_key(&source_index, |probe| probe.source_index)
         {
             Ok(ix) => &self.source_mappings[ix],
+            Err(0) => {
+                return self
+                    .source_mappings
+                    .first()
+                    .map_or(0, |mapping| mapping.rendered_index);
+            }
             Err(ix) => &self.source_mappings[ix - 1],
         };
         (mapping.rendered_index + (source_index - mapping.source_index)).min(self.layout.len())
@@ -4239,6 +4116,12 @@ impl RenderedLine {
             .binary_search_by_key(&rendered_index, |probe| probe.rendered_index)
         {
             Ok(ix) => &self.source_mappings[ix],
+            Err(0) => {
+                return self
+                    .source_mappings
+                    .first()
+                    .map_or(0, |mapping| mapping.source_index);
+            }
             Err(ix) => &self.source_mappings[ix - 1],
         };
         mapping.source_index + (rendered_index - mapping.rendered_index)
@@ -4258,6 +4141,12 @@ impl RenderedLine {
             .binary_search_by_key(&rendered_index, |probe| probe.rendered_index)
         {
             Ok(ix) => ix,
+            Err(0) => {
+                return self
+                    .source_mappings
+                    .first()
+                    .map_or(0, |mapping| mapping.source_index);
+            }
             Err(ix) => {
                 return self.source_mappings[ix - 1].source_index
                     + (rendered_index - self.source_mappings[ix - 1].rendered_index);
@@ -4637,54 +4526,6 @@ impl RenderedText {
     }
 
     #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    fn surrounding_word_range(&self, source_index: usize) -> Range<usize> {
-        for line in self.lines.iter() {
-            if source_index > line.source_end {
-                continue;
-            }
-
-            let line_rendered_start = line.source_mappings.first().unwrap().rendered_index;
-            let rendered_index_in_line =
-                line.rendered_index_for_source_index(source_index) - line_rendered_start;
-            let text = line.layout.text();
-
-            let scope = line.language.as_ref().map(|l| l.default_scope());
-            let classifier = CharClassifier::new(scope);
-
-            let mut prev_chars = text[..rendered_index_in_line].chars().rev().peekable();
-            let mut next_chars = text[rendered_index_in_line..].chars().peekable();
-
-            let word_kind = std::cmp::max(
-                prev_chars.peek().map(|&c| classifier.kind(c)),
-                next_chars.peek().map(|&c| classifier.kind(c)),
-            );
-
-            let mut start = rendered_index_in_line;
-            for c in prev_chars {
-                if Some(classifier.kind(c)) == word_kind {
-                    start -= c.len_utf8();
-                } else {
-                    break;
-                }
-            }
-
-            let mut end = rendered_index_in_line;
-            for c in next_chars {
-                if Some(classifier.kind(c)) == word_kind {
-                    end += c.len_utf8();
-                } else {
-                    break;
-                }
-            }
-
-            return line.source_index_for_rendered_index(line_rendered_start + start)
-                ..line.source_index_for_exclusive_rendered_end(line_rendered_start + end);
-        }
-
-        source_index..source_index
-    }
-
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn surrounding_line_range(&self, source_index: usize) -> Range<usize> {
         for line in self.lines.iter() {
             if source_index > line.source_end {
@@ -4724,7 +4565,25 @@ impl RenderedText {
             }
             .min(text.len());
 
-            accumulator.push_str(&text[start..end]);
+            if line.code_padding.is_empty() {
+                accumulator.push_str(&text[start..end]);
+            } else {
+                let mut cursor = start;
+                for padding in &line.code_padding {
+                    if padding.end <= start || padding.start >= end {
+                        continue;
+                    }
+                    let pad_start = padding.start.max(start);
+                    let pad_end = padding.end.min(end);
+                    if pad_start > cursor {
+                        accumulator.push_str(&text[cursor..pad_start]);
+                    }
+                    cursor = pad_end.max(cursor);
+                }
+                if cursor < end {
+                    accumulator.push_str(&text[cursor..end]);
+                }
+            }
             accumulator.push('\n');
         }
         // Remove trailing newline
@@ -6334,6 +6193,31 @@ mod tests {
     }
 
     #[gpui::test]
+    fn test_table_header_alignment_follows_its_column(cx: &mut TestAppContext) {
+        let source = "| Hleft | Hcenter | Hright |\n\
+                      | :--- | :---: | ---: |\n\
+                      | bleft | bcenter | bright |";
+        let rendered = render_markdown_at_width(source, px(700.), cx);
+        let bounds = |text: &str| {
+            let start = source.find(text).expect("text is present in the source");
+            rendered
+                .bounds_for_source_range(start..start + text.len())
+                .into_iter()
+                .next()
+                .expect("text is laid out")
+        };
+        let header_left = bounds("Hleft");
+        let body_left = bounds("bleft");
+        assert!((header_left.left() - body_left.left()).abs() < px(1.5));
+        let header_center = bounds("Hcenter");
+        let body_center = bounds("bcenter");
+        assert!((header_center.center().x - body_center.center().x).abs() < px(1.5));
+        let header_right = bounds("Hright");
+        let body_right = bounds("bright");
+        assert!((header_right.right() - body_right.right()).abs() < px(1.5));
+    }
+
+    #[gpui::test]
     fn test_table_never_renders_past_its_available_width(cx: &mut TestAppContext) {
         for width in [800., 600., 500., 400., 300., 200.] {
             let rendered = render_markdown_at_width(REVIEW_TABLE, px(width), cx);
@@ -6392,58 +6276,6 @@ mod tests {
             px(400.),
             "the table should shrink to the available width"
         );
-    }
-
-    #[test]
-    fn test_table_state_current_cell_alignment_centers_headers() {
-        let mut table = TableState::default();
-        table.start(vec![Alignment::Left, Alignment::Right, Alignment::None]);
-
-        table.start_head();
-        for _ in 0..3 {
-            assert_eq!(table.current_cell_alignment(), Some(Alignment::Center));
-            table.end_cell();
-        }
-
-        table.end_head();
-        table.start_row();
-        assert_eq!(table.current_cell_alignment(), Some(Alignment::Left));
-        table.end_cell();
-        assert_eq!(table.current_cell_alignment(), Some(Alignment::Right));
-        table.end_cell();
-        assert_eq!(table.current_cell_alignment(), Some(Alignment::None));
-        table.end_cell();
-        table.end_row();
-
-        table.end();
-        assert_eq!(table.current_cell_alignment(), None);
-    }
-
-    #[test]
-    fn test_table_state_current_cell_alignment_outside_table() {
-        let table = TableState::default();
-        assert_eq!(table.current_cell_alignment(), None);
-    }
-
-    #[test]
-    fn test_table_state_tracks_whether_inside_a_cell() {
-        let mut table = TableState::default();
-        assert!(!table.in_cell);
-
-        table.start(vec![Alignment::Left]);
-        assert!(!table.in_cell);
-        table.start_head();
-        table.start_cell();
-        assert!(table.in_cell);
-        table.end_cell();
-        assert!(!table.in_cell);
-        table.end_head();
-
-        table.start_row();
-        table.start_cell();
-        assert!(table.in_cell);
-        table.end();
-        assert!(!table.in_cell);
     }
 
     struct ImageLayoutView {
@@ -8318,6 +8150,129 @@ mod tests {
                 .expect("code block highlights must be computed during parse")
                 .clone()
         })
+    }
+
+    fn reading_style(
+        selection: Hsla,
+        header_fill: Hsla,
+        quote_fill: Hsla,
+        kind_color: Hsla,
+    ) -> MarkdownStyle {
+        MarkdownStyle {
+            selection_background_color: selection,
+            block_quote_kind_colors: BlockQuoteKindColors {
+                note: kind_color,
+                ..Default::default()
+            },
+            reading: Some(ReadingStyle {
+                list_indent: px(0.),
+                list_item_spacing: px(6.),
+                list_marker_width: px(24.),
+                list_wide_marker_width: px(32.),
+                table: ReadingTable {
+                    separator_color: kind_color,
+                    header_fill,
+                    header_text_color: None,
+                    corner_radius: px(8.),
+                    max_cell_width: None,
+                },
+                block_quote: ReadingBlockQuote {
+                    quote_fill,
+                    fill_opacity: 1.,
+                    corner_radius: px(8.),
+                    padding: px(12.),
+                    margin: px(0.),
+                    callout_gap: px(6.),
+                    quote_gap: px(8.),
+                },
+                image_spacing: px(16.),
+                rule_spacing: px(24.),
+                heading_spacing: px(24.),
+                large_heading_spacing: px(28.),
+                after_heading_spacing: px(8.),
+                code_spacing: px(16.),
+                inline_code_padding: px(6.),
+                inline_code_height: px(20.),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[gpui::test]
+    fn test_selection_is_painted_over_callout_fill(cx: &mut TestAppContext) {
+        ensure_theme_initialized(cx);
+        let source = "> [!NOTE]\n> ~~selected~~";
+        let start = source.find("selected").expect("selected text is present");
+        let range = start..start + "selected".len();
+        let markdown = cx.new(|cx| Markdown::new(source.into(), None, None, cx));
+        markdown.update(cx, |markdown, _| {
+            markdown.selection.start = range.start;
+            markdown.selection.end = range.end;
+        });
+        let fill = gpui::blue();
+        let selection = gpui::red();
+        let style = reading_style(selection, gpui::green(), gpui::yellow(), fill);
+        let (_, cx) = cx.add_window_view(move |_, _| MarkdownTestView {
+            markdown,
+            style,
+            code_span_link: None,
+            rendered_text: Rc::new(RefCell::new(None)),
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let quads = window.painted_quads();
+            let order = |color: Hsla| {
+                quads
+                    .iter()
+                    .find(|quad| quad.background == Background::from(color))
+                    .map(|quad| quad.order)
+                    .expect("color is painted")
+            };
+            let fill_order = order(fill);
+            let selection_order = order(selection);
+            let text_order = window
+                .painted_underlines()
+                .iter()
+                .map(|underline| underline.order)
+                .min()
+                .expect("strikethrough is painted");
+            assert!(fill_order < selection_order);
+            assert!(selection_order < text_order);
+        });
+    }
+
+    #[gpui::test]
+    fn test_selection_is_painted_over_table_header_fill(cx: &mut TestAppContext) {
+        ensure_theme_initialized(cx);
+        let source = "| Head |\n| --- |\n| Body |";
+        let start = source.find("Head").expect("header text is present");
+        let range = start..start + "Head".len();
+        let markdown = cx.new(|cx| Markdown::new(source.into(), None, None, cx));
+        markdown.update(cx, |markdown, _| {
+            markdown.selection.start = range.start;
+            markdown.selection.end = range.end;
+        });
+        let fill = gpui::green();
+        let selection = gpui::red();
+        let style = reading_style(selection, fill, gpui::yellow(), gpui::blue());
+        let (_, cx) = cx.add_window_view(move |_, _| MarkdownTestView {
+            markdown,
+            style,
+            code_span_link: None,
+            rendered_text: Rc::new(RefCell::new(None)),
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let quads = window.painted_quads();
+            let order = |color: Hsla| {
+                quads
+                    .iter()
+                    .find(|quad| quad.background == Background::from(color))
+                    .map(|quad| quad.order)
+                    .expect("color is painted")
+            };
+            assert!(order(fill) < order(selection));
+        });
     }
 }
 

@@ -5,6 +5,7 @@ pub mod checkout_revision_dialog;
 pub mod compare;
 pub mod compare_view;
 pub mod delete_dialogs;
+pub mod input_helpers;
 pub mod integrate;
 pub mod manage;
 pub mod new_branch_dialog;
@@ -420,6 +421,7 @@ impl OperationProgress {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoticeSeverity {
     Info,
+    Success,
     Warning,
     Error,
 }
@@ -445,6 +447,10 @@ pub struct BranchNotice {
 impl BranchNotice {
     pub fn info(message: impl Into<SharedString>) -> Self {
         Self::with_severity(message, NoticeSeverity::Info)
+    }
+
+    pub fn success(message: impl Into<SharedString>) -> Self {
+        Self::with_severity(message, NoticeSeverity::Success)
     }
 
     pub fn warning(message: impl Into<SharedString>) -> Self {

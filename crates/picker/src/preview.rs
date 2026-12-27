@@ -2,7 +2,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::{AnyElement, App, Entity, IntoElement, Window};
+use gpui::{AnyElement, App, Entity, IntoElement, Pixels, Window};
 use language::{Anchor, Buffer, HighlightedText};
 use project::Symbol;
 
@@ -11,6 +11,9 @@ use project::Symbol;
 pub trait PreviewBackend: 'static {
     fn update(&self, update: Update, window: &mut Window, cx: &mut App);
     fn render(&self, layout: Layout, cx: &mut App) -> AnyElement;
+    fn render_with_radius(&self, layout: Layout, _radius: Pixels, cx: &mut App) -> AnyElement {
+        self.render(layout, cx)
+    }
     /// Called after a resize to let the preview do resizing logic like scrolling.
     fn adjust_to_new_size(&self, window: &mut Window, cx: &mut App);
     /// Empty the preview and show a placeholder message.
@@ -59,8 +62,8 @@ impl Preview {
         self.content.update(update, window, cx);
     }
 
-    pub fn render(&self, cx: &mut App) -> impl IntoElement {
-        self.content.render(self.layout, cx)
+    pub fn render(&self, radius: Pixels, cx: &mut App) -> impl IntoElement {
+        self.content.render_with_radius(self.layout, radius, cx)
     }
 
     pub fn adjust_to_new_size(&self, window: &mut Window, cx: &mut App) {

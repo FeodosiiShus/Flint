@@ -203,7 +203,7 @@ fn shows_its_model_and_effort(harness: Harness, cx: &mut TestAppContext) {
     draw(cx);
 
     assert_bounds(cx, "subagent-model");
-    assert_bounds(cx, "subagent-model-line");
+    assert!(!has_bounds(cx, "subagent-model-line"));
     let listed = view.read_with(cx, |view, cx| {
         listed_subagents(
             view.thread.read(cx),

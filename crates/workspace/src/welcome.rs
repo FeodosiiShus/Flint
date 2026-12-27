@@ -7,19 +7,21 @@ use crate::{
 use git::Clone as GitClone;
 use gpui::WeakEntity;
 use gpui::{
-    Action, App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    ParentElement, Render, Styled, Task, TaskExt, Window, actions,
+    Action, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, ParentElement, Render, Role, Styled, Task, TaskExt, Window, actions,
 };
-use menu::{SelectNext, SelectPrevious};
+use menu::{Confirm, SelectNext, SelectPrevious};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use settings::{DefaultOpenBehavior, Settings};
 use ui::{
-    BackgroundImageArea, BackgroundImageTarget, ButtonLike, Divider, DividerColor, KeyBinding,
-    Vector, VectorName, background_image_layer, has_background_image, prelude::*,
+    BackgroundImageArea, BackgroundImageTarget, GLASS_RADIUS_XSMALL, KeyBinding, ListItem,
+    ListSubHeader, Vector, VectorName, background_image_layer, has_background_image, prelude::*,
+    raised_fill, strong_text,
 };
 use util::ResultExt;
+use util::paths::PathExt as _;
 use zed_actions::{Extensions, OpenKeymap, OpenSettings, command_palette};
 
 #[derive(PartialEq, Clone, Debug, Deserialize, Serialize, JsonSchema, Action)]
@@ -70,37 +72,9 @@ pub fn init(cx: &mut App) {
 }
 
 #[derive(IntoElement)]
-struct SectionHeader {
-    title: SharedString,
-}
-
-impl SectionHeader {
-    fn new(title: impl Into<SharedString>) -> Self {
-        Self {
-            title: title.into(),
-        }
-    }
-}
-
-impl RenderOnce for SectionHeader {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        h_flex()
-            .px_1()
-            .mb_2()
-            .gap_2()
-            .child(
-                Label::new(self.title.to_ascii_uppercase())
-                    .buffer_font(cx)
-                    .color(Color::Muted)
-                    .size(LabelSize::XSmall),
-            )
-            .child(Divider::horizontal().color(DividerColor::BorderVariant))
-    }
-}
-
-#[derive(IntoElement)]
 struct SectionButton {
     label: SharedString,
+    detail: Option<SharedString>,
     icon: IconName,
     action: Box<dyn Action>,
     tab_index: usize,
@@ -117,45 +91,61 @@ impl SectionButton {
     ) -> Self {
         Self {
             label: label.into(),
+            detail: None,
             icon,
             action: action.boxed_clone(),
             tab_index,
             focus_handle,
         }
     }
+
+    fn with_detail(mut self, detail: Option<SharedString>) -> Self {
+        self.detail = detail;
+        self
+    }
 }
 
 impl RenderOnce for SectionButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = format!("onb-button-{}-{}", self.label, self.tab_index);
-        let action_ref: &dyn Action = &*self.action;
+        let key_binding = KeyBinding::for_action_in(&*self.action, &self.focus_handle, cx);
+        let action = self.action;
+        let confirm_action = action.boxed_clone();
+        let click_focus_handle = self.focus_handle;
+        let confirm_focus_handle = click_focus_handle.clone();
+        let label = self.label.clone();
 
-        ButtonLike::new(id)
-            .tab_index(self.tab_index as isize)
-            .full_width()
-            .size(ButtonSize::Medium)
-            .child(
-                h_flex()
-                    .w_full()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Icon::new(self.icon)
-                                    .color(Color::Muted)
-                                    .size(IconSize::Small),
-                            )
-                            .child(Label::new(self.label)),
-                    )
-                    .child(
-                        KeyBinding::for_action_in(action_ref, &self.focus_handle, cx)
-                            .size(rems_from_px(12_f32)),
-                    ),
-            )
-            .on_click(move |_, window, cx| {
-                self.focus_handle.dispatch_action(&*self.action, window, cx)
+        div()
+            .w_full()
+            .on_action(move |_: &Confirm, window: &mut Window, cx: &mut App| {
+                confirm_focus_handle.dispatch_action(confirm_action.as_ref(), window, cx);
             })
+            .child(
+                ListItem::new(id)
+                    .rounded()
+                    .horizontal_padding(px(8.), px(8.))
+                    .tab_index(self.tab_index as isize)
+                    .aria_role(Role::Button)
+                    .aria_label(label)
+                    .on_click(move |_, window, cx| {
+                        click_focus_handle.dispatch_action(&*action, window, cx)
+                    })
+                    .start_slot(
+                        Icon::new(self.icon)
+                            .color(Color::Muted)
+                            .size(IconSize::Medium),
+                    )
+                    .child(Label::new(self.label).truncate())
+                    .when_some(self.detail, |row, detail| {
+                        row.child(
+                            Label::new(detail)
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder)
+                                .truncate(),
+                        )
+                    })
+                    .end_slot(key_binding),
+            )
     }
 }
 
@@ -256,10 +246,16 @@ struct Section<const COLS: usize> {
 }
 
 impl<const COLS: usize> Section<COLS> {
-    fn render(self, index_offset: usize, focus: &FocusHandle) -> impl IntoElement {
+    fn render(
+        self,
+        index_offset: usize,
+        focus: &FocusHandle,
+        window: &Window,
+        cx: &App,
+    ) -> impl IntoElement {
         v_flex()
-            .min_w_full()
-            .child(SectionHeader::new(self.title))
+            .w_full()
+            .child(section_heading(self.title, window, cx))
             .children(
                 self.entries
                     .iter()
@@ -267,6 +263,12 @@ impl<const COLS: usize> Section<COLS> {
                     .filter_map(|(index, entry)| entry.render(index_offset + index, focus)),
             )
     }
+}
+
+fn section_heading(title: &'static str, window: &Window, cx: &App) -> impl IntoElement {
+    let leading =
+        (px(8.) - DynamicSpacing::Base02.rems(cx).to_pixels(window.rem_size())).max(px(0.));
+    div().w_full().pl(leading).child(ListSubHeader::new(title))
 }
 
 pub struct WelcomePage {
@@ -354,11 +356,75 @@ impl WelcomePage {
     fn render_recent_project_section(
         &self,
         recent_projects: Vec<impl IntoElement>,
+        window: &Window,
+        cx: &App,
     ) -> impl IntoElement {
         v_flex()
             .w_full()
-            .child(SectionHeader::new("Recent Projects"))
+            .child(section_heading("Recent Projects", window, cx))
             .children(recent_projects)
+    }
+
+    fn render_greeting(&self, welcome_label: &'static str, cx: &App) -> impl IntoElement {
+        h_flex()
+            .flex_none()
+            .px(px(8.))
+            .gap(px(12.))
+            .child(
+                Vector::new(
+                    VectorName::ZedLogo,
+                    rems_from_px(32_f32),
+                    rems_from_px(44_f32),
+                )
+                .color(Color::Custom(strong_text(cx))),
+            )
+            .child(
+                v_flex()
+                    .flex_none()
+                    .child(
+                        Label::new(welcome_label)
+                            .size(LabelSize::Custom(rems_from_px(18_f32)))
+                            .color(Color::Custom(strong_text(cx)))
+                            .weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        Label::new("The editor for what's next")
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder),
+                    ),
+            )
+    }
+
+    fn render_recent_project_loading(&self, window: &Window, cx: &App) -> impl IntoElement {
+        let skeleton_row = |width: f32| {
+            h_flex()
+                .h(px(28.))
+                .px(px(8.))
+                .gap(px(8.))
+                .child(
+                    div()
+                        .w(px(16.))
+                        .h(px(16.))
+                        .flex_none()
+                        .rounded(GLASS_RADIUS_XSMALL)
+                        .bg(raised_fill(cx)),
+                )
+                .child(
+                    div()
+                        .w(px(width))
+                        .h(px(8.))
+                        .flex_none()
+                        .rounded(GLASS_RADIUS_XSMALL)
+                        .bg(raised_fill(cx)),
+                )
+        };
+
+        v_flex()
+            .w_full()
+            .child(section_heading("Recent Projects", window, cx))
+            .child(skeleton_row(120.))
+            .child(skeleton_row(156.))
+            .child(skeleton_row(72.))
     }
 
     fn render_recent_project(
@@ -369,6 +435,7 @@ impl WelcomePage {
         paths: &PathList,
     ) -> impl IntoElement {
         let name = project_name(paths);
+        let detail = recent_project_detail(paths);
 
         let (icon, title) = match location {
             SerializedWorkspaceLocation::Local => (IconName::Folder, name),
@@ -383,6 +450,7 @@ impl WelcomePage {
             tab_index,
             self.focus_handle.clone(),
         )
+        .with_detail(detail)
     }
 }
 
@@ -409,16 +477,20 @@ impl Render for WelcomePage {
 
         let showing_recent_projects =
             self.fallback_to_recent_projects && !recent_projects.is_empty();
-        let second_section = if showing_recent_projects {
-            self.render_recent_project_section(recent_projects)
+        let second_section = if self.fallback_to_recent_projects && self.recent_workspaces.is_none()
+        {
+            self.render_recent_project_loading(window, cx)
+                .into_any_element()
+        } else if showing_recent_projects {
+            self.render_recent_project_section(recent_projects, window, cx)
                 .into_any_element()
         } else {
             second_section
-                .render(first_section_entries, &self.focus_handle)
+                .render(first_section_entries, &self.focus_handle, window, cx)
                 .into_any_element()
         };
 
-        let welcome_label = if self.fallback_to_recent_projects {
+        let welcome_label: &'static str = if self.fallback_to_recent_projects {
             "Welcome back to Flint"
         } else {
             "Welcome to Flint"
@@ -451,30 +523,26 @@ impl Render for WelcomePage {
             .child(
                 v_flex()
                     .id("welcome-content")
-                    .p_8()
-                    .max_w_128()
+                    .p(px(32.))
                     .size_full()
-                    .gap_6()
+                    .items_center()
                     .justify_center()
                     .overflow_y_scroll()
                     .child(
-                        h_flex()
+                        v_flex()
                             .w_full()
-                            .justify_center()
-                            .mb_4()
-                            .gap_4()
-                            .child(Vector::square(VectorName::ZedLogo, rems_from_px(45_f32)))
-                            .child(
-                                v_flex().child(Headline::new(welcome_label)).child(
-                                    Label::new("The editor for what's next")
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted)
-                                        .italic(),
-                                ),
-                            ),
-                    )
-                    .child(first_section.render(Default::default(), &self.focus_handle))
-                    .child(second_section),
+                            .max_w(px(448.))
+                            .flex_none()
+                            .gap(px(24.))
+                            .child(self.render_greeting(welcome_label, cx))
+                            .child(first_section.render(
+                                Default::default(),
+                                &self.focus_handle,
+                                window,
+                                cx,
+                            ))
+                            .child(second_section),
+                    ),
             )
     }
 }
@@ -614,6 +682,13 @@ mod persistence {
             }
         }
     }
+}
+
+fn recent_project_detail(paths: &PathList) -> Option<SharedString> {
+    paths
+        .paths()
+        .first()
+        .map(|path| path.compact().display().to_string().into())
 }
 
 fn project_name(paths: &PathList) -> String {

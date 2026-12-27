@@ -13,7 +13,7 @@ use collections::HashMap;
 use fs::Fs;
 use gpui::{
     Action, AnyElement, Entity, EventEmitter, Focusable, Font, Pixels, Subscription, WeakEntity,
-    canvas, prelude::*,
+    canvas, prelude::*, px,
 };
 
 use language::{Buffer, Capability, HighlightedText};
@@ -462,7 +462,8 @@ impl RenderOnce for DiffStyleControls {
         };
 
         h_flex()
-            .gap_1()
+            .flex_none()
+            .gap(px(2.))
             .child(
                 IconButton::new("diff-style-unified", IconName::DiffUnified)
                     .icon_size(IconSize::Small)
@@ -492,12 +493,13 @@ impl RenderOnce for DiffStyleControls {
                         };
 
                         v_flex()
+                            .gap(px(2.))
                             .child(message)
                             .child(
                                 h_flex()
-                                    .gap_0p5()
+                                    .gap(px(2.))
                                     .text_ui_sm(cx)
-                                    .text_color(Color::Muted.color(cx))
+                                    .text_color(Color::Placeholder.color(cx))
                                     .children(render_modifiers(
                                         &gpui::Modifiers::secondary_key(),
                                         PlatformStyle::platform(),

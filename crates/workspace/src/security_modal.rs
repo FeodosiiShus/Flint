@@ -7,7 +7,10 @@ use std::{
 };
 
 use collections::{HashMap, HashSet};
-use gpui::{DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle, WeakEntity};
+use gpui::{
+    ClickEvent, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
+    WeakEntity,
+};
 
 use project::{
     WorktreeId,
@@ -17,8 +20,8 @@ use project::{
 use smallvec::SmallVec;
 use theme::ActiveTheme;
 use ui::{
-    AlertModal, Checkbox, DialogWidth, FluentBuilder, KeyBinding, ListBulletItem, ModalFooter,
-    ToggleState, WithScrollbar, prelude::*,
+    AlertModal, Checkbox, DialogWidth, FluentBuilder, KeyBinding, ModalFooter, ToggleState,
+    WithScrollbar, prelude::*, waiting_color,
 };
 use ui_input::InputField;
 
@@ -69,6 +72,23 @@ impl ModalView for SecurityModal {
     }
 }
 
+fn security_bullet(label: &'static str, cx: &App) -> impl IntoElement {
+    h_flex()
+        .h(px(24.))
+        .gap(px(8.))
+        .child(
+            h_flex().w(px(16.)).flex_none().justify_center().child(
+                h_flex()
+                    .w(px(4.))
+                    .h(px(4.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(cx.theme().colors().text_placeholder),
+            ),
+        )
+        .child(Label::new(label).color(Color::Muted))
+}
+
 impl Render for SecurityModal {
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -93,6 +113,46 @@ impl Render for SecurityModal {
             .is_some()
             .then(|| self.trust_path_input.clone());
 
+        let paths = self
+            .restricted_paths
+            .values()
+            .filter_map(|restricted_path| {
+                let abs_path = if restricted_path.is_file {
+                    restricted_path.abs_path.parent()
+                } else {
+                    Some(restricted_path.abs_path.as_ref())
+                }?;
+                let label = match &restricted_path.host {
+                    Some(remote_host) => match &remote_host.user_name {
+                        Some(user_name) => format!(
+                            "{} ({}@{})",
+                            self.shorten_path(abs_path).display(),
+                            user_name,
+                            remote_host.host_identifier
+                        ),
+                        None => format!(
+                            "{} ({})",
+                            self.shorten_path(abs_path).display(),
+                            remote_host.host_identifier
+                        ),
+                    },
+                    None => self.shorten_path(abs_path).display().to_string(),
+                };
+                Some(
+                    h_flex()
+                        .h(px(24.))
+                        .w_full()
+                        .gap(px(8.))
+                        .child(
+                            Icon::new(IconName::Folder)
+                                .size(IconSize::Medium)
+                                .color(Color::Muted),
+                        )
+                        .child(Label::new(label).truncate()),
+                )
+            })
+            .collect::<Vec<_>>();
+
         AlertModal::new("security-modal")
             .width(DialogWidth::Medium)
             .key_context("SecurityModal")
@@ -104,79 +164,24 @@ impl Render for SecurityModal {
                 security_modal.trusted = Some(false);
                 security_modal.dismiss(cx);
             }))
-            .header(
-                v_flex()
-                    .p_3()
-                    .gap_1()
-                    .rounded_t_md()
-                    .bg(cx.theme().colors().editor_background.opacity(0.5))
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(Icon::new(IconName::Warning).color(Color::Warning))
-                            .child(Label::new(header_label)),
-                    )
-                    .child(
-                        div()
-                            .size_full()
-                            .vertical_scrollbar_for(&self.project_list_scroll_handle, window, cx)
-                            .child(
-                                v_flex()
-                                    .id("paths_container")
-                                    .max_h_24()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.project_list_scroll_handle)
-                                    .children(
-                                        self.restricted_paths.values().filter_map(
-                                            |restricted_path| {
-                                                let abs_path = if restricted_path.is_file {
-                                                    restricted_path.abs_path.parent()
-                                                } else {
-                                                    Some(restricted_path.abs_path.as_ref())
-                                                }?;
-                                                let label = match &restricted_path.host {
-                                                    Some(remote_host) => {
-                                                        match &remote_host.user_name {
-                                                            Some(user_name) => format!(
-                                                                "{} ({}@{})",
-                                                                self.shorten_path(abs_path)
-                                                                    .display(),
-                                                                user_name,
-                                                                remote_host.host_identifier
-                                                            ),
-                                                            None => format!(
-                                                                "{} ({})",
-                                                                self.shorten_path(abs_path)
-                                                                    .display(),
-                                                                remote_host.host_identifier
-                                                            ),
-                                                        }
-                                                    }
-                                                    None => self
-                                                        .shorten_path(abs_path)
-                                                        .display()
-                                                        .to_string(),
-                                                };
-                                                Some(
-                                                    h_flex()
-                                                        .pl(
-                                                            IconSize::default().rems() + rems(0.5),
-                                                        )
-                                                        .child(
-                                                            Label::new(label).color(Color::Muted),
-                                                        ),
-                                                )
-                                            },
-                                        ),
-                                    ),
-                            ),
-                    ),
-            )
+            .icon(Icon::new(IconName::Warning).color(waiting_color(cx)))
+            .title(header_label)
             .child(
                 v_flex()
-                    .gap_2()
+                    .w_full()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .id("paths_container")
+                            .w_full()
+                            .max_h(px(96.))
+                            .vertical_scrollbar_for(
+                                &self.project_list_scroll_handle,
+                                window,
+                                cx,
+                            )
+                            .children(paths),
+                    )
                     .child(
                         v_flex()
                             .child(
@@ -195,9 +200,15 @@ impl Render for SecurityModal {
                     .child(
                         v_flex()
                             .child(Label::new("Restricted Mode prevents:").color(Color::Muted))
-                            .child(ListBulletItem::new("Project settings from being applied"))
-                            .child(ListBulletItem::new("Language servers from running"))
-                            .child(ListBulletItem::new("MCP Server integrations from installing")),
+                            .child(security_bullet(
+                                "Project settings from being applied",
+                                cx,
+                            ))
+                            .child(security_bullet("Language servers from running", cx))
+                            .child(security_bullet(
+                                "MCP Server integrations from installing",
+                                cx,
+                            )),
                     )
                     .map(|this| {
                         let Some(trust_label) = trust_label else {
@@ -212,67 +223,35 @@ impl Render for SecurityModal {
                                 // the checkbox sits in a fixed-height box matching
                                 // the input row.
                                 h_flex()
+                                    .w_full()
                                     .items_start()
-                                    .gap_1p5()
+                                    .gap(px(8.))
                                     .child(
-                                        h_flex().h_8().child(
-                                        Checkbox::new(
-                                            "trust-parents",
-                                            ToggleState::from(self.trust_parents),
-                                        )
-                                        .label("Trust all projects in")
-                                        .on_click(cx.listener(
-                                            |security_modal, state: &ToggleState, _, cx| {
-                                                let trust_parents = state.selected();
-                                                security_modal.trust_parents = trust_parents;
-                                                let input =
-                                                    security_modal.trust_path_input.clone();
-                                                let editor = input.read(cx).editor().clone();
-                                                editor.set_read_only(!trust_parents, cx);
-                                                if !trust_parents {
-                                                    input.update(cx, |input, cx| {
-                                                        input.set_error(None::<SharedString>, cx)
-                                                    });
-                                                }
-                                                cx.notify();
-                                                cx.stop_propagation();
-                                            },
-                                        )),
+                                        self.render_trust_checkbox(
+                                            SharedString::new_static("Trust all projects in"),
+                                            cx,
                                         ),
                                     )
-                                    .child(input),
+                                    .child(div().flex_1().min_w_0().child(input)),
                             ),
                             // Zero or several projects: keep the static label.
                             None => this.child(
-                                Checkbox::new(
-                                    "trust-parents",
-                                    ToggleState::from(self.trust_parents),
-                                )
-                                .label(trust_label)
-                                .on_click(cx.listener(
-                                    |security_modal, state: &ToggleState, _, cx| {
-                                        security_modal.trust_parents = state.selected();
-                                        cx.notify();
-                                        cx.stop_propagation();
-                                    },
-                                )),
+                                self.render_trust_checkbox(
+                                    SharedString::from(trust_label),
+                                    cx,
+                                ),
                             ),
                         }
                     }),
             )
             .footer(
                 ModalFooter::new()
+                    .button_gap(px(8.))
                     .end_button(
                         Button::new("rm", "Stay in Restricted Mode")
                             .style(ButtonStyle::Secondary)
                             .size(ButtonSize::Medium)
-                            .key_binding(
-                                KeyBinding::for_action(
-                                    &ToggleWorktreeSecurity,
-                                    cx,
-                                )
-                                .map(|kb| kb.size(rems_from_px(12_f32))),
-                            )
+                            .key_binding(KeyBinding::for_action(&ToggleWorktreeSecurity, cx))
                             .on_click(cx.listener(move |security_modal, _, _, cx| {
                                 security_modal.trusted = Some(false);
                                 security_modal.dismiss(cx);
@@ -283,10 +262,7 @@ impl Render for SecurityModal {
                         Button::new("tc", "Trust and Continue")
                             .style(ButtonStyle::Primary)
                             .size(ButtonSize::Medium)
-                            .key_binding(
-                                KeyBinding::for_action(&menu::Confirm, cx)
-                                    .map(|kb| kb.size(rems_from_px(12_f32))),
-                            )
+                            .key_binding(KeyBinding::for_action(&menu::Confirm, cx))
                             .on_click(cx.listener(move |security_modal, _, _, cx| {
                                 security_modal.trust_and_dismiss(cx);
                                 cx.stop_propagation();
@@ -322,14 +298,51 @@ impl SecurityModal {
         // scope), read-only until the checkbox is ticked.
         if let Some(project) = this.single_trustable_path() {
             let default_scope = project.parent().unwrap_or(&project).to_path_buf();
+            let prefill = this.shorten_path(&default_scope).display().to_string();
             this.trust_path_input.update(cx, |field, cx| {
-                field.set_text(&default_scope.to_string_lossy(), window, cx);
+                field.set_text(&prefill, window, cx);
             });
         }
         let editor = this.trust_path_input.read(cx).editor().clone();
         editor.set_read_only(!this.trust_parents, cx);
 
         this
+    }
+
+    fn render_trust_checkbox(
+        &self,
+        label: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        h_flex()
+            .id("trust-parents-row")
+            .h(px(28.))
+            .flex_none()
+            .gap(px(8.))
+            .cursor_pointer()
+            .on_click(cx.listener(|security_modal, _: &ClickEvent, _, cx| {
+                security_modal.set_trust_parents(!security_modal.trust_parents, cx);
+            }))
+            .child(
+                Checkbox::new("trust-parents", ToggleState::from(self.trust_parents)).on_click(
+                    cx.listener(|security_modal, state: &ToggleState, _, cx| {
+                        security_modal.set_trust_parents(state.selected(), cx);
+                    }),
+                ),
+            )
+            .child(Label::new(label.into()).truncate())
+    }
+
+    fn set_trust_parents(&mut self, trust_parents: bool, cx: &mut Context<Self>) {
+        self.trust_parents = trust_parents;
+        let input = self.trust_path_input.clone();
+        let editor = input.read(cx).editor().clone();
+        editor.set_read_only(!trust_parents, cx);
+        if !trust_parents {
+            input.update(cx, |input, cx| input.set_error(None::<SharedString>, cx));
+        }
+        cx.notify();
+        cx.stop_propagation();
     }
 
     fn build_trust_label(&self) -> Option<Cow<'static, str>> {

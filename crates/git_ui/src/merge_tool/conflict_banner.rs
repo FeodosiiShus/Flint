@@ -9,20 +9,12 @@ use project::{
     Project, ProjectPath,
     git_store::{GitStoreEvent, Repository},
 };
-use ui::prelude::*;
+use ui::{Banner, prelude::*};
 use workspace::{
     ItemHandle, Pane, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, Workspace,
 };
 
 use crate::merge_tool::is_available;
-use crate::merge_tool::merge_viewer::panes::{
-    NOTIFICATION_BACKGROUND_DARK, NOTIFICATION_BACKGROUND_LIGHT, NOTIFICATION_BORDER_DARK,
-    NOTIFICATION_BORDER_LIGHT, NOTIFICATION_FOREGROUND_DARK, NOTIFICATION_FOREGROUND_LIGHT,
-    NOTIFICATION_HORIZONTAL_INSET, NOTIFICATION_ICON_GAP, NOTIFICATION_ICON_SIZE,
-    NOTIFICATION_TEXT_TRAILING_GAP, NOTIFICATION_VERTICAL_INSET,
-};
-use crate::merge_tool::merge_window::chrome::{ThemedImage, themed_image};
-use crate::merge_tool::palette::{current_palette, hex_color};
 use crate::merge_tool::single_file_merge::{
     cancel_active_merge_window, has_active_merge_window, observe_active_merge_windows,
     open_single_file_merge, show_active_merge_window,
@@ -34,10 +26,6 @@ const RESOLVE_CONFLICTS_LABEL: &str = "Resolve conflicts\u{2026}";
 const SHOW_WINDOW_LABEL: &str = "Show resolve conflicts window";
 const CANCEL_RESOLVE_LABEL: &str = "Cancel resolve";
 const NOTIFICATION_LINK_GAP: f32 = 16.0;
-pub(crate) const INFO_BACKGROUND_DARK: u32 = 0x233558;
-const INFO_BORDER_DARK: u32 = 0x2E4D89;
-pub(crate) const INFO_BACKGROUND_LIGHT: u32 = 0xF7F8FF;
-const INFO_BORDER_LIGHT: u32 = 0xBDD3FF;
 
 pub(crate) fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
@@ -94,13 +82,6 @@ pub(crate) enum BannerLink {
     CancelResolve,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BannerColors {
-    pub background: u32,
-    pub border: u32,
-    pub foreground: u32,
-}
-
 impl BannerKind {
     pub(crate) fn text(self) -> &'static str {
         match self {
@@ -116,35 +97,10 @@ impl BannerKind {
         }
     }
 
-    pub(crate) fn colors(self, dark: bool) -> BannerColors {
-        match (self, dark) {
-            (Self::ResolveSuggested, true) => BannerColors {
-                background: NOTIFICATION_BACKGROUND_DARK,
-                border: NOTIFICATION_BORDER_DARK,
-                foreground: NOTIFICATION_FOREGROUND_DARK,
-            },
-            (Self::ResolveSuggested, false) => BannerColors {
-                background: NOTIFICATION_BACKGROUND_LIGHT,
-                border: NOTIFICATION_BORDER_LIGHT,
-                foreground: NOTIFICATION_FOREGROUND_LIGHT,
-            },
-            (Self::ResolveInProgress, true) => BannerColors {
-                background: INFO_BACKGROUND_DARK,
-                border: INFO_BORDER_DARK,
-                foreground: NOTIFICATION_FOREGROUND_DARK,
-            },
-            (Self::ResolveInProgress, false) => BannerColors {
-                background: INFO_BACKGROUND_LIGHT,
-                border: INFO_BORDER_LIGHT,
-                foreground: NOTIFICATION_FOREGROUND_LIGHT,
-            },
-        }
-    }
-
-    fn image(self) -> ThemedImage {
+    pub(crate) fn severity(self) -> Severity {
         match self {
-            Self::ResolveSuggested => ThemedImage::BannerWarning,
-            Self::ResolveInProgress => ThemedImage::BannerInfo,
+            Self::ResolveSuggested => Severity::Warning,
+            Self::ResolveInProgress => Severity::Info,
         }
     }
 }
@@ -291,12 +247,10 @@ impl ConflictBanner {
     }
 
     fn render_link(&self, link: BannerLink, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id(link.element_id())
-            .flex_none()
-            .cursor_pointer()
-            .text_color(cx.theme().colors().text_accent)
-            .child(link.label())
+        Button::new(link.element_id(), link.label())
+            .style(ButtonStyle::Ghost)
+            .color(Color::Accent)
+            .natural_width()
             .on_click(cx.listener(move |banner, _, window, cx| {
                 banner.activate(link, window, cx);
             }))
@@ -341,8 +295,6 @@ impl Render for ConflictBanner {
         let Some(kind) = self.panel.as_ref().map(|panel| panel.kind) else {
             return div().into_any_element();
         };
-        let dark = current_palette(cx).kind.is_dark();
-        let colors = kind.colors(dark);
         let links = kind
             .links()
             .iter()
@@ -351,27 +303,19 @@ impl Render for ConflictBanner {
         h_flex()
             .w_full()
             .flex_none()
-            .items_center()
-            .px(px(NOTIFICATION_HORIZONTAL_INSET))
-            .py(px(NOTIFICATION_VERTICAL_INSET))
-            .bg(hex_color(colors.background))
-            .border_t_1()
-            .border_b_1()
-            .border_color(hex_color(colors.border))
-            .text_color(hex_color(colors.foreground))
+            .px(px(8.))
+            .pb(px(4.))
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(NOTIFICATION_ICON_GAP))
-                    .pr(px(NOTIFICATION_TEXT_TRAILING_GAP))
-                    .items_center()
-                    .child(themed_image(kind.image(), NOTIFICATION_ICON_SIZE, cx))
-                    .child(
-                        Label::new(kind.text()).color(Color::Custom(hex_color(colors.foreground))),
+                Banner::new()
+                    .severity(kind.severity())
+                    .child(Label::new(kind.text()).truncate())
+                    .action_slot(
+                        h_flex()
+                            .flex_none()
+                            .gap(px(NOTIFICATION_LINK_GAP))
+                            .children(links),
                     ),
             )
-            .child(h_flex().gap(px(NOTIFICATION_LINK_GAP)).children(links))
             .into_any_element()
     }
 }

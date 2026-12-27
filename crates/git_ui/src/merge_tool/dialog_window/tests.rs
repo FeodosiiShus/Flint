@@ -547,7 +547,8 @@ fn dialog_window_options_describe_a_titled_resizable_window_that_cannot_be_minim
         .as_ref()
         .expect("the window has a titlebar");
     assert_eq!(titlebar.title, Some(SharedString::new_static("Conflicts")));
-    assert!(!titlebar.appears_transparent);
+    assert!(titlebar.appears_transparent);
+    assert!(options.app_owns_titlebar_drag);
     assert!(options.is_resizable);
     assert!(options.is_movable);
     assert!(!options.is_minimizable);
@@ -557,7 +558,7 @@ fn dialog_window_options_describe_a_titled_resizable_window_that_cannot_be_minim
         options.window_bounds,
         Some(gpui::WindowBounds::Windowed(Bounds::new(
             point(px(10.), px(20.)),
-            size(px(600.), px(392.))
+            size(px(600.), px(420.))
         )))
     );
 }

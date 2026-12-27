@@ -68,12 +68,13 @@ impl ParentElement for Modal {
 
 impl RenderOnce for Modal {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let has_body = !self.children.is_empty();
         crate::fade_hover(v_flex(), cx)
             .id(self.id.clone())
             .size_full()
             .flex_1()
             .overflow_hidden()
-            .child(self.header)
+            .child(self.header.body_below(has_body))
             .child(
                 v_flex()
                     .id(self.container_id.clone())
@@ -101,6 +102,7 @@ pub struct ModalHeader {
     children: SmallVec<[AnyElement; 2]>,
     show_dismiss_button: bool,
     show_back_button: bool,
+    body_below: bool,
 }
 
 impl Default for ModalHeader {
@@ -118,6 +120,7 @@ impl ModalHeader {
             children: SmallVec::new(),
             show_dismiss_button: false,
             show_back_button: false,
+            body_below: true,
         }
     }
 
@@ -149,6 +152,11 @@ impl ModalHeader {
         self.show_back_button = show;
         self
     }
+
+    pub fn body_below(mut self, body_below: bool) -> Self {
+        self.body_below = body_below;
+        self
+    }
 }
 
 impl ParentElement for ModalHeader {
@@ -178,7 +186,11 @@ impl RenderOnce for ModalHeader {
             .w_full()
             .px(DIALOG_METRICS.padding_x)
             .pt(DIALOG_METRICS.header_padding_top)
-            .pb(DIALOG_METRICS.header_padding_bottom)
+            .pb(if self.body_below {
+                DIALOG_METRICS.header_padding_bottom
+            } else {
+                px(0.)
+            })
             .gap(DIALOG_METRICS.title_icon_gap)
             .when(self.show_back_button, |this| {
                 this.child(
@@ -260,6 +272,7 @@ pub struct ModalFooter {
     start_slot: Option<AnyElement>,
     end_slot: Option<AnyElement>,
     end_buttons: SmallVec<[AnyElement; 3]>,
+    button_gap: Pixels,
 }
 
 impl Default for ModalFooter {
@@ -274,6 +287,7 @@ impl ModalFooter {
             start_slot: None,
             end_slot: None,
             end_buttons: SmallVec::new(),
+            button_gap: DIALOG_METRICS.button_gap,
         }
     }
 
@@ -293,6 +307,11 @@ impl ModalFooter {
         self.end_buttons.push(button.into_any_element());
         self
     }
+
+    pub fn button_gap(mut self, gap: Pixels) -> Self {
+        self.button_gap = gap;
+        self
+    }
 }
 
 impl RenderOnce for ModalFooter {
@@ -306,7 +325,7 @@ impl RenderOnce for ModalFooter {
             .flex_none()
             .flex_wrap()
             .gap_x(DIALOG_METRICS.button_group_gap)
-            .gap_y(DIALOG_METRICS.button_gap)
+            .gap_y(self.button_gap)
             .child(
                 h_flex()
                     .min_w_0()
@@ -322,7 +341,7 @@ impl RenderOnce for ModalFooter {
                     .flex_wrap()
                     .justify_end()
                     .ml_auto()
-                    .gap(DIALOG_METRICS.button_gap)
+                    .gap(self.button_gap)
                     .when_some(self.end_slot, |this, end_slot| this.child(end_slot))
                     .children(self.end_buttons),
             )

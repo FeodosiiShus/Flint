@@ -4,16 +4,13 @@ use std::sync::{
 };
 
 use futures::channel::oneshot;
-use gpui::{Hsla, SharedString, Window};
-use ui::{DialogButton, ProgressBar, prelude::*};
+use gpui::{SharedString, Window, black};
+use ui::{AlertModal, ModalFooter, ProgressBar, prelude::*};
 
 use super::ConflictsDialog;
 use super::messages;
-use crate::merge_tool::merge_window::{ThemedImage, themed_image};
 
-const OVERLAY_PANEL_WIDTH: f32 = 420.;
-const OVERLAY_SCRIM_ALPHA: f32 = 0.4;
-const QUESTION_IMAGE_SIZE: f32 = 28.;
+const OVERLAY_SCRIM_OPACITY: f32 = 0.28;
 
 pub(super) struct ConfirmOverlay {
     pub(super) title: SharedString,
@@ -158,12 +155,6 @@ impl ConflictsDialog {
             Overlay::Progress(progress) => self.render_progress(progress, cx),
             Overlay::Check { .. } => return None,
         };
-        let scrim = Hsla {
-            h: 0.,
-            s: 0.,
-            l: 0.,
-            a: OVERLAY_SCRIM_ALPHA,
-        };
         Some(
             div()
                 .id("conflicts-dialog-overlay")
@@ -172,7 +163,7 @@ impl ConflictsDialog {
                 .left_0()
                 .size_full()
                 .occlude()
-                .bg(scrim)
+                .bg(black().opacity(OVERLAY_SCRIM_OPACITY))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -186,50 +177,26 @@ impl ConflictsDialog {
         confirmation: &ConfirmOverlay,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let colors = cx.theme().colors();
-        v_flex()
-            .w(px(OVERLAY_PANEL_WIDTH))
-            .p_4()
-            .gap_3()
-            .rounded_md()
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.elevated_surface_background)
-            .child(Label::new(confirmation.title.clone()).weight(gpui::FontWeight::BOLD))
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_start()
-                    .child(themed_image(
-                        ThemedImage::DialogQuestion,
-                        QUESTION_IMAGE_SIZE,
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Label::new(confirmation.message.clone())),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap_3()
-                    .pt_2()
-                    .child(
-                        DialogButton::new("conflicts-confirm-no", confirmation.no_label.clone())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.answer_confirmation(false, window, cx);
-                            })),
-                    )
-                    .child(
-                        DialogButton::new("conflicts-confirm-yes", confirmation.yes_label.clone())
-                            .default_button(true)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.answer_confirmation(true, window, cx);
-                            })),
-                    ),
+        let no_button = Button::new("conflicts-confirm-no", confirmation.no_label.clone())
+            .size(ButtonSize::Medium)
+            .style(ButtonStyle::Secondary)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.answer_confirmation(false, window, cx);
+            }));
+        let yes_button = Button::new("conflicts-confirm-yes", confirmation.yes_label.clone())
+            .size(ButtonSize::Medium)
+            .style(ButtonStyle::Danger)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.answer_confirmation(true, window, cx);
+            }));
+        AlertModal::new("conflicts-confirm-dialog")
+            .icon(Icon::new(IconName::Warning).color(Color::Warning))
+            .title(confirmation.title.clone())
+            .child(confirmation.message.clone())
+            .footer(
+                ModalFooter::new()
+                    .end_button(no_button)
+                    .end_button(yes_button),
             )
             .into_any_element()
     }
@@ -239,17 +206,10 @@ impl ConflictsDialog {
         progress: &ProgressOverlay,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let colors = cx.theme().colors();
         let cancellation = progress.cancellation.clone();
-        v_flex()
-            .w(px(OVERLAY_PANEL_WIDTH))
-            .p_4()
-            .gap_3()
-            .rounded_md()
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.elevated_surface_background)
-            .child(Label::new(progress.title.clone()).weight(gpui::FontWeight::BOLD))
+        let body = v_flex()
+            .w_full()
+            .gap(px(12.))
             .when_some(progress.text.clone(), |this, text| {
                 this.child(Label::new(text).color(Color::Muted))
             })
@@ -261,15 +221,24 @@ impl ConflictsDialog {
                     cx,
                 ))
             })
-            .when_some(cancellation, |this, cancellation| {
-                this.child(h_flex().justify_end().child(
-                    DialogButton::new("conflicts-progress-cancel", messages::CANCEL).on_click(
-                        move |_, _, _| {
+            .when(progress.steps.is_none(), |this| {
+                this.child(ProgressBar::indeterminate("conflicts-dialog-progress", cx))
+            });
+        let mut modal = AlertModal::new("conflicts-progress-dialog")
+            .title(progress.title.clone())
+            .child(body);
+        if let Some(cancellation) = cancellation {
+            modal = modal.footer(
+                ModalFooter::new().end_button(
+                    Button::new("conflicts-progress-cancel", messages::CANCEL)
+                        .size(ButtonSize::Medium)
+                        .style(ButtonStyle::Secondary)
+                        .on_click(move |_, _, _| {
                             cancellation.store(true, Ordering::Relaxed);
-                        },
-                    ),
-                ))
-            })
-            .into_any_element()
+                        }),
+                ),
+            );
+        }
+        modal.into_any_element()
     }
 }

@@ -3211,7 +3211,6 @@ fn languages_and_tools_page(cx: &App) -> SettingsPage {
                     description: None,
                     search_aliases: &[],
                     json_path: Some(link.leak()),
-                    in_json: true,
                     files: USER | PROJECT,
                     render: |this, scroll_handle, window, cx| {
                         let items: Box<[SettingsPageItem]> = concat_sections!(

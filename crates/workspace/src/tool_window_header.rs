@@ -1,6 +1,6 @@
 use crate::dock::{Dock, DockPosition, PanelHandle, PanelHeaderAction, add_panel_context_entries};
 use crate::tool_window_bar::{more_tool_windows_button, tool_window_tabs};
-use gpui::{Action as _, ElementId, Entity};
+use gpui::{Action as _, Anchor, ElementId, Entity};
 use std::sync::Arc;
 use ui::{
     ChromeRegion, ContextMenu, IconButtonShape, PopoverMenu, Tooltip, prelude::*, right_click_menu,
@@ -11,15 +11,16 @@ const PANEL_NAME_SUFFIX: &str = " Panel";
 const ROW_LEFT_INSET: Pixels = px(16.);
 const ROW_RIGHT_INSET: Pixels = px(8.);
 /// The row of the sidebar's tabs stands between the search field and the tree.
-const SIDEBAR_ROW_HEIGHT: Pixels = px(24.);
-const SIDEBAR_ROW_TOP_PADDING: Pixels = px(12.);
-const SIDEBAR_ROW_BOTTOM_PADDING: Pixels = px(10.);
+const SIDEBAR_TABS_ROW_HEIGHT: Pixels = px(48.);
 /// Room for the focus outline of the first and last tab inside the scrolling row.
 const TAB_OUTLINE_ROOM: Pixels = px(4.);
 const HEADER_ACTION_BUTTON_SIZE: Pixels = px(22.);
+const HEADER_ACTION_BUTTON_GAP: Pixels = px(2.);
 const HEADER_ACTION_ICON_SIZE: Pixels = px(16.);
 const HEADER_ACTION_ICON_MARGIN: Pixels = px(3.);
 const CONTENT_SEPARATOR_HEIGHT: Pixels = px(16.);
+const CONTENT_SEPARATOR_LEFT_GAP: Pixels = px(16.);
+const CONTENT_SEPARATOR_RIGHT_GAP: Pixels = px(12.);
 
 pub(crate) fn tool_window_title(name: &str) -> &str {
     name.strip_suffix(PANEL_NAME_SUFFIX).unwrap_or(name)
@@ -143,9 +144,11 @@ pub(crate) fn render_tool_window_header(
                     .box_size(button_side)
                     .aria_label("Tool Window Options"),
                 Tooltip::text("Options"),
-            );
+            )
+            .anchor(Anchor::TopRight);
         h_flex()
             .flex_none()
+            .gap(HEADER_ACTION_BUTTON_GAP)
             .when(on_hover, |this| this.visible_on_hover(TOOL_WINDOW_GROUP))
             .children(header_actions.into_iter().map(
                 |PanelHeaderAction {
@@ -186,8 +189,8 @@ pub(crate) fn render_tool_window_header(
 
     // A height the user set for tool window headers is the height of this row.
     let configured_height = ui::chrome_height(ChromeRegion::Panel, cx);
-    let row_height = configured_height.unwrap_or(if beside_the_editor {
-        SIDEBAR_ROW_HEIGHT + SIDEBAR_ROW_TOP_PADDING + SIDEBAR_ROW_BOTTOM_PADDING
+    let row_height = configured_height.unwrap_or(if position == DockPosition::Left {
+        SIDEBAR_TABS_ROW_HEIGHT
     } else {
         ui::TAB_ROW_HEIGHT
     });
@@ -215,25 +218,24 @@ pub(crate) fn render_tool_window_header(
         )
         .flex_none()
         .w_full()
+        .items_center()
         .pl(ROW_LEFT_INSET - TAB_OUTLINE_ROOM)
         .pr(ROW_RIGHT_INSET)
         .h(row_height)
-        .when(beside_the_editor && configured_height.is_none(), |this| {
-            this.pt(SIDEBAR_ROW_TOP_PADDING)
-                .pb(SIDEBAR_ROW_BOTTOM_PADDING)
-        })
         .child(
             h_flex()
                 .relative()
                 .flex_initial()
                 .min_w_0()
                 .h_full()
+                .items_center()
                 .child(
                     h_flex()
                         .id(("tool-window-tabs", position as usize))
                         .flex_initial()
                         .min_w_0()
                         .h_full()
+                        .items_center()
                         .px(TAB_OUTLINE_ROOM)
                         .gap(ui::SIDE_TAB_GAP)
                         .overflow_x_scroll()
@@ -243,6 +245,7 @@ pub(crate) fn render_tool_window_header(
                 .child(more_tool_windows_button(
                     dock_entity.clone(),
                     position_key,
+                    position == DockPosition::Left,
                     has_hidden,
                     scroll_handle,
                     cx,
@@ -253,10 +256,11 @@ pub(crate) fn render_tool_window_header(
                 .child(
                     div()
                         .flex_none()
-                        .mx(ui::SIDE_TAB_GAP / 2.)
+                        .ml(CONTENT_SEPARATOR_LEFT_GAP)
+                        .mr(CONTENT_SEPARATOR_RIGHT_GAP)
                         .w(px(1.))
                         .h(CONTENT_SEPARATOR_HEIGHT)
-                        .bg(cx.theme().colors().border_variant),
+                        .bg(ui::separator_color(cx)),
                 )
                 .child(
                     h_flex()

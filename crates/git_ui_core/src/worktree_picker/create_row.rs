@@ -42,7 +42,7 @@ pub(super) fn create_new_list_item(
         .child(
             h_flex()
                 .w_full()
-                .gap_2p5()
+                .gap(px(8.))
                 .child(
                     Icon::new(IconName::Plus)
                         .map(|this| {

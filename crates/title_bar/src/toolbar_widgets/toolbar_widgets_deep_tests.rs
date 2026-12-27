@@ -146,24 +146,22 @@ fn upstream_uses_last_value_assigned() {
 #[test]
 fn toolbar_widget_layout_constants_match_the_design_metrics() {
     assert_eq!(TOOLBAR_WIDGET_ICON_SIDE, px(16.));
-    assert_eq!(TOOLBAR_WIDGET_ARROW_SIDE, px(14.));
-    assert_eq!(TOOLBAR_WIDGET_FOCUS_RING_WIDTH, px(2.));
+    assert_eq!(TOOLBAR_WIDGET_ARROW_SIDE, px(12.));
+    assert_eq!(TOOLBAR_WIDGET_CHEVRON_SIDE, px(16.));
+    assert_eq!(TOOLBAR_WIDGET_SPINNER_SIDE, px(14.));
     assert_eq!(TOOLBAR_WIDGET_PADDING_LEFT, px(8.));
-    assert_eq!(TOOLBAR_WIDGET_PADDING_RIGHT, px(6.));
+    assert_eq!(TOOLBAR_WIDGET_PADDING_RIGHT, px(8.));
     assert_eq!(TOOLBAR_WIDGET_ICON_TEXT_GAP, px(6.));
     assert_eq!(TOOLBAR_WIDGET_CHEVRON_GAP, px(6.));
 }
 
 #[test]
-fn focus_ring_leaves_exactly_eight_and_six_pixels_of_padding() {
-    assert_eq!(
-        TOOLBAR_WIDGET_PADDING_LEFT - TOOLBAR_WIDGET_FOCUS_RING_WIDTH,
-        px(6.)
-    );
-    assert_eq!(
-        TOOLBAR_WIDGET_PADDING_RIGHT - TOOLBAR_WIDGET_FOCUS_RING_WIDTH,
-        px(4.)
-    );
+fn focus_ring_lies_inside_without_taking_padding() {
+    let ring = ui::keyboard_focus_ring(gpui::transparent_black());
+    assert!(ring.inset);
+    assert_eq!(ring.spread_radius, px(2.));
+    assert_eq!(TOOLBAR_WIDGET_PADDING_LEFT, px(8.));
+    assert_eq!(TOOLBAR_WIDGET_PADDING_RIGHT, px(8.));
 }
 
 #[test]

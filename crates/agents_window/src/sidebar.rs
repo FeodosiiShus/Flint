@@ -13,10 +13,9 @@ use std::{
 use chrono::{DateTime, Utc};
 use editor::{Editor, EditorEvent};
 use gpui::{
-    App, AppContext as _, BorderStyle, Bounds, ClickEvent, ClipboardItem, Context, Empty, Entity,
-    EventEmitter, FocusHandle, Focusable, KeyContext, ListAlignment, ListOffset, ListState,
-    MouseButton, MouseDownEvent, Orbit, Render, SharedString, Subscription, Task, Window, canvas,
-    fill, list, point, quad, size,
+    App, AppContext as _, ClickEvent, ClipboardItem, Context, Empty, Entity, EventEmitter,
+    FocusHandle, Focusable, KeyContext, ListAlignment, ListOffset, ListState, MouseButton,
+    MouseDownEvent, Render, SharedString, Subscription, Task, Window, list,
 };
 use menu::{
     Cancel, Confirm, SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious,
@@ -24,9 +23,9 @@ use menu::{
 use theme::ActiveTheme as _;
 use ui::{
     ActivityIndicator, ActivityIndicatorKind, AgentThreadStatus, CloseButton, CloseButtonSize,
-    ContextMenu, GLASS_RADIUS_SMALL, HighlightedLabel, ScrollAxes, Scrollbars, SurfaceMotion,
-    SurfacePresence, ThreadItem, ThreadItemWorktreeInfo, TintColor, ToolbarWidgetColors, Tooltip,
-    WithScrollbar as _, WorktreeKind, prelude::*, right_click_menu,
+    ContextMenu, DENSE_ROW_HEIGHT, GLASS_RADIUS_SMALL, HighlightedLabel, ScrollAxes, Scrollbars,
+    Spinner, SurfaceMotion, SurfacePresence, ThreadItem, ThreadItemWorktreeInfo,
+    ToolbarWidgetColors, Tooltip, WithScrollbar as _, WorktreeKind, prelude::*, right_click_menu,
 };
 use zed_actions::editor::{MoveDown, MoveUp};
 
@@ -44,12 +43,10 @@ const JOINED_ROW_LIFETIME: Duration = Duration::from_millis(300);
 const LIST_OVERDRAW: Pixels = px(400.);
 /// What the rows keep free at each side, beside the gap of the window's frame.
 mod bottom_bar;
+mod ring;
 
-const SIDE_INSET: Pixels = px(4.);
-const RING_PERIOD: Duration = Duration::from_millis(900);
-const RING_ARC_DOTS: usize = 10;
-const RING_ARC_STEP: f32 = 0.18;
-const PROJECT_HEADER_HEIGHT: Pixels = px(38.);
+pub(crate) const SIDE_INSET: Pixels = px(4.);
+const PROJECT_HEADER_HEIGHT: Pixels = px(42.);
 
 /// The checkout of a session that works in a linked worktree.
 #[derive(Clone, Debug, PartialEq)]
@@ -1035,7 +1032,7 @@ impl AgentsSidebar {
                     .id(waiting_id)
                     .child(
                         Icon::new(IconName::Warning)
-                            .size(IconSize::XSmall)
+                            .size(IconSize::Medium)
                             .color(ui::waiting_color(cx)),
                     )
                     .tooltip(Tooltip::text(message))
@@ -1044,22 +1041,22 @@ impl AgentsSidebar {
         } else if header.has_failed_sessions {
             Some((
                 "failed",
-                ActivityIndicator::new(ActivityIndicatorKind::Failed)
-                    .size(IconSize::XSmall)
+                Icon::new(IconName::XCircle)
+                    .size(IconSize::Medium)
+                    .color(Color::Custom(ui::danger_color(cx)))
                     .into_any_element(),
             ))
         } else if header.has_running_sessions {
             Some((
                 "running",
-                ActivityIndicator::new(ActivityIndicatorKind::Running)
-                    .size(IconSize::XSmall)
+                Spinner::new(SharedString::from(format!("agent-project-spinner-{path}")))
                     .into_any_element(),
             ))
         } else if header.has_notifications {
             Some((
                 "finished",
                 Icon::new(IconName::Check)
-                    .size(IconSize::XSmall)
+                    .size(IconSize::Medium)
                     .color(Color::Success)
                     .into_any_element(),
             ))
@@ -1083,10 +1080,10 @@ impl AgentsSidebar {
                 move || id.to_string()
             })
             .group(id.clone())
-            .h_full()
+            .h(DENSE_ROW_HEIGHT)
             .w_full()
             .pl(px(8.))
-            .pr(px(4.))
+            .pr(px(8.))
             .gap(px(4.))
             .rounded(GLASS_RADIUS_SMALL)
             .border_1()
@@ -1104,9 +1101,8 @@ impl AgentsSidebar {
                 h_flex()
                     .min_w_0()
                     .flex_1()
-                    .gap_1()
+                    .gap(px(4.))
                     .child(label)
-                    .children(status)
                     .when(!has_filter, |this| {
                         this.child(
                             div()
@@ -1124,29 +1120,43 @@ impl AgentsSidebar {
                                     .color(Color::Muted),
                                 ),
                         )
-                    }),
-            )
-            .child(
-                div()
-                    .debug_selector({
-                        let new_session_id = new_session_id.clone();
-                        move || new_session_id.to_string()
                     })
-                    .child(
-                        IconButton::new(new_session_id, IconName::Plus)
-                            .icon_size(IconSize::Small)
-                            .icon_color(Color::Muted)
-                            .when(!has_keyboard_cursor, |this| {
-                                this.visible_on_hover(id.clone())
-                            })
-                            .tooltip(Tooltip::text(format!("New Session in {}", header.label)))
-                            .on_click(cx.listener({
-                                let project = header.project.clone();
-                                move |this, _, _, cx| this.new_session_in(project.clone(), cx)
-                            })),
-                    )
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                    .child(div().flex_1().min_w_0())
+                    .children(status),
             )
+            .when(!has_filter, |this| {
+                this.child(
+                    div()
+                        .debug_selector({
+                            let new_session_id = new_session_id.clone();
+                            move || new_session_id.to_string()
+                        })
+                        .relative()
+                        .flex_none()
+                        .size(px(16.))
+                        .child(
+                            div().absolute().top(px(-3.)).left(px(-3.)).child(
+                                IconButton::new(new_session_id, IconName::Plus)
+                                    .icon_size(IconSize::Small)
+                                    .icon_color(Color::Muted)
+                                    .when(!has_keyboard_cursor, |this| {
+                                        this.visible_on_hover(id.clone())
+                                    })
+                                    .tooltip(Tooltip::text(format!(
+                                        "New Session in {}",
+                                        header.label
+                                    )))
+                                    .on_click(cx.listener({
+                                        let project = header.project.clone();
+                                        move |this, _, _, cx| {
+                                            this.new_session_in(project.clone(), cx)
+                                        }
+                                    })),
+                            ),
+                        )
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                )
+            })
             .tooltip(Tooltip::text(path.into_owned()))
             .when(!has_filter, |this| {
                 this.on_click(cx.listener({
@@ -1169,9 +1179,9 @@ impl AgentsSidebar {
             .w_full()
             .h(PROJECT_HEADER_HEIGHT)
             .px(SIDE_INSET)
-            .pt(px(16.))
-            .pb(px(6.))
-            .line_height(px(16.))
+            .pt(px(14.))
+            .pb(px(4.))
+            .line_height(px(18.))
             .block_mouse_except_scroll()
             .child(row)
             .into_any_element()
@@ -1251,6 +1261,9 @@ impl AgentsSidebar {
         .timestamp(session.timestamp.clone())
         .highlight_positions(session.highlight_positions.clone())
         .selected(selected)
+        .when(selected, |this| {
+            this.title_label_color(Color::Custom(ui::strong_text(cx)))
+        })
         .focused(has_keyboard_cursor)
         .hovered(is_hovered)
         .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
@@ -1311,6 +1324,7 @@ impl AgentsSidebar {
             .debug_selector(|| "agent-session-title-editor".into())
             .flex_1()
             .min_w_0()
+            .h(AgentText::Body.row_height(cx))
             .on_action(
                 cx.listener(|this, _: &Confirm, window, cx| this.finish_renaming(true, window, cx)),
             )
@@ -1331,11 +1345,11 @@ impl AgentsSidebar {
         match summary.status {
             AgentThreadStatus::Running | AgentThreadStatus::WaitingForConfirmation => div()
                 .debug_selector(move || format!("agent-session-stop-{id}"))
+                .mr(px(-3.))
                 .child(
                     IconButton::new(id.element("stop-agent-session"), IconName::Stop)
                         .icon_size(IconSize::Small)
-                        .icon_color(Color::Error)
-                        .style(ButtonStyle::Tinted(TintColor::Error))
+                        .icon_color(Color::Muted)
                         .tooltip(Tooltip::text("Stop"))
                         .on_click(
                             cx.listener(move |_, _, _, cx| cx.emit(AgentsSidebarEvent::Stop(id))),
@@ -1345,9 +1359,11 @@ impl AgentsSidebar {
             AgentThreadStatus::Completed | AgentThreadStatus::Error => {
                 div()
                     .debug_selector(move || format!("agent-session-archive-{id}"))
+                    .mr(px(-3.))
                     .child(
                         IconButton::new(id.element("archive-agent-session"), IconName::Archive)
                             .icon_size(IconSize::Small)
+                            .icon_color(Color::Muted)
                             .tooltip(Tooltip::for_action_title_in(
                                 "Archive Session",
                                 &ArchiveSelectedSession,
@@ -1393,7 +1409,7 @@ impl AgentsSidebar {
                             cx.processor(Self::render_list_entry),
                         )
                         .size_full()
-                        .pb_2(),
+                        .pb(px(8.)),
                     )
                     .children(self.render_message(cx))
                     .children(self.render_sticky_header(window, cx))
@@ -1411,15 +1427,16 @@ impl AgentsSidebar {
         Some(
             h_flex()
                 .debug_selector(|| "agents-sidebar-problem".into())
+                .w_full()
                 .flex_none()
                 .items_start()
-                .px_3()
-                .py_2()
-                .gap_1p5()
+                .px(px(12.))
+                .py(px(8.))
+                .gap(px(8.))
                 .child(
                     Icon::new(IconName::Warning)
-                        .size(IconSize::Small)
-                        .color(Color::Warning),
+                        .size(IconSize::Medium)
+                        .color(ui::waiting_color(cx)),
                 )
                 .child(
                     div()
@@ -1460,8 +1477,8 @@ impl AgentsSidebar {
                 .top_0()
                 .left_0()
                 .w_full()
-                .px_4()
-                .py_4()
+                .px(px(12.))
+                .pt(px(16.))
                 .child(
                     Label::new(message)
                         .size(LabelSize::Small)
@@ -1516,10 +1533,11 @@ impl Render for AgentsSidebar {
                     .w_full()
                     .flex_1()
                     .min_h_0()
+                    .pt(px(8.))
                     .child(list)
+                    .children(self.render_problem(cx))
                     .child(self.render_bottom_bar(cx)),
             )
-            .children(self.render_problem(cx))
     }
 }
 
@@ -1639,8 +1657,6 @@ pub(crate) fn search_field(
     let is_focused = editor.focus_handle(cx).is_focused(window);
     ui::field(cx)
         .h(ui::SEARCH_FIELD_HEIGHT)
-        .mx_2()
-        .mb_1()
         .when(is_focused, |this| {
             this.child(ui::field_focus_ring(
                 ("search-field-focus", editor.entity_id()),
@@ -1651,8 +1667,8 @@ pub(crate) fn search_field(
         })
         .child(
             Icon::new(IconName::MagnifyingGlass)
-                .size(IconSize::Small)
-                .color(Color::Muted),
+                .size(IconSize::Medium)
+                .color(Color::Placeholder),
         )
         .child(
             div()
@@ -1668,12 +1684,7 @@ pub(crate) fn search_field(
 /// The fills of the sidebar's rows. The active session is marked in the colour of a control in
 /// use rather than of a selection, since the keyboard is in the session and not in the list.
 pub(crate) fn row_fills(cx: &App) -> ToolbarWidgetColors {
-    let (hover, open) = if cx.theme().appearance().is_light() {
-        (0.04, 0.08)
-    } else {
-        (0.05, 0.09)
-    };
-    ui::light_fills(hover, open, cx)
+    ui::window_fills(cx)
 }
 
 /// What every list of sessions shows about one of them.
@@ -1727,7 +1738,7 @@ fn render_activity(id: ThreadId, activity: ActivityIndicatorKind) -> impl IntoEl
             | ActivityIndicatorKind::NeedsAttention
             | ActivityIndicatorKind::Failed
             | ActivityIndicatorKind::Closed => {
-                this.child(ActivityIndicator::new(activity).size(IconSize::XSmall))
+                this.child(ActivityIndicator::new(activity).size(IconSize::Medium))
             }
         })
 }
@@ -1735,48 +1746,7 @@ fn render_activity(id: ThreadId, activity: ActivityIndicatorKind) -> impl IntoEl
 /// A ring with a bright arc going round it. The arc is dots the renderer moves on their orbit,
 /// so that a working session asks for no frames of its own.
 fn turning_ring() -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        |bounds, _, window, cx| {
-            let side = bounds.size.width;
-            let stroke = px(1.5);
-            let color = Color::Muted.color(cx);
-            window.paint_quad(quad(
-                bounds,
-                side / 2.,
-                gpui::transparent_black(),
-                stroke,
-                color.opacity(0.25),
-                BorderStyle::Solid,
-            ));
-            let radius = (side - stroke) / 2.;
-            let dot = Bounds::new(
-                bounds.center() - point(stroke / 2., stroke / 2.),
-                size(stroke, stroke),
-            );
-            for index in 0..RING_ARC_DOTS {
-                let phase = index as f32 * RING_ARC_STEP;
-                if cx.reduce_motion() {
-                    let offset = point(radius * phase.cos(), radius * phase.sin());
-                    window.paint_quad(
-                        fill(Bounds::new(dot.origin + offset, dot.size), color)
-                            .corner_radii(stroke / 2.),
-                    );
-                } else {
-                    window.paint_orbiting_quad(
-                        fill(dot, color).corner_radii(stroke / 2.),
-                        Orbit {
-                            radius: point(radius, radius),
-                            period: RING_PERIOD,
-                            phase,
-                        },
-                    );
-                }
-            }
-        },
-    )
-    .flex_none()
-    .size(IconSize::XSmall.rems())
+    ring::turning_ring()
 }
 
 /// The byte offsets in `candidate` of the first case-insensitive occurrence of `query`.

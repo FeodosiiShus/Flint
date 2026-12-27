@@ -875,6 +875,7 @@ pub struct Editor {
     hovered_cursors: HashMap<HoveredCursor, Task<()>>,
     pub show_local_selections: bool,
     mode: EditorMode,
+    pub(crate) is_inline_input: bool,
     breadcrumbs_visibility: BreadcrumbsVisibility,
     show_gutter: bool,
     show_scrollbars: ScrollbarAxes,
@@ -2395,6 +2396,7 @@ impl Editor {
             diff_hunk_action_target: None,
             change_list: ChangeList::new(),
             mode,
+            is_inline_input: false,
             selection_drag_state: SelectionDragState::None,
             folding_newlines: Task::ready(()),
             folded_regions_initialized_for: HashSet::default(),
@@ -5964,9 +5966,12 @@ impl Editor {
             prompt_editor
         });
 
+        let line_height = self.style(cx).text.line_height_in_pixels(window.rem_size());
         let height = bp_prompt.update(cx, |this, cx| {
-            this.prompt
-                .update(cx, |prompt, cx| prompt.max_point(cx).row().0 + 1 + 2)
+            let prompt_lines = this
+                .prompt
+                .update(cx, |prompt, cx| prompt.max_point(cx).row().0 as usize + 1);
+            inline_input::field_between_lines_rows(prompt_lines, Pixels::ZERO, line_height)
         });
         let cloned_prompt = bp_prompt.clone();
         let blocks = vec![BlockProperties {
@@ -12563,28 +12568,21 @@ impl PromptEditor {
     }
 
     fn render_prompt_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let settings = ThemeSettings::get_global(cx);
-        let text_style = TextStyle {
-            color: if self.prompt.read(cx).read_only(cx) {
-                cx.theme().colors().text_disabled
-            } else {
-                cx.theme().colors().text
-            },
-            font_family: settings.buffer_font.family.clone(),
-            font_fallbacks: settings.buffer_font.fallbacks.clone(),
-            font_size: settings.buffer_font_size(cx).into(),
-            font_weight: settings.buffer_font.weight,
-            line_height: relative(settings.buffer_line_height.value()),
+        let text_color = if self.prompt.read(cx).read_only(cx) {
+            cx.theme().colors().text_disabled
+        } else {
+            ui::strong_text(cx)
+        };
+        let editor_style = EditorStyle {
+            local_player: cx.theme().players().local(),
+            syntax: cx.theme().syntax().clone(),
+            status: cx.theme().status().clone(),
+            scrollbar_width: EditorElement::SCROLLBAR_WIDTH,
             ..Default::default()
         };
         EditorElement::new(
             &self.prompt,
-            EditorStyle {
-                background: cx.theme().colors().editor_background,
-                local_player: cx.theme().players().local(),
-                text: text_style,
-                ..Default::default()
-            },
+            inline_input::field_between_lines_style(cx, &editor_style, text_color),
         )
     }
 
@@ -12619,41 +12617,43 @@ impl Render for PromptEditor {
         let editor_margins = *self.editor_margins.lock();
         let gutter_dimensions = editor_margins.gutter;
         let left_gutter_width = gutter_dimensions.full_width() + (gutter_dimensions.margin / 2.0);
-        let right_padding = editor_margins.right + px(9.);
+        let right_padding = editor_margins.right + px(16.);
+        let focused = self.prompt.focus_handle(cx).contains_focused(window, cx);
+        let focus_ring = focused.then(|| {
+            inline_input::field_between_lines_focus_ring(
+                ("prompt-editor-focus", cx.entity_id()),
+                cx,
+            )
+        });
         h_flex()
             .key_context("Editor")
-            .bg(cx.theme().colors().editor_background)
-            .border_y_1()
-            .border_color(cx.theme().status().info_border)
-            .size_full()
-            .py(window.line_height() / 2.5)
+            .w_full()
+            .pl(left_gutter_width)
             .pr(right_padding)
+            .py(px(6.))
+            .gap(px(8.))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::cancel))
             .child(
-                WithRemSize::new(ui_font_size)
-                    .h_full()
-                    .w(left_gutter_width)
-                    .flex()
-                    .flex_row()
-                    .flex_shrink_0()
-                    .items_center()
-                    .justify_center()
-                    .gap_1()
-                    .child(self.render_close_button(cx)),
+                inline_input::field_between_lines_card(cx)
+                    .flex_1()
+                    .min_w_0()
+                    .when_some(focus_ring, |this, ring| this.child(ring))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .child(self.render_prompt_editor(cx)),
+                    ),
             )
             .child(
-                h_flex()
-                    .w_full()
-                    .justify_between()
-                    .child(div().flex_1().child(self.render_prompt_editor(cx)))
-                    .child(
-                        WithRemSize::new(ui_font_size)
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .child(self.render_confirm_button(cx)),
-                    ),
+                WithRemSize::new(ui_font_size)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(self.render_confirm_button(cx))
+                    .child(self.render_close_button(cx)),
             )
     }
 }

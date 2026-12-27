@@ -4,11 +4,12 @@
 use std::{path::PathBuf, sync::Arc};
 
 use gpui::{
-    Action, AnyElement, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Image,
-    ImageFormat, MouseButton, SharedString, Subscription, Task, Window, anchored, deferred, point,
+    Action, AnyElement, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, Image, ImageFormat, MouseButton, SharedString, Subscription, Task, Window, anchored,
+    deferred, point,
 };
 use media_viewer::ImageView;
-use ui::{ButtonLike, CloseButton, CloseButtonSize, Tooltip, prelude::*};
+use ui::{ButtonLike, Tooltip, prelude::*};
 use util::ResultExt as _;
 
 use super::attachments::image_marker;
@@ -162,13 +163,156 @@ fn encoded(picture: &AgentImage) -> anyhow::Result<Image> {
     Ok(Image::from_bytes(format, bytes))
 }
 
+fn picture_name(picture: &ViewedPicture) -> SharedString {
+    match picture {
+        ViewedPicture::File(path) => path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string())
+            .into(),
+        ViewedPicture::Data(_) | ViewedPicture::Agent(_) => SharedString::new_static("Image"),
+    }
+}
+
+fn image_format(path: &std::path::Path) -> ImageFormat {
+    match path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("jpg" | "jpeg") => ImageFormat::Jpeg,
+        Some("gif") => ImageFormat::Gif,
+        Some("webp") => ImageFormat::Webp,
+        Some("bmp") => ImageFormat::Bmp,
+        Some("tif" | "tiff") => ImageFormat::Tiff,
+        _ => ImageFormat::Png,
+    }
+}
+
+fn viewer_button(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .debug_selector(move || id.into())
+        .size(px(28.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(gpui::black().opacity(0.62))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            IconButton::new(id, icon)
+                .style(ButtonStyle::Ghost)
+                .box_size(px(28.))
+                .corner_radius(px(14.))
+                .icon_size(IconSize::Medium)
+                .icon_color(Color::Custom(gpui::white()))
+                .aria_label(label)
+                .tooltip(Tooltip::text(label))
+                .on_click(on_click),
+        )
+}
+
 impl Render for PictureViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
-        let close = CloseButton::new("close-picture-viewer", CloseButtonSize::Header)
-            .icon_color(Color::Custom(gpui::white()))
-            .tooltip(Tooltip::text("Close"))
-            .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)));
+        let copy = viewer_button(
+            "picture-viewer-copy",
+            IconName::Copy,
+            "Copy",
+            cx.listener(|this, _, _, cx| {
+                let Some(picture) = this.pictures.get(this.index) else {
+                    return;
+                };
+                let image = match picture {
+                    ViewedPicture::File(path) => std::fs::read(path)
+                        .ok()
+                        .map(|bytes| Image::from_bytes(image_format(path), bytes)),
+                    ViewedPicture::Data(image) => Some((**image).clone()),
+                    ViewedPicture::Agent(picture) => encoded(picture).ok(),
+                };
+                if let Some(image) = image {
+                    cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                }
+            }),
+        );
+        let open = viewer_button(
+            "picture-viewer-open",
+            IconName::ArrowUpRight,
+            "Open in App",
+            cx.listener(|this, _, _, cx| {
+                let Some(picture) = this.pictures.get(this.index) else {
+                    return;
+                };
+                match picture {
+                    ViewedPicture::File(path) => {
+                        if let Some(path) = path.to_str() {
+                            cx.open_url(&format!("file://{path}"));
+                        }
+                    }
+                    ViewedPicture::Agent(picture) => {
+                        let Ok(bytes) = picture.bytes() else {
+                            return;
+                        };
+                        let folder = std::env::temp_dir().join("flint-picture-viewer");
+                        let path = folder.join(format!("picture-{}.png", picture.id()));
+                        if std::fs::create_dir_all(&folder).is_ok()
+                            && std::fs::write(&path, bytes).is_ok()
+                            && let Some(path) = path.to_str()
+                        {
+                            cx.open_url(&format!("file://{path}"));
+                        }
+                    }
+                    ViewedPicture::Data(_) => {}
+                }
+            }),
+        );
+        let close = div()
+            .debug_selector(|| "picture-viewer-close".into())
+            .child(viewer_button(
+                "picture-viewer-close-button",
+                IconName::Close,
+                "Close",
+                cx.listener(|this, _, _, cx| this.dismiss(cx)),
+            ));
+        let top = h_flex()
+            .absolute()
+            .top(px(12.))
+            .right(px(12.))
+            .gap(px(8.))
+            .child(copy)
+            .child(open)
+            .child(close);
+        let name = self.pictures.get(self.index).map(picture_name);
+        let count = format!("{} of {}", self.index + 1, self.pictures.len());
+        let label = h_flex()
+            .absolute()
+            .bottom(px(12.))
+            .left_0()
+            .right_0()
+            .justify_center()
+            .child(
+                h_flex()
+                    .h(px(28.))
+                    .flex_none()
+                    .items_center()
+                    .px(px(12.))
+                    .gap(px(12.))
+                    .rounded(px(14.))
+                    .bg(gpui::black().opacity(0.62))
+                    .children(name.map(|name| Label::new(name).color(Color::Custom(gpui::white()))))
+                    .child(
+                        Label::new(count)
+                            .size(LabelSize::Small)
+                            .color(Color::Custom(gpui::white().opacity(0.62))),
+                    ),
+            );
         let number = format!("picture-viewer-{}", self.index + 1);
         let backdrop = div()
             .debug_selector(|| "picture-viewer".into())
@@ -182,9 +326,10 @@ impl Render for PictureViewer {
                 cx.listener(|this, _, _, cx| this.dismiss(cx)),
             )
             .occlude()
+            .relative()
             .w(viewport.width)
             .h(viewport.height)
-            .p_12()
+            .p(px(48.))
             .bg(gpui::black().opacity(0.85))
             .child(
                 div()
@@ -192,15 +337,38 @@ impl Render for PictureViewer {
                     .size_full()
                     .children(self.view.clone()),
             )
-            .child(
-                div()
-                    .debug_selector(|| "picture-viewer-close".into())
-                    // In the margin beside the picture, below the window's own buttons.
-                    .absolute()
-                    .top_12()
-                    .right_2p5()
-                    .child(close),
-            );
+            .child(top)
+            .when(self.pictures.len() > 1, |this| {
+                this.child(
+                    h_flex()
+                        .absolute()
+                        .left(px(12.))
+                        .top_0()
+                        .bottom_0()
+                        .items_center()
+                        .child(viewer_button(
+                            "picture-viewer-previous",
+                            IconName::ChevronLeft,
+                            "Previous Picture",
+                            cx.listener(|this, _, _, cx| this.step(false, cx)),
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .absolute()
+                        .right(px(12.))
+                        .top_0()
+                        .bottom_0()
+                        .items_center()
+                        .child(viewer_button(
+                            "picture-viewer-next",
+                            IconName::ChevronRight,
+                            "Next Picture",
+                            cx.listener(|this, _, _, cx| this.step(true, cx)),
+                        )),
+                )
+            })
+            .child(label);
         deferred(anchored().position(point(px(0.), px(0.))).child(backdrop))
             .with_priority(VIEWER_PRIORITY)
     }

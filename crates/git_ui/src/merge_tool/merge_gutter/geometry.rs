@@ -2,14 +2,12 @@ use std::ops::Range;
 
 use crate::merge_tool::palette::highlights::PaneChange;
 
-pub(crate) const ICON_SIZE: f32 = 14.0;
+pub(crate) const ICON_BUTTON_SIZE: f32 = 22.0;
 pub(crate) const FOLD_CHEVRON_SIZE: f32 = 9.0;
-pub(crate) const ICON_GAP: f32 = 3.0;
-pub(crate) const ICON_LEFT_INSET: f32 = 2.0;
 pub(crate) const MAX_ICONS_PER_LINE: usize = 4;
 pub(crate) const ANNOTATION_PLACEHOLDER_WIDTH: f32 = 4.0;
 pub(crate) const GAP_BEFORE_LINE_NUMBERS: f32 = 4.0;
-pub(crate) const MIN_LINE_NUMBER_WIDTH: f32 = 14.0;
+pub(crate) const MIN_LINE_NUMBER_WIDTH: f32 = 32.0;
 pub(crate) const GAP_AFTER_LINE_NUMBERS: f32 = 4.0;
 pub(crate) const GAP_AFTER_ICONS: f32 = 0.0;
 pub(crate) const FOLDING_AREA_WIDTH: f32 = 11.0;
@@ -114,12 +112,7 @@ pub(crate) struct GutterLayout {
 }
 
 pub(crate) fn icons_area_width(max_icons_per_row: usize) -> f32 {
-    if max_icons_per_row == 0 {
-        return 0.0;
-    }
-    let count = max_icons_per_row as f32;
-    let row_width = 1.0 + count * ICON_SIZE + ICON_GAP * (count - 1.0);
-    row_width + 1.0
+    max_icons_per_row as f32 * ICON_BUTTON_SIZE
 }
 
 pub(crate) fn gutter_layout(
@@ -155,7 +148,7 @@ pub(crate) fn gutter_layout(
 }
 
 pub(crate) fn icon_left(layout: &GutterLayout, index: usize) -> f32 {
-    layout.icons.start + ICON_LEFT_INSET + index as f32 * (ICON_SIZE + ICON_GAP)
+    layout.icons.start + index as f32 * ICON_BUTTON_SIZE
 }
 
 pub(crate) fn line_baseline(line_height: f32, text_ascent: f32, text_descent: f32) -> f32 {
@@ -163,8 +156,8 @@ pub(crate) fn line_baseline(line_height: f32, text_ascent: f32, text_descent: f3
 }
 
 pub(crate) fn icon_top_offset(line_height: f32, baseline: f32) -> f32 {
-    let centered = ((line_height - ICON_SIZE) / 2.0).trunc();
-    centered.max(baseline.trunc() - ICON_SIZE)
+    let centered = ((line_height - ICON_BUTTON_SIZE) / 2.0).trunc();
+    centered.max(baseline.trunc() - ICON_BUTTON_SIZE).max(0.0)
 }
 
 pub(crate) fn fold_chevron_top(line_top: f32, line_height: f32) -> f32 {
@@ -359,33 +352,33 @@ mod tests {
     #[test]
     fn merge_tool_icons_area_matches_spec_widths() {
         assert_eq!(icons_area_width(0), 0.0);
-        assert_eq!(icons_area_width(1), 16.0);
-        assert_eq!(icons_area_width(2), 33.0);
+        assert_eq!(icons_area_width(1), 22.0);
+        assert_eq!(icons_area_width(2), 44.0);
     }
 
     #[test]
     fn merge_tool_gutter_layout_matches_spec_lanes() {
-        let layout = gutter_layout(10.0, 33.0, true);
-        assert_eq!(layout.line_numbers, 8.0..22.0);
-        assert_eq!(layout.icons, 26.0..59.0);
-        assert_eq!(layout.folding, 59.0..70.0);
-        assert_eq!(layout.vcs_lane, 70.0..78.0);
-        assert_eq!(layout.width, 79.0);
-        assert_eq!(layout.separator, 76.0);
+        let layout = gutter_layout(10.0, 44.0, true);
+        assert_eq!(layout.line_numbers, 8.0..40.0);
+        assert_eq!(layout.icons, 44.0..88.0);
+        assert_eq!(layout.folding, 88.0..99.0);
+        assert_eq!(layout.vcs_lane, 99.0..107.0);
+        assert_eq!(layout.width, 108.0);
+        assert_eq!(layout.separator, 105.0);
     }
 
     #[test]
     fn merge_tool_gutter_layout_grows_with_wide_line_numbers() {
-        let layout = gutter_layout(30.0, 16.0, true);
-        assert_eq!(layout.line_numbers, 8.0..38.0);
-        assert_eq!(layout.width, 32.0 + 30.0 + 16.0);
+        let layout = gutter_layout(30.0, 22.0, true);
+        assert_eq!(layout.line_numbers, 8.0..40.0);
+        assert_eq!(layout.width, 86.0);
     }
 
     #[test]
     fn merge_tool_icon_positions_follow_icon_lane() {
-        let layout = gutter_layout(14.0, 33.0, true);
-        assert_eq!(icon_left(&layout, 0), layout.icons.start + 2.0);
-        assert_eq!(icon_left(&layout, 1), layout.icons.start + 2.0 + 17.0);
+        let layout = gutter_layout(14.0, 44.0, true);
+        assert_eq!(icon_left(&layout, 0), layout.icons.start);
+        assert_eq!(icon_left(&layout, 1), layout.icons.start + 22.0);
     }
 
     #[test]
@@ -397,17 +390,17 @@ mod tests {
 
     #[test]
     fn merge_tool_icon_top_offset_uses_larger_of_center_and_baseline() {
-        assert_eq!(icon_top_offset(20.0, 12.0), 3.0);
-        assert_eq!(icon_top_offset(17.0, 16.0), 2.0);
+        assert_eq!(icon_top_offset(20.0, 12.0), 0.0);
+        assert_eq!(icon_top_offset(17.0, 16.0), 0.0);
         assert_eq!(icon_top_offset(14.0, 10.0), 0.0);
-        assert_eq!(icon_top_offset(21.0, 10.0), 3.0);
+        assert_eq!(icon_top_offset(44.0, 33.0), 11.0);
     }
 
     #[test]
     fn merge_tool_line_numbers_align_per_mirroring() {
-        let layout = gutter_layout(14.0, 33.0, true);
-        assert_eq!(line_number_left(&layout, false, 6.0), 16.0);
-        assert_eq!(line_number_left(&layout, true, 6.0), 56.0);
+        let layout = gutter_layout(14.0, 44.0, true);
+        assert_eq!(line_number_left(&layout, false, 6.0), 34.0);
+        assert_eq!(line_number_left(&layout, true, 6.0), 67.0);
     }
 
     #[test]
@@ -637,13 +630,13 @@ mod tests {
 
     #[test]
     fn merge_tool_gutter_without_line_numbers_drops_the_number_column_and_its_gaps() {
-        let layout = gutter_layout(30.0, 33.0, false);
+        let layout = gutter_layout(30.0, 44.0, false);
         assert_eq!(layout.line_numbers, 4.0..4.0);
-        assert_eq!(layout.icons, 4.0..37.0);
-        assert_eq!(layout.folding, 37.0..48.0);
-        assert_eq!(layout.vcs_lane, 48.0..56.0);
-        assert_eq!(layout.width, 57.0);
-        assert_eq!(layout.separator, 54.0);
+        assert_eq!(layout.icons, 4.0..48.0);
+        assert_eq!(layout.folding, 48.0..59.0);
+        assert_eq!(layout.vcs_lane, 59.0..67.0);
+        assert_eq!(layout.width, 68.0);
+        assert_eq!(layout.separator, 65.0);
     }
 
     #[test]

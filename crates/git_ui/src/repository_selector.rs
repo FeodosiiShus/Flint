@@ -1,10 +1,11 @@
 use crate::git_status_icon;
 use git::status::{FileStatus, StatusCode, TrackedStatus, UnmergedStatus, UnmergedStatusCode};
 use gpui::{App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Task, WeakEntity};
-use picker::{Picker, PickerDelegate, PickerEditorPosition};
+use picker::{Picker, PickerDelegate};
 use project::{Project, git_store::Repository};
 use std::sync::Arc;
-use ui::{ListItem, ListItemSpacing, prelude::*};
+use ui::{Divider, ListItem, prelude::*};
+use ui_input::ErasedEditor;
 use workspace::{ModalView, Workspace};
 
 pub fn register(workspace: &mut Workspace) {
@@ -61,9 +62,10 @@ impl RepositorySelector {
             selected_index,
         };
 
+        let width = Rems::from_pixels(px(540.), window);
         let picker = cx.new(|cx| {
             Picker::uniform_list(delegate, window, cx)
-                .initial_width(rems(34.))
+                .initial_width(width)
                 .show_scrollbar(true)
         });
 
@@ -173,8 +175,32 @@ impl PickerDelegate for RepositorySelectorDelegate {
         "Select a repository...".into()
     }
 
-    fn editor_position(&self) -> PickerEditorPosition {
-        PickerEditorPosition::End
+    fn render_editor(
+        &self,
+        editor: &Arc<dyn ErasedEditor>,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Option<Div> {
+        Some(
+            v_flex()
+                .w_full()
+                .child(
+                    h_flex()
+                        .h(px(40.))
+                        .pl(px(14.))
+                        .pr(px(10.))
+                        .gap(px(8.))
+                        .flex_none()
+                        .overflow_hidden()
+                        .child(
+                            Icon::new(IconName::MagnifyingGlass)
+                                .size(IconSize::Medium)
+                                .color(Color::Muted),
+                        )
+                        .child(div().flex_1().min_w_0().child(editor.render(window, cx))),
+                )
+                .child(Divider::horizontal()),
+        )
     }
 
     fn update_matches(
@@ -260,22 +286,23 @@ impl PickerDelegate for RepositorySelectorDelegate {
             .as_ref()
             .is_some_and(|active| active == repo_info);
 
+        let check_slot =
+            h_flex()
+                .flex_none()
+                .size(px(16.))
+                .justify_center()
+                .when(is_active, |this| {
+                    this.child(
+                        Icon::new(IconName::Check)
+                            .size(IconSize::Medium)
+                            .color(Color::Accent),
+                    )
+                });
         let mut item = ListItem::new(ix)
             .inset(true)
-            .spacing(ListItemSpacing::Sparse)
             .toggle_state(selected)
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(Label::new(display_name))
-                    .when(is_active, |this| {
-                        this.child(
-                            Icon::new(IconName::Check)
-                                .size(IconSize::Small)
-                                .color(Color::Accent),
-                        )
-                    }),
-            );
+            .start_slot(check_slot)
+            .child(Label::new(display_name));
 
         if summary.count > 0 {
             let status = if summary.conflict > 0 {
@@ -299,7 +326,7 @@ impl PickerDelegate for RepositorySelectorDelegate {
                     worktree_status: StatusCode::Unmodified,
                 })
             };
-            item = item.end_slot(div().pr_2().child(git_status_icon(status)));
+            item = item.end_slot(git_status_icon(status));
         }
 
         Some(item)

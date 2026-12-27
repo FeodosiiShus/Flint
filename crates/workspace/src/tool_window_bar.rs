@@ -5,11 +5,14 @@
 use crate::dock::{Dock, PanelHandle};
 use crate::tool_window_header::tool_window_title;
 use gpui::{
-    Action, AnyElement, App, Bounds, Element, ElementId, Entity, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, LayoutId, MouseButton, ParentElement, Role, ScrollHandle,
-    SharedString, Styled, Window, div, hsla,
+    Action, Anchor, AnyElement, App, Bounds, Element, ElementId, Entity, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, LayoutId, ParentElement, ScrollHandle, SharedString, Styled,
+    Window, div, hsla,
 };
-use ui::{ContextMenu, KeyBinding, PopoverMenu, SideTab, Tooltip, prelude::*, window_fills};
+use ui::{
+    BackgroundImageArea, BackgroundImageTarget, ButtonLike, ContextMenu, KeyBinding, PopoverMenu,
+    SideTab, SidebarButton, Tooltip, background_image_layer, prelude::*,
+};
 
 /// `ToolWindow.Stripe.separatorColor` (`toolbar-border`): `transparent-white-30`, `#FFFFFF21`,
 /// in Islands Dark and `transparent-black-30`, `#00000020`, in Islands Light.
@@ -26,10 +29,8 @@ const SERVICES_TITLE: &str = "Language Services";
 const CHANGES_TITLE: &str = "Changes";
 const SEARCH_FIELD_PLACEHOLDER: &str = "Search everywhere";
 const MORE_TOOL_WINDOWS_TOOLTIP: &str = "More tool windows";
-/// Puts the icon and the placeholder where the design has them.
-const SEARCH_FIELD_PADDING: Pixels = px(9.);
+const MORE_TOOL_WINDOWS_BUTTON_SIZE: Pixels = px(22.);
 const BUTTON_TITLE: &str = "Tool windows";
-const BUTTON_ICON_SIZE: Pixels = px(16.);
 
 fn full_title(panel: &dyn PanelHandle, window: &Window, cx: &App) -> &'static str {
     tool_window_title(
@@ -208,10 +209,16 @@ pub(crate) fn more_tool_windows_menu(
 pub(crate) fn more_tool_windows_button(
     dock: Entity<Dock>,
     position_key: &'static str,
+    on_frame: bool,
     has_hidden: bool,
     tabs_scroll_handle: ScrollHandle,
     cx: &App,
 ) -> impl IntoElement {
+    let background = if on_frame {
+        cx.theme().colors().background
+    } else {
+        cx.theme().colors().editor_background
+    };
     let menu_dock = dock;
     let button = PopoverMenu::new(("tool-window-more", menu_dock.entity_id()))
         .menu(move |window, cx| {
@@ -224,15 +231,28 @@ pub(crate) fn more_tool_windows_button(
             IconButton::new("tool-window-more-button", IconName::Ellipsis)
                 .icon_size(IconSize::Small)
                 .icon_color(Color::Muted)
+                .box_size(MORE_TOOL_WINDOWS_BUTTON_SIZE)
                 .aria_label("More Tool Windows"),
             Tooltip::text(MORE_TOOL_WINDOWS_TOOLTIP),
-        );
-    let background = cx.theme().colors().background;
+        )
+        .anchor(Anchor::TopRight);
     let slot = div()
         .flex_none()
         .debug_selector(move || format!("tool_window_more_{position_key}"))
         .when(!has_hidden, |this| {
-            this.absolute().right_0().occlude().bg(background)
+            this.absolute()
+                .right_0()
+                .occlude()
+                .bg(background)
+                .when(!on_frame, |this| {
+                    this.child(background_image_layer(
+                        BackgroundImageTarget::EditorAndTools,
+                        BackgroundImageArea::Window,
+                        background,
+                        true,
+                        gpui::Corners::default(),
+                    ))
+                })
         })
         .child(button);
     ShownIf {
@@ -320,106 +340,77 @@ pub(crate) fn sidebar_search_field(cx: &App) -> AnyElement {
         // The two Shift of Double Shift read as one key.
         .join_repeated_keys();
     let tooltip = Tooltip::for_action_title(SEARCH_FIELD_PLACEHOLDER, action.as_ref());
-    let focus_color = cx.theme().colors().border_focused;
     div()
         .flex_none()
         .px(ui::SIDEBAR_INSET)
         .child(
-            ui::field(cx)
-                .id("sidebar-search-field")
+            div()
+                .relative()
                 .debug_selector(|| "sidebar_search_field".into())
-                // Nothing may show through while the user asks for no transparency.
-                .when(!ui::bar_is_glass(cx), |this| {
-                    let background = cx.theme().colors().background.alpha(1.);
-                    this.bg(background.blend(ui::raised_fill(cx)))
-                })
-                .role(Role::Button)
-                .aria_label(SEARCH_FIELD_PLACEHOLDER)
-                .tab_index(0)
-                .h(ui::SEARCH_FIELD_HEIGHT)
-                .px(SEARCH_FIELD_PADDING)
-                .gap_2()
-                .cursor_text()
-                .focus_visible(move |style| style.border_color(focus_color))
-                // The keyboard stays where it is, so Search Everywhere opens for the focused
-                // editor just like Double Shift does.
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
-                .tooltip(tooltip)
                 .child(
-                    Icon::new(IconName::MagnifyingGlass)
-                        .size(IconSize::Medium)
-                        .color(Color::Placeholder),
+                    ui::field(cx)
+                        .h(ui::SEARCH_FIELD_HEIGHT)
+                        .child(
+                            Icon::new(IconName::MagnifyingGlass)
+                                .size(IconSize::Medium)
+                                .color(Color::Placeholder),
+                        )
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Label::new(SEARCH_FIELD_PLACEHOLDER)
+                                    .color(Color::Placeholder)
+                                    .truncate(),
+                            ),
+                        )
+                        .child(div().flex_none().child(shortcut.color(Color::Placeholder))),
                 )
                 .child(
-                    div().flex_1().min_w_0().child(
-                        Label::new(SEARCH_FIELD_PLACEHOLDER)
-                            .color(Color::Placeholder)
-                            .truncate(),
+                    div().absolute().inset_0().child(
+                        ButtonLike::new("sidebar-search-field")
+                            .style(ButtonStyle::Transparent)
+                            .size(ButtonSize::Large)
+                            .full_width()
+                            .height(ui::SEARCH_FIELD_HEIGHT.into())
+                            .tab_index(0isize)
+                            .aria_label(SEARCH_FIELD_PLACEHOLDER)
+                            .tooltip(tooltip)
+                            .on_click(move |_, window, cx| {
+                                window.dispatch_action(action.boxed_clone(), cx)
+                            }),
                     ),
-                )
-                .child(div().flex_none().child(shortcut.color(Color::Placeholder))),
+                ),
         )
         .into_any_element()
 }
 
 /// The button at the foot of the sidebar, which opens the tool window of the bottom side that
 /// was open last and closes the side again.
-pub(crate) fn bottom_side_button(open: bool, errors: usize, cx: &App) -> AnyElement {
-    let fills = window_fills(cx);
-    let focus_color = cx.theme().colors().border_focused;
+pub(crate) fn bottom_side_button(open: bool, errors: usize, _cx: &App) -> AnyElement {
     let tooltip = Tooltip::for_action_title(BUTTON_TITLE, &crate::ToggleBottomDock);
-    let color = ui::sidebar_button_color(open, cx);
     div()
         .flex_none()
         .px(ui::SIDEBAR_INSET)
+        .py(ui::SIDEBAR_INSET)
         .child(
-            h_flex()
-                .id("tool-windows-button")
+            div()
+                .relative()
                 .debug_selector(|| "tool_windows_button".into())
-                .role(Role::Button)
-                .aria_label(BUTTON_TITLE)
-                .aria_toggled(if open {
-                    gpui::Toggled::True
-                } else {
-                    gpui::Toggled::False
-                })
-                .tab_index(0)
-                .h(ui::SIDEBAR_BUTTON_HEIGHT)
-                .px(ui::SIDEBAR_INSET)
-                .gap(ui::SIDEBAR_INSET)
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .rounded(ui::SIDEBAR_BUTTON_RADIUS)
-                .cursor_pointer()
-                .focus_visible(move |style| style.border_color(focus_color))
-                .when(open, |this| this.bg(fills.open))
-                .when(!open, |this| this.hover(move |style| style.bg(fills.hover)))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(crate::ToggleBottomDock.boxed_clone(), cx)
-                })
-                .tooltip(tooltip)
                 .child(
-                    Icon::new(IconName::ToolWindows)
-                        .size(IconSize::Custom(rems(f32::from(BUTTON_ICON_SIZE) / 16.)))
-                        .color(color),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Label::new(BUTTON_TITLE).color(color).truncate()),
+                    SidebarButton::new("tool-windows-button", IconName::ToolWindows, BUTTON_TITLE)
+                        .errors(errors)
+                        .toggle_state(open)
+                        .tooltip(tooltip)
+                        .dispatches(Box::new(crate::ToggleBottomDock)),
                 )
                 .when(errors > 0, |this| {
                     this.child(
                         div()
                             .debug_selector(|| "tool_windows_button_errors".into())
-                            .child(
-                                Label::new(errors.to_string())
-                                    .size(LabelSize::Small)
-                                    .color(Color::VersionControlDeleted),
-                            ),
+                            .absolute()
+                            .right(ui::SIDEBAR_INSET)
+                            .top(px(0.))
+                            .h(ui::SIDEBAR_BUTTON_HEIGHT)
+                            .w(px(1.)),
                     )
                 }),
         )

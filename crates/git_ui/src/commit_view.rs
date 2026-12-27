@@ -19,8 +19,8 @@ use git::{
 use gpui::{
     AnyElement, App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, Entity,
     EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement,
-    PromptLevel, Render, ScrollHandle, StatefulInteractiveElement as _, Styled, Task, WeakEntity,
-    Window, actions,
+    PromptButton, PromptLevel, Render, ScrollHandle, StatefulInteractiveElement as _, Styled, Task,
+    WeakEntity, Window, actions,
 };
 use language::{
     Buffer, Capability, DiskState, File, LanguageRegistry, LineEnding, OffsetRangeExt as _,
@@ -40,7 +40,7 @@ use std::{
     sync::Arc,
 };
 use theme::ActiveTheme;
-use ui::{ContextMenu, DiffStat, Disclosure, Divider, Tooltip, WithScrollbar, prelude::*};
+use ui::{ContextMenu, DiffStat, Disclosure, Tooltip, WithScrollbar, prelude::*, strong_text};
 use util::{ResultExt, paths::PathStyle, rel_path::RelPath, truncate_and_trailoff};
 use workspace::item::TabTooltipContent;
 use workspace::{
@@ -641,35 +641,38 @@ impl CommitView {
             .flex_grow(1.)
             .items_center()
             .justify_center()
-            .gap_2()
+            .gap(px(4.))
             .child(
-                Label::new("This commit is at the boundary of a shallow clone.")
-                    .color(Color::Muted),
+                h_flex().pb(px(8.)).child(
+                    Icon::new(IconName::GitCommit)
+                        .size(IconSize::Custom(rems_from_px(24_f32)))
+                        .color(Color::Placeholder),
+                ),
             )
-            .child(
+            .child(div().text_center().child(Label::new(
+                "This commit is at the boundary of a shallow clone.",
+            )))
+            .child(div().max_w(px(360.)).text_center().child(
                 Label::new(
                     "Its parent history was not fetched, so the changes it introduced cannot be shown.",
                 )
-                .color(Color::Muted),
-            )
+                .size(LabelSize::Small)
+                .color(Color::Placeholder),
+            ))
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap(px(8.))
+                    .pt(px(12.))
                     .when(can_fetch, |this| {
                         let commit_sha = commit_sha.clone();
                         let repository = repository.clone();
                         let workspace = workspace.clone();
                         let file_filter = file_filter.clone();
                         this.child(
-                            Button::new(
-                                "fetch-unshallow",
-                                if fetch_in_flight {
-                                    "Fetching…"
-                                } else {
-                                    "Fetch Missing History"
-                                },
-                            )
-                                .style(ButtonStyle::Filled)
+                            Button::new("fetch-unshallow", "Fetch Missing History")
+                                .size(ButtonSize::Medium)
+                                .style(ButtonStyle::Primary)
+                                .loading(fetch_in_flight)
                                 .disabled(fetch_in_flight)
                                 .tooltip(Tooltip::text(
                                     "Run `git fetch --unshallow` to download the full history, then show this commit's changes.",
@@ -714,7 +717,8 @@ impl CommitView {
                                 "Load Full Snapshot"
                             },
                         )
-                            .style(ButtonStyle::Outlined)
+                            .size(ButtonSize::Medium)
+                            .style(ButtonStyle::Secondary)
                             .tooltip(Tooltip::text(if file_filter.is_some() {
                                 "Show this file's full contents at this commit as added."
                             } else {
@@ -817,24 +821,6 @@ impl CommitView {
             time_format::TimestampFormat::MediumAbsolute,
         );
 
-        let avatar_size = rems_from_px(40_f32);
-        let avatar_size_px = avatar_size.to_pixels(window.rem_size());
-        let gutter_width = self.editor.update(cx, |editor, cx| {
-            let editor = editor.rhs_editor().clone();
-            editor.update(cx, |editor, cx| {
-                let snapshot = editor.snapshot(window, cx);
-                let style = editor.style(cx);
-                let font_id = window.text_system().resolve_font(&style.text.font());
-                let font_size = style.text.font_size.to_pixels(window.rem_size());
-                snapshot
-                    .gutter_dimensions(font_id, font_size, window, cx)
-                    .full_width()
-            })
-        });
-        let avatar_min_side_padding = rems_from_px(6_f32).to_pixels(window.rem_size());
-        let avatar_container_min = avatar_size_px + avatar_min_side_padding;
-        let avatar_container_width = gutter_width.max(avatar_container_min);
-
         let clipboard_has_sha = cx
             .read_from_clipboard()
             .and_then(|entry| entry.text())
@@ -858,75 +844,62 @@ impl CommitView {
 
         v_flex()
             .w_full()
-            .py_2p5()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
+            .px(px(16.))
+            .pt(px(4.))
+            .pb(px(12.))
+            .gap(px(12.))
             .child(
                 h_flex()
-                    .pr_2p5()
                     .w_full()
-                    .flex_wrap()
-                    .justify_between()
+                    .gap(px(12.))
+                    .child(h_flex().flex_none().child(self.render_commit_avatar(
+                        &commit.sha,
+                        px(32.),
+                        window,
+                        cx,
+                    )))
                     .child(
-                        h_flex()
+                        v_flex()
+                            .min_w_0()
                             .child(
                                 h_flex()
-                                    .flex_none()
-                                    .w(avatar_container_width)
-                                    .justify_center()
-                                    .child(self.render_commit_avatar(
-                                        &commit.sha,
-                                        avatar_size,
-                                        window,
-                                        cx,
-                                    )),
-                            )
-                            .child(
-                                v_flex()
-                                    .child(h_flex().gap_1().child(Label::new(author_name)).when(
-                                        has_more,
-                                        |this| {
-                                            this.child(
-                                                Disclosure::new(
-                                                    "commit-message-disclosure",
-                                                    is_expanded,
-                                                )
-                                                .closed_icon(IconName::ExpandVertical)
-                                                .opened_icon(IconName::FoldVertical)
-                                                .tooltip(Tooltip::text(expand_tooltip))
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                    .gap(px(4.))
+                                    .child(
+                                        Label::new(author_name)
+                                            .color(Color::Custom(strong_text(cx))),
+                                    )
+                                    .when(has_more, |this| {
+                                        this.child(
+                                            Disclosure::new(
+                                                "commit-message-disclosure",
+                                                is_expanded,
+                                            )
+                                            .closed_icon(IconName::ExpandVertical)
+                                            .opened_icon(IconName::FoldVertical)
+                                            .tooltip(Tooltip::text(expand_tooltip))
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
                                                     this.message_expanded = !this.message_expanded;
                                                     cx.notify();
-                                                })),
-                                            )
-                                        },
-                                    ))
-                                    .child(
-                                        h_flex()
-                                            .gap_1p5()
-                                            .child(
-                                                Label::new(date_string)
-                                                    .color(Color::Muted)
-                                                    .size(LabelSize::Small),
-                                            )
-                                            .child(
-                                                Label::new("•")
-                                                    .size(LabelSize::Small)
-                                                    .color(Color::Muted)
-                                                    .alpha(0.5),
-                                            )
-                                            .child(
-                                                Label::new(author_email)
-                                                    .color(Color::Muted)
-                                                    .size(LabelSize::Small),
+                                                }),
                                             ),
-                                    ),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                Label::new(format!("{date_string}  ·  {author_email}"))
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder)
+                                    .truncate(),
                             ),
                     )
+                    .child(div().flex_1().min_w_0())
                     .when(self.stash.is_none(), |this| {
                         this.child(
                             Button::new("sha", "Commit SHA")
+                                .size(ButtonSize::Medium)
+                                .style(ButtonStyle::Ghost)
+                                .color(Color::Muted)
                                 .start_icon(
                                     Icon::new(copy_icon)
                                         .size(IconSize::Small)
@@ -952,12 +925,11 @@ impl CommitView {
                         )
                     }),
             )
-            .children(self.render_commit_message(avatar_container_width, window, cx))
+            .children(self.render_commit_message(window, cx))
     }
 
     fn render_commit_message(
         &self,
-        avatar_spacer: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
@@ -976,30 +948,23 @@ impl CommitView {
         let max_expanded_height = window.line_height() * 12.;
 
         Some(
-            h_flex()
+            div()
+                .relative()
                 .w_full()
-                .pr_2p5()
-                .child(h_flex().flex_none().w(avatar_spacer))
                 .child(
                     div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .id("commit-message")
-                                .size_full()
-                                .text_ui(cx)
-                                .when(collapsed, |this| this.h(collapsed_height).overflow_hidden())
-                                .when(!collapsed, |this| {
-                                    this.max_h(max_expanded_height)
-                                        .overflow_y_scroll()
-                                        .track_scroll(&self.message_scroll_handle)
-                                })
-                                .child(MarkdownElement::new(self.message.clone(), markdown_style)),
-                        )
-                        .vertical_scrollbar_for(&self.message_scroll_handle, window, cx),
-                ),
+                        .id("commit-message")
+                        .w_full()
+                        .text_ui(cx)
+                        .when(collapsed, |this| this.h(collapsed_height).overflow_hidden())
+                        .when(!collapsed, |this| {
+                            this.max_h(max_expanded_height)
+                                .overflow_y_scroll()
+                                .track_scroll(&self.message_scroll_handle)
+                        })
+                        .child(MarkdownElement::new(self.message.clone(), markdown_style)),
+                )
+                .vertical_scrollbar_for(&self.message_scroll_handle, window, cx),
         )
     }
 
@@ -1072,20 +1037,35 @@ impl CommitView {
         };
         let sha = commit_view.read(cx).commit.sha.clone();
         let repo = commit_view.read(cx).repository.clone();
-        let answer = window.prompt(
-            PromptLevel::Info,
-            &format!("{} stash@{{{}}}?", str_action, stash),
-            None,
-            &[str_action, "Cancel"],
-            cx,
-        );
+        let destructive = str_action == "Drop";
+        let title = format!("{} stash@{{{}}}?", str_action, stash);
+        let level = if destructive {
+            PromptLevel::Warning
+        } else {
+            PromptLevel::Info
+        };
+        let (answers, confirm_index) = if destructive {
+            (
+                vec![
+                    PromptButton::cancel("Cancel"),
+                    PromptButton::new(str_action),
+                ],
+                1,
+            )
+        } else {
+            (
+                vec![PromptButton::ok(str_action), PromptButton::cancel("Cancel")],
+                0,
+            )
+        };
+        let answer = window.prompt(level, &title, None, &answers, cx);
 
         let workspace_weak = workspace.weak_handle();
         let commit_view_entity = commit_view;
 
         window
             .spawn(cx, async move |cx| {
-                if answer.await != Ok(0) {
+                if answer.await != Ok(confirm_index) {
                     return anyhow::Ok(());
                 }
 
@@ -1236,6 +1216,12 @@ async fn build_buffer_diff(
     Ok(diff)
 }
 
+impl CommitView {
+    pub(crate) fn editor(&self) -> Entity<SplittableEditor> {
+        self.editor.clone()
+    }
+}
+
 impl EventEmitter<EditorEvent> for CommitView {}
 
 impl Focusable for CommitView {
@@ -1246,10 +1232,6 @@ impl Focusable for CommitView {
 
 impl Item for CommitView {
     type Event = EditorEvent;
-
-    fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
-        Some(Icon::new(IconName::GitCommit).color(Color::Muted))
-    }
 
     #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
@@ -1515,59 +1497,60 @@ impl Render for CommitViewToolbar {
         let sha_for_graph = commit_sha.to_string();
 
         h_flex()
-            .gap_1()
+            .gap(px(16.))
             .when(additions > 0 || deletions > 0, |this| {
-                this.child(
-                    h_flex()
-                        .gap_2()
-                        .child(DiffStat::new(
-                            "toolbar-diff-stat",
-                            additions as usize,
-                            deletions as usize,
-                        ))
-                        .child(Divider::vertical()),
-                )
+                this.child(DiffStat::new(
+                    "toolbar-diff-stat",
+                    additions as usize,
+                    deletions as usize,
+                ))
             })
             .child(
-                IconButton::new("buffer-search", IconName::MagnifyingGlass)
-                    .icon_size(IconSize::Small)
-                    .tooltip(move |_, cx| {
-                        Tooltip::for_action(
-                            "Buffer Search",
-                            &zed_actions::buffer_search::Deploy::find(),
-                            cx,
+                h_flex()
+                    .gap(px(2.))
+                    .child(
+                        IconButton::new("buffer-search", IconName::MagnifyingGlass)
+                            .icon_size(IconSize::Small)
+                            .tooltip(move |_, cx| {
+                                Tooltip::for_action(
+                                    "Buffer Search",
+                                    &zed_actions::buffer_search::Deploy::find(),
+                                    cx,
+                                )
+                            })
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(
+                                    Box::new(zed_actions::buffer_search::Deploy::find()),
+                                    cx,
+                                );
+                            }),
+                    )
+                    .when(!is_stash, |this| {
+                        this.child(
+                            IconButton::new("show-in-git-graph", IconName::GitGraph)
+                                .icon_size(IconSize::Small)
+                                .tooltip(Tooltip::text("Show in Git Graph"))
+                                .on_click(move |_, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(crate::git_graph::OpenAtCommit {
+                                            sha: sha_for_graph.clone(),
+                                        }),
+                                        cx,
+                                    );
+                                }),
                         )
-                    })
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(
-                            Box::new(zed_actions::buffer_search::Deploy::find()),
-                            cx,
-                        );
+                        .children(remote_info.map(
+                            |(provider_name, url)| {
+                                let icon = ui::git_hosting_provider_icon(provider_name.as_str());
+
+                                IconButton::new("view_on_provider", icon)
+                                    .icon_size(IconSize::Small)
+                                    .tooltip(Tooltip::text(format!("View on {}", provider_name)))
+                                    .on_click(move |_, _, cx| cx.open_url(&url))
+                            },
+                        ))
                     }),
             )
-            .when(!is_stash, |this| {
-                this.child(
-                    IconButton::new("show-in-git-graph", IconName::GitGraph)
-                        .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::text("Show in Git Graph"))
-                        .on_click(move |_, window, cx| {
-                            window.dispatch_action(
-                                Box::new(crate::git_graph::OpenAtCommit {
-                                    sha: sha_for_graph.clone(),
-                                }),
-                                cx,
-                            );
-                        }),
-                )
-                .children(remote_info.map(|(provider_name, url)| {
-                    let icon = ui::git_hosting_provider_icon(provider_name.as_str());
-
-                    IconButton::new("view_on_provider", icon)
-                        .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::text(format!("View on {}", provider_name)))
-                        .on_click(move |_, _, cx| cx.open_url(&url))
-                }))
-            })
     }
 }
 

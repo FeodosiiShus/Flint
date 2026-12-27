@@ -1,4 +1,4 @@
-use crate::{Divider, DividerColor, KeyBinding, prelude::*};
+use crate::{KeyBinding, exact_icon_size, prelude::*};
 use gpui::{ClickEvent, FocusHandle};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -45,49 +45,55 @@ impl ProjectEmptyState {
 }
 
 impl RenderOnce for ProjectEmptyState {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let id = format!("empty-state-{}", self.label);
         let label = format!("Choose one of the options below to use the {}", self.label);
 
         v_flex()
             .id(id)
-            .p_4()
             .size_full()
+            .p(px(16.))
             .items_center()
             .justify_center()
             .track_focus(&self.focus_handle)
             .child(
                 v_flex()
-                    .w_48()
-                    .max_w_full()
-                    .gap_1()
+                    .max_w(px(212.))
+                    .items_center()
+                    .gap(px(4.))
                     .child(
-                        div()
-                            .text_center()
-                            .mb_2()
-                            .child(Label::new(label).size(LabelSize::Small).color(Color::Muted)),
+                        h_flex().flex_none().pb(px(8.)).child(
+                            Icon::new(IconName::Folder)
+                                .size(exact_icon_size(px(24.), window.rem_size()))
+                                .color(Color::Placeholder),
+                        ),
                     )
+                    .child(div().w_full().text_center().child(Label::new(label)))
                     .child(
-                        Button::new("open_project", "Open Project")
-                            .full_width()
-                            .key_binding(self.open_project_key_binding)
-                            .when_some(self.on_open_project, |button, handler| {
-                                button.on_click(handler)
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(Divider::horizontal().color(DividerColor::Border))
-                            .child(Label::new("or").size(LabelSize::XSmall).color(Color::Muted))
-                            .child(Divider::horizontal().color(DividerColor::Border)),
-                    )
-                    .child(
-                        Button::new("clone_repo", "Clone Repository")
-                            .full_width()
-                            .when_some(self.on_clone_repo, |button, handler| {
-                                button.on_click(handler)
-                            }),
+                        v_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(px(8.))
+                            .pt(px(12.))
+                            .child(
+                                Button::new("open_project", "Open Project")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Secondary)
+                                    .width(px(192.))
+                                    .key_binding(self.open_project_key_binding)
+                                    .when_some(self.on_open_project, |button, handler| {
+                                        button.on_click(handler)
+                                    }),
+                            )
+                            .child(
+                                Button::new("clone_repo", "Clone Repository")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Secondary)
+                                    .width(px(192.))
+                                    .when_some(self.on_clone_repo, |button, handler| {
+                                        button.on_click(handler)
+                                    }),
+                            ),
                     ),
             )
     }

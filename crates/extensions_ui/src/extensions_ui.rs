@@ -12,14 +12,13 @@ use std::{any::TypeId, ops::Range, sync::Arc};
 
 use cloud_api_types::ExtensionProvides;
 use command_palette_hooks::CommandPaletteFilter;
-use editor::{Editor, EditorElement, EditorStyle};
 use extension_host::{ExtensionIndexEntry, ExtensionManifest, ExtensionStore};
 use fuzzy::{StringMatch, StringMatchCandidate, match_strings};
 use git::{GitHostingProviderRegistry, parse_git_remote_url};
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, Focusable, InteractiveElement, KeyContext,
-    ParentElement, Render, Styled, Task, TextStyle, UniformListScrollHandle, Window, actions,
-    point, uniform_list,
+    ParentElement, Render, Styled, Task, UniformListScrollHandle, Window, actions, point,
+    uniform_list,
 };
 
 use picker::{Picker, PickerDelegate};
@@ -27,13 +26,12 @@ use project::DirectoryLister;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
-use settings::Settings;
 use strum::IntoEnumIterator as _;
-use theme_settings::ThemeSettings;
 use ui::{
-    ListItem, ListItemSpacing, ScrollableHandle, ToggleButtonGroup, ToggleButtonGroupSize,
-    ToggleButtonGroupStyle, ToggleButtonSimple, WithScrollbar, prelude::*,
+    EmptyState, ListItem, ScrollableHandle, SideTab, ToggleButtonGroup, ToggleButtonGroupSize,
+    ToggleButtonSimple, WithScrollbar, prelude::*,
 };
+use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt;
 use workspace::{
     Workspace,
@@ -294,10 +292,9 @@ pub struct ExtensionsPage {
     filter: ExtensionFilter,
     installed_search_results: Vec<ExtensionIndexEntry>,
     displayed_extensions: Vec<DisplayedExtension>,
-    query_editor: Entity<Editor>,
-    query_contains_error: bool,
+    query_input: Entity<InputField>,
     provides_filter: Option<ExtensionProvides>,
-    _subscriptions: [gpui::Subscription; 2],
+    _subscriptions: [gpui::Subscription; 3],
     local_search_task: Option<Task<()>>,
 }
 
@@ -319,18 +316,30 @@ impl ExtensionsPage {
                 }),
             ];
 
-            let query_editor = cx.new(|cx| {
-                let mut input = Editor::single_line(window, cx);
-                input.set_placeholder_text("Search extensions...", window, cx);
+            let query_input = cx.new(|cx| {
+                let input = InputField::new(window, cx, "Search extensions...").search();
                 if let Some(id) = focus_extension_id {
-                    input.set_text(format!("id:{id}"), window, cx);
+                    input.set_text(&format!("id:{id}"), window, cx);
                 }
                 input
             });
-            cx.subscribe(&query_editor, Self::on_query_change).detach();
+            let query_subscription = {
+                let editor = query_input.read(cx).editor().clone();
+                let this = cx.weak_entity();
+                editor.subscribe(
+                    Box::new(move |event, _window, cx| {
+                        if let ErasedEditorEvent::BufferEdited = event {
+                            this.update(cx, |this, cx| this.refresh_search(cx)).ok();
+                        }
+                    }),
+                    window,
+                    cx,
+                )
+            };
 
             let scroll_handle = UniformListScrollHandle::new();
             let provider_registry = GitHostingProviderRegistry::default_global(cx);
+            let [observe_subscription, extensions_subscription] = subscriptions;
 
             let mut this = Self {
                 extension_store,
@@ -339,11 +348,14 @@ impl ExtensionsPage {
                 filter: ExtensionFilter::All,
                 installed_search_results: Vec::new(),
                 displayed_extensions: Vec::new(),
-                query_contains_error: false,
                 provides_filter,
                 local_search_task: None,
-                _subscriptions: subscriptions,
-                query_editor,
+                _subscriptions: [
+                    observe_subscription,
+                    extensions_subscription,
+                    query_subscription,
+                ],
+                query_input,
             };
             this.update_local_search_results(cx);
             this
@@ -443,12 +455,13 @@ impl ExtensionsPage {
         range: Range<usize>,
         _: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Vec<ExtensionCard> {
+    ) -> Vec<Div> {
         let extension_store = self.extension_store.read(cx);
         range
             .filter_map(|index| {
                 let row = *self.displayed_extensions.get(index)?;
                 self.render_extension(row, extension_store)
+                    .map(|card| div().pb(px(8.)).child(card))
             })
             .collect()
     }
@@ -476,77 +489,15 @@ impl ExtensionsPage {
         })
     }
 
-    fn render_search(&self, cx: &mut Context<Self>) -> Div {
+    fn render_search(&self) -> Div {
         let mut key_context = KeyContext::new_with_defaults();
         key_context.add("BufferSearchBar");
 
-        let editor_border = if self.query_contains_error {
-            Color::Error.color(cx)
-        } else {
-            cx.theme().colors().border
-        };
-
         h_flex()
             .key_context(key_context)
-            .h_8()
-            .min_w(rems_from_px(384_f32))
             .flex_1()
-            .pl_1p5()
-            .pr_2()
-            .gap_2()
-            .border_1()
-            .border_color(editor_border)
-            .rounded_md()
-            .child(Icon::new(IconName::MagnifyingGlass).color(Color::Muted))
-            .child(
-                div()
-                    .flex_1()
-                    .child(self.render_text_input(&self.query_editor, cx)),
-            )
-    }
-
-    fn render_text_input(
-        &self,
-        editor: &Entity<Editor>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let settings = ThemeSettings::get_global(cx);
-        let text_style = TextStyle {
-            color: if editor.read(cx).read_only(cx) {
-                cx.theme().colors().text_disabled
-            } else {
-                cx.theme().colors().text
-            },
-            font_family: settings.ui_font.family.clone(),
-            font_features: settings.ui_font.features.clone(),
-            font_fallbacks: settings.ui_font.fallbacks.clone(),
-            font_size: rems(0.875).into(),
-            font_weight: settings.ui_font.weight,
-            line_height: relative(1.3),
-            ..Default::default()
-        };
-
-        EditorElement::new(
-            editor,
-            EditorStyle {
-                background: cx.theme().colors().editor_background,
-                local_player: cx.theme().players().local(),
-                text: text_style,
-                ..Default::default()
-            },
-        )
-    }
-
-    fn on_query_change(
-        &mut self,
-        _: Entity<Editor>,
-        event: &editor::EditorEvent,
-        cx: &mut Context<Self>,
-    ) {
-        if let editor::EditorEvent::Edited { .. } = event {
-            self.query_contains_error = false;
-            self.refresh_search(cx);
-        }
+            .min_w_0()
+            .child(self.query_input.clone())
     }
 
     fn refresh_search(&mut self, cx: &mut Context<Self>) {
@@ -555,8 +506,8 @@ impl ExtensionsPage {
     }
 
     pub fn focus_extension(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.query_editor.update(cx, |editor, cx| {
-            editor.set_text(format!("id:{id}"), window, cx)
+        self.query_input.update(cx, |input, cx| {
+            input.set_text(&format!("id:{id}"), window, cx);
         });
         self.refresh_search(cx);
     }
@@ -571,7 +522,7 @@ impl ExtensionsPage {
     }
 
     pub fn search_query(&self, cx: &mut App) -> Option<String> {
-        let search = self.query_editor.read(cx).text(cx);
+        let search = self.query_input.read(cx).text(cx);
         if search.trim().is_empty() {
             None
         } else {
@@ -579,7 +530,28 @@ impl ExtensionsPage {
         }
     }
 
-    fn render_empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let count = self.displayed_extensions.len();
+        if count == 0 {
+            v_flex()
+                .size_full()
+                .child(self.render_empty_state(cx))
+                .into_any_element()
+        } else {
+            let scroll_handle = &self.list;
+            v_flex()
+                .size_full()
+                .child(
+                    uniform_list("entries", count, cx.processor(Self::render_extensions))
+                        .flex_grow_1()
+                        .track_scroll(scroll_handle),
+                )
+                .vertical_scrollbar_for(scroll_handle, window, cx)
+                .into_any_element()
+        }
+    }
+
+    fn render_empty_state(&self, cx: &mut Context<Self>) -> EmptyState {
         let has_search = self.search_query(cx).is_some();
         let message = match self.filter {
             ExtensionFilter::All => {
@@ -598,12 +570,7 @@ impl ExtensionsPage {
             }
         };
 
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child(h_flex().gap_1p5().child(Label::new(message)))
+        EmptyState::new(IconName::Blocks, message)
     }
 }
 
@@ -748,14 +715,12 @@ impl PickerDelegate for DevExtensionRebuildPickerDelegate {
 
         let item = ListItem::new(("dev-extension-list-item", mat.candidate_id))
             .inset(true)
-            .spacing(ListItemSpacing::Sparse)
             .toggle_state(selected)
             .child(
                 h_flex()
                     .w_full()
-                    .py_px()
                     .justify_between()
-                    .gap_2()
+                    .gap(px(8.))
                     .child(Label::new(entry.name.clone()))
                     .child(
                         Label::new(format!("{} • v{}", entry.id, entry.version))
@@ -774,38 +739,43 @@ impl PickerDelegate for DevExtensionRebuildPickerDelegate {
 
 impl Render for ExtensionsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let editor_background = cx.theme().colors().editor_background;
         v_flex()
             .size_full()
-            .bg(cx.theme().colors().editor_background)
+            .bg(editor_background)
             .child(ui::background_image_layer(
                 ui::BackgroundImageTarget::EditorAndTools,
                 ui::BackgroundImageArea::Window,
-                cx.theme().colors().editor_background,
+                editor_background,
                 true,
                 gpui::Corners::default(),
             ))
             .child(
                 v_flex()
-                    .gap_4()
-                    .pt_4()
-                    .px_4()
-                    .bg(cx.theme().colors().editor_background)
-                    .child(ui::background_image_layer(
-                        ui::BackgroundImageTarget::EditorAndTools,
-                        ui::BackgroundImageArea::Window,
-                        cx.theme().colors().editor_background,
-                        true,
-                        gpui::Corners::default(),
-                    ))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
                     .child(
                         h_flex()
-                            .w_full()
-                            .gap_1p5()
-                            .justify_between()
-                            .child(Headline::new("Extensions").size(HeadlineSize::Large))
+                            .h(px(40.))
+                            .flex_none()
+                            .items_center()
+                            .px(px(16.))
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_size(HeadlineSize::Large.pixels(cx))
+                                    .line_height(HeadlineSize::Large.line_height())
+                                    .text_color(ui::strong_text(cx))
+                                    .min_w_0()
+                                    .truncate()
+                                    .child("Extensions"),
+                            )
+                            .child(div().flex_1())
                             .child(
                                 Button::new("install-dev-extension", "Install Dev Extension")
-                                    .style(ButtonStyle::Outlined)
+                                    .style(ButtonStyle::Secondary)
                                     .size(ButtonSize::Medium)
                                     .on_click(|_event, window, cx| {
                                         window.dispatch_action(Box::new(InstallDevExtension), cx)
@@ -814,12 +784,14 @@ impl Render for ExtensionsPage {
                     )
                     .child(
                         h_flex()
-                            .w_full()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(self.render_search(cx))
+                            .flex_none()
+                            .items_center()
+                            .px(px(16.))
+                            .py(px(6.))
+                            .gap(px(8.))
+                            .child(self.render_search())
                             .child(
-                                div().child(
+                                h_flex().flex_none().child(
                                     ToggleButtonGroup::single_row(
                                         "filter-buttons",
                                         [
@@ -841,88 +813,68 @@ impl Render for ExtensionsPage {
                                             ),
                                         ],
                                     )
-                                    .style(ToggleButtonGroupStyle::Outlined)
-                                    .size(ToggleButtonGroupSize::Custom(rems_from_px(30_f32))) // Perfectly matches the input
+                                    .size(ToggleButtonGroupSize::Medium)
                                     .label_size(LabelSize::Default)
                                     .auto_width()
                                     .selected_index(match self.filter {
                                         ExtensionFilter::All => 0,
                                         ExtensionFilter::Installed => 1,
-                                    })
-                                    .into_any_element(),
+                                    }),
                                 ),
                             ),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .id("filter-row")
-                    .gap_2()
-                    .py_2p5()
-                    .px_4()
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .overflow_x_scroll()
+                    )
                     .child(
-                        Button::new("filter-all-categories", "All")
-                            .when(self.provides_filter.is_none(), |button| {
-                                button.style(ButtonStyle::Filled)
-                            })
-                            .when(self.provides_filter.is_some(), |button| {
-                                button.style(ButtonStyle::Subtle)
-                            })
-                            .toggle_state(self.provides_filter.is_none())
-                            .on_click(cx.listener(|this, _event, _, cx| {
-                                this.change_provides_filter(None, cx);
-                            })),
-                    )
-                    .children(
-                        ExtensionProvides::iter()
-                            .filter(|provides| match provides {
-                                ExtensionProvides::AgentServers
-                                | ExtensionProvides::ContextServers
-                                | ExtensionProvides::Grammars // grammars do not add anything of value to users currently
-                                | ExtensionProvides::IndexedDocsProviders
-                                | ExtensionProvides::SlashCommands => false,
-                                _ => true,
-                            })
-                            .map(|provides| {
-                                let label = extension_provides_label(provides);
-                                let button_id =
-                                    SharedString::from(format!("filter-category-{}", label));
+                        h_flex()
+                            .id("filter-row")
+                            .h(px(40.))
+                            .flex_none()
+                            .items_center()
+                            .px(px(16.))
+                            .gap(px(14.))
+                            .overflow_x_scroll()
+                            .child(
+                                SideTab::new("filter-all-categories", "All")
+                                    .toggle_state(self.provides_filter.is_none())
+                                    .on_click(cx.listener(|this, _event, _, cx| {
+                                        this.change_provides_filter(None, cx);
+                                    })),
+                            )
+                            .children(
+                                ExtensionProvides::iter()
+                                    .filter(|provides| match provides {
+                                        ExtensionProvides::AgentServers
+                                        | ExtensionProvides::ContextServers
+                                        | ExtensionProvides::Grammars // grammars do not add anything of value to users currently
+                                        | ExtensionProvides::IndexedDocsProviders
+                                        | ExtensionProvides::SlashCommands => false,
+                                        _ => true,
+                                    })
+                                    .map(|provides| {
+                                        let label = extension_provides_label(provides);
+                                        let tab_id = SharedString::from(format!(
+                                            "filter-category-{}",
+                                            label
+                                        ));
 
-                                Button::new(button_id, label)
-                                    .style(if self.provides_filter == Some(provides) {
-                                        ButtonStyle::Filled
-                                    } else {
-                                        ButtonStyle::Subtle
-                                    })
-                                    .toggle_state(self.provides_filter == Some(provides))
-                                    .on_click({
-                                        cx.listener(move |this, _event, _, cx| {
-                                            this.change_provides_filter(Some(provides), cx);
-                                        })
-                                    })
-                            }),
+                                        SideTab::new(tab_id, label)
+                                            .toggle_state(self.provides_filter == Some(provides))
+                                            .on_click(cx.listener(move |this, _event, _, cx| {
+                                                this.change_provides_filter(Some(provides), cx);
+                                            }))
+                                    }),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .px(px(16.))
+                            .gap(px(8.))
+                            .overflow_y_hidden()
+                            .child(self.render_list(window, cx)),
                     ),
             )
-            .child(v_flex().px_4().size_full().overflow_y_hidden().map(|this| {
-                let count = self.displayed_extensions.len();
-
-                if count == 0 {
-                    this.child(self.render_empty_state(cx)).into_any_element()
-                } else {
-                    let scroll_handle = &self.list;
-                    this.child(
-                        uniform_list("entries", count, cx.processor(Self::render_extensions))
-                            .flex_grow_1()
-                            .pb_4()
-                            .track_scroll(scroll_handle),
-                    )
-                    .vertical_scrollbar_for(scroll_handle, window, cx)
-                    .into_any_element()
-                }
-            }))
     }
 }
 
@@ -930,7 +882,7 @@ impl EventEmitter<ItemEvent> for ExtensionsPage {}
 
 impl Focusable for ExtensionsPage {
     fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
-        self.query_editor.read(cx).focus_handle(cx)
+        self.query_input.read(cx).focus_handle(cx)
     }
 }
 

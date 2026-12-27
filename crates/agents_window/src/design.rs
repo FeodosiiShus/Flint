@@ -16,10 +16,6 @@ pub(crate) const ROUND_BUTTON_SIDE: Pixels = px(28.);
 /// How far the effort button moves over the empty end of the model button beside it.
 pub(crate) const EFFORT_PULL: Pixels = px(-4.);
 pub(crate) const HARNESS_ICON_GAP: Pixels = px(8.);
-/// From the sides of the plan's card to its header and steps, and the room above and below them.
-pub(crate) const PLAN_INSET: Pixels = px(16.);
-pub(crate) const PLAN_PADDING_TOP: Pixels = px(9.);
-pub(crate) const PLAN_PADDING_BOTTOM: Pixels = px(11.);
 pub(crate) const PLAN_ROW_HEIGHT: Pixels = px(28.);
 const QUESTION_PADDING: Pixels = px(16.);
 const QUESTION_PADDING_BOTTOM: Pixels = px(14.);
@@ -28,8 +24,6 @@ const QUESTION_GAP: Pixels = px(12.);
 pub(crate) const PLUS_GAP: Pixels = px(6.);
 /// Between the text of a choice and its chevron.
 pub(crate) const CHEVRON_GAP: Pixels = px(6.);
-/// Between the context ring and the round button.
-pub(crate) const RING_GAP: Pixels = px(4.);
 /// Between an icon and its name in the line under the message field.
 pub(crate) const LOCATION_ICON_GAP: Pixels = px(5.);
 /// The room the line under the message field of a conversation takes, less than the line is high,
@@ -114,15 +108,6 @@ pub(crate) fn option_color(light: Color, cx: &App) -> Color {
         light
     } else {
         Color::Muted
-    }
-}
-
-/// The line under what the turn does, which the theme's border colors are too dark for.
-pub(crate) fn strip_border(cx: &App) -> Hsla {
-    if cx.theme().appearance().is_light() {
-        cx.theme().colors().border_variant
-    } else {
-        composer_border(cx)
     }
 }
 

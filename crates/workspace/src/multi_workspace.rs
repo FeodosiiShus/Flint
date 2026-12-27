@@ -20,12 +20,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use theme::ClientDecorationsExt as _;
-use ui::{PanelEdge, SurfaceMotion, SurfacePresence, prelude::*};
+use ui::{PanelEdge, ResizeHandle, SurfaceMotion, SurfacePresence, prelude::*};
 use util::ResultExt;
 use util::path_list::PathList;
 use util::paths::PathExt as _;
-
-const SIDEBAR_RESIZE_HANDLE_SIZE: Pixels = px(6.0);
 
 use crate::{
     CloseIntent, CloseWindow, DockPosition, Event as WorkspaceEvent, Item, ModalView, OpenMode,
@@ -2367,45 +2365,45 @@ impl Render for MultiWorkspace {
                     let weak = cx.weak_entity();
 
                     let sidebar_width = sidebar_handle.width(cx);
+                    let handle = ResizeHandle::between_columns("sidebar-resize-handle")
+                        .on_drag(DraggedSidebar, |dragged, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.new(|_| dragged.clone())
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_mouse_up(MouseButton::Left, move |event, _, cx| {
+                            if event.click_count == 2 {
+                                weak.update(cx, |this, cx| {
+                                    if let Some(sidebar) = this.sidebar.as_mut() {
+                                        sidebar.set_width(None, cx);
+                                    }
+                                    this.serialize(cx);
+                                })
+                                .ok();
+                                cx.stop_propagation();
+                            } else {
+                                weak.update(cx, |this, cx| {
+                                    this.serialize(cx);
+                                })
+                                .ok();
+                            }
+                        });
                     let resize_handle = deferred(
                         div()
-                            .id("sidebar-resize-handle")
+                            .debug_selector(|| "sidebar-resize-handle".into())
                             .absolute()
                             .when(!sidebar_on_right, |el| {
-                                el.right(-SIDEBAR_RESIZE_HANDLE_SIZE / 2.)
+                                el.right(-ResizeHandle::GRAB_WIDTH / 2.)
                             })
                             .when(sidebar_on_right, |el| {
-                                el.left(-SIDEBAR_RESIZE_HANDLE_SIZE / 2.)
+                                el.left(-ResizeHandle::GRAB_WIDTH / 2.)
                             })
                             .top(px(0.))
                             .h_full()
-                            .w(SIDEBAR_RESIZE_HANDLE_SIZE)
-                            .cursor_col_resize()
-                            .on_drag(DraggedSidebar, |dragged, _, _, cx| {
-                                cx.stop_propagation();
-                                cx.new(|_| dragged.clone())
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_mouse_up(MouseButton::Left, move |event, _, cx| {
-                                if event.click_count == 2 {
-                                    weak.update(cx, |this, cx| {
-                                        if let Some(sidebar) = this.sidebar.as_mut() {
-                                            sidebar.set_width(None, cx);
-                                        }
-                                        this.serialize(cx);
-                                    })
-                                    .ok();
-                                    cx.stop_propagation();
-                                } else {
-                                    weak.update(cx, |this, cx| {
-                                        this.serialize(cx);
-                                    })
-                                    .ok();
-                                }
-                            })
-                            .occlude(),
+                            .w(ResizeHandle::GRAB_WIDTH)
+                            .child(handle),
                     );
 
                     div()
@@ -2550,16 +2548,20 @@ impl Render for MultiWorkspace {
                 .children(right_sidebar)
                 .child(self.workspace().read(cx).modal_layer.clone())
                 .children(self.sidebar_overlay.as_ref().map(|view| {
-                    deferred(div().absolute().size_full().inset_0().occlude().child(
-                        v_flex().h(px(0.0)).top_20().items_center().child(
-                            h_flex().occlude().child(view.clone()).on_mouse_down(
-                                MouseButton::Left,
-                                |_, _, cx| {
-                                    cx.stop_propagation();
-                                },
-                            ),
+                    deferred(
+                        div().absolute().size_full().inset_0().occlude().child(
+                            v_flex()
+                                .h(px(0.0))
+                                .top(ui::DIALOG_TOP_OFFSET)
+                                .items_center()
+                                .child(h_flex().occlude().child(view.clone()).on_mouse_down(
+                                    MouseButton::Left,
+                                    |_, _, cx| {
+                                        cx.stop_propagation();
+                                    },
+                                )),
                         ),
-                    ))
+                    )
                     .with_priority(2)
                 })),
             window,

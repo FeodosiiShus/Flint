@@ -54,23 +54,24 @@ impl ui_input::ErasedEditor for ErasedEditorImpl {
 
     fn render_with_text_color(&self, text_color: Hsla, _: &mut Window, cx: &App) -> AnyElement {
         let settings = ThemeSettings::get_global(cx);
-        let theme_color = cx.theme().colors();
+        let font_size = ui::TextSize::Default.pixels(cx);
 
         let text_style = TextStyle {
             font_family: settings.ui_font.family.clone(),
             font_features: settings.ui_font.features.clone(),
-            font_size: rems(0.875).into(),
+            font_size: font_size.into(),
             font_weight: settings.ui_font.weight,
             font_style: FontStyle::Normal,
-            line_height: relative(1.2),
+            line_height: (font_size + px(7.)).into(),
             color: text_color,
             ..Default::default()
         };
         let editor_style = EditorStyle {
-            background: theme_color.ghost_element_background,
+            background: cx.theme().system().transparent,
             local_player: cx.theme().players().local(),
             syntax: cx.theme().syntax().clone(),
             text: text_style,
+            placeholder_inset: px(2.),
             ..Default::default()
         };
         EditorElement::new(&self.0, editor_style).into_any()

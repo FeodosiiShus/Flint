@@ -2,11 +2,11 @@ use std::rc::Rc;
 
 use editor::actions::{Redo, Undo};
 use gpui::{
-    AnyElement, App, Context, FontWeight, Hsla, Img, IntoElement, MouseButton, Pixels,
-    ScrollWheelEvent, Stateful, Window, img, point, px,
+    AnyElement, App, Context, FontWeight, Hsla, IntoElement, MouseButton, Pixels, ScrollWheelEvent,
+    Stateful, Window, point, px,
 };
 use merge_diff::{Side, ThreeSide};
-use ui::{Tooltip, prelude::*};
+use ui::{Balloon, Banner, Tooltip, prelude::*};
 use util::ResultExt as _;
 
 use super::{
@@ -29,50 +29,35 @@ use crate::merge_tool::{
         borders::{FoldInteraction, MergeEditorOverlay},
         gutter_width, max_icons_per_line,
     },
-    merge_model::line_separator::{LineSeparator, separators_to_display},
+    merge_model::line_separator::separators_to_display,
     merge_ribbons::{DIVIDER_WIDTH, DividerInteraction, MergeRibbons},
     merge_window::{
         MergePaneTitle,
-        chrome::{ThemedImage, themed_image},
         layout::{ComponentWidths, calc_component_widths},
     },
-    palette::{current_palette, editor_background, hex_color},
+    palette::editor_background,
 };
 
-const TITLE_INSET: f32 = 6.0;
+const TITLE_INSET: f32 = 12.0;
+const TITLE_HEIGHT: f32 = 40.0;
 const TITLE_DETAIL_GAP: f32 = 8.0;
 const TITLE_STATUS_GAP: f32 = 4.0;
-const READ_ONLY_ICON_SIZE: f32 = 16.0;
-const BALLOON_ICON_SIZE: f32 = 16.0;
-const SUCCESS_IMAGE_DARK: &str = "images/merge_success_dark.svg";
-const SUCCESS_IMAGE_LIGHT: &str = "images/merge_success_light.svg";
-pub(crate) const NOTIFICATION_HORIZONTAL_INSET: f32 = 12.0;
-pub(crate) const NOTIFICATION_VERTICAL_INSET: f32 = 10.0;
-pub(crate) const NOTIFICATION_ICON_SIZE: f32 = 16.0;
-pub(crate) const NOTIFICATION_ICON_GAP: f32 = 8.0;
-pub(crate) const NOTIFICATION_TEXT_TRAILING_GAP: f32 = 20.0;
-pub(crate) const NOTIFICATION_BACKGROUND_DARK: u32 = 0x44321D;
-pub(crate) const NOTIFICATION_BORDER_DARK: u32 = 0x694820;
-pub(crate) const NOTIFICATION_FOREGROUND_DARK: u32 = 0xDFE1E5;
-pub(crate) const NOTIFICATION_BACKGROUND_LIGHT: u32 = 0xFFF6E9;
-pub(crate) const NOTIFICATION_BORDER_LIGHT: u32 = 0xF4CD9A;
-pub(crate) const NOTIFICATION_FOREGROUND_LIGHT: u32 = 0x000000;
-pub(crate) const ERROR_NOTIFICATION_BACKGROUND_DARK: u32 = 0x56272B;
-pub(crate) const ERROR_NOTIFICATION_BORDER_DARK: u32 = 0x80383E;
-pub(crate) const ERROR_NOTIFICATION_BACKGROUND_LIGHT: u32 = 0xFFF6F5;
-pub(crate) const ERROR_NOTIFICATION_BORDER_LIGHT: u32 = 0xFFC4C5;
 pub(crate) const CONFLICT_INVALID_TEXT: &str =
     "Conflict is not valid and no longer can be resolved.";
 pub(crate) const ABORT_RESOLVE_LABEL: &str = "Abort Resolve";
-const BALLOON_TOP_OFFSET: f32 = 5.0;
+const BALLOON_TOP_OFFSET: f32 = 8.0;
 const BALLOON_TITLE: &str = "All changes have been processed";
 const BALLOON_LINK: &str = "Apply Changes";
 const SHOW_DETAILS_LABEL: &str = "Show Details";
 const HIDE_NOTIFICATION_LABEL: &str = "Hide";
 const HIDE_NOTIFICATION_TOOLTIP: &str = "Hide this notification";
 const ERROR_MESSAGE: &str = "Error";
-const MESSAGE_PANEL_INSET: f32 = 5.0;
+const MESSAGE_PANEL_INSET: f32 = 8.0;
 const COMMENT_CAPTURE: &str = "comment";
+
+pub(crate) fn invalid_conflict_severity() -> Severity {
+    Severity::Error
+}
 
 fn message_panel_foreground(cx: &App) -> Hsla {
     let theme = cx.theme();
@@ -82,18 +67,6 @@ fn message_panel_foreground(cx: &App) -> Hsla {
         .filter(|style| style.background_color.is_none())
         .and_then(|style| style.color)
         .unwrap_or(theme.colors().editor_foreground)
-}
-
-fn success_image(cx: &App) -> Img {
-    let path = if current_palette(cx).kind.is_dark() {
-        SUCCESS_IMAGE_DARK
-    } else {
-        SUCCESS_IMAGE_LIGHT
-    };
-    img(path)
-        .w(px(BALLOON_ICON_SIZE))
-        .h(px(BALLOON_ICON_SIZE))
-        .flex_none()
 }
 
 fn icon_namespace(side: ThreeSide) -> &'static str {
@@ -190,7 +163,6 @@ impl MergeViewer {
     fn render_title(&self, index: usize, width: i32, cx: &mut Context<Self>) -> AnyElement {
         let title: &MergePaneTitle = &self.titles[index];
         let read_only = index != ThreeSide::Base.index();
-        let accent = cx.theme().colors().text_accent;
         let show_details = title.show_details.clone();
         let segments = h_flex().min_w_0().overflow_hidden().children(
             title
@@ -219,44 +191,50 @@ impl MergeViewer {
                 .when_some(tooltip, |element, tooltip| {
                     element.tooltip(Tooltip::text(tooltip))
                 })
-                .child(Label::new(detail).color(Color::Muted).truncate())
+                .child(
+                    Label::new(detail)
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder)
+                        .truncate(),
+                )
         });
-        let read_only_icon =
-            read_only.then(|| themed_image(ThemedImage::ReadOnly, READ_ONLY_ICON_SIZE, cx));
-        let dark = current_palette(cx).kind.is_dark();
+        let read_only_icon = read_only.then(|| {
+            Icon::new(IconName::FileLock)
+                .size(IconSize::Medium)
+                .color(Color::Placeholder)
+        });
         let separators = separators_to_display(self.model.read(cx).line_separators());
         let separator_label = separators[index].map(|separator| {
             Label::new(separator.label())
-                .color(Color::Custom(Self::separator_color(separator, dark)))
+                .size(LabelSize::Small)
+                .color(Color::Warning)
         });
         let center = h_flex()
             .flex_1()
             .min_w_0()
             .overflow_hidden()
             .items_center()
+            .gap(px(TITLE_DETAIL_GAP))
             .when_some(read_only_icon, |row, icon| row.child(icon))
             .child(segments)
-            .when_some(secondary, |row, secondary| {
-                row.child(secondary.ml(px(TITLE_DETAIL_GAP)))
-            })
+            .when_some(secondary, |row, secondary| row.child(secondary))
             .when_some(show_details, |row, show_details| {
                 row.child(
-                    div()
-                        .id(("merge-title-show-details", index))
-                        .ml_auto()
-                        .flex_none()
-                        .cursor_pointer()
-                        .text_color(accent)
-                        .child(SHOW_DETAILS_LABEL)
-                        .on_click(move |_, window, cx| show_details(window, cx)),
+                    h_flex().ml_auto().flex_none().child(
+                        Button::new(("merge-title-show-details", index), SHOW_DETAILS_LABEL)
+                            .style(ButtonStyle::Ghost)
+                            .color(Color::Accent)
+                            .natural_width()
+                            .on_click(move |_, window, cx| show_details(window, cx)),
+                    ),
                 )
             });
         h_flex()
             .w(px(width as f32))
             .flex_none()
+            .h(px(TITLE_HEIGHT))
             .overflow_hidden()
             .px(px(TITLE_INSET))
-            .py(px(TITLE_INSET))
             .items_center()
             .bg(editor_background(cx))
             .child(center)
@@ -266,24 +244,10 @@ impl MergeViewer {
             .into_any_element()
     }
 
-    fn separator_color(separator: LineSeparator, dark: bool) -> Hsla {
-        hex_color(match (separator, dark) {
-            (LineSeparator::Crlf, false) => 0xFF0000,
-            (LineSeparator::Crlf, true) => 0xFF6464,
-            (LineSeparator::Lf, false) => 0x0000FF,
-            (LineSeparator::Lf, true) => 0x589DF6,
-            (LineSeparator::Cr, false) => 0xFF00FF,
-            (LineSeparator::Cr, true) => 0x9776A9,
-        })
-    }
-
     fn render_title_row(&self, widths: &ComponentWidths, cx: &mut Context<Self>) -> AnyElement {
-        let palette = current_palette(cx);
         h_flex()
             .w_full()
             .flex_none()
-            .border_b_1()
-            .border_color(hex_color(palette.tearline))
             .bg(editor_background(cx))
             .child(self.render_title(0, widths.left, cx))
             .child(div().w(px(widths.left_divider as f32)).flex_none())
@@ -371,8 +335,15 @@ impl MergeViewer {
     }
 
     fn render_balloon(&self, cx: &mut Context<Self>) -> AnyElement {
-        let palette = current_palette(cx);
-        let accent = cx.theme().colors().text_accent;
+        let balloon = Balloon::new("merge-balloon", Severity::Success)
+            .title(BALLOON_TITLE)
+            .action(
+                BALLOON_LINK,
+                cx.listener(|viewer, _, _, cx| {
+                    viewer.request_finish_from_balloon(cx);
+                }),
+            )
+            .on_close(cx.listener(|viewer, _, _, cx| viewer.dismiss_balloon(cx)));
         div()
             .absolute()
             .top(px(BALLOON_TOP_OFFSET))
@@ -381,158 +352,54 @@ impl MergeViewer {
             .flex()
             .justify_center()
             .child(
-                v_flex()
-                    .id("merge-balloon")
-                    .gap(px(6.0))
-                    .pt(px(12.0))
-                    .pb(px(12.0))
-                    .pl(px(13.0))
-                    .pr(px(21.0))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(hex_color(palette.success_balloon_border))
-                    .bg(hex_color(palette.success_balloon_fill))
+                div()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        h_flex()
-                            .gap(px(6.0))
-                            .items_center()
-                            .child(success_image(cx))
-                            .child(Label::new(BALLOON_TITLE).weight(FontWeight::BOLD)),
-                    )
-                    .child(
-                        h_flex().pl(px(22.0)).child(
-                            div()
-                                .id("merge-balloon-apply")
-                                .cursor_pointer()
-                                .text_color(accent)
-                                .child(BALLOON_LINK)
-                                .on_click(cx.listener(|viewer, _, _, cx| {
-                                    viewer.request_finish_from_balloon(cx);
-                                })),
-                        ),
-                    ),
+                    .child(balloon),
+            )
+            .into_any_element()
+    }
+
+    fn render_banner_place(
+        &self,
+        severity: Severity,
+        message: &'static str,
+        action: Button,
+    ) -> AnyElement {
+        h_flex()
+            .w_full()
+            .flex_none()
+            .px(px(8.))
+            .pb(px(4.))
+            .child(
+                Banner::new()
+                    .severity(severity)
+                    .child(Label::new(message).truncate())
+                    .action_slot(action),
             )
             .into_any_element()
     }
 
     fn render_notification(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let notification = self.visible_notification()?;
-        let dark = current_palette(cx).kind.is_dark();
-        let (background, border, foreground) = if dark {
-            (
-                NOTIFICATION_BACKGROUND_DARK,
-                NOTIFICATION_BORDER_DARK,
-                NOTIFICATION_FOREGROUND_DARK,
-            )
-        } else {
-            (
-                NOTIFICATION_BACKGROUND_LIGHT,
-                NOTIFICATION_BORDER_LIGHT,
-                NOTIFICATION_FOREGROUND_LIGHT,
-            )
-        };
-        Some(
-            h_flex()
-                .w_full()
-                .flex_none()
-                .items_center()
-                .px(px(NOTIFICATION_HORIZONTAL_INSET))
-                .py(px(NOTIFICATION_VERTICAL_INSET))
-                .bg(hex_color(background))
-                .border_t_1()
-                .border_b_1()
-                .border_color(hex_color(border))
-                .text_color(hex_color(foreground))
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(NOTIFICATION_ICON_GAP))
-                        .items_center()
-                        .child(themed_image(
-                            ThemedImage::BannerWarning,
-                            NOTIFICATION_ICON_SIZE,
-                            cx,
-                        ))
-                        .child(
-                            Label::new(notification.text())
-                                .color(Color::Custom(hex_color(foreground))),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("merge-notification-hide")
-                        .flex_none()
-                        .ml(px(NOTIFICATION_TEXT_TRAILING_GAP))
-                        .tooltip(Tooltip::text(HIDE_NOTIFICATION_TOOLTIP))
-                        .cursor_pointer()
-                        .text_color(cx.theme().colors().text_accent)
-                        .child(HIDE_NOTIFICATION_LABEL)
-                        .on_click(cx.listener(|viewer, _, _, cx| viewer.hide_notification(cx))),
-                )
-                .into_any_element(),
-        )
+        let action = Button::new("merge-notification-hide", HIDE_NOTIFICATION_LABEL)
+            .style(ButtonStyle::Ghost)
+            .color(Color::Accent)
+            .natural_width()
+            .tooltip(Tooltip::text(HIDE_NOTIFICATION_TOOLTIP))
+            .on_click(cx.listener(|viewer, _, _, cx| viewer.hide_notification(cx)));
+        Some(self.render_banner_place(notification.severity(), notification.text(), action))
     }
 
     fn render_invalid_conflict_notification(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.conflict_invalid {
             return None;
         }
-        let dark = current_palette(cx).kind.is_dark();
-        let (background, border, foreground) = if dark {
-            (
-                ERROR_NOTIFICATION_BACKGROUND_DARK,
-                ERROR_NOTIFICATION_BORDER_DARK,
-                NOTIFICATION_FOREGROUND_DARK,
-            )
-        } else {
-            (
-                ERROR_NOTIFICATION_BACKGROUND_LIGHT,
-                ERROR_NOTIFICATION_BORDER_LIGHT,
-                NOTIFICATION_FOREGROUND_LIGHT,
-            )
-        };
-        Some(
-            h_flex()
-                .w_full()
-                .flex_none()
-                .items_center()
-                .px(px(NOTIFICATION_HORIZONTAL_INSET))
-                .py(px(NOTIFICATION_VERTICAL_INSET))
-                .bg(hex_color(background))
-                .border_t_1()
-                .border_b_1()
-                .border_color(hex_color(border))
-                .text_color(hex_color(foreground))
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(NOTIFICATION_ICON_GAP))
-                        .pr(px(NOTIFICATION_TEXT_TRAILING_GAP))
-                        .items_center()
-                        .child(themed_image(
-                            ThemedImage::BannerError,
-                            NOTIFICATION_ICON_SIZE,
-                            cx,
-                        ))
-                        .child(
-                            Label::new(CONFLICT_INVALID_TEXT)
-                                .color(Color::Custom(hex_color(foreground))),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("merge-notification-abort-resolve")
-                        .flex_none()
-                        .cursor_pointer()
-                        .text_color(cx.theme().colors().text_accent)
-                        .child(ABORT_RESOLVE_LABEL)
-                        .on_click(cx.listener(|viewer, _, _, cx| viewer.abort_resolve(cx))),
-                )
-                .into_any_element(),
-        )
+        let action = Button::new("merge-notification-abort-resolve", ABORT_RESOLVE_LABEL)
+            .style(ButtonStyle::Ghost)
+            .color(Color::Accent)
+            .natural_width()
+            .on_click(cx.listener(|viewer, _, _, cx| viewer.abort_resolve(cx)));
+        Some(self.render_banner_place(invalid_conflict_severity(), CONFLICT_INVALID_TEXT, action))
     }
 
     fn render_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

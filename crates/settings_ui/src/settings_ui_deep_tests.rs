@@ -55,7 +55,6 @@ fn sub_page_link(
         description: None,
         search_aliases: &[],
         json_path,
-        in_json: true,
         files,
         render,
     }

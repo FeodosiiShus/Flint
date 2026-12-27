@@ -3,14 +3,13 @@ use std::ops::Range;
 use git::{repository::RepoPath, status::FileStatus};
 use gpui::{
     Action, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    Pixels, Render, SharedString, Subscription, WeakEntity, Window, actions, px, rems,
-    uniform_list,
+    Pixels, Render, SharedString, Subscription, WeakEntity, Window, actions, px, uniform_list,
 };
 use project::{
     Project, ProjectPath,
     git_store::{GitStoreEvent, Repository, RepositoryEvent, StatusEntry},
 };
-use ui::{Label, LabelSize, Tooltip, prelude::*};
+use ui::{EmptyState, ListItem, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     Workspace,
@@ -30,15 +29,10 @@ const PANEL_NAME: &str = "Changes";
 const DEFAULT_WIDTH: Pixels = ui::SIDEBAR_WIDTH;
 const MIN_WIDTH: Pixels = px(240.);
 const ROW_HEIGHT: Pixels = px(24.);
-const STATUS_WIDTH: Pixels = px(11.);
+const STATUS_WIDTH: Pixels = px(12.);
 const TEXT_INSET: Pixels = px(8.);
 /// The longest tail of a path that still says where a file is without crowding its name.
 const MAX_FOLDER_LENGTH: usize = 20;
-
-/// 12 px at the default interface font size.
-fn detail_size() -> LabelSize {
-    LabelSize::Custom(rems(0.8))
-}
 
 /// The last two folders of the path, or only the last one when two are too long.
 fn folder_label(parent: &str) -> &str {
@@ -84,14 +78,16 @@ fn status_color(status: FileStatus) -> Color {
 
 fn added_label(count: u32) -> Label {
     Label::new(format!("+{count}"))
-        .size(detail_size())
+        .size(LabelSize::Small)
         .color(Color::Created)
+        .flex_none()
 }
 
 fn deleted_label(count: u32) -> Label {
     Label::new(format!("\u{2212}{count}"))
-        .size(detail_size())
+        .size(LabelSize::Small)
         .color(Color::Deleted)
+        .flex_none()
 }
 
 /// Conflicts first and deletions last. Between them project files come before those in dot
@@ -262,14 +258,13 @@ impl ChangesPanel {
             .debug_selector(|| "git_changes_summary".into())
             .flex_none()
             .h(ROW_HEIGHT)
-            .mb(px(3.))
             .px(ui::SIDEBAR_INSET + TEXT_INSET)
-            .gap_2()
+            .gap(px(8.))
             .overflow_hidden()
             .whitespace_nowrap()
             .child(
                 Label::new(format!("{count} {files}"))
-                    .size(detail_size())
+                    .size(LabelSize::Small)
                     .color(count_color),
             )
             .child(added_label(self.added))
@@ -285,30 +280,20 @@ impl ChangesPanel {
         let diff_stat = entry.diff_stat;
         let repo_path = entry.repo_path.clone();
         let is_selected = self.selected.as_ref() == Some(&repo_path);
+        let name_color = if is_selected {
+            Color::Custom(ui::strong_text(cx))
+        } else {
+            Color::Default
+        };
         let project_path = self.repository.as_ref().and_then(|repository| {
             repository
                 .read(cx)
                 .repo_path_to_project_path(&entry.repo_path, cx)
         });
         let workspace = self.workspace.clone();
-        let fills = ui::window_fills(cx);
-        h_flex()
-            .id(SharedString::from(format!("git-change-{debug_label}")))
-            .debug_selector(move || format!("git_changes_entry_{debug_label}"))
-            .w_full()
-            .h(ROW_HEIGHT)
-            .px(TEXT_INSET)
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .rounded(ui::SELECTED_ROW_RADIUS)
-            .cursor_pointer()
-            .map(|row| {
-                if is_selected {
-                    row.bg(fills.open)
-                } else {
-                    row.hover(move |style| style.bg(fills.hover))
-                }
-            })
+        let row_id = SharedString::from(format!("git-change-{full_path}"));
+        let row = ListItem::dense(row_id)
+            .toggle_state(is_selected)
             .tooltip(Tooltip::text(full_path))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.selected = Some(repo_path.clone());
@@ -327,28 +312,24 @@ impl ChangesPanel {
                     })
                     .log_err();
             }))
-            .child(
-                h_flex()
-                    .flex_none()
-                    .ml(px(1.))
-                    .w(STATUS_WIDTH)
-                    .justify_center()
-                    .child(
-                        Label::new(status_letter(entry.status))
-                            .size(detail_size())
-                            .color(status_color(entry.status)),
-                    ),
+            .start_slot(
+                h_flex().flex_none().w(STATUS_WIDTH).justify_center().child(
+                    Label::new(status_letter(entry.status))
+                        .size(LabelSize::Small)
+                        .color(status_color(entry.status)),
+                ),
             )
             .child(
                 h_flex()
                     .flex_1()
                     .min_w_0()
-                    .ml(px(6.))
                     .gap(px(6.))
                     .child(
-                        div()
-                            .min_w_0()
-                            .child(Label::new(file_name.to_string()).truncate()),
+                        div().min_w_0().child(
+                            Label::new(file_name.to_string())
+                                .color(name_color)
+                                .truncate(),
+                        ),
                     )
                     .when(!folder.is_empty(), |this| {
                         this.child(
@@ -357,7 +338,7 @@ impl ChangesPanel {
                                 this.style().flex_shrink = Some(1000.);
                                 this.child(
                                     Label::new(folder)
-                                        .size(detail_size())
+                                        .size(LabelSize::Small)
                                         .color(Color::Placeholder)
                                         .truncate(),
                                 )
@@ -366,17 +347,20 @@ impl ChangesPanel {
                     }),
             )
             .when_some(diff_stat, |row, stat| {
-                row.child(
+                row.end_slot(
                     h_flex()
                         .flex_none()
-                        .pl_2()
-                        .gap_2()
+                        .gap(px(6.))
                         .when(stat.added > 0, |this| this.child(added_label(stat.added)))
                         .when(stat.deleted > 0, |this| {
                             this.child(deleted_label(stat.deleted))
                         }),
                 )
-            })
+            });
+        div()
+            .debug_selector(move || format!("git_changes_entry_{debug_label}"))
+            .w_full()
+            .child(row)
             .into_any_element()
     }
 }
@@ -392,15 +376,21 @@ impl EventEmitter<PanelEvent> for ChangesPanel {}
 impl Render for ChangesPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if self.entries.is_empty() {
-            div()
-                .px(ui::SIDEBAR_INSET + TEXT_INSET)
-                .py_1()
-                .child(
-                    Label::new("No uncommitted changes")
-                        .size(detail_size())
-                        .color(Color::Muted),
-                )
-                .into_any_element()
+            let empty = if self.repository.is_none() {
+                EmptyState::new(IconName::GitBranch, "No Git repository")
+                    .detail("This project isn\u{2019}t under version control.")
+                    .action(
+                        Button::new("initialize-repository", "Initialize Repository")
+                            .size(ButtonSize::Medium)
+                            .style(ButtonStyle::Secondary)
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(git::Init), cx);
+                            }),
+                    )
+            } else {
+                EmptyState::new(IconName::Check, "No uncommitted changes")
+            };
+            v_flex().flex_1().min_h_0().child(empty).into_any_element()
         } else {
             v_flex()
                 .flex_1()
@@ -415,11 +405,7 @@ impl Render for ChangesPanel {
                                 .get(range)
                                 .unwrap_or_default()
                                 .iter()
-                                .map(|entry| {
-                                    div()
-                                        .px(ui::SIDEBAR_INSET)
-                                        .child(this.render_change_row(entry, cx))
-                                })
+                                .map(|entry| this.render_change_row(entry, cx))
                                 .collect::<Vec<_>>()
                         }),
                     )

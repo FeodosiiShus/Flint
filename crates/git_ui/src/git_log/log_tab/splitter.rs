@@ -1,10 +1,9 @@
 use gpui::{Bounds, ClickEvent, DragMoveEvent, EntityId, Hsla, Point};
-use ui::prelude::*;
+use ui::{ResizeHandle, prelude::*};
 
 use crate::git_log::properties::LogAppProperties;
 
 const DIVIDER_WIDTH: Pixels = px(1.);
-const MOUSE_ZONE: Pixels = px(6.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SplitterKind {
@@ -23,6 +22,14 @@ impl SplitterKind {
             SplitterKind::Branches => "git-log-branches-splitter",
             SplitterKind::Changes => "git-log-changes-splitter",
             SplitterKind::Details => "git-log-details-splitter",
+        }
+    }
+
+    fn handle_zone_id(self) -> &'static str {
+        match self {
+            SplitterKind::Branches => "git-log-branches-splitter-zone",
+            SplitterKind::Changes => "git-log-changes-splitter-zone",
+            SplitterKind::Details => "git-log-details-splitter-zone",
         }
     }
 
@@ -112,8 +119,15 @@ impl Splitter {
                 }
             })
             .child(first);
+        let half_overlap = px((ResizeHandle::GRAB_WIDTH.as_f32() - DIVIDER_WIDTH.as_f32()) / 2.);
+        let resize_handle = if vertical {
+            ResizeHandle::between_rows(self.kind.handle_id())
+        } else {
+            ResizeHandle::between_columns(self.kind.handle_id())
+        };
         let handle = div()
-            .id(self.kind.handle_id())
+            .id(self.kind.handle_zone_id())
+            .relative()
             .absolute()
             .block_mouse_except_scroll()
             .map(|handle| {
@@ -121,15 +135,15 @@ impl Splitter {
                     handle
                         .left_0()
                         .w_full()
-                        .top(-MOUSE_ZONE)
-                        .h(MOUSE_ZONE * 2.)
+                        .top(-half_overlap)
+                        .h(ResizeHandle::GRAB_WIDTH)
                         .cursor_row_resize()
                 } else {
                     handle
                         .top_0()
                         .h_full()
-                        .left(-MOUSE_ZONE)
-                        .w(MOUSE_ZONE * 2.)
+                        .left(-half_overlap)
+                        .w(ResizeHandle::GRAB_WIDTH)
                         .cursor_col_resize()
                 }
             })
@@ -140,7 +154,8 @@ impl Splitter {
                     kind: self.kind,
                 },
                 |_, _, _, cx| cx.new(|_| gpui::Empty),
-            );
+            )
+            .child(resize_handle);
         let divider = div()
             .relative()
             .flex_none()

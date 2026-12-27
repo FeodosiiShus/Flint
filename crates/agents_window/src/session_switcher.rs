@@ -4,7 +4,10 @@ use gpui::{
     Render, ScrollHandle, SharedString, Window,
 };
 use menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
-use ui::{ActivityIndicator, SurfaceKind, SurfaceMotion, WithScrollbar as _, prelude::*};
+use ui::{
+    ActivityIndicator, PopupRowMetrics, PopupRowStyle, SurfaceMotion, WithScrollbar as _,
+    prelude::*,
+};
 use zed_actions::agents_window::ToggleSessionSwitcher;
 
 use crate::{
@@ -12,8 +15,9 @@ use crate::{
     thread_store::ThreadId,
 };
 
-const SWITCHER_WIDTH: Rems = rems(27.5);
-const SWITCHER_MAX_HEIGHT: Rems = rems(32.);
+const SWITCHER_WIDTH: Pixels = px(440.);
+const SWITCHER_MAX_HEIGHT: Pixels = px(512.);
+const SWITCHER_TOP: Pixels = px(80.);
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SwitcherEntry {
@@ -249,12 +253,12 @@ impl Render for SessionSwitcher {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .w(SWITCHER_WIDTH)
-            .p(SurfaceKind::Popup.standard().content_inset)
+            .p(PopupRowMetrics::for_style(PopupRowStyle::Menu).pill_inset_x)
             .popup_surface(cx)
             .child(
                 v_flex()
                     .id("session-switcher-list")
-                    .gap_0p5()
+                    .gap(px(2.))
                     .max_h(SWITCHER_MAX_HEIGHT)
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
@@ -270,8 +274,7 @@ impl Render for SessionSwitcher {
             )
             .child(
                 v_flex()
-                    .pt_20()
-                    .px_4()
+                    .pt(SWITCHER_TOP)
                     .items_center()
                     .child(SurfaceMotion::MENU.present(
                         ("session-switcher", cx.entity_id()),

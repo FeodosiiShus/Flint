@@ -27,9 +27,9 @@ use editor::{
 };
 use futures::{FutureExt as _, channel::oneshot, future::Fuse};
 use gpui::{
-    Action, App, AsyncWindowContext, Context, DispatchPhase, Entity, EntityId, FocusHandle,
-    Focusable, Global, KeyBinding, Modifiers, Pixels, Point, SharedString, Task, TaskExt as _,
-    WeakEntity, Window, actions,
+    Action, App, AsyncWindowContext, Context, DispatchPhase, Entity, EntityId, Focusable, Global,
+    KeyBinding, Modifiers, Pixels, Point, SharedString, Task, TaskExt as _, WeakEntity, Window,
+    actions,
 };
 use language::{Bias, Buffer};
 use lsp::LanguageServerId;
@@ -414,16 +414,6 @@ pub(crate) fn save_state(state: &ShowUsagesState, cx: &mut App) {
     db::write_and_log(cx, move || async move {
         store.write_kvp(STATE_KEY.to_string(), json).await
     });
-}
-
-pub(crate) fn action_keystroke_text(
-    action: &dyn Action,
-    focus_handle: &FocusHandle,
-    window: &Window,
-) -> Option<SharedString> {
-    window
-        .highest_precedence_binding_for_action_in(action, focus_handle)
-        .map(|binding| binding_text(&binding))
 }
 
 fn stored_state(cx: &App) -> ShowUsagesState {
@@ -963,20 +953,23 @@ fn show_hint(
         .flatten()
         .map(|candidate| candidate.focus_handle(cx))
         .collect::<Vec<_>>();
-    let editor_shortcut = |action: &dyn Action| {
-        editor_focus_handles
-            .iter()
-            .find_map(|focus_handle| action_keystroke_text(action, focus_handle, window))
+    let editor_binding = |action: &dyn Action| {
+        editor_focus_handles.iter().find_map(|focus_handle| {
+            window.highest_precedence_binding_for_action_in(action, focus_handle)
+        })
     };
-    let second_invocation = editor_shortcut(&ShowUsages::default())
+    let second_invocation = editor_binding(&ShowUsages::default())
+        .map(|binding| binding_text(&binding))
         .and_then(|shortcut| second_invocation_hint(&shortcut, session.scope))
         .map(SharedString::from);
-    let find_options_shortcut = editor_shortcut(&ShowSettings);
+    let find_options_binding = editor_binding(&ShowSettings).map(|binding| {
+        ui::KeyBinding::from_keystrokes(binding.keystrokes().to_vec().into(), false)
+    });
     let content = HintContent {
         message: SharedString::from(message),
         warning,
         second_invocation,
-        find_options_shortcut,
+        find_options_binding,
         session: session.clone(),
     };
     workspace.update(cx, |workspace, cx| {

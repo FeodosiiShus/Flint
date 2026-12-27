@@ -19,13 +19,14 @@ use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, ElementId, Entity, EntityId, EventEmitter,
     FocusHandle, FollowMode, HighlightStyle, Hsla, ListAlignment, ListOffset, ListState, Pixels,
-    Point, SharedString, StyledText, Subscription, WeakEntity, Window, list, point, px, relative,
+    Point, SharedString, StyledText, Subscription, Task, WeakEntity, Window, list, point, px,
+    relative,
 };
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use theme::ActiveTheme as _;
 use ui::{
-    GLASS_RADIUS_MEDIUM, GLASS_RADIUS_XSMALL, ScrollableHandle, VisibleOnHover as _,
-    WithScrollbar as _, prelude::*, right_click_menu,
+    DiffStat, GLASS_RADIUS_LARGE, GLASS_RADIUS_XSMALL, ScrollableHandle, WithScrollbar as _,
+    prelude::*, right_click_menu,
 };
 use util::paths::PathWithPosition;
 
@@ -33,9 +34,9 @@ use super::{
     TextMetrics,
     attachments::{sent_images, shown_text},
     child_session_view::{OpenedSubagent, SubagentClocks},
-    code_blocks::{MAX_SHOWN_LINES, PreparedOutput, copy_button, copyable, render_output},
+    code_blocks::{MAX_SHOWN_LINES, PreparedOutput, copyable, render_output},
     file_cards,
-    format::{format_duration, line_counts, thought_preview},
+    format::{format_duration, thought_preview},
     links::{self, LinkMenu, NamedFiles},
     named,
     permission_prompts::{PermissionPrompts, is_in_transcript},
@@ -57,13 +58,22 @@ use crate::{
 };
 
 mod attached;
+mod chevron;
+mod notices;
 mod sizes;
+mod status_icon;
+mod subagent_progress;
+pub(super) use status_icon::state_icon;
+pub(super) use subagent_progress::render_progress;
+
+use notices::{render_empty, render_notice_row};
 
 /// How far past the screen the timeline lays out rows, so scrolling a little
 /// shows rows that are ready.
 pub(super) const TIMELINE_OVERDRAW: f32 = 1000.;
 /// How high the scrollbar takes a row to be that was not laid out yet.
 const ESTIMATED_ROW_HEIGHT: Pixels = px(60.);
+const STARTING_SHOW_DELAY: Duration = Duration::from_millis(300);
 /// Room for the scrollbar's track, over the margin beside the rows.
 const SCROLLBAR_WIDTH: Pixels = px(14.);
 const SHORTEST_SHOWN_THOUGHT: Duration = Duration::from_secs(1);
@@ -191,6 +201,8 @@ pub(crate) struct Timeline {
     /// The status and the retry the last row shows.
     shown_status: ThreadStatus,
     shown_retry: Option<SharedString>,
+    starting_since: Option<Instant>,
+    _starting_timer: Task<()>,
     #[cfg(test)]
     pub(crate) renders: usize,
     #[cfg(test)]
@@ -225,6 +237,14 @@ impl Timeline {
                     let changed = changed_tool_rows(thread, &this.waited_tools, &waited);
                     (waited, changed, thread.status.clone(), thread.retry_line())
                 };
+                let is_starting = matches!(&status, ThreadStatus::Starting);
+                if is_starting && this.starting_since.is_none() {
+                    this.starting_since = Some(cx.background_executor().now());
+                    this.arm_starting_timer(cx);
+                } else if !is_starting && this.starting_since.is_some() {
+                    this.starting_since = None;
+                    this._starting_timer = Task::ready(());
+                }
                 if waited != this.waited_tools {
                     this.waited_tools = waited;
                     if let Some(first) = changed.first().copied() {
@@ -247,6 +267,8 @@ impl Timeline {
             cx.observe(&named_files, |_, _, cx| cx.notify()),
         ];
         let shown_status = thread.read(cx).status.clone();
+        let starting_since =
+            matches!(shown_status, ThreadStatus::Starting).then(|| cx.background_executor().now());
         let stored_tail = thread.read(cx).stored_tail().cloned();
         let mut this = Self {
             thread,
@@ -282,6 +304,8 @@ impl Timeline {
             named_files,
             shown_status,
             shown_retry: None,
+            starting_since,
+            _starting_timer: Task::ready(()),
             #[cfg(test)]
             renders: 0,
             #[cfg(test)]
@@ -291,7 +315,31 @@ impl Timeline {
         this.reset_rows(cx);
         this.sync_streamed_answer(cx);
         this.list.set_follow_mode(FollowMode::Tail);
+        if this.starting_since.is_some() {
+            this.arm_starting_timer(cx);
+        }
         this
+    }
+
+    fn arm_starting_timer(&mut self, cx: &mut Context<Self>) {
+        self._starting_timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(STARTING_SHOW_DELAY).await;
+            this.update(cx, |this, cx| {
+                if this.starting_since.is_some() {
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+    }
+
+    fn starting_visible(&self, cx: &App) -> bool {
+        self.starting_since.is_some_and(|since| {
+            cx.background_executor()
+                .now()
+                .saturating_duration_since(since)
+                >= STARTING_SHOW_DELAY
+        })
     }
 
     fn run_at(&self, row: usize) -> Option<&steps::Run> {
@@ -1249,18 +1297,22 @@ impl Timeline {
         }
         let thread = self.thread.clone();
         let thread = thread.read(cx);
-        let row = match thread.shown_entries().get(index) {
+        let entries = thread.shown_entries();
+        let row = match entries.get(index) {
             Some(entry) => self.render_entry(index, entry, window, cx),
             None => v_flex()
-                .pb_6()
+                .pb(px(24.))
                 .children(self.render_start_state(cx))
                 .children(self.render_generating(cx))
                 .children(self.render_last_turn_footer(cx))
                 .into_any_element(),
         };
+        let follows_subagent = index > 0
+            && matches!(entries.get(index), Some(ThreadEntry::Subagent(_)))
+            && matches!(entries.get(index - 1), Some(ThreadEntry::Subagent(_)));
         let top_gap = if index == 0 {
             design::FIRST_BLOCK_GAP
-        } else if self.in_open_run(index) {
+        } else if follows_subagent || self.in_open_run(index) {
             px(0.)
         } else {
             design::BLOCK_GAP
@@ -1339,13 +1391,27 @@ impl Timeline {
         cx: &Context<Self>,
     ) -> gpui::Stateful<Div> {
         let colors = cx.theme().colors();
+        let group = SharedString::from(format!("step-line-{id}"));
+        let icon = if is_open {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
         let inner = match self.live_line(&rows, cx) {
             Some((words, elapsed)) => h_flex()
                 .debug_selector(|| "thread-live-step".into())
                 .gap(px(6.))
                 .items_center()
                 .min_w_0()
-                .child(self.pulses.spinner(IconSize::Small, Color::Muted, cx))
+                .child(
+                    h_flex()
+                        .w(px(16.))
+                        .h(px(16.))
+                        .flex_none()
+                        .justify_center()
+                        .items_center()
+                        .child(self.pulses.spinner(IconSize::Small, Color::Muted, cx)),
+                )
                 .child(
                     div()
                         .agent_text(AgentText::Message, cx)
@@ -1356,22 +1422,17 @@ impl Timeline {
                 .when(elapsed >= SHORTEST_SHOWN_THOUGHT, |this| {
                     this.child(
                         Label::new(format_duration(elapsed))
-                            .size(LabelSize::Small)
+                            .size(LabelSize::Default)
                             .color(Color::Placeholder)
                             .flex_none(),
                     )
                 })
-                .child(
-                    div().flex_none().child(
-                        Icon::new(if is_open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .size(IconSize::Medium)
-                        .color(Color::Placeholder),
-                    ),
-                )
+                .child(chevron::step_chevron(
+                    group.clone(),
+                    icon,
+                    colors.text_muted,
+                    colors.text,
+                ))
                 .into_any_element(),
             None => {
                 let thread = self.thread.read(cx);
@@ -1383,25 +1444,24 @@ impl Timeline {
                     .min_w_0()
                     .child(words)
                     .children(line.counts.map(|(added, removed)| {
-                        div().flex_none().child(line_counts(added, removed))
+                        div().flex_none().child(
+                            DiffStat::new(("step-diff-counts", index), added, removed)
+                                .label_size(LabelSize::Default),
+                        )
                     }))
                     .children(note)
-                    .child(
-                        div().flex_none().child(
-                            Icon::new(if is_open {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .size(IconSize::Medium)
-                            .color(Color::Placeholder),
-                        ),
-                    )
+                    .child(chevron::step_chevron(
+                        group.clone(),
+                        icon,
+                        colors.text_muted,
+                        colors.text,
+                    ))
                     .into_any_element()
             }
         };
         h_flex()
             .id(id)
+            .group(group)
             .debug_selector(move || selector)
             .w_full()
             .min_w_0()
@@ -1478,7 +1538,7 @@ impl Timeline {
         let note = (tool.background || tool.failure.is_some()).then(|| {
             h_flex()
                 .flex_none()
-                .gap_2()
+                .gap(px(8.))
                 .children(prepared.summary.detail.clone().map(|detail| {
                     div()
                         .debug_selector(move || format!("thread-tool-detail-{index}"))
@@ -1513,7 +1573,7 @@ impl Timeline {
             if is_edit {
                 div().mt(px(8.)).child(content)
             } else {
-                on_rail(content, cx.theme().colors().border_variant).mt(px(8.))
+                on_rail(content, ui::separator_color(cx)).mt(px(8.))
             }
         });
         v_flex()
@@ -1548,8 +1608,8 @@ impl Timeline {
     fn render_thought_body(&self, index: usize, text: &str, cx: &Context<Self>) -> AnyElement {
         let content = self.thought_content(index, text, cx);
         on_rail(
-            v_flex().w_full().min_w_0().pb_2().child(content),
-            cx.theme().colors().border_variant,
+            v_flex().w_full().min_w_0().pb(px(8.)).child(content),
+            ui::separator_color(cx),
         )
         .debug_selector(move || format!("thread-thought-body-{index}"))
         .mt(px(4.))
@@ -1633,7 +1693,7 @@ impl Timeline {
             .w_full()
             .min_w_0()
             .min_h(px(28.))
-            .gap_2()
+            .gap(px(8.))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(key) = key.as_ref() {
@@ -1695,13 +1755,13 @@ impl Timeline {
             ThreadEntry::Thought { text, duration, .. } => {
                 self.render_thought_step_row(index, text, *duration, cx)
             }
-            ThreadEntry::Notice { text, is_error } => render_notice_row(index, text, *is_error),
+            ThreadEntry::Notice { text, is_error } => render_notice_row(index, text, *is_error, cx),
             ThreadEntry::User { .. }
             | ThreadEntry::Assistant { .. }
             | ThreadEntry::TurnEnd(_)
             | ThreadEntry::Subagent(_) => div().into_any_element(),
         };
-        let rail = on_rail(content, cx.theme().colors().border_variant);
+        let rail = on_rail(content, ui::separator_color(cx));
         let rail = if top_gap { rail.mt(px(8.)) } else { rail };
         rail.into_any_element()
     }
@@ -1727,7 +1787,7 @@ impl Timeline {
         );
         let body = opened.then(|| {
             on_rail(
-                v_flex().w_full().min_w_0().pb_2().child(
+                v_flex().w_full().min_w_0().pb(px(8.)).child(
                     div()
                         .debug_selector(move || format!("notice-text-{index}"))
                         .w_full()
@@ -1736,7 +1796,7 @@ impl Timeline {
                         .text_color(cx.theme().colors().text_muted)
                         .child(text.to_string()),
                 ),
-                cx.theme().colors().border_variant,
+                ui::separator_color(cx),
             )
             .debug_selector(move || format!("notice-body-{index}"))
             .mt(px(4.))
@@ -1850,7 +1910,7 @@ impl Timeline {
                         .id(SharedString::from(format!("message-toggle-{index}")))
                         .debug_selector(move || selector)
                         .w_full()
-                        .pt_1()
+                        .pt(px(4.))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(key) = key.as_ref() {
@@ -1864,7 +1924,7 @@ impl Timeline {
                         .border_color(gpui::transparent_black())
                         .debug_selector(move || format!("thread-bubble-{index}"))
                         .min_w_0()
-                        .max_w_full()
+                        .w_full()
                         .px(px(14.))
                         .py(px(10.))
                         .agent_text(AgentText::Message, cx)
@@ -1876,12 +1936,12 @@ impl Timeline {
                     .w_full()
                     .min_w_0()
                     .items_end()
-                    .when(has_text, |this| this.pb_2())
+                    .when(has_text, |this| this.pb(px(8.)))
                     .child(
                         v_flex()
                             .items_end()
-                            .gap_2()
-                            .max_w(relative(design::BUBBLE_MAX_FRACTION))
+                            .gap(px(8.))
+                            .w(relative(design::BUBBLE_MAX_FRACTION))
                             .min_w_0()
                             .children(images)
                             .children(bubble),
@@ -1900,6 +1960,7 @@ impl Timeline {
                     .child(render_output(
                         format!("report-{index}"),
                         &PreparedOutput::new(text.clone().into(), MAX_SHOWN_LINES),
+                        false,
                         cx,
                     ))
                     .into_any_element()
@@ -1913,7 +1974,7 @@ impl Timeline {
             ThreadEntry::TurnEnd(stats) => self
                 .render_turn_footer(index, Some(stats), cx)
                 .unwrap_or_else(|| gpui::Empty.into_any_element()),
-            ThreadEntry::Notice { text, is_error } => render_notice_row(index, text, *is_error),
+            ThreadEntry::Notice { text, is_error } => render_notice_row(index, text, *is_error, cx),
         }
     }
 
@@ -1922,29 +1983,14 @@ impl Timeline {
         match &thread.status {
             // What is there of the conversation already shows, and the composer says the rest.
             ThreadStatus::Starting if thread.stored_tail().is_some() => None,
+            ThreadStatus::Starting if !self.starting_visible(cx) => None,
             ThreadStatus::Starting => Some(self.render_starting(thread.harness, cx)),
-            ThreadStatus::Failed(reason) => Some(render_failure(reason.clone(), cx)),
-            ThreadStatus::Closed(reason) => Some(
-                h_flex()
-                    .items_start()
-                    .gap_2()
-                    .child(
-                        div().flex_none().mt_0p5().child(
-                            Icon::new(IconName::Info)
-                                .size(IconSize::Small)
-                                .color(Color::Muted),
-                        ),
-                    )
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Label::new(reason.clone())
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        ),
-                    )
-                    .child(retry_button())
-                    .into_any_element(),
-            ),
+            ThreadStatus::Failed(reason) => {
+                Some(render_failure(reason.clone(), FailureKind::Failed, cx))
+            }
+            ThreadStatus::Closed(reason) => {
+                Some(render_failure(reason.clone(), FailureKind::Closed, cx))
+            }
             ThreadStatus::Idle if thread.shown_entries().is_empty() => {
                 Some(render_empty(thread.harness))
             }
@@ -1955,7 +2001,7 @@ impl Timeline {
     /// The placeholder while the agent starts: a few lines where its first answer will be, breathing
     /// unless the user asked macOS to reduce motion.
     fn render_starting(&self, harness: Harness, cx: &App) -> AnyElement {
-        let fill = cx.theme().colors().element_background;
+        let fill = ui::raised_fill(cx);
         let lines = [0.92, 0.78, 0.55].into_iter().map(|width| {
             self.pulses
                 .bar(fill, GLASS_RADIUS_XSMALL)
@@ -1965,64 +2011,15 @@ impl Timeline {
         v_flex()
             .debug_selector(|| "thread-starting".into())
             .w_full()
-            .gap_2()
+            .gap(px(8.))
             .child(
                 Label::new(format!("Starting {}…", harness.name()))
                     .size(LabelSize::Small)
-                    .color(Color::Muted),
+                    .color(Color::Placeholder),
             )
             .children(lines)
             .into_any_element()
     }
-}
-
-fn render_notice_row(index: usize, text: &SharedString, is_error: bool) -> AnyElement {
-    let (icon, icon_size, label_size, color) = if is_error {
-        (
-            IconName::XCircle,
-            IconSize::Small,
-            LabelSize::Small,
-            Color::Error,
-        )
-    } else {
-        (
-            IconName::Info,
-            IconSize::Medium,
-            LabelSize::Default,
-            Color::Muted,
-        )
-    };
-    let group = SharedString::from(format!("notice-{index}"));
-    h_flex()
-        .group(group.clone())
-        .items_start()
-        .w_full()
-        .min_w_0()
-        .gap_2()
-        .when(!is_error, |this| this.min_h(px(28.)).items_center())
-        .child(
-            div()
-                .flex_none()
-                .when(is_error, |this| this.mt_0p5())
-                .child(Icon::new(icon).size(icon_size).color(color)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .debug_selector(move || format!("notice-text-{index}"))
-                .child(Label::new(text.clone()).size(label_size).color(color)),
-        )
-        .when(is_error, |this| {
-            this.child(
-                named(
-                    format!("copy-notice-{index}"),
-                    copy_button(("copy-notice", index), text.clone()),
-                )
-                .visible_on_hover(group),
-            )
-        })
-        .into_any_element()
 }
 
 /// The row of `entries` that shows what `row` of `tail` did, which is the end of the same
@@ -2193,70 +2190,72 @@ impl ScrollableHandle for TimelineScroll {
     }
 }
 
-fn render_empty(harness: Harness) -> AnyElement {
-    v_flex()
-        .debug_selector(|| "thread-empty".into())
-        .w_full()
-        .items_center()
-        .gap_1()
-        .py_8()
-        .child(
-            Icon::new(harness.icon())
-                .size(IconSize::Medium)
-                .color(Color::Muted),
-        )
-        .child(Label::new(format!("Ask {} anything", harness.name())))
-        .child(
-            Label::new("Type below; / lists commands, @ adds files.")
-                .size(LabelSize::Small)
-                .color(Color::Muted),
-        )
-        .into_any_element()
+#[derive(Clone, Copy)]
+enum FailureKind {
+    Failed,
+    Closed,
 }
 
 /// Why the agent failed, with a way to start it again and to copy the message for a bug report.
-fn render_failure(reason: SharedString, cx: &App) -> AnyElement {
-    let status = cx.theme().status();
-    ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
+fn render_failure(reason: SharedString, kind: FailureKind, cx: &App) -> AnyElement {
+    let danger = ui::danger_color(cx);
+    let (fill, icon, icon_color) = match kind {
+        FailureKind::Failed => (
+            danger.opacity(0.10),
+            IconName::XCircle,
+            Color::Custom(danger),
+        ),
+        FailureKind::Closed => (ui::raised_fill(cx), IconName::Info, Color::Muted),
+    };
+    ui::flat_card(GLASS_RADIUS_LARGE, cx)
         .v_flex()
         .debug_selector(|| "thread-failure".into())
         .w_full()
-        .my_2()
-        .p_3()
-        .gap_2()
-        .border_color(status.error_border)
+        .px(px(12.))
+        .py(px(12.))
+        .gap(px(12.))
+        .bg(fill)
         .child(
             h_flex()
                 .items_start()
-                .gap_2()
+                .gap(px(8.))
                 .child(
-                    div().flex_none().mt_0p5().child(
-                        Icon::new(IconName::XCircle)
-                            .size(IconSize::Small)
-                            .color(Color::Error),
-                    ),
+                    h_flex()
+                        .flex_none()
+                        .pt(px(2.))
+                        .child(Icon::new(icon).size(IconSize::Medium).color(icon_color)),
                 )
                 .child(
-                    div()
+                    v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(Label::new(reason.clone()).size(LabelSize::Small)),
+                        .gap(px(2.))
+                        .whitespace_normal()
+                        .when(matches!(kind, FailureKind::Closed), |this| {
+                            this.child(
+                                Label::new("The session was closed")
+                                    .color(Color::Custom(ui::strong_text(cx))),
+                            )
+                        })
+                        .child(Label::new(reason.clone()).color(Color::Muted)),
                 ),
         )
         .child(
             h_flex()
-                .gap_1()
-                .justify_end()
+                .flex_none()
+                .pl(px(24.))
+                .gap(px(8.))
+                .child(retry_button())
                 .child(named(
                     "copy-failure",
                     Button::new("copy-failure", "Copy")
-                        .label_size(LabelSize::Small)
-                        .start_icon(Icon::new(IconName::Copy).size(IconSize::Small))
+                        .size(ButtonSize::Medium)
+                        .style(ButtonStyle::Ghost)
+                        .start_icon(Icon::new(IconName::Copy).size(IconSize::Medium))
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(reason.to_string()))
                         }),
-                ))
-                .child(retry_button()),
+                )),
         )
         .into_any_element()
 }
@@ -2265,9 +2264,9 @@ fn retry_button() -> impl IntoElement {
     named(
         "retry-session",
         Button::new("retry-session", "Retry")
-            .style(ButtonStyle::Filled)
-            .label_size(LabelSize::Small)
-            .start_icon(Icon::new(IconName::RotateCw).size(IconSize::Small))
+            .size(ButtonSize::Medium)
+            .style(ButtonStyle::Secondary)
+            .start_icon(Icon::new(IconName::RotateCw).size(IconSize::Medium))
             .on_click(|_, window, cx| window.dispatch_action(Box::new(RetrySession), cx)),
     )
 }

@@ -18,13 +18,7 @@ pub(super) const DYNAMIC_COLUMNS: [LogColumn; 3] =
     [LogColumn::Author, LogColumn::Hash, LogColumn::Date];
 pub(super) const REFERENCE_DATE: (i32, u8, u8) = (2003, 11, 25);
 
-pub(super) const TOOLBAR_VERTICAL_INSET: f32 = 5.;
-pub(super) const TOOLBAR_HORIZONTAL_INSET: f32 = 7.;
-pub(super) const BUTTON_SIZE: f32 = 22.;
-pub(super) const BUTTON_ORTHOGONAL_GAP: f32 = 1.;
-pub(super) const BUTTON_DIRECTIONAL_GAP: f32 = 2.;
-pub(super) const SEPARATOR_HEIGHT: f32 = 24.;
-pub(super) const CHIP_INSET: f32 = 4.;
+pub(super) const TOOLBAR_HEIGHT: f32 = 40.;
 
 const FILTER_LABEL_LENGTH: usize = 30;
 const RECENTLY_FILTERED_VALUES_LIMIT: usize = 10;
@@ -34,12 +28,6 @@ const THREE_DOTS: &str = "...";
 const REGEXP_CHARACTERS: &str = "()[]{}.*?+^$\\|";
 const ALL_TEXT: &str = "All";
 const PATHS_TOOLTIP_HEADER: &str = "Paths:";
-
-pub(super) fn toolbar_height(label_height: f32) -> f32 {
-    let chip = label_height + 2. * CHIP_INSET;
-    let button = BUTTON_SIZE + 2. * BUTTON_ORTHOGONAL_GAP;
-    chip.max(button).max(SEPARATOR_HEIGHT) + 2. * TOOLBAR_VERTICAL_INSET
-}
 
 pub(super) fn shorten_text_with_ellipsis(
     text: &str,
@@ -889,13 +877,6 @@ mod tests {
                 LogColumn::Hash
             ]
         );
-    }
-
-    #[test]
-    fn toolbar_height_uses_the_tallest_component_plus_toolbar_insets() {
-        assert_eq!(toolbar_height(16.), 34.);
-        assert_eq!(toolbar_height(10.), 34.);
-        assert_eq!(toolbar_height(20.), 38.);
     }
 
     #[test]

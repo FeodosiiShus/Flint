@@ -12,7 +12,7 @@ use markdown::{CopyButtonVisibility, Markdown, MarkdownElement};
 use settings::Settings;
 use text::Point;
 use theme_settings::ThemeSettings;
-use ui::{CopyButton, prelude::*};
+use ui::{CopyButton, GLASS_RADIUS_SMALL, danger_color, prelude::*, waiting_color, window_fills};
 use util::maybe;
 
 use crate::toolbar_controls::DiagnosticsToolbarEditor;
@@ -211,18 +211,33 @@ pub(crate) struct DiagnosticBlock {
 impl DiagnosticBlock {
     pub fn render_block(&self, editor: WeakEntity<Editor>, bcx: &BlockContext) -> AnyElement {
         let cx = &bcx.app;
-        let status_colors = cx.theme().status();
 
         let max_width = bcx.em_width * 120.;
 
-        let (background_color, border_color) = match self.severity {
-            DiagnosticSeverity::ERROR => (status_colors.error_background, status_colors.error),
-            DiagnosticSeverity::WARNING => {
-                (status_colors.warning_background, status_colors.warning)
+        let (severity_color, background_color, icon) = match self.severity {
+            DiagnosticSeverity::ERROR => {
+                let color = danger_color(cx);
+                (
+                    Color::Custom(color),
+                    color.opacity(0.1),
+                    IconName::InspectionsErrorEmpty,
+                )
             }
-            DiagnosticSeverity::INFORMATION => (status_colors.info_background, status_colors.info),
-            DiagnosticSeverity::HINT => (status_colors.hint_background, status_colors.hint),
-            _ => (status_colors.ignored_background, status_colors.ignored),
+            DiagnosticSeverity::WARNING => {
+                let color = waiting_color(cx);
+                (color, color.color(cx).opacity(0.1), IconName::Warning)
+            }
+            DiagnosticSeverity::INFORMATION => {
+                let color = cx.theme().colors().text_accent;
+                (Color::Accent, color.opacity(0.1), IconName::Info)
+            }
+            DiagnosticSeverity::HINT => {
+                (Color::Placeholder, window_fills(cx).hover, IconName::Info)
+            }
+            _ => {
+                let color = Color::Ignored.color(cx);
+                (Color::Ignored, color.opacity(0.1), IconName::Info)
+            }
         };
         let settings = ThemeSettings::get_global(cx);
         let editor_line_height = (settings.line_height() * settings.buffer_font_size(cx)).round();
@@ -239,14 +254,18 @@ impl DiagnosticBlock {
 
         h_flex()
             .max_w(max_width)
-            .pl_1p5()
-            .pr_0p5()
+            .px(px(8.))
             .items_start()
-            .gap_1()
-            .border_l_2()
+            .gap(px(8.))
+            .rounded(GLASS_RADIUS_SMALL)
             .line_height(line_height)
             .bg(background_color)
-            .border_color(border_color)
+            .child(
+                h_flex()
+                    .h(line_height)
+                    .flex_none()
+                    .child(Icon::new(icon).color(severity_color)),
+            )
             .child(
                 div().flex_1().min_w_0().child(
                     MarkdownElement::new(
@@ -270,8 +289,10 @@ impl DiagnosticBlock {
                 ),
             )
             .child(
-                CopyButton::new(copy_button_id, self.copy_message.clone())
-                    .tooltip_label("Copy Diagnostic"),
+                h_flex().h(line_height).flex_none().child(
+                    CopyButton::new(copy_button_id, self.copy_message.clone())
+                        .tooltip_label("Copy Diagnostic"),
+                ),
             )
             .into_any_element()
     }

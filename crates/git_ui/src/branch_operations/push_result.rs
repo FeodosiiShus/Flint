@@ -70,7 +70,7 @@ pub fn push_succeeded_notice(
     output: &RemoteCommandOutput,
 ) -> BranchNotice {
     let title = pushed_title(target, pushed_update(&output.stderr), pushed_commits);
-    let notice = BranchNotice::info(SharedString::default()).title(title);
+    let notice = BranchNotice::success(SharedString::default()).title(title);
     match extract_pull_request_link(output) {
         Some((label, url)) => notice.action(label, move |_window, cx| cx.open_url(&url)),
         None => notice.action(CREATE_PULL_REQUEST, |window, cx| {
@@ -399,7 +399,7 @@ mod tests {
             Some(1),
             &output(FAST_FORWARD),
         );
-        assert_eq!(notice.severity, NoticeSeverity::Info);
+        assert_eq!(notice.severity, NoticeSeverity::Success);
         assert_eq!(
             notice.title.as_deref(),
             Some("Pushed 1 commit to origin/main")

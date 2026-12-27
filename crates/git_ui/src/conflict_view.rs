@@ -330,66 +330,71 @@ fn render_conflict_buttons(
 ) -> AnyElement {
     h_flex()
         .id(cx.block_id)
-        .h(cx.line_height)
-        .ml(cx.margins.gutter.width)
-        .gap_1()
-        .bg(cx.theme().colors().editor_background)
+        .w_full()
+        .h(px(28.))
+        .items_center()
+        .child(h_flex().w(px(58.)).flex_none())
         .child(
-            Button::new("head", format!("Use {}", conflict.ours_branch_name))
-                .label_size(LabelSize::Small)
-                .on_click({
-                    let editor = editor.clone();
-                    let conflict = conflict.clone();
-                    let ours = conflict.ours.clone();
-                    move |_, window, cx| {
-                        resolve_conflict(
-                            editor.clone(),
-                            conflict.clone(),
-                            vec![ours.clone()],
-                            window,
-                            cx,
-                        )
-                        .detach()
-                    }
-                }),
-        )
-        .child(
-            Button::new("origin", format!("Use {}", conflict.theirs_branch_name))
-                .label_size(LabelSize::Small)
-                .on_click({
-                    let editor = editor.clone();
-                    let conflict = conflict.clone();
-                    let theirs = conflict.theirs.clone();
-                    move |_, window, cx| {
-                        resolve_conflict(
-                            editor.clone(),
-                            conflict.clone(),
-                            vec![theirs.clone()],
-                            window,
-                            cx,
-                        )
-                        .detach()
-                    }
-                }),
-        )
-        .child(
-            Button::new("both", "Use Both")
-                .label_size(LabelSize::Small)
-                .on_click({
-                    let conflict = conflict.clone();
-                    let ours = conflict.ours.clone();
-                    let theirs = conflict.theirs.clone();
-                    move |_, window, cx| {
-                        resolve_conflict(
-                            editor.clone(),
-                            conflict.clone(),
-                            vec![ours.clone(), theirs.clone()],
-                            window,
-                            cx,
-                        )
-                        .detach()
-                    }
-                }),
+            h_flex()
+                .flex_none()
+                .gap(px(2.))
+                .child(
+                    Button::new("head", format!("Use {}", conflict.ours_branch_name))
+                        .style(ButtonStyle::Ghost)
+                        .on_click({
+                            let editor = editor.clone();
+                            let conflict = conflict.clone();
+                            let ours = conflict.ours.clone();
+                            move |_, window, cx| {
+                                resolve_conflict(
+                                    editor.clone(),
+                                    conflict.clone(),
+                                    vec![ours.clone()],
+                                    window,
+                                    cx,
+                                )
+                                .detach()
+                            }
+                        }),
+                )
+                .child(
+                    Button::new("origin", format!("Use {}", conflict.theirs_branch_name))
+                        .style(ButtonStyle::Ghost)
+                        .on_click({
+                            let editor = editor.clone();
+                            let conflict = conflict.clone();
+                            let theirs = conflict.theirs.clone();
+                            move |_, window, cx| {
+                                resolve_conflict(
+                                    editor.clone(),
+                                    conflict.clone(),
+                                    vec![theirs.clone()],
+                                    window,
+                                    cx,
+                                )
+                                .detach()
+                            }
+                        }),
+                )
+                .child(
+                    Button::new("both", "Use Both")
+                        .style(ButtonStyle::Ghost)
+                        .on_click({
+                            let conflict = conflict.clone();
+                            let ours = conflict.ours.clone();
+                            let theirs = conflict.theirs.clone();
+                            move |_, window, cx| {
+                                resolve_conflict(
+                                    editor.clone(),
+                                    conflict.clone(),
+                                    vec![ours.clone(), theirs.clone()],
+                                    window,
+                                    cx,
+                                )
+                                .detach()
+                            }
+                        }),
+                ),
         )
         .into_any()
 }

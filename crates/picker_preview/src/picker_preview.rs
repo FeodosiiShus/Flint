@@ -19,7 +19,7 @@ use picker::{MatchLocation, PreviewBackend, PreviewLayout, PreviewSource, Previe
 use project::{Project, Symbol};
 use rope::Point;
 use settings::Settings;
-use ui::{ActiveTheme, Color, div, prelude::*, v_flex};
+use ui::{ActiveTheme, Color, GLASS_RADIUS_SMALL, div, prelude::*, v_flex};
 use util::ResultExt as _;
 use util::rel_path::RelPath;
 
@@ -45,8 +45,17 @@ impl PreviewBackend for EditorPreviewHandle {
     }
 
     fn render(&self, layout: PreviewLayout, cx: &mut App) -> AnyElement {
+        self.render_with_radius(layout, GLASS_RADIUS_SMALL, cx)
+    }
+
+    fn render_with_radius(
+        &self,
+        layout: PreviewLayout,
+        radius: Pixels,
+        cx: &mut App,
+    ) -> AnyElement {
         self.0.update(cx, |content, cx| {
-            content.render(layout, cx).into_any_element()
+            content.render(layout, radius, cx).into_any_element()
         })
     }
 
@@ -310,26 +319,30 @@ impl EditorPreview {
         })
     }
 
-    fn render(&self, layout: PreviewLayout, cx: &App) -> impl IntoElement {
+    fn render(&self, layout: PreviewLayout, radius: Pixels, cx: &App) -> impl IntoElement {
         match layout {
-            PreviewLayout::Below => self.render_preview_below(cx).into_any_element(),
-            PreviewLayout::Right => self.render_preview_right(cx).into_any_element(),
+            PreviewLayout::Below => self.render_preview_below(radius, cx).into_any_element(),
+            PreviewLayout::Right => self.render_preview_right(radius, cx).into_any_element(),
             PreviewLayout::Hidden => gpui::Empty.into_any_element(),
         }
     }
 
-    fn render_preview_right(&self, cx: &App) -> impl IntoElement {
+    fn render_surface(&self, radius: Pixels, cx: &App) -> Div {
         v_flex()
+            .relative()
             .size_full()
-            .rounded_t_md()
-            .rounded_b_md()
+            .rounded(radius)
+            .overflow_hidden()
+            .bg(cx.theme().colors().editor_background)
+    }
+
+    fn render_preview_right(&self, radius: Pixels, cx: &App) -> impl IntoElement {
+        self.render_surface(radius, cx)
             .child(self.render_message_or_editor(cx))
     }
 
-    fn render_preview_below(&self, cx: &App) -> impl IntoElement {
-        v_flex()
-            .size_full()
-            .rounded_b_md()
+    fn render_preview_below(&self, radius: Pixels, cx: &App) -> impl IntoElement {
+        self.render_surface(radius, cx)
             .child(self.render_message_or_editor(cx))
     }
 

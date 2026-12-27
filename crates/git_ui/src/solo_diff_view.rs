@@ -1,8 +1,12 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1080 lines")
+    expect(file_too_long, reason = "at most 1125 lines")
 )]
-use crate::{git_panel::GitStatusEntry, git_panel_settings::GitPanelSettings, git_status_icon};
+use crate::{
+    branch_diff::BranchDiff, commit_view::CommitView, git_panel::GitStatusEntry,
+    git_panel_settings::GitPanelSettings, git_status_icon, project_diff::ProjectDiff,
+    staged_diff::StagedDiff, unstaged_diff::UnstagedDiff,
+};
 use anyhow::{Context as _, Result};
 use buffer_diff::{BufferDiffEvent, DiffHunkSecondaryStatus};
 use editor::{
@@ -31,7 +35,7 @@ use std::{
     ops::Range,
     sync::Arc,
 };
-use ui::{DiffStat, Divider, Tooltip, prelude::*};
+use ui::{DiffStat, KeyBinding, Tooltip, prelude::*};
 use util::paths::{PathExt as _, PathStyle};
 use workspace::{
     Item, ItemHandle, ItemNavHistory, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
@@ -600,6 +604,7 @@ impl Render for SoloDiffView {
 
 pub struct SoloDiffStyleToolbar {
     solo_diff: Option<WeakEntity<SoloDiffView>>,
+    editor: Option<WeakEntity<SplittableEditor>>,
 }
 
 pub struct SoloDiffGitToolbar {
@@ -608,11 +613,18 @@ pub struct SoloDiffGitToolbar {
 
 impl SoloDiffStyleToolbar {
     pub fn new(_: &mut Context<Self>) -> Self {
-        Self { solo_diff: None }
+        Self {
+            solo_diff: None,
+            editor: None,
+        }
     }
 
     fn solo_diff(&self) -> Option<Entity<SoloDiffView>> {
         self.solo_diff.as_ref()?.upgrade()
+    }
+
+    fn editor(&self) -> Option<Entity<SplittableEditor>> {
+        self.editor.as_ref()?.upgrade()
     }
 
     fn toggle_showing_full_file(&mut self, cx: &mut Context<Self>) {
@@ -633,10 +645,18 @@ impl ToolbarItemView for SoloDiffStyleToolbar {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> ToolbarItemLocation {
-        self.solo_diff = active_pane_item
-            .and_then(|item| item.act_as::<SoloDiffView>(cx))
-            .map(|entity| entity.downgrade());
-        if self.solo_diff.is_some() {
+        self.solo_diff = None;
+        self.editor = None;
+        let Some(item) = active_pane_item else {
+            return ToolbarItemLocation::Hidden;
+        };
+        if let Some(view) = item.act_as::<SoloDiffView>(cx) {
+            self.editor = Some(view.read(cx).editor.downgrade());
+            self.solo_diff = Some(view.downgrade());
+        } else {
+            self.editor = diff_item_editor(item, cx).map(|editor| editor.downgrade());
+        }
+        if self.editor.is_some() {
             ToolbarItemLocation::PrimaryLeft
         } else {
             ToolbarItemLocation::Hidden
@@ -644,49 +664,70 @@ impl ToolbarItemView for SoloDiffStyleToolbar {
     }
 }
 
+fn diff_item_editor(
+    item: &dyn ItemHandle,
+    cx: &mut Context<SoloDiffStyleToolbar>,
+) -> Option<Entity<SplittableEditor>> {
+    if let Some(diff) = item.act_as::<ProjectDiff>(cx) {
+        Some(diff.read(cx).editor(cx))
+    } else if let Some(diff) = item.act_as::<StagedDiff>(cx) {
+        Some(diff.read(cx).editor(cx))
+    } else if let Some(diff) = item.act_as::<UnstagedDiff>(cx) {
+        Some(diff.read(cx).editor(cx))
+    } else if let Some(diff) = item.act_as::<BranchDiff>(cx) {
+        Some(diff.read(cx).editor(cx))
+    } else {
+        item.act_as::<CommitView>(cx)
+            .map(|view| view.read(cx).editor())
+    }
+}
+
 impl Render for SoloDiffStyleToolbar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(solo_diff) = self.solo_diff() else {
+        let Some(editor_entity) = self.editor() else {
             return Empty.into_any_element();
         };
-
-        let (editor_entity, showing_full_file, status) = {
-            let solo_diff = solo_diff.read(cx);
-            (
-                solo_diff.editor.clone(),
-                solo_diff.showing_full_file,
-                solo_diff
-                    .repository
-                    .read(cx)
-                    .status_for_path(&solo_diff.repo_path)
-                    .map(|entry| entry.status),
-            )
+        let solo_diff = self.solo_diff();
+        let (showing_full_file, status) = match &solo_diff {
+            Some(solo_diff) => {
+                let solo_diff = solo_diff.read(cx);
+                (
+                    solo_diff.showing_full_file,
+                    solo_diff
+                        .repository
+                        .read(cx)
+                        .status_for_path(&solo_diff.repo_path)
+                        .map(|entry| entry.status),
+                )
+            }
+            None => (false, None),
         };
-
-        let show_status_icon =
+        let status_visible =
             GitPanelSettings::get_global(cx).status_style != StatusStyle::LabelColor;
-
         let (expand_icon, expand_tooltip) = if showing_full_file {
             (IconName::ChevronDownUp, "Show Changes Only")
         } else {
             (IconName::ChevronUpDown, "Show Full File")
         };
-
-        h_flex()
-            .pl_0p5()
-            .gap_1()
-            .child(
-                IconButton::new("solo-diff-toggle-excerpts", expand_icon)
-                    .icon_size(IconSize::Small)
-                    .tooltip(Tooltip::text(expand_tooltip))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_showing_full_file(cx);
-                    })),
-            )
-            .child(DiffStyleControls::new(editor_entity))
-            .child(Divider::vertical().mr_1())
+        let style_controls = DiffStyleControls::new(editor_entity);
+        let controls = h_flex().gap(px(16.)).child(
+            h_flex()
+                .gap(px(8.))
+                .when(solo_diff.is_some(), |this| {
+                    this.child(
+                        IconButton::new("solo-diff-toggle-excerpts", expand_icon)
+                            .icon_size(IconSize::Small)
+                            .tooltip(Tooltip::text(expand_tooltip))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_showing_full_file(cx);
+                            })),
+                    )
+                })
+                .child(style_controls),
+        );
+        controls
             .when_some(
-                show_status_icon.then_some(status).flatten(),
+                status_visible.then_some(status).flatten(),
                 |this, status| this.child(git_status_icon(status)),
             )
             .into_any_element()
@@ -945,17 +986,13 @@ impl Render for SoloDiffGitToolbar {
             .read(cx)
             .status_for_path(&solo_diff.repo_path);
         let diff_stat = status_entry.and_then(|entry| entry.diff_stat);
-
         h_flex()
-            .my_neg_1()
-            .py_1()
-            .gap_1p5()
+            .gap(px(16.))
             .flex_wrap()
             .justify_between()
             .children(diff_stat.map(|stat| {
                 DiffStat::new("solo-diff-stat", stat.added as usize, stat.deleted as usize)
             }))
-            .child(Divider::vertical().ml_1())
             .child(
                 h_group_sm()
                     .child(
@@ -985,7 +1022,6 @@ impl Render for SoloDiffGitToolbar {
                             })),
                     ),
             )
-            .child(Divider::vertical())
             .child(
                 h_group_sm()
                     .when(button_states.selection, |el| {
@@ -1041,10 +1077,9 @@ impl Render for SoloDiffGitToolbar {
                             })),
                     ),
             )
-            .child(Divider::vertical())
             .child(h_group_sm().child(if button_states.stage_file {
                 Button::new("stage-file", "Stage All")
-                    .width(rems_from_px(80_f32))
+                    .width(px(80.))
                     .disabled(!button_states.stage_file)
                     .tooltip(Tooltip::for_action_title_in(
                         "Stage All",
@@ -1054,7 +1089,7 @@ impl Render for SoloDiffGitToolbar {
                     .on_click(cx.listener(|this, _, window, cx| this.stage_file(window, cx)))
             } else {
                 Button::new("unstage-file", "Unstage All")
-                    .width(rems_from_px(80_f32))
+                    .width(px(80.))
                     .disabled(!button_states.unstage_file)
                     .tooltip(Tooltip::for_action_title_in(
                         "Unstage All",
@@ -1063,9 +1098,9 @@ impl Render for SoloDiffGitToolbar {
                     ))
                     .on_click(cx.listener(|this, _, window, cx| this.unstage_file(window, cx)))
             }))
-            .child(Divider::vertical())
             .child(
                 Button::new("commit", "Commit")
+                    .key_binding(KeyBinding::for_action_in(&Commit, &focus_handle, cx))
                     .tooltip(Tooltip::for_action_title_in(
                         "Commit",
                         &Commit,

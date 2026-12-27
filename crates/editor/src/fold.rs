@@ -3,8 +3,7 @@
     expect(file_too_long, reason = "at most 1355 lines")
 )]
 use super::*;
-
-use crate::element::gutter_geometry::FOLD_ICON_WIDTH;
+use ui::exact_icon_size;
 
 /// Builds one gutter fold arrow: IntelliJ's 9 px chevron with a hit area that spans the
 /// full line height (see IntelliJ's IDEA-296393).
@@ -18,20 +17,17 @@ pub fn crease_toggle(
     window: &mut Window,
     on_toggle: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
 ) -> AnyElement {
+    let icon_size = exact_icon_size(px(8.), window.rem_size());
     h_flex()
         .id(id)
-        .w(FOLD_ICON_WIDTH)
+        .w(px(8.))
         .h(line_height)
         .flex_none()
         .justify_center()
         .cursor_pointer()
         .aria_label(aria_label)
         .aria_expanded(aria_expanded)
-        .child(
-            Icon::new(icon)
-                .size(IconSize::Custom(rems_from_px(FOLD_ICON_WIDTH)))
-                .color(Color::Placeholder),
-        )
+        .child(Icon::new(icon).size(icon_size).color(Color::Placeholder))
         .on_click(window.listener_for(editor, move |editor, _e, window, cx| {
             on_toggle(editor, window, cx)
         }))

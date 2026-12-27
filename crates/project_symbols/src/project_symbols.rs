@@ -9,10 +9,11 @@
 use editor::{Bias, Editor, SelectionEffects, scroll::Autoscroll, styled_runs_for_code_label};
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{
-    App, BackgroundExecutor, Context, DismissEvent, Entity, HighlightStyle, ParentElement,
-    StyledText, Task, TaskExt, TextStyle, WeakEntity, Window, relative,
+    AnyElement, App, BackgroundExecutor, Context, DismissEvent, Entity, ParentElement, StyledText,
+    Task, TaskExt, TextStyle, WeakEntity, Window, relative,
 };
 use ordered_float::OrderedFloat;
+use picker::highlighted_match_with_paths::search_match_style;
 use picker::{Picker, PickerDelegate, PreviewUpdate};
 use project::{Project, Symbol, lsp_store::SymbolLocation};
 use settings::Settings;
@@ -22,7 +23,7 @@ use theme_settings::ThemeSettings;
 use util::ResultExt;
 use workspace::{
     Workspace,
-    ui::{LabelLike, ListItem, ListItemSpacing, prelude::*},
+    ui::{LabelLike, ListItem, ListItemSpacing, Spinner, prelude::*},
 };
 
 const MAX_MATCHES: usize = 100;
@@ -57,6 +58,8 @@ pub struct ProjectSymbolsDelegate {
     external_match_candidates: Vec<StringMatchCandidate>,
     show_worktree_root_name: bool,
     matches: Vec<StringMatch>,
+    query: String,
+    is_searching: bool,
 }
 
 impl ProjectSymbolsDelegate {
@@ -70,6 +73,8 @@ impl ProjectSymbolsDelegate {
             external_match_candidates: Default::default(),
             matches: Default::default(),
             show_worktree_root_name: false,
+            query: String::new(),
+            is_searching: false,
         }
     }
 
@@ -257,10 +262,7 @@ pub fn symbol_label(symbol: &Symbol, positions: &[usize], cx: &App) -> StyledTex
         ..Default::default()
     };
 
-    let highlight_style = HighlightStyle {
-        background_color: Some(theme.colors().text_accent.alpha(0.3)),
-        ..Default::default()
-    };
+    let highlight_style = search_match_style(cx);
     let custom_highlights = positions
         .iter()
         .map(|position| {
@@ -306,6 +308,36 @@ impl PickerDelegate for ProjectSymbolsDelegate {
 
     fn dismissed(&mut self, _window: &mut Window, _cx: &mut Context<Picker<Self>>) {}
 
+    fn searchbar_trailer(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        self.is_searching.then(|| {
+            Spinner::new("project-symbols-spinner")
+                .size(IconSize::Medium)
+                .into_any_element()
+        })
+    }
+
+    fn render_footer(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        Some(div().into_any_element())
+    }
+
+    fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
+        if self.query.is_empty() {
+            Some(SharedString::new_static("Type a name"))
+        } else if self.is_searching {
+            Some(SharedString::new_static("Searching…"))
+        } else {
+            Some(SharedString::new_static("No matches"))
+        }
+    }
+
     fn match_count(&self) -> usize {
         self.matches.len()
     }
@@ -339,6 +371,8 @@ impl PickerDelegate for ProjectSymbolsDelegate {
         // allows to search by rust path syntax, in that case we only want to
         // filter names by the last segment
         // Ideally this was a first class LSP feature (rich queries)
+        self.query = query.clone();
+        self.is_searching = !query.is_empty();
         let query_filter = symbol_query_filter(&query).to_owned();
         self.filter(&query_filter, window, cx);
         self.show_worktree_root_name = self.project.read(cx).visible_worktrees(cx).count() > 1;
@@ -347,9 +381,10 @@ impl PickerDelegate for ProjectSymbolsDelegate {
             .update(cx, |project, cx| project.symbols(&query, cx));
         cx.spawn_in(window, async move |this, cx| {
             let symbols = symbols.await.log_err();
-            if let Some(symbols) = symbols {
-                this.update_in(cx, |this, window, cx| {
-                    let delegate = &mut this.delegate;
+            this.update_in(cx, |this, window, cx| {
+                let delegate = &mut this.delegate;
+                delegate.is_searching = false;
+                if let Some(symbols) = symbols {
                     let (visible_match_candidates, external_match_candidates) =
                         partition_symbol_candidates(&symbols, delegate.project.read(cx), cx);
 
@@ -357,9 +392,9 @@ impl PickerDelegate for ProjectSymbolsDelegate {
                     delegate.external_match_candidates = external_match_candidates;
                     delegate.symbols = symbols;
                     delegate.filter(&query_filter, window, cx);
-                })
-                .log_err();
-            }
+                }
+            })
+            .log_err();
         })
     }
 
@@ -383,23 +418,23 @@ impl PickerDelegate for ProjectSymbolsDelegate {
         Some(
             ListItem::new(ix)
                 .inset(true)
-                .spacing(ListItemSpacing::Sparse)
+                .spacing(ListItemSpacing::Dense)
+                .height(px(44.))
                 .toggle_state(selected)
                 .child(
                     v_flex()
+                        .min_w_0()
                         .child(LabelLike::new().child(symbol_label(
                             symbol,
                             &string_match.positions,
                             cx,
                         )))
                         .child(
-                            h_flex()
-                                .child(Label::new(path).size(LabelSize::Small).color(Color::Muted))
-                                .child(
-                                    Label::new(format!(":{}", line_number))
-                                        .size(LabelSize::Small)
-                                        .color(Color::Placeholder),
-                                ),
+                            Label::new(format!("{path}:{line_number}"))
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder)
+                                .truncate_start()
+                                .flex_1(),
                         ),
                 ),
         )

@@ -159,10 +159,11 @@ impl PickerDelegate for ThemePickerDelegate {
 
         Some(
             ListItem::new(ix)
-                .inset(true)
-                .spacing(ListItemSpacing::Sparse)
+                .spacing(ListItemSpacing::Dense)
+                .horizontal_padding(px(8.), px(8.))
+                .rounded()
                 .toggle_state(selected)
-                .child(Label::new(theme_match.string.clone()))
+                .child(Label::new(theme_match.string.clone()).truncate())
                 .into_any_element(),
         )
     }
@@ -178,7 +179,7 @@ pub fn theme_picker(
 
     Picker::uniform_list(delegate, window, cx)
         .show_scrollbar(true)
-        .initial_width(rems_from_px(210_f32))
+        .initial_width(rems_from_px(240_f32))
         .max_height(rems(18.))
         .popover()
 }

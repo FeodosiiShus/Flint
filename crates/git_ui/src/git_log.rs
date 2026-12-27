@@ -11,7 +11,7 @@ pub(crate) mod properties;
 pub(crate) mod ref_labels;
 
 use gpui::AnyElement;
-use ui::{CommonAnimationExt as _, LoadingGate, prelude::*};
+use ui::{LoadingGate, Spinner, prelude::*};
 
 /// Drawn over the content that is being replaced.
 fn render_loading(gate: &LoadingGate) -> Option<AnyElement> {
@@ -21,13 +21,8 @@ fn render_loading(gate: &LoadingGate) -> Option<AnyElement> {
             .size_full()
             .justify_center()
             .items_center()
-            .gap_1()
-            .child(
-                Icon::new(IconName::ArrowCircle)
-                    .size(IconSize::Medium)
-                    .color(Color::Muted)
-                    .with_rotate_animation(2),
-            )
+            .gap(px(8.))
+            .child(Spinner::new("git-log-loading").size(IconSize::Medium))
             .child(Label::new("Loading…").color(Color::Muted))
             .into_any_element()
     })

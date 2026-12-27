@@ -16,8 +16,8 @@ use zed_actions::editor::{MoveDown, MoveUp};
 use crate::{
     ArchiveSelectedSession, DeleteSelectedSession, RestoreSelectedSession, folder_name,
     sidebar::{
-        SessionSummary, format_timestamp, fuzzy_match_positions, row_fills, search_field,
-        session_item, splice_changed_items,
+        SIDE_INSET, SessionSummary, format_timestamp, fuzzy_match_positions, row_fills,
+        search_field, session_item, splice_changed_items,
     },
     thread_store::{ThreadId, ThreadStore},
 };
@@ -152,7 +152,7 @@ impl HistoryView {
     ) -> Self {
         let filter_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Search history…", window, cx);
+            editor.set_placeholder_text("Search sessions", window, cx);
             editor
         });
         let subscriptions = [
@@ -551,8 +551,8 @@ impl HistoryView {
         let history = cx.weak_entity();
         let is_archived = row.is_archived;
         div()
-            .px_2()
-            .pb_px()
+            .px(SIDE_INSET)
+            .pb(px(2.))
             .child(
                 right_click_menu(SharedString::from(format!("agents-history-row-menu-{id}")))
                     .trigger(move |_, _, _| {
@@ -584,6 +584,7 @@ impl HistoryView {
                         IconName::GenericRestore,
                     )
                     .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
                     .tooltip(Tooltip::for_action_title_in(
                         "Restore Session",
                         &RestoreSelectedSession,
@@ -602,6 +603,7 @@ impl HistoryView {
                         IconName::Archive,
                     )
                     .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
                     .tooltip(Tooltip::for_action_title_in(
                         "Archive Session",
                         &ArchiveSelectedSession,
@@ -612,12 +614,13 @@ impl HistoryView {
                     })),
                 )
         };
-        h_flex().gap_0p5().child(move_button).child(
+        h_flex().gap(px(2.)).child(move_button).child(
             div()
                 .debug_selector(move || format!("agents-history-delete-{id}"))
                 .child(
                     IconButton::new(id.element("delete-agent-session"), IconName::Trash)
                         .icon_size(IconSize::Small)
+                        .icon_color(Color::Muted)
                         .tooltip(Tooltip::for_action_title_in(
                             "Delete Session",
                             &DeleteSelectedSession,
@@ -635,15 +638,16 @@ impl HistoryView {
         Some(
             h_flex()
                 .debug_selector(|| "agents-history-problem".into())
+                .w_full()
                 .flex_none()
                 .items_start()
-                .px_3()
-                .py_2()
-                .gap_1p5()
+                .px(px(12.))
+                .py(px(8.))
+                .gap(px(8.))
                 .child(
                     Icon::new(IconName::Warning)
-                        .size(IconSize::Small)
-                        .color(Color::Warning),
+                        .size(IconSize::Medium)
+                        .color(ui::waiting_color(cx)),
                 )
                 .child(
                     div()
@@ -666,10 +670,14 @@ impl HistoryView {
 fn heading(label: &'static str) -> AnyElement {
     div()
         .w_full()
-        .px_4()
-        .pt_2()
-        .pb_1()
-        .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
+        .h(px(34.))
+        .px(px(12.))
+        .pt(px(10.))
+        .child(
+            Label::new(label)
+                .size(LabelSize::Small)
+                .color(Color::Placeholder),
+        )
         .into_any_element()
 }
 
@@ -708,6 +716,7 @@ impl Render for HistoryView {
             .min_h_0()
             .child(
                 search_field(&self.filter_editor, Some(clear), window, cx)
+                    .mx(SIDE_INSET)
                     .debug_selector(|| "agents-history-filter".into()),
             )
             .child(
@@ -719,7 +728,7 @@ impl Render for HistoryView {
                     .child(
                         list(self.list_state.clone(), cx.processor(Self::render_item))
                             .size_full()
-                            .pb_2(),
+                            .pb(px(8.)),
                     )
                     .children(message.map(|message| {
                         div()
@@ -728,7 +737,8 @@ impl Render for HistoryView {
                             .top_0()
                             .left_0()
                             .w_full()
-                            .p_4()
+                            .px(px(12.))
+                            .pt(px(16.))
                             .child(
                                 Label::new(message)
                                     .size(LabelSize::Small)

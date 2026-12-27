@@ -1228,9 +1228,9 @@ async fn merge_tool_conflicts_outside_the_opened_folder_can_be_accepted(cx: &mut
 
 #[test]
 fn merge_tool_outer_height_grows_when_more_than_six_files_conflict() {
-    assert_eq!(super::outer_height(0), 505.);
-    assert_eq!(super::outer_height(6), 505.);
-    assert_eq!(super::outer_height(7), 605.);
+    assert_eq!(super::outer_height(0), 440.);
+    assert_eq!(super::outer_height(6), 440.);
+    assert_eq!(super::outer_height(7), 540.);
 }
 
 #[gpui::test]
@@ -1320,7 +1320,7 @@ async fn merge_tool_right_click_keeps_a_selection_of_several_rows(cx: &mut TestA
 }
 
 #[gpui::test]
-async fn merge_tool_table_header_is_twenty_five_pixels_and_carries_the_speed_search_chip(
+async fn merge_tool_table_header_is_twenty_eight_pixels_and_carries_the_speed_search_chip(
     cx: &mut TestAppContext,
 ) {
     let mut open = open_dialog(
@@ -1345,7 +1345,7 @@ async fn merge_tool_table_header_is_twenty_five_pixels_and_carries_the_speed_sea
         .debug_bounds(SPEED_SEARCH_DEBUG_SELECTOR)
         .expect("the speed search chip should be drawn");
 
-    assert_close(header.size.height.as_f32(), 25., "header height");
+    assert_close(header.size.height.as_f32(), 28., "header height");
     assert_close(
         chip.left().as_f32(),
         header.left().as_f32(),

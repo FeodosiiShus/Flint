@@ -48,7 +48,7 @@ const ISLANDS: [&str; 4] = [
     "tool_window_right",
     "tool_window_bottom",
 ];
-const SIDEBARS: [&str; 2] = ["tool_window_left", "tool_window_right"];
+const SIDEBARS: [&str; 1] = ["tool_window_left"];
 
 #[derive(Clone, Copy, Debug)]
 struct Configuration {

@@ -20,7 +20,7 @@ use settings::Settings;
 use std::sync::Arc;
 use ui::prelude::*;
 
-pub const HANDLE_HITBOX_SIZE: f32 = 4.0;
+pub const HANDLE_HITBOX_SIZE: f32 = 6.0;
 const HORIZONTAL_MIN_SIZE: f32 = 80.;
 const VERTICAL_MIN_SIZE: f32 = 100.;
 
@@ -47,18 +47,15 @@ impl PaneGroup {
             is_center: false,
         }
     }
-
     pub fn new(pane: Entity<Pane>) -> Self {
         Self {
             root: Member::Pane(pane),
             is_center: false,
         }
     }
-
     pub fn set_is_center(&mut self, is_center: bool) {
         self.is_center = is_center;
     }
-
     pub fn split(
         &mut self,
         old_pane: &Entity<Pane>,
@@ -93,18 +90,15 @@ impl PaneGroup {
 
         self.mark_positions(cx);
     }
-
     pub fn bounding_box_for_pane(&self, pane: &Entity<Pane>) -> Option<Bounds<Pixels>> {
         match &self.root {
             Member::Pane(_) => None,
             Member::Axis(axis) => axis.bounding_box_for_pane(pane),
         }
     }
-
     pub fn full_height_column_count(&self) -> usize {
         self.root.full_height_column_count()
     }
-
     pub fn pane_at_pixel_position(&self, coordinate: Point<Pixels>) -> Option<&Entity<Pane>> {
         match &self.root {
             Member::Pane(pane) => Some(pane),
@@ -188,7 +182,6 @@ impl PaneGroup {
             }
         }
     }
-
     pub fn resize(
         &mut self,
         pane: &Entity<Pane>,
@@ -197,15 +190,15 @@ impl PaneGroup {
         bounds: &Bounds<Pixels>,
         cx: &mut App,
     ) {
+        let gap = ui::IslandMetrics::current(cx).gap;
         match &mut self.root {
             Member::Pane(_) => {}
             Member::Axis(axis) => {
-                let _ = axis.resize(pane, direction, amount, bounds);
+                let _ = axis.resize(pane, direction, amount, bounds, gap);
             }
         };
         self.mark_positions(cx);
     }
-
     pub fn reset_pane_sizes(&mut self, cx: &mut App) {
         match &mut self.root {
             Member::Pane(_) => {}
@@ -215,7 +208,6 @@ impl PaneGroup {
         };
         self.mark_positions(cx);
     }
-
     pub fn swap(&mut self, from: &Entity<Pane>, to: &Entity<Pane>, cx: &mut App) {
         match &mut self.root {
             Member::Pane(_) => {}
@@ -223,11 +215,9 @@ impl PaneGroup {
         };
         self.mark_positions(cx);
     }
-
     pub fn mark_positions(&mut self, cx: &mut App) {
         self.root.mark_positions(self.is_center, cx);
     }
-
     pub fn render(
         &self,
         zoomed: Option<&AnyWeakView>,
@@ -240,21 +230,17 @@ impl PaneGroup {
             .render(0, zoomed, maximized, render_cx, window, cx)
             .element
     }
-
     pub fn panes(&self) -> Vec<&Entity<Pane>> {
         let mut panes = Vec::new();
         self.root.collect_panes(&mut panes);
         panes
     }
-
     pub fn first_pane(&self) -> Entity<Pane> {
         self.root.first_pane()
     }
-
     pub fn last_pane(&self) -> Entity<Pane> {
         self.root.last_pane()
     }
-
     pub fn find_pane_in_direction(
         &mut self,
         active_pane: &Entity<Pane>,
@@ -268,7 +254,8 @@ impl PaneGroup {
             _ => bounding_box.center(),
         };
 
-        let distance_to_next = crate::HANDLE_HITBOX_SIZE;
+        let gap = ui::IslandMetrics::current(cx).gap;
+        let distance_to_next = f32::from(gap) + 1.0;
 
         let target = match direction {
             SplitDirection::Left => {
@@ -286,7 +273,6 @@ impl PaneGroup {
         };
         self.pane_at_pixel_position(target)
     }
-
     pub fn invert_axies(&mut self, cx: &mut App) {
         self.root.invert_pane_axies();
         self.mark_positions(cx);
@@ -431,7 +417,6 @@ impl Member {
             Member::Pane(pane) => pane.clone(),
         }
     }
-
     pub fn render(
         &self,
         basis: usize,
@@ -458,7 +443,7 @@ impl Member {
                 let decoration = render_cx.decorate(pane, cx);
                 let is_active = pane == render_cx.active_pane();
 
-                let pane = div()
+                let content = div()
                     .relative()
                     .size_full()
                     .child(
@@ -477,8 +462,19 @@ impl Member {
                         )
                     });
 
+                let pane = if pane.read(cx).in_center_group {
+                    ui::island(content, cx).into_any()
+                } else {
+                    div()
+                        .relative()
+                        .flex_1()
+                        .size_full()
+                        .child(content)
+                        .into_any()
+                };
+
                 PaneRenderResult {
-                    element: div().relative().flex_1().size_full().child(pane).into_any(),
+                    element: pane,
                     contains_active_pane: is_active,
                     #[cfg(any(test, feature = "test-support"))]
                     decorated_pane_ix: None,
@@ -487,7 +483,6 @@ impl Member {
             Member::Axis(axis) => axis.render(basis + 1, zoomed, maximized, render_cx, window, cx),
         }
     }
-
     pub fn contains_pane(&self, needle: &Entity<Pane>) -> bool {
         match self {
             Member::Pane(pane) => pane == needle,
@@ -541,7 +536,6 @@ impl PaneAxis {
             bounding_boxes,
         }
     }
-
     pub fn load(axis: Axis, members: Vec<Member>, flexes: Option<Vec<f32>>) -> Self {
         let mut flexes = flexes.unwrap_or_else(|| vec![1.; members.len()]);
         if flexes.len() != members.len()
@@ -669,6 +663,7 @@ impl PaneAxis {
         axis: Axis,
         amount: Pixels,
         bounds: &Bounds<Pixels>,
+        gap: Pixels,
     ) -> Option<bool> {
         let container_size = self
             .bounding_boxes
@@ -691,7 +686,7 @@ impl PaneAxis {
         if !found_pane {
             for (i, pa) in self.members.iter_mut().enumerate() {
                 if let Member::Axis(pa) = pa
-                    && let Some(done) = pa.resize(pane, axis, amount, bounds)
+                    && let Some(done) = pa.resize(pane, axis, amount, bounds, gap)
                 {
                     if done {
                         return Some(true); // pane found and operations already done
@@ -710,7 +705,6 @@ impl PaneAxis {
             Axis::Vertical => px(VERTICAL_MIN_SIZE),
         };
         let mut flexes = self.flexes.lock();
-
         let ix = if found_pane {
             self.members.iter().position(|m| {
                 if let Member::Pane(p) = m {
@@ -726,25 +720,19 @@ impl PaneAxis {
         if ix.is_none() {
             return Some(true);
         }
-
         let ix = ix.unwrap_or(0);
-
-        let size = move |ix, flexes: &[f32]| {
-            container_size.along(axis) * (flexes[ix] / flexes.len() as f32)
-        };
-
+        let available = container_size.along(axis) - gap * (self.members.len() - 1);
+        let size = move |ix, flexes: &[f32]| available * (flexes[ix] / flexes.len() as f32);
         // Don't allow resizing to less than the minimum size, if elements are already too small
         if min_size - px(1.) > size(ix, flexes.as_slice()) {
             return Some(true);
         }
-
         let flex_changes = |pixel_dx, target_ix, next: isize, flexes: &[f32]| {
-            let flex_change = flexes.len() as f32 * pixel_dx / container_size.along(axis);
+            let flex_change = flexes.len() as f32 * pixel_dx / available;
             let current_target_flex = flexes[target_ix] + flex_change;
             let next_target_flex = flexes[(target_ix as isize + next) as usize] - flex_change;
             (current_target_flex, next_target_flex)
         };
-
         let apply_changes =
             |current_ix: usize, proposed_current_pixel_change: Pixels, flexes: &mut [f32]| {
                 let next_target_size = Pixels::max(
@@ -764,7 +752,6 @@ impl PaneAxis {
                 flexes[current_ix] = current_target_flex;
                 flexes[current_ix + 1] = next_target_flex;
             };
-
         if ix + 1 == flexes.len() {
             apply_changes(ix - 1, -1.0 * amount, flexes.as_mut_slice());
         } else {
@@ -900,17 +887,19 @@ impl PaneAxis {
             })
             .collect::<Vec<_>>();
 
-        let element = pane_axis(
+        let mut element = pane_axis(
             self.axis,
             basis,
             self.flexes.clone(),
             self.bounding_boxes.clone(),
             render_cx.workspace().clone(),
-        )
-        .with_is_leaf_pane_mask(is_leaf_pane)
-        .children(rendered_children)
-        .with_active_pane(active_pane_ix)
-        .into_any_element();
+        );
+        element.island_panes = self.members[0].first_pane().read(cx).in_center_group;
+        let element = element
+            .with_is_leaf_pane_mask(is_leaf_pane)
+            .children(rendered_children)
+            .with_active_pane(active_pane_ix)
+            .into_any_element();
 
         PaneRenderResult {
             element,
@@ -945,21 +934,18 @@ impl SplitDirection {
     pub fn all() -> [Self; 4] {
         [Self::Up, Self::Down, Self::Left, Self::Right]
     }
-
     pub fn vertical(cx: &mut App) -> Self {
         match WorkspaceSettings::get_global(cx).pane_split_direction_vertical {
             PaneSplitDirectionVertical::Left => SplitDirection::Left,
             PaneSplitDirectionVertical::Right => SplitDirection::Right,
         }
     }
-
     pub fn horizontal(cx: &mut App) -> Self {
         match WorkspaceSettings::get_global(cx).pane_split_direction_horizontal {
             PaneSplitDirectionHorizontal::Down => SplitDirection::Down,
             PaneSplitDirectionHorizontal::Up => SplitDirection::Up,
         }
     }
-
     pub fn edge(&self, rect: Bounds<Pixels>) -> Pixels {
         match self {
             Self::Up => rect.origin.y,
@@ -968,7 +954,6 @@ impl SplitDirection {
             Self::Right => rect.bottom_right().x,
         }
     }
-
     pub fn along_edge(&self, bounds: Bounds<Pixels>, length: Pixels) -> Bounds<Pixels> {
         match self {
             Self::Up => Bounds {
@@ -989,21 +974,18 @@ impl SplitDirection {
             },
         }
     }
-
     pub fn axis(&self) -> Axis {
         match self {
             Self::Up | Self::Down => Axis::Vertical,
             Self::Left | Self::Right => Axis::Horizontal,
         }
     }
-
     pub fn increasing(&self) -> bool {
         match self {
             Self::Left | Self::Up => false,
             Self::Down | Self::Right => true,
         }
     }
-
     pub fn opposite(&self) -> SplitDirection {
         match self {
             Self::Down => Self::Up,
@@ -1034,9 +1016,11 @@ mod element {
 
     use crate::WorkspaceSettings;
 
-    use super::{HANDLE_HITBOX_SIZE, HORIZONTAL_MIN_SIZE, VERTICAL_MIN_SIZE};
+    use super::{HORIZONTAL_MIN_SIZE, VERTICAL_MIN_SIZE};
 
-    const DIVIDER_SIZE: f32 = 1.0;
+    const LINE_WIDTH: Pixels = px(2.);
+    const END_INSET: Pixels = px(12.);
+    const REST_LINE_WIDTH: Pixels = px(1.);
 
     pub(super) fn pane_axis(
         axis: Axis,
@@ -1054,6 +1038,7 @@ mod element {
             active_pane_ix: None,
             workspace,
             is_leaf_pane_mask: Vec::new(),
+            island_panes: false,
         }
     }
 
@@ -1069,6 +1054,7 @@ mod element {
         workspace: WeakEntity<Workspace>,
         // Track which children are leaf panes (Member::Pane) vs axes (Member::Axis)
         is_leaf_pane_mask: Vec<bool>,
+        pub(super) island_panes: bool,
     }
 
     pub struct PaneAxisLayout {
@@ -1114,14 +1100,12 @@ mod element {
                 Axis::Horizontal => px(HORIZONTAL_MIN_SIZE),
                 Axis::Vertical => px(VERTICAL_MIN_SIZE),
             };
+            let gap = ui::IslandMetrics::current(cx).gap;
             let mut flexes = flexes.lock();
             debug_assert!(flex_values_in_bounds(flexes.as_slice()));
-
+            let available = container_size.along(axis) - gap * (flexes.len() - 1);
             // Math to convert a flex value to a pixel value
-            let size = move |ix, flexes: &[f32]| {
-                container_size.along(axis) * (flexes[ix] / flexes.len() as f32)
-            };
-
+            let size = move |ix, flexes: &[f32]| available * (flexes[ix] / flexes.len() as f32);
             // Don't allow resizing to less than the minimum size, if elements are already too small
             if min_size - px(1.) > size(ix, flexes.as_slice()) {
                 return;
@@ -1135,7 +1119,7 @@ mod element {
             // This takes a pixel change, and computes the flex changes that correspond to this pixel change
             // as well as the next one, for some reason
             let flex_changes = |pixel_dx, target_ix, next: isize, flexes: &[f32]| {
-                let flex_change = pixel_dx / container_size.along(axis);
+                let flex_change = flexes.len() as f32 * pixel_dx / available;
                 let current_target_flex = flexes[target_ix] + flex_change;
                 let next_target_flex = flexes[(target_ix as isize + next) as usize] - flex_change;
                 (current_target_flex, next_target_flex)
@@ -1200,22 +1184,20 @@ mod element {
         fn layout_handle(
             axis: Axis,
             pane_bounds: Bounds<Pixels>,
+            gap: Pixels,
             window: &mut Window,
-            _cx: &mut App,
         ) -> PaneAxisHandleLayout {
             let handle_bounds = Bounds {
-                origin: pane_bounds.origin.apply_along(axis, |origin| {
-                    origin + pane_bounds.size.along(axis) - px(HANDLE_HITBOX_SIZE / 2.)
-                }),
-                size: pane_bounds
-                    .size
-                    .apply_along(axis, |_| px(HANDLE_HITBOX_SIZE)),
-            };
-            let divider_bounds = Bounds {
                 origin: pane_bounds
                     .origin
                     .apply_along(axis, |origin| origin + pane_bounds.size.along(axis)),
-                size: pane_bounds.size.apply_along(axis, |_| px(DIVIDER_SIZE)),
+                size: pane_bounds.size.apply_along(axis, |_| gap),
+            };
+            let divider_bounds = Bounds {
+                origin: handle_bounds
+                    .origin
+                    .apply_along(axis, |origin| origin + (gap - REST_LINE_WIDTH) / 2.),
+                size: handle_bounds.size.apply_along(axis, |_| REST_LINE_WIDTH),
             };
 
             PaneAxisHandleLayout {
@@ -1283,11 +1265,11 @@ mod element {
             let len = self.children.len();
             debug_assert!(flexes.len() == len);
             debug_assert!(flex_values_in_bounds(flexes.as_slice()));
-
             let total_flex = len as f32;
-
+            let gap = ui::IslandMetrics::current(cx).gap;
+            let available = bounds.size.along(self.axis) - gap * len.saturating_sub(1);
             let mut origin = bounds.origin;
-            let space_per_flex = bounds.size.along(self.axis) / total_flex;
+            let space_per_flex = available / total_flex;
 
             let mut bounding_boxes = self.bounding_boxes.lock();
             bounding_boxes.clear();
@@ -1313,8 +1295,8 @@ mod element {
                 child.layout_as_root(child_size.into(), window, cx);
                 child.prepaint_at(origin, window, cx);
 
-                origin = origin.apply_along(self.axis, |val| val + child_size.along(self.axis));
-
+                let step = child_size.along(self.axis) + gap;
+                origin = origin.apply_along(self.axis, |val| val + step);
                 let is_leaf_pane = self.is_leaf_pane_mask.get(ix).copied().unwrap_or(true);
 
                 layout.children.push(PaneAxisChildLayout {
@@ -1330,8 +1312,8 @@ mod element {
                     child_layout.handle = Some(Self::layout_handle(
                         self.axis,
                         child_layout.bounds,
+                        gap,
                         window,
-                        cx,
                     ));
                 }
             }
@@ -1371,40 +1353,53 @@ mod element {
                 {
                     // the overlay has to be painted in origin+1px with size width-1px
                     // in order to accommodate the divider between panels
-                    let overlay_bounds = Bounds {
-                        origin: child
-                            .bounds
-                            .origin
-                            .apply_along(Axis::Horizontal, |val| val + px(1.)),
-                        size: child
-                            .bounds
-                            .size
-                            .apply_along(Axis::Horizontal, |val| val - px(1.)),
+                    let corner_radius = if self.island_panes {
+                        ui::IslandMetrics::current(cx).corner_radius
+                    } else {
+                        Pixels::ZERO
                     };
-
-                    window.paint_quad(gpui::fill(overlay_bounds, overlay_background));
+                    window.paint_quad(
+                        gpui::fill(child.bounds, overlay_background)
+                            .corner_radii(gpui::Corners::all(corner_radius)),
+                    );
                 }
 
                 if let Some(handle) = child.handle.as_mut() {
+                    let dragged = layout
+                        .dragged_handle
+                        .borrow()
+                        .is_some_and(|dragged_ix| dragged_ix == ix);
                     let cursor_style = match self.axis {
                         Axis::Vertical => CursorStyle::ResizeRow,
                         Axis::Horizontal => CursorStyle::ResizeColumn,
                     };
-
-                    if layout
-                        .dragged_handle
-                        .borrow()
-                        .is_some_and(|dragged_ix| dragged_ix == ix)
-                    {
+                    if dragged {
                         window.set_window_cursor_style(cursor_style);
                     } else {
                         window.set_cursor_style(cursor_style, &handle.hitbox);
                     }
-
-                    window.paint_quad(gpui::fill(
-                        handle.divider_bounds,
-                        cx.theme().colors().pane_group_border,
-                    ));
+                    if dragged || handle.hitbox.is_hovered(window) {
+                        let accent = cx.theme().colors().text_accent;
+                        let bounds = handle.hitbox.bounds;
+                        let gap = bounds.size.along(self.axis);
+                        let line = Bounds {
+                            origin: bounds
+                                .origin
+                                .apply_along(self.axis, |origin| origin + (gap - LINE_WIDTH) / 2.)
+                                .apply_along(self.axis.invert(), |origin| origin + END_INSET),
+                            size: bounds
+                                .size
+                                .apply_along(self.axis, |_| LINE_WIDTH)
+                                .apply_along(self.axis.invert(), |size| size - END_INSET * 2.),
+                        };
+                        let corners = gpui::Corners::all(LINE_WIDTH / 2.);
+                        window.paint_quad(gpui::fill(line, accent).corner_radii(corners));
+                    } else if !self.island_panes {
+                        window.paint_quad(gpui::fill(
+                            handle.divider_bounds,
+                            cx.theme().colors().pane_group_border,
+                        ));
+                    }
 
                     window.on_mouse_event({
                         let dragged_handle = layout.dragged_handle.clone();

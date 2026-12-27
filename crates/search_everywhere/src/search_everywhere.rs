@@ -204,6 +204,12 @@ impl SearchEverywhere {
         cx: &mut Context<Self>,
     ) {
         self.picker.update(cx, |picker, cx| {
+            if picker
+                .delegate
+                .set_panel_side(position == PanelPreviewPosition::Below)
+            {
+                cx.notify();
+            }
             picker.set_panel_preview_position(position, cx);
         });
     }

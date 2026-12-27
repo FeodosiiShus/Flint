@@ -659,19 +659,21 @@ impl Render for GitResetDialog {
                     )
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w_0()
                             .px(DIALOG_METRICS.padding_x)
-                            .py_1()
-                            .gap_2()
+                            .gap(px(4.))
                             .child(description)
-                            .child(Label::new(DIALOG_DESCRIPTION)),
+                            .child(Label::new(DIALOG_DESCRIPTION).color(Color::Muted)),
                     )
                     .child(
                         v_flex()
                             .id("git-reset-mode")
                             .role(Role::RadioGroup)
+                            .flex_1()
+                            .min_w_0()
                             .px(DIALOG_METRICS.padding_x)
-                            .py_1()
-                            .gap_1()
+                            .gap(px(8.))
                             .children(mode_cards),
                     )
                     .footer(
@@ -684,8 +686,13 @@ impl Render for GitResetDialog {
                                     })),
                             )
                             .end_button(
-                                DialogButton::new("git-reset-confirm", RESET_BUTTON)
-                                    .default_button(true)
+                                Button::new("git-reset-confirm", RESET_BUTTON)
+                                    .size(ButtonSize::Medium)
+                                    .style(if selected_mode == GitResetMode::Hard {
+                                        ButtonStyle::Danger
+                                    } else {
+                                        ButtonStyle::Primary
+                                    })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm(&Confirm, window, cx)
                                     })),

@@ -2,71 +2,44 @@ use std::ops::Range;
 use std::path::Path;
 
 use file_icons::FileIcons;
-use gpui::{ClickEvent, FontWeight, Hsla, MouseButton, MouseDownEvent, rgb, rgba, uniform_list};
+use gpui::{ClickEvent, FontWeight, MouseButton, MouseDownEvent, uniform_list};
 use merge_diff::Side;
-use ui::{Tooltip, WithScrollbar, prelude::*};
+use ui::{
+    Chip, GLASS_RADIUS_SMALL, Tooltip, WithScrollbar, prelude::*, separator_color, window_fills,
+};
 
 use super::ConflictsDialog;
 use super::messages;
 use super::state::{BadgeView, GroupKind, RowView, RowViewKind};
-use crate::merge_tool::conflict_banner::{INFO_BACKGROUND_DARK, INFO_BACKGROUND_LIGHT};
-use crate::merge_tool::palette::{current_palette, hex_color};
 
 pub(super) const ROW_HEIGHT: f32 = 28.;
-pub(super) const HEADER_HEIGHT: f32 = 25.;
+pub(super) const HEADER_HEIGHT: f32 = 28.;
 pub(super) const HEADER_DEBUG_SELECTOR: &str = "conflicts-table-header";
-const STATUS_COLUMN_WIDTH: f32 = 160.;
-const STATUS_LEFT_PADDING: f32 = 6.;
-const STATUS_BUTTON_GAP: f32 = 16.;
-const ACCEPT_BUTTON_WIDTH: f32 = 72.;
-const TREE_LEFT_PADDING: f32 = 4.;
+const STATUS_COLUMN_WIDTH: f32 = 136.;
+const STATUS_BUTTON_GAP: f32 = 8.;
+const TREE_LEFT_PADDING: f32 = 8.;
 const INDENT_WIDTH: f32 = 16.;
 const DISCLOSURE_WIDTH: f32 = 16.;
-const BADGE_VERTICAL_OFFSET: f32 = 6.;
-const BADGE_HEIGHT: f32 = ROW_HEIGHT - 2. * BADGE_VERTICAL_OFFSET;
-const DISABLED_OVERLAY_ALPHA: f32 = 0.4;
+const TABLE_DISABLED_OPACITY: f32 = 0.5;
+const TABLE_HEADER_GAP: f32 = 4.;
+const BADGE_MODIFIED_FILL_OPACITY: f32 = 0.14;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct BadgePalette {
-    foreground: u32,
-    background: u32,
-}
-
-fn badge_palette(modified: bool, light: bool) -> BadgePalette {
-    match (modified, light) {
-        (false, false) => BadgePalette {
-            foreground: 0xB4B8BFFF,
-            background: 0xB4B8BF33,
-        },
-        (false, true) => BadgePalette {
-            foreground: 0x5A5D6BFF,
-            background: 0x5A5D6B28,
-        },
-        (true, false) => BadgePalette {
-            foreground: 0xD1E0FFFF,
-            background: 0x35538FCC,
-        },
-        (true, true) => BadgePalette {
-            foreground: 0x2E55A3FF,
-            background: 0x3574F028,
-        },
+fn group_icon_color(group: GroupKind) -> Color {
+    match group {
+        GroupKind::Resolved => Color::Success,
+        GroupKind::Unresolved => Color::Error,
     }
 }
 
-fn group_icon_color(group: GroupKind, light: bool) -> u32 {
-    match (group, light) {
-        (GroupKind::Resolved, false) => 0x57965C,
-        (GroupKind::Resolved, true) => 0x369650,
-        (GroupKind::Unresolved, false) => 0xDB5C5C,
-        (GroupKind::Unresolved, true) => 0xDB3B4B,
-    }
+fn table_disabled_opacity() -> f32 {
+    TABLE_DISABLED_OPACITY
 }
 
-fn disabled_overlay_background(dark: bool) -> u32 {
-    if dark {
-        INFO_BACKGROUND_DARK
+fn badge_foreground(modified: bool) -> Color {
+    if modified {
+        Color::Accent
     } else {
-        INFO_BACKGROUND_LIGHT
+        Color::Default
     }
 }
 
@@ -74,35 +47,19 @@ fn indentation_width(depth: usize) -> f32 {
     depth as f32 * INDENT_WIDTH
 }
 
-fn badge_label(value: &str) -> String {
-    format!("  {value}  ")
-}
-
-fn thin_spaced(text: &str) -> String {
-    format!("{}{text}", messages::THIN_SPACE_SEPARATOR)
-}
-
-fn blended_over_surface(color: Hsla, cx: &App) -> Hsla {
-    cx.theme().colors().elevated_surface_background.blend(color)
-}
-
-fn icon_slot(icon: Icon) -> AnyElement {
-    h_flex().flex_none().pr_1().child(icon).into_any_element()
-}
-
-fn badge_capsule(badge: &BadgeView, light: bool) -> AnyElement {
-    let palette = badge_palette(badge.modified, light);
-    h_flex()
-        .flex_none()
-        .h(px(BADGE_HEIGHT))
-        .rounded_full()
-        .bg(Hsla::from(rgba(palette.background)))
-        .child(
-            Label::new(badge_label(&badge.value))
-                .color(Color::Custom(Hsla::from(rgba(palette.foreground))))
-                .single_line(),
+fn badge_chip(badge: &BadgeView, cx: &App) -> AnyElement {
+    let chip = Chip::new(badge.value.clone()).label_color(badge_foreground(badge.modified));
+    let chip = if badge.modified {
+        chip.bg_color(
+            cx.theme()
+                .colors()
+                .text_accent
+                .opacity(BADGE_MODIFIED_FILL_OPACITY),
         )
-        .into_any_element()
+    } else {
+        chip
+    };
+    chip.into_any_element()
 }
 
 fn header_cell(text: SharedString) -> AnyElement {
@@ -110,7 +67,6 @@ fn header_cell(text: SharedString) -> AnyElement {
         .w(px(STATUS_COLUMN_WIDTH))
         .flex_none()
         .h_full()
-        .pl(px(STATUS_LEFT_PADDING))
         .overflow_hidden()
         .child(Label::new(text).color(Color::Muted).truncate())
         .into_any_element()
@@ -125,9 +81,6 @@ impl ConflictsDialog {
         let scroll_handle = self.table_scroll.clone();
         let item_count = self.state.visible_indices().len();
         let enabled = self.table_enabled();
-        let dark = current_palette(cx).kind.is_dark();
-        let overlay_color =
-            hex_color(disabled_overlay_background(dark)).alpha(DISABLED_OVERLAY_ALPHA);
         let header = self.render_tree_header(cx);
         let rows = uniform_list(
             "conflicts-tree-rows",
@@ -145,64 +98,49 @@ impl ConflictsDialog {
         )
         .size_full()
         .track_scroll(&scroll_handle);
-        let body =
-            v_flex()
-                .size_full()
-                .child(rows)
-                .vertical_scrollbar_for(&scroll_handle, window, cx);
+        let body = v_flex()
+            .size_full()
+            .when(!enabled, |this| this.opacity(table_disabled_opacity()))
+            .child(rows)
+            .vertical_scrollbar_for(&scroll_handle, window, cx);
         v_flex()
             .size_full()
             .overflow_hidden()
             .child(header)
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .flex_1()
-                    .min_h_0()
-                    .child(body)
-                    .when(!enabled, |this| {
-                        this.child(
-                            div()
-                                .id("conflicts-table-disabled-overlay")
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .occlude()
-                                .bg(overlay_color),
-                        )
-                    }),
-            )
+            .child(div().h(px(TABLE_HEADER_GAP)).flex_none())
+            .child(div().relative().w_full().flex_1().min_h_0().child(body))
             .into_any_element()
     }
 
     fn render_tree_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let border_color = cx.theme().colors().border;
         h_flex()
             .debug_selector(|| HEADER_DEBUG_SELECTOR.into())
             .w_full()
             .h(px(HEADER_HEIGHT))
             .flex_none()
+            .px(px(8.))
+            .gap(px(8.))
             .border_b_1()
-            .border_color(border_color)
+            .border_color(separator_color(cx))
             .child(div().flex_1().min_w_0().h_full())
-            .child(header_cell(self.texts.yours_column.clone()))
-            .child(header_cell(self.texts.theirs_column.clone()))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap(px(16.))
+                    .child(header_cell(self.texts.yours_column.clone()))
+                    .child(header_cell(self.texts.theirs_column.clone())),
+            )
             .into_any_element()
     }
 
     fn render_tree_row(&self, index: usize, row: &RowView, cx: &mut Context<Self>) -> AnyElement {
         let enabled = self.table_enabled();
         let hovered = enabled && self.hovered_row.as_ref() == Some(&row.id);
-        let (selected_color, hover_color) = {
-            let colors = cx.theme().colors();
-            (colors.element_selected, colors.element_hover)
-        };
+        let fills = window_fills(cx);
         let background = if row.selected {
-            Some(blended_over_surface(selected_color, cx))
+            Some(fills.open)
         } else if hovered {
-            Some(blended_over_surface(hover_color, cx))
+            Some(fills.hover)
         } else {
             None
         };
@@ -226,6 +164,9 @@ impl ConflictsDialog {
             .w_full()
             .h(px(ROW_HEIGHT))
             .flex_none()
+            .gap(px(8.))
+            .pr(px(8.))
+            .rounded(GLASS_RADIUS_SMALL)
             .when_some(background, |this, color| this.bg(color))
             .on_mouse_down(
                 MouseButton::Left,
@@ -254,13 +195,30 @@ impl ConflictsDialog {
             }))
             .when_some(tooltip, |this, text| this.tooltip(Tooltip::text(text)))
             .child(self.render_tree_cell(row, cx))
-            .child(self.render_status_cell(index, yours_status, Side::Left, show_accept, cx))
-            .child(self.render_status_cell(index, theirs_status, Side::Right, show_accept, cx))
+            .child(
+                h_flex()
+                    .h_full()
+                    .flex_none()
+                    .gap(px(16.))
+                    .child(self.render_status_cell(
+                        index,
+                        yours_status,
+                        Side::Left,
+                        show_accept,
+                        cx,
+                    ))
+                    .child(self.render_status_cell(
+                        index,
+                        theirs_status,
+                        Side::Right,
+                        show_accept,
+                        cx,
+                    )),
+            )
             .into_any_element()
     }
 
     fn render_tree_cell(&self, row: &RowView, cx: &mut Context<Self>) -> AnyElement {
-        let light = cx.theme().appearance().is_light();
         let content = match &row.kind {
             RowViewKind::Group {
                 group,
@@ -268,28 +226,29 @@ impl ConflictsDialog {
                 count_text,
             } => {
                 let icon_name = match group {
-                    GroupKind::Resolved => IconName::GreenCheckmark,
+                    GroupKind::Resolved => IconName::Check,
                     GroupKind::Unresolved => IconName::VcsRemove,
                 };
-                let icon_color = Hsla::from(rgb(group_icon_color(*group, light)));
                 h_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .overflow_hidden()
+                    .gap(px(8.))
                     .child(
                         Icon::new(icon_name)
-                            .size(IconSize::Small)
-                            .color(Color::Custom(icon_color)),
+                            .size(IconSize::Medium)
+                            .color(group_icon_color(*group)),
                     )
                     .child(
-                        Label::new(thin_spaced(title))
-                            .weight(FontWeight::BOLD)
+                        Label::new(*title)
+                            .weight(FontWeight::SEMIBOLD)
                             .single_line(),
                     )
                     .child(
-                        Label::new(thin_spaced(count_text))
-                            .color(Color::Muted)
+                        Label::new(count_text.clone())
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder)
                             .single_line(),
                     )
                     .into_any_element()
@@ -299,18 +258,20 @@ impl ConflictsDialog {
                     FileIcons::get_folder_icon(row.expanded.unwrap_or(true), Path::new(label), cx)
                         .map(Icon::from_path)
                         .unwrap_or_else(|| Icon::new(IconName::Folder))
-                        .size(IconSize::Small)
+                        .size(IconSize::Medium)
                         .color(Color::Muted);
                 h_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .overflow_hidden()
-                    .child(icon_slot(icon))
+                    .gap(px(8.))
+                    .child(icon)
                     .child(Label::new(label.clone()).truncate())
                     .child(
-                        Label::new(thin_spaced(count_text))
-                            .color(Color::Muted)
+                        Label::new(count_text.clone())
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder)
                             .single_line(),
                     )
                     .into_any_element()
@@ -325,23 +286,23 @@ impl ConflictsDialog {
                 let icon = FileIcons::get_icon(path.as_std_path(), cx)
                     .map(Icon::from_path)
                     .unwrap_or_else(|| Icon::new(IconName::File))
-                    .size(IconSize::Small)
-                    .color(Color::Muted);
+                    .size(IconSize::Medium);
                 h_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .overflow_hidden()
-                    .child(icon_slot(icon))
+                    .gap(px(8.))
+                    .child(icon)
                     .child(Label::new(file_name.clone()).single_line())
                     .when_some(badge.as_ref(), |this, badge| {
-                        this.child(Label::new(messages::THIN_SPACE_SEPARATOR).single_line())
-                            .child(badge_capsule(badge, light))
+                        this.child(badge_chip(badge, cx))
                     })
                     .when_some(parent_path.as_ref(), |this, parent| {
                         this.child(
-                            Label::new(thin_spaced(parent))
-                                .color(Color::Muted)
+                            Label::new(parent.clone())
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder)
                                 .truncate(),
                         )
                     })
@@ -353,13 +314,8 @@ impl ConflictsDialog {
             .min_w_0()
             .h_full()
             .overflow_hidden()
-            .pl(px(TREE_LEFT_PADDING))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(indentation_width(row.depth)))
-                    .h_full(),
-            )
+            .gap(px(8.))
+            .pl(px(TREE_LEFT_PADDING + indentation_width(row.depth)))
             .child(self.render_disclosure(row, cx))
             .child(content)
             .into_any_element()
@@ -390,7 +346,7 @@ impl ConflictsDialog {
             )
             .child(
                 Icon::new(icon_name)
-                    .size(IconSize::XSmall)
+                    .size(IconSize::Medium)
                     .color(Color::Muted),
             )
             .into_any_element()
@@ -413,17 +369,15 @@ impl ConflictsDialog {
             .w(px(STATUS_COLUMN_WIDTH))
             .flex_none()
             .h_full()
-            .pl(px(STATUS_LEFT_PADDING))
             .gap(px(STATUS_BUTTON_GAP))
             .overflow_hidden()
             .when_some(status, |this, status| {
-                this.child(Label::new(status).single_line())
+                this.child(Label::new(status).color(Color::Muted).single_line())
             })
             .when(show_accept, |this| {
                 this.child(
                     Button::new(accept_id, messages::ACCEPT)
-                        .label_size(LabelSize::Small)
-                        .width(px(ACCEPT_BUTTON_WIDTH))
+                        .style(ButtonStyle::Ghost)
                         .disabled(!enabled)
                         .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
                             cx.stop_propagation();
@@ -440,70 +394,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn merge_tool_badge_palette_unmodified_dark_uses_grey_with_twenty_percent_background() {
-        assert_eq!(
-            badge_palette(false, false),
-            BadgePalette {
-                foreground: 0xB4B8BFFF,
-                background: 0xB4B8BF33,
-            }
-        );
+    fn merge_tool_badge_foreground_marks_modified_badges_as_accent() {
+        assert_eq!(badge_foreground(true), Color::Accent);
+        assert_eq!(badge_foreground(false), Color::Default);
     }
 
     #[test]
-    fn merge_tool_badge_palette_unmodified_light_uses_slate_with_sixteen_percent_background() {
-        assert_eq!(
-            badge_palette(false, true),
-            BadgePalette {
-                foreground: 0x5A5D6BFF,
-                background: 0x5A5D6B28,
-            }
-        );
+    fn merge_tool_badge_modified_fill_uses_accent_soft_opacity() {
+        assert_eq!(BADGE_MODIFIED_FILL_OPACITY, 0.14);
     }
 
     #[test]
-    fn merge_tool_badge_palette_modified_dark_uses_blue_with_eighty_percent_background() {
-        assert_eq!(
-            badge_palette(true, false),
-            BadgePalette {
-                foreground: 0xD1E0FFFF,
-                background: 0x35538FCC,
-            }
-        );
+    fn merge_tool_group_icon_color_uses_success_and_error_tokens() {
+        assert_eq!(group_icon_color(GroupKind::Resolved), Color::Success);
+        assert_eq!(group_icon_color(GroupKind::Unresolved), Color::Error);
     }
 
     #[test]
-    fn merge_tool_badge_palette_modified_light_uses_blue_with_sixteen_percent_background() {
-        assert_eq!(
-            badge_palette(true, true),
-            BadgePalette {
-                foreground: 0x2E55A3FF,
-                background: 0x3574F028,
-            }
-        );
-    }
-
-    #[test]
-    fn merge_tool_group_icon_color_distinguishes_group_and_theme() {
-        assert_eq!(group_icon_color(GroupKind::Resolved, false), 0x57965C);
-        assert_eq!(group_icon_color(GroupKind::Resolved, true), 0x369650);
-        assert_eq!(group_icon_color(GroupKind::Unresolved, false), 0xDB5C5C);
-        assert_eq!(group_icon_color(GroupKind::Unresolved, true), 0xDB3B4B);
-    }
-
-    #[test]
-    fn merge_tool_disabled_overlay_uses_the_islands_banner_info_background() {
-        assert_eq!(disabled_overlay_background(true), 0x233558);
-        assert_eq!(disabled_overlay_background(false), 0xF7F8FF);
-    }
-
-    #[test]
-    fn merge_tool_badge_label_pads_value_with_two_spaces_on_each_side() {
-        assert_eq!(badge_label("2/5"), "  2/5  ");
-    }
-
-    #[test]
-    fn merge_tool_thin_spaced_prefixes_space_and_thin_space() {
-        assert_eq!(thin_spaced("Unresolved"), " \u{2009}Unresolved");
+    fn merge_tool_disabled_table_fades_rows_to_half() {
+        assert_eq!(table_disabled_opacity(), 0.5);
     }
 }

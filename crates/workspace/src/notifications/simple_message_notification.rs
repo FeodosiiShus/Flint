@@ -3,9 +3,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, DismissEvent, EventEmitter, FocusHandle, Focusable, ParentElement, Render,
-    ScrollHandle, SharedString, Styled, Task,
+    SharedString, Styled, Task,
 };
-use ui::{Balloon, CopyButton, Tooltip, WithScrollbar, prelude::*, severity_icon};
+use ui::{BALLOON_MAX_VISIBLE_ACTIONS, Balloon, CopyButton, Tooltip, prelude::*, severity_icon};
 
 use crate::SuppressNotification;
 use crate::workspace_error::{ErrorAction, ErrorActionHandler, ErrorSeverity, WorkspaceError};
@@ -167,10 +167,18 @@ fn duration_progress(elapsed: Duration, duration: Duration) -> f32 {
     }
 }
 
+#[derive(Clone, Copy)]
+enum NotificationAction {
+    Primary,
+    Secondary,
+    MoreInfo,
+}
+
 #[derive(RegisterComponent)]
 pub struct MessageNotification {
     focus_handle: FocusHandle,
-    build_content: Box<dyn Fn(&mut Window, &mut Context<Self>) -> AnyElement>,
+    build_content: Option<Box<dyn Fn(&mut Window, &mut Context<Self>) -> AnyElement>>,
+    plain_message: Option<SharedString>,
     content_icon: Option<IconName>,
     content_icon_color: Option<Color>,
     secondary_content: Option<SharedString>,
@@ -184,7 +192,6 @@ pub struct MessageNotification {
     show_close_button: bool,
     show_suppress_button: bool,
     title: Option<SharedString>,
-    scroll_handle: ScrollHandle,
     auto_hide: Option<AutoHideState>,
 }
 
@@ -206,18 +213,24 @@ impl MessageNotification {
     where
         S: Into<SharedString>,
     {
-        let message = message.into();
-        Self::new_from_builder(cx, move |_, _| {
-            Label::new(message.clone()).into_any_element()
-        })
+        let mut notification = Self::empty(cx);
+        notification.plain_message = Some(message.into());
+        notification
     }
 
     pub fn new_from_builder<F>(cx: &mut App, content: F) -> MessageNotification
     where
         F: 'static + Fn(&mut Window, &mut Context<Self>) -> AnyElement,
     {
+        let mut notification = Self::empty(cx);
+        notification.build_content = Some(Box::new(content));
+        notification
+    }
+
+    fn empty(cx: &mut App) -> MessageNotification {
         Self {
-            build_content: Box::new(content),
+            build_content: None,
+            plain_message: None,
             content_icon: None,
             content_icon_color: None,
             secondary_content: None,
@@ -232,7 +245,6 @@ impl MessageNotification {
             show_suppress_button: true,
             title: None,
             focus_handle: cx.focus_handle(),
-            scroll_handle: ScrollHandle::new(),
             auto_hide: None,
         }
     }
@@ -423,6 +435,56 @@ impl MessageNotification {
             .as_ref()
             .is_some_and(|auto_hide| auto_hide.needs_animation_frame())
     }
+
+    fn action_label(&self, action: NotificationAction) -> Option<SharedString> {
+        match action {
+            NotificationAction::Primary => self.primary_message.clone(),
+            NotificationAction::Secondary => self.secondary_message.clone(),
+            NotificationAction::MoreInfo => self.more_info_message.clone(),
+        }
+    }
+
+    fn invoke_action(
+        &mut self,
+        action: NotificationAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            NotificationAction::Primary => {
+                let handler = self.primary_on_click.clone();
+                if let Some(handler) = handler {
+                    handler(window, cx);
+                }
+            }
+            NotificationAction::Secondary => {
+                let handler = self.secondary_on_click.clone();
+                if let Some(handler) = handler {
+                    handler(window, cx);
+                }
+            }
+            NotificationAction::MoreInfo => {
+                if let Some(url) = self.more_info_url.clone() {
+                    cx.open_url(&url);
+                }
+            }
+        }
+        self.dismiss(cx);
+    }
+
+    fn present_actions(&self) -> Vec<NotificationAction> {
+        let mut actions = Vec::new();
+        if self.primary_message.is_some() {
+            actions.push(NotificationAction::Primary);
+        }
+        if self.secondary_message.is_some() {
+            actions.push(NotificationAction::Secondary);
+        }
+        if self.more_info_message.is_some() && self.more_info_url.is_some() {
+            actions.push(NotificationAction::MoreInfo);
+        }
+        actions
+    }
 }
 
 impl Render for MessageNotification {
@@ -440,50 +502,66 @@ impl Render for MessageNotification {
         }
 
         let opacity = self.opacity();
-        let has_auto_hide = self.auto_hide.is_some();
         let entity = window.current_view();
-        let show_suppress_button = self.show_suppress_button;
         let show_close_button = self.show_close_button;
-        let suppress = show_suppress_button && window.modifiers().shift;
+        let balloon = self.render_balloon(window, cx);
 
-        let main_content = (self.build_content)(window, cx);
+        div()
+            .id("message-notification-wrapper")
+            .opacity(opacity)
+            .when(show_close_button, |this| {
+                this.on_modifiers_changed(move |_, _, cx| cx.notify(entity))
+            })
+            .child(balloon)
+    }
+}
+
+impl MessageNotification {
+    fn render_balloon(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Balloon {
+        let has_auto_hide = self.auto_hide.is_some();
+        let suppress = self.show_suppress_button && window.modifiers().shift;
+        let entity = cx.entity();
+
+        let titled = self.title.is_some();
+        let main_content = if let Some(message) = &self.plain_message {
+            let label = Label::new(message.clone());
+            if titled {
+                label.color(Color::Muted).into_any_element()
+            } else {
+                label.into_any_element()
+            }
+        } else if let Some(build_content) = &self.build_content {
+            build_content(window, cx)
+        } else {
+            div().into_any_element()
+        };
         let icon = match self.content_icon.zip(self.content_icon_color) {
             Some((icon, color)) => Icon::new(icon).color(color),
             None => severity_icon(Severity::Info),
         };
-        let message = v_flex()
-            .gap_1()
-            .child(
-                div()
-                    .child(
-                        div()
-                            .id("message-notification-content")
-                            .max_h(vh(0.6, window))
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle.clone())
-                            .child(main_content),
-                    )
-                    .vertical_scrollbar_for(&self.scroll_handle, window, cx),
-            )
-            .when_some(self.secondary_content.clone(), |el, secondary| {
+        let message = v_flex().gap(px(4.)).child(main_content).when_some(
+            self.secondary_content.clone(),
+            |el, secondary| {
                 el.child(
                     Label::new(secondary)
                         .size(LabelSize::Small)
                         .color(Color::Muted),
                 )
-            });
+            },
+        );
 
-        let balloon = Balloon::new(("notification-frame", entity), Severity::Info)
+        let mut balloon = Balloon::new(("notification-frame", entity.entity_id()), Severity::Info)
             .icon(icon)
             .when_some(self.title.clone(), |balloon, title| balloon.title(title))
             .message_element(message)
             .when_some(self.copy_text.clone(), |balloon, text| {
                 balloon.header_button(
                     CopyButton::new("copy-notification-message", text)
+                        .icon_size(IconSize::Medium)
                         .tooltip_label("Copy Message"),
                 )
             })
-            .when(show_close_button && suppress, |balloon| {
+            .when(self.show_close_button && suppress, |balloon| {
                 balloon.header_button(
                     IconButton::new("suppress", IconName::Minimize)
                         .tooltip(|_window, cx| {
@@ -497,7 +575,7 @@ impl Render for MessageNotification {
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(SuppressEvent))),
                 )
             })
-            .when(show_close_button && !suppress, |balloon| {
+            .when(self.show_close_button && !suppress, |balloon| {
                 balloon.on_close(cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
             })
             .when(has_auto_hide, |balloon| {
@@ -505,48 +583,20 @@ impl Render for MessageNotification {
                     this.on_hover_changed(*hovered, cx);
                 }))
             });
-        let balloon = match self.primary_message.clone() {
-            Some(label) => balloon.action(
-                label,
-                cx.listener(|this, _, window, cx| {
-                    if let Some(on_click) = this.primary_on_click.as_ref() {
-                        (on_click)(window, cx)
-                    };
-                    this.dismiss(cx)
-                }),
-            ),
-            None => balloon,
-        };
-        let balloon = match self.secondary_message.clone() {
-            Some(label) => balloon.action(
-                label,
-                cx.listener(|this, _, window, cx| {
-                    if let Some(on_click) = this.secondary_on_click.as_ref() {
-                        (on_click)(window, cx)
-                    };
-                    this.dismiss(cx)
-                }),
-            ),
-            None => balloon,
-        };
-        let balloon = match self
-            .more_info_message
-            .clone()
-            .zip(self.more_info_url.clone())
-        {
-            Some((label, url)) => {
-                balloon.action(label, cx.listener(move |_, _, _, cx| cx.open_url(&url)))
-            }
-            None => balloon,
-        };
 
-        div()
-            .id("message-notification-wrapper")
-            .opacity(opacity)
-            .when(show_close_button, |this| {
-                this.on_modifiers_changed(move |_, _, cx| cx.notify(entity))
-            })
-            .child(balloon)
+        let actions = self.present_actions();
+        for action in actions.iter().take(BALLOON_MAX_VISIBLE_ACTIONS) {
+            let Some(label) = self.action_label(*action) else {
+                continue;
+            };
+            let action = *action;
+            let entity = entity.clone();
+            balloon = balloon.action(label, move |_, window, cx| {
+                entity.update(cx, |this, cx| this.invoke_action(action, window, cx));
+            });
+        }
+
+        balloon
     }
 }
 
@@ -710,8 +760,8 @@ impl Component for MessageNotification {
         let container = || div().w(px(440.));
 
         v_flex()
-            .gap_6()
-            .p_4()
+            .gap(px(24.))
+            .p(px(16.))
             .children(vec![
                 example_group_with_title(
                     "States",

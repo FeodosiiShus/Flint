@@ -1,44 +1,52 @@
 //! Diffs, output and code as the conversation, the permission cards and the inspector show them.
 //! What is drawn is prepared once, and of a diff only the lines on screen become elements.
 
-use std::{borrow::Cow, rc::Rc, sync::Arc};
+use std::{borrow::Cow, collections::HashSet, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, ClipboardItem, Element, ElementId, GlobalElementId,
-    HighlightStyle, Hsla, InspectorElementId, IntoElement, LayoutId, Length, Pixels, RenderOnce,
-    ScrollHandle, SharedString, Style, StyledText, Window, relative, size,
+    AnyElement, App, ClipboardItem, ElementId, Hsla, IntoElement, Pixels, RenderOnce, SharedString,
+    Window,
 };
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use theme::ActiveTheme as _;
-use ui::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, Tooltip, VisibleOnHover as _, prelude::*};
+use ui::{CopyButton, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, VisibleOnHover as _, prelude::*};
 
 use crate::{
     text_style::{AgentText, StyledAgentText as _},
-    thread::{DiffLine, UNPLACED_HUNK},
+    thread::{DiffLine, FileDiff, UNPLACED_HUNK},
 };
+
+mod diff;
+mod output;
+pub(crate) use diff::render_diff;
+pub(super) use diff::render_diff_card;
+use output::OutputScrollArea;
 
 /// Long tool output and diffs are cut here in the conversation; the rest is in the file itself
 /// and in the review.
 pub(crate) const MAX_SHOWN_LINES: usize = 400;
-/// The digits the narrowest line number column has room for.
-const MIN_GUTTER_DIGITS: usize = 4;
 const TAB_WIDTH: usize = 4;
+const OUTPUT_VISIBLE_LINES: usize = 12;
+const OUTPUT_PANEL_PADDING_X: Pixels = px(12.);
+const OUTPUT_PANEL_PADDING_Y: Pixels = px(8.);
+const DIFF_GUTTER_WIDTH: Pixels = px(76.);
+const DIFF_NUMBER_WIDTH: Pixels = px(40.);
+const DIFF_SIGN_WIDTH: Pixels = px(36.);
+const DIFF_SIGN_INSET: Pixels = px(14.);
+const DIFF_GAP_HEIGHT: Pixels = px(28.);
 
-pub(super) fn copy_button(id: impl Into<ElementId>, text: SharedString) -> IconButton {
+pub(super) fn copy_button(id: impl Into<ElementId>, text: SharedString) -> CopyButton {
     copy_button_with(id, move |_| text.to_string())
 }
 
 fn copy_button_with(
     id: impl Into<ElementId>,
     text: impl Fn(&App) -> String + 'static,
-) -> IconButton {
-    IconButton::new(id, IconName::Copy)
-        .icon_size(IconSize::XSmall)
-        .tooltip(Tooltip::text("Copy"))
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            cx.write_to_clipboard(ClipboardItem::new_string(text(cx)));
-        })
+) -> CopyButton {
+    CopyButton::new(id, "").custom_on_click(move |_, cx| {
+        cx.stop_propagation();
+        cx.write_to_clipboard(ClipboardItem::new_string(text(cx)));
+    })
 }
 
 /// `content` with a button in its corner, shown under the pointer, that copies `text`.
@@ -60,8 +68,8 @@ pub(crate) fn copyable(
             div()
                 .debug_selector(move || format!("copy-{selector}"))
                 .absolute()
-                .top_1()
-                .right_1()
+                .top(px(4.))
+                .right(px(4.))
                 .rounded(GLASS_RADIUS_SMALL)
                 .bg(cx.theme().colors().elevated_surface_background)
                 .visible_on_hover(id.clone())
@@ -77,12 +85,12 @@ pub(crate) fn copyable(
 #[derive(Debug)]
 pub(crate) struct PreparedDiff {
     lines: Arc<[DiffLine]>,
-    rows: Vec<DiffRow>,
+    rows: Arc<[DiffRow]>,
     /// The lines cut off at the end.
     hidden: usize,
     /// The width of the longest shown line, in characters.
     longest_line: usize,
-    gutter_digits: usize,
+    file: Option<Arc<FileDiff>>,
 }
 
 /// One row of a drawn diff: a line with its number in the file, or the gap between two hunks.
@@ -90,6 +98,17 @@ pub(crate) struct PreparedDiff {
 struct DiffRow {
     line: Option<usize>,
     number: Option<usize>,
+    skipped: usize,
+    gap_index: usize,
+    file_start: usize,
+}
+
+fn hunk_new_range(header: &str) -> Option<(usize, usize)> {
+    let range = header.strip_prefix("@@ ")?.split(' ').nth(1)?;
+    let mut parts = range.strip_prefix('+')?.split(',');
+    let start = parts.next()?.parse().ok()?;
+    let count = parts.next().map_or(Some(1), |count| count.parse().ok())?;
+    Some((start, count))
 }
 
 /// The rows of a diff in the conversation: no hunk headers, and every removed line right before
@@ -98,17 +117,32 @@ fn paired_rows(lines: &[DiffLine], numbers: &[Option<usize>]) -> Vec<DiffRow> {
     let row = |index: usize| DiffRow {
         line: Some(index),
         number: numbers.get(index).copied().flatten(),
+        skipped: 0,
+        gap_index: 0,
+        file_start: 0,
     };
     let mut rows: Vec<DiffRow> = Vec::with_capacity(numbers.len());
     let mut index = 0;
+    let mut previous_new_end: Option<usize> = None;
     while index < numbers.len() {
         match lines.get(index) {
-            Some(DiffLine::Hunk(_)) => {
+            Some(DiffLine::Hunk(header)) => {
+                let range = hunk_new_range(header);
                 if !rows.is_empty() {
+                    let (skipped, file_start) = match (previous_new_end, range) {
+                        (Some(end), Some((start, _))) if start > end => (start - end, end - 1),
+                        _ => (0, 0),
+                    };
                     rows.push(DiffRow {
                         line: None,
                         number: None,
+                        skipped,
+                        gap_index: 0,
+                        file_start,
                     });
+                }
+                if let Some((start, count)) = range {
+                    previous_new_end = Some(start + count);
                 }
                 index += 1;
             }
@@ -144,27 +178,57 @@ fn paired_rows(lines: &[DiffLine], numbers: &[Option<usize>]) -> Vec<DiffRow> {
 }
 
 impl PreparedDiff {
+    #[cfg(test)]
     pub(crate) fn new(lines: Arc<[DiffLine]>) -> Rc<Self> {
+        Self::conversation(lines, None)
+    }
+
+    pub(crate) fn with_file(lines: Arc<[DiffLine]>, file: Arc<FileDiff>) -> Rc<Self> {
+        Self::conversation(lines, Some(file))
+    }
+
+    fn conversation(lines: Arc<[DiffLine]>, file: Option<Arc<FileDiff>>) -> Rc<Self> {
         let mut numbers = diff_line_numbers(&lines);
         numbers.truncate(MAX_SHOWN_LINES);
         let rows = paired_rows(&lines, &numbers);
-        Self::of(lines, rows, MAX_SHOWN_LINES)
+        Self::of(lines, rows, MAX_SHOWN_LINES, file)
     }
 
     /// Shows every line, for the review.
+    #[cfg(test)]
     pub(crate) fn whole(lines: Arc<[DiffLine]>) -> Rc<Self> {
+        Self::whole_with_file(lines, None)
+    }
+
+    pub(crate) fn whole_with_file(lines: Arc<[DiffLine]>, file: Option<Arc<FileDiff>>) -> Rc<Self> {
         let rows = diff_line_numbers(&lines)
             .into_iter()
             .enumerate()
             .map(|(line, number)| DiffRow {
                 line: Some(line),
                 number,
+                skipped: 0,
+                gap_index: 0,
+                file_start: 0,
             })
             .collect();
-        Self::of(lines, rows, usize::MAX)
+        Self::of(lines, rows, usize::MAX, file)
     }
 
-    fn of(lines: Arc<[DiffLine]>, rows: Vec<DiffRow>, max_lines: usize) -> Rc<Self> {
+    fn of(
+        lines: Arc<[DiffLine]>,
+        rows: Vec<DiffRow>,
+        max_lines: usize,
+        file: Option<Arc<FileDiff>>,
+    ) -> Rc<Self> {
+        let rows: Vec<DiffRow> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut row)| {
+                row.gap_index = index;
+                row
+            })
+            .collect();
         let longest_line = rows
             .iter()
             .filter_map(|row| lines.get(row.line?))
@@ -176,19 +240,63 @@ impl PreparedDiff {
             })
             .max()
             .unwrap_or(0);
-        let gutter_digits = rows
-            .iter()
-            .filter_map(|row| row.number)
-            .max()
-            .map_or(0, |number| number.to_string().len())
-            .max(MIN_GUTTER_DIGITS);
         let hidden = lines.len().saturating_sub(max_lines);
         Rc::new(Self {
             lines,
-            rows,
+            rows: rows.into(),
             hidden,
             longest_line,
-            gutter_digits,
+            file,
+        })
+    }
+
+    fn expanded(&self, expanded: &HashSet<usize>) -> Rc<Self> {
+        let Some(file) = &self.file else {
+            return Rc::new(Self {
+                lines: self.lines.clone(),
+                rows: self.rows.clone(),
+                hidden: self.hidden,
+                longest_line: self.longest_line,
+                file: self.file.clone(),
+            });
+        };
+        let source = if !file.new_text.is_empty() {
+            file.new_text.as_str()
+        } else {
+            file.old_text.as_deref().unwrap_or("")
+        };
+        let source_lines = source.lines().collect::<Vec<_>>();
+        let mut lines = self.lines.iter().cloned().collect::<Vec<_>>();
+        let mut rows = Vec::with_capacity(self.rows.len());
+        let mut longest_line = self.longest_line;
+        for row in self.rows.iter() {
+            let can_expand = row.skipped > 0
+                && expanded.contains(&row.gap_index)
+                && row.file_start + row.skipped <= source_lines.len();
+            if !can_expand {
+                rows.push(*row);
+                continue;
+            }
+            for offset in 0..row.skipped {
+                let source_index = row.file_start + offset;
+                let text = source_lines[source_index];
+                lines.push(DiffLine::Context(text.to_string()));
+                longest_line = longest_line.max(line_width(text) + 2);
+                rows.push(DiffRow {
+                    line: Some(lines.len() - 1),
+                    number: Some(source_index + 1),
+                    skipped: 0,
+                    gap_index: 0,
+                    file_start: 0,
+                });
+            }
+        }
+        Rc::new(Self {
+            lines: lines.into(),
+            rows: rows.into(),
+            hidden: self.hidden,
+            longest_line,
+            file: None,
         })
     }
 
@@ -196,8 +304,10 @@ impl PreparedDiff {
         Arc::ptr_eq(&self.lines, lines)
     }
 
-    fn shown(&self) -> usize {
-        self.rows.len()
+    pub(crate) fn shares_file(&self, file: &Arc<FileDiff>) -> bool {
+        self.file
+            .as_ref()
+            .is_some_and(|stored| Arc::ptr_eq(stored, file))
     }
 
     /// The whole diff as `diff -u` prints it.
@@ -302,228 +412,6 @@ fn hunk_starts(header: &str) -> Option<(usize, usize)> {
     Some((old_start, new_start))
 }
 
-/// A diff in the timeline: a card of its own, since it sits between lines of text.
-pub(crate) fn render_diff_card(
-    id: impl Into<SharedString>,
-    diff: &Rc<PreparedDiff>,
-    window: &Window,
-    cx: &App,
-) -> AnyElement {
-    let id: SharedString = id.into();
-    let card = ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
-        .w_full()
-        .min_w_0()
-        .overflow_hidden()
-        .debug_selector(|| "diff-card".into())
-        .child(render_diff(id.clone(), diff, None, window, cx));
-    let diff = diff.clone();
-    copyable(id, card, move |_| diff.text(), cx).into_any_element()
-}
-
-pub(crate) fn render_diff(
-    id: impl Into<ElementId>,
-    diff: &Rc<PreparedDiff>,
-    scroll_handle: Option<&ScrollHandle>,
-    window: &Window,
-    cx: &App,
-) -> AnyElement {
-    let hidden = diff.hidden;
-    let character_width = AgentText::Code.character_width(window, cx);
-    let gutter_width = character_width * diff.gutter_digits as f32 + px(12.);
-    let rows = DiffRows {
-        diff: diff.clone(),
-        row_height: AgentText::Code.row_height(cx),
-        gutter_width,
-        content_width: gutter_width + character_width * diff.longest_line as f32 + px(24.),
-    };
-    v_flex()
-        .w_full()
-        .min_w_0()
-        .overflow_hidden()
-        .rounded_b_md()
-        .agent_text(AgentText::Code, cx)
-        .child(
-            div()
-                .id(id)
-                .debug_selector(|| "diff-scroll".into())
-                .w_full()
-                .min_w_0()
-                .overflow_x_scroll()
-                .restrict_scroll_to_axis()
-                .when_some(scroll_handle, |this, scroll_handle| {
-                    this.track_scroll(scroll_handle)
-                })
-                .child(rows),
-        )
-        .when(hidden > 0, |this| {
-            this.child(
-                hidden_note(format!("… {hidden} more lines"), cx)
-                    .px_3()
-                    .py_1(),
-            )
-        })
-        .into_any_element()
-}
-
-/// The lines of a diff, all of one height. Only those on screen are laid out and painted.
-struct DiffRows {
-    diff: Rc<PreparedDiff>,
-    row_height: Pixels,
-    gutter_width: Pixels,
-    content_width: Pixels,
-}
-
-impl DiffRows {
-    fn render_row(&self, index: usize, cx: &App) -> Option<AnyElement> {
-        let colors = cx.theme().colors();
-        let status = cx.theme().status();
-        let row = self.diff.rows.get(index)?;
-        let number = row.number;
-        let Some(line) = row.line else {
-            return Some(
-                div()
-                    .size_full()
-                    .pl(self.gutter_width)
-                    .line_height(self.row_height)
-                    .text_color(colors.text_muted)
-                    .child("⋯")
-                    .into_any_element(),
-            );
-        };
-        let (prefix, text, background, color) = match self.diff.lines.get(line)? {
-            DiffLine::Hunk(text) => ("", text, None, colors.text_muted),
-            DiffLine::Context(text) => (" ", text, None, colors.text),
-            DiffLine::Added(text) => (
-                "+",
-                text,
-                Some(status.created_background.opacity(0.6)),
-                colors.text,
-            ),
-            DiffLine::Removed(text) => (
-                "−",
-                text,
-                Some(status.deleted_background.opacity(0.6)),
-                colors.text,
-            ),
-        };
-        let sign_color = match self.diff.lines.get(line)? {
-            DiffLine::Added(_) => status.created,
-            DiffLine::Removed(_) => status.deleted,
-            DiffLine::Hunk(_) | DiffLine::Context(_) => color,
-        };
-        let text = expand_tabs(text);
-        let signed = StyledText::new(format!("{prefix} {text}")).with_highlights([(
-            0..prefix.len(),
-            HighlightStyle {
-                color: Some(sign_color),
-                ..HighlightStyle::default()
-            },
-        )]);
-        Some(
-            h_flex()
-                .debug_selector(move || format!("diff-row-{index}"))
-                .size_full()
-                .line_height(self.row_height)
-                .text_color(color)
-                .when_some(background, |this, background| this.bg(background))
-                .whitespace_nowrap()
-                .child(
-                    div()
-                        .w(self.gutter_width)
-                        .flex_none()
-                        .pr_2()
-                        .text_right()
-                        .text_color(colors.editor_line_number)
-                        .children(number.map(|number| number.to_string())),
-                )
-                .child(div().flex_none().pl_1().pr_2().child(signed))
-                .into_any_element(),
-        )
-    }
-}
-
-impl IntoElement for DiffRows {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
-impl Element for DiffRows {
-    type RequestLayoutState = ();
-    type PrepaintState = Vec<AnyElement>;
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        let mut style = Style {
-            flex_shrink: 0.,
-            ..Default::default()
-        };
-        style.size.width = relative(1.).into();
-        style.min_size.width = Length::from(self.content_width);
-        style.size.height = Length::from(self.row_height * self.diff.shown() as f32);
-        (window.request_layout(style, None, cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Vec<AnyElement> {
-        let mask = window.content_mask().bounds;
-        let row_at = |position: Pixels| ((position - bounds.top()) / self.row_height).max(0.);
-        let first = row_at(mask.top()).floor() as usize;
-        let last = (row_at(mask.bottom()).ceil() as usize).min(self.diff.shown());
-        let row_size = size(
-            AvailableSpace::Definite(bounds.size.width),
-            AvailableSpace::Definite(self.row_height),
-        );
-        (first..last)
-            .filter_map(|index| {
-                let mut row = self.render_row(index, cx)?;
-                let mut origin = bounds.origin;
-                origin.y += self.row_height * index as f32;
-                row.layout_as_root(row_size, window, cx);
-                row.prepaint_at(origin, window, cx);
-                Some(row)
-            })
-            .collect()
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        rows: &mut Vec<AnyElement>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        for row in rows {
-            row.paint(window, cx);
-        }
-    }
-}
-
 /// The end of a tool's output, which usually says how it went, and the whole of it to copy.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct PreparedOutput {
@@ -611,14 +499,32 @@ fn hidden_note(text: String, cx: &App) -> Div {
 
 /// The panel output and code are shown in.
 fn code_panel(cx: &App) -> Div {
+    ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
+        .v_flex()
+        .w_full()
+        .min_w_0()
+        .px(OUTPUT_PANEL_PADDING_X)
+        .py(OUTPUT_PANEL_PADDING_Y)
+        .gap(px(0.))
+        .agent_text(AgentText::Output, cx)
+}
+
+fn output_panel(cx: &App) -> Div {
+    ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
+        .border_0()
+        .v_flex()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .agent_text(AgentText::Output, cx)
+}
+
+fn output_body(cx: &App) -> Div {
     v_flex()
         .w_full()
         .min_w_0()
-        .px_3()
-        .py_2p5()
-        .gap_1()
-        .rounded(GLASS_RADIUS_MEDIUM)
-        .bg(ui::flat_card_fill(cx))
+        .px(OUTPUT_PANEL_PADDING_X)
+        .py(OUTPUT_PANEL_PADDING_Y)
         .agent_text(AgentText::Output, cx)
 }
 
@@ -689,15 +595,25 @@ fn output_lines(id: &SharedString, output: &PreparedOutput, cx: &App) -> Vec<Any
 pub(super) fn render_output(
     id: impl Into<SharedString>,
     output: &PreparedOutput,
+    running: bool,
     cx: &App,
 ) -> AnyElement {
     let id = id.into();
     let full = output.full.clone();
+    let version = output.full.len() + output.skipped;
+    let content = output_body(cx)
+        .children(output_lines(&id, output, cx))
+        .into_any_element();
     copyable(
         id.clone(),
-        code_panel(cx)
+        output_panel(cx)
             .debug_selector(|| "thread-output".into())
-            .children(output_lines(&id, output, cx)),
+            .child(OutputScrollArea {
+                id: id.clone(),
+                version,
+                running,
+                content,
+            }),
         move |_| full.to_string(),
         cx,
     )
@@ -711,35 +627,45 @@ pub(super) fn render_command(
     command: &SharedString,
     show_command: bool,
     output: Option<&PreparedOutput>,
+    running: bool,
     cx: &App,
 ) -> AnyElement {
     let id = id.into();
     let colors = cx.theme().colors();
     let copied = output.map_or(command, |output| &output.full).clone();
+    let version = command.len() + output.map_or(0, |output| output.full.len() + output.skipped);
+    let content = output_body(cx)
+        .when(show_command, |panel| {
+            panel.child(
+                div()
+                    .debug_selector(|| "command-text".into())
+                    .w_full()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .text_color(colors.text)
+                    .child(SelectableText::new(
+                        format!("{id}-command"),
+                        command.clone(),
+                        colors.text,
+                    )),
+            )
+        })
+        .children(
+            output
+                .map(|output| output_lines(&id, output, cx))
+                .unwrap_or_default(),
+        )
+        .into_any_element();
     copyable(
         id.clone(),
-        code_panel(cx)
+        output_panel(cx)
             .debug_selector(|| selector.into())
-            .when(show_command, |panel| {
-                panel.child(
-                    div()
-                        .debug_selector(|| "command-text".into())
-                        .w_full()
-                        .min_w_0()
-                        .whitespace_normal()
-                        .text_color(colors.text)
-                        .child(SelectableText::new(
-                            format!("{id}-command"),
-                            command.clone(),
-                            colors.text,
-                        )),
-                )
-            })
-            .children(
-                output
-                    .map(|output| output_lines(&id, output, cx))
-                    .unwrap_or_default(),
-            ),
+            .child(OutputScrollArea {
+                id: id.clone(),
+                version,
+                running,
+                content,
+            }),
         move |_| copied.to_string(),
         cx,
     )
@@ -807,7 +733,7 @@ pub(super) fn render_lines(
                     .w_full()
                     .min_w_0()
                     .items_start()
-                    .gap_2()
+                    .gap(px(8.))
                     .when_some(*number, |this, number| {
                         this.child(
                             div()

@@ -30,15 +30,14 @@ use crate::{
     DisplayPoint, DisplayRow, Editor, EditorStyle, GitBlame, LSP_REQUEST_DEBOUNCE_TIMEOUT,
     actions::ToggleCodeLens,
     display_map::{DisplaySnapshot, ToDisplayPoint as _},
-    element::inlay_hint_pill::inlay_hint_font_size,
     hover_links::{HoverLink, ShowUsagesOfLocations, UsageLocations, UsageLocationsKind},
 };
 
-pub(crate) const CODE_VISION_GAP: Pixels = px(5.);
+pub(crate) const CODE_VISION_GAP: Pixels = px(20.);
 /// Resolving a usages lens is a find-all-references in the server, so after edits the lenses
 /// are resolved again only once typing pauses for IntelliJ's default autoreparse delay.
 pub(crate) const CODE_LENS_RESOLVE_DEBOUNCE: Duration = Duration::from_millis(300);
-const CODE_AUTHOR_ICON_GAP: Pixels = px(2.);
+const CODE_AUTHOR_ICON_GAP: Pixels = px(4.);
 const CODE_AUTHOR_GROUP: &str = "code-vision-author";
 const NEW_CODE_TEXT: &str = "new *";
 const IMPLEMENTATIONS_TITLE_MARKER: &[u8] = b"implementation";
@@ -198,22 +197,18 @@ pub(crate) struct CodeVisionStyle {
 
 impl CodeVisionStyle {
     pub(crate) fn new(
-        editor_style: &EditorStyle,
+        _editor_style: &EditorStyle,
         line_height: Pixels,
-        window: &Window,
+        _window: &Window,
         cx: &App,
     ) -> Self {
         let colors = cx.theme().colors();
         Self {
             font: ThemeSettings::get_global(cx).ui_font.clone(),
-            font_size: inlay_hint_font_size(
-                editor_style.text.font_size.to_pixels(window.rem_size()),
-            ),
+            font_size: TextSize::Small.pixels(cx),
             line_height,
-            text_color: colors
-                .editor_code_lens_foreground
-                .unwrap_or(colors.text_muted),
-            hover_color: colors.link_text_hover,
+            text_color: colors.text_placeholder,
+            hover_color: colors.text,
         }
     }
 }
@@ -719,7 +714,7 @@ pub(crate) fn render_code_vision_line(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .h(style.line_height)
         .line_height(style.line_height)
-        .gap(style.font_size)
+        .gap(px(16.))
         .font(style.font.clone())
         .text_size(style.font_size)
         .text_color(style.text_color)

@@ -1,6 +1,5 @@
 use super::*;
 use gpui::Rems;
-use ui::rems_from_px;
 
 #[test]
 fn relative_width_viewport_has_no_rems() {
@@ -154,18 +153,28 @@ fn centered_simple_uses_modal_defaults() {
 #[test]
 fn centered_default_values() {
     let centered = Centered::default();
-    assert_eq!(centered.width, RelativeWidth::viewport(0.6));
-    assert_eq!(centered.height, RelativeHeight::viewport(0.6));
-    assert_eq!(centered.preview_size.raw(), 0.3);
+    assert_eq!(centered.width, RelativeWidth::pixels(gpui::px(960.)));
+    assert_eq!(centered.height, RelativeHeight::pixels(gpui::px(420.)));
+    assert_eq!(centered.preview_size, PreviewSize::Pixels(gpui::px(520.)));
+}
+
+#[test]
+fn centered_below_has_design_width_and_preview_fraction() {
+    let centered = Centered::below();
+    assert_eq!(centered.width, RelativeWidth::pixels(gpui::px(540.)));
+    assert_eq!(
+        centered.preview_size,
+        PreviewSize::Pixels(gpui::px(540.) * 0.4)
+    );
 }
 
 #[test]
 fn shape_default_is_horizontally_centered() {
     match Shape::default() {
         Shape::HorizontallyCentered(centered) => {
-            assert_eq!(centered.width, RelativeWidth::viewport(0.6));
-            assert_eq!(centered.height, RelativeHeight::viewport(0.6));
-            assert_eq!(centered.preview_size.raw(), 0.3);
+            assert_eq!(centered.width, RelativeWidth::pixels(gpui::px(960.)));
+            assert_eq!(centered.height, RelativeHeight::pixels(gpui::px(420.)));
+            assert_eq!(centered.preview_size, PreviewSize::Pixels(gpui::px(520.)));
         }
         Shape::Resizing(_) => panic!("default shape should be centered"),
     }
@@ -187,12 +196,24 @@ fn size_bounds_default_max_height_uses_margin_and_factor() {
 }
 
 #[test]
-fn size_bounds_default_minimums_match_pixel_conversion() {
+fn size_bounds_default_minimums_use_pixel_constants() {
     let bounds = SizeBounds::default();
-    assert_eq!(bounds.min_results.width, rems_from_px(280_f32));
-    assert_eq!(bounds.min_results.height, rems_from_px(320_f32));
-    assert_eq!(bounds.min_preview.width, rems_from_px(128_f32));
-    assert_eq!(bounds.min_preview.height, rems_from_px(96_f32));
+    assert_eq!(
+        bounds.min_results.width,
+        RelativeWidth::pixels(gpui::px(280.))
+    );
+    assert_eq!(
+        bounds.min_results.height,
+        RelativeHeight::pixels(gpui::px(320.))
+    );
+    assert_eq!(
+        bounds.min_preview.width,
+        RelativeWidth::pixels(gpui::px(128.))
+    );
+    assert_eq!(
+        bounds.min_preview.height,
+        RelativeHeight::pixels(gpui::px(96.))
+    );
 }
 
 #[test]

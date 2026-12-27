@@ -13819,13 +13819,13 @@ fn rounded_selection_tree_metrics_follow_the_design() {
     );
 
     let indent = px(16.);
-    assert_eq!(default.control_left(indent, 0), px(15.));
-    assert_eq!(default.control_left(indent, 3), px(63.));
-    assert_eq!(default.guide_left(), px(23.));
+    assert_eq!(default.control_left(indent, 0), px(16.));
+    assert_eq!(default.control_left(indent, 3), px(64.));
+    assert_eq!(default.guide_left(), px(24.));
     assert_eq!(
         default.end_slot_padding(),
-        px(12.),
-        "indicators end 4px inside the fill, which ends 8px before the edge"
+        px(16.),
+        "indicators end 16px before the edge, 8px inside the fill"
     );
 }
 
@@ -13841,7 +13841,7 @@ async fn rounded_selection_paints_inset_pill_behind_selected_entry(cx: &mut gpui
     let (selection_color, focus_border_color) = cx.update(|_, cx| {
         (
             ui::window_fills(cx).open,
-            cx.theme().colors().panel_focused_border,
+            cx.theme().colors().border_focused,
         )
     });
     let scale_factor = cx.update(|window, _| window.scale_factor());
@@ -14049,29 +14049,28 @@ async fn rounded_selection_cursor_ring_outlines_the_pill_of_an_unmarked_entry(
     select_path(&panel, "root/file_1.txt", cx);
     panel.update_in(cx, |panel, window, cx| panel.focus_handle.focus(window, cx));
     cx.run_until_parked();
-
-    let focus_border_color = cx.update(|_, cx| cx.theme().colors().panel_focused_border);
-    let (row_bounds, quads) = painted_quads_in_entry_row(&panel, "root/file_1.txt", cx);
-    let ring_quads = quads
-        .iter()
-        .filter(|(_, quad)| quad.border_color == focus_border_color)
-        .collect::<Vec<_>>();
+    let focus_border_color = cx.update(|_, cx| cx.theme().colors().border_focused);
+    let (row_bounds, _) = painted_quads_in_entry_row(&panel, "root/file_1.txt", cx);
+    let rings: Vec<_> = cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_shadows()
+            .into_iter()
+            .filter(|shadow| {
+                shadow.inset == 1
+                    && shadow.color == focus_border_color
+                    && shadow.corner_radii.top_left.0 > 0.
+                    && shadow.corner_radii.bottom_right.0 > 0.
+            })
+            .map(|shadow| shadow.element_bounds.map(|value| px(value.0 / scale)))
+            .collect()
+    });
     assert_eq!(
-        ring_quads.len(),
-        4,
-        "the keyboard cursor of an unmarked entry is drawn as a four-edge ring: {quads:?}"
+        rings.len(),
+        1,
+        "the keyboard cursor is one inset ring: {rings:?}"
     );
-    for (_, ring) in &ring_quads {
-        assert!(
-            has_rounded_corners(ring),
-            "the ring follows the rounded pill: {ring:?}"
-        );
-    }
-    let (ring_bounds, _) = ring_quads[0];
-    assert!(
-        ring_quads.iter().all(|(bounds, _)| *bounds == *ring_bounds),
-        "the four ring edges share the pill bounds: {ring_quads:?}"
-    );
+    let ring_bounds = rings[0];
     assert!(
         (ring_bounds.left() - row_bounds.left() - ui::SIDEBAR_INSET).abs() <= px(0.5)
             && (row_bounds.right() - ring_bounds.right() - ui::SIDEBAR_INSET).abs() <= px(0.5),

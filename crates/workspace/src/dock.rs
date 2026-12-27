@@ -24,8 +24,8 @@ use settings::{
 };
 use std::sync::Arc;
 use ui::{
-    ContextMenu, IslandMetrics, PanelEdge, StyledSurface as _, SurfaceMotion, SurfacePresence,
-    prelude::*,
+    ContextMenu, IslandMetrics, PanelEdge, ResizeHandle, StyledSurface as _, SurfaceMotion,
+    SurfacePresence, prelude::*,
 };
 use util::ResultExt as _;
 
@@ -1541,104 +1541,100 @@ impl Render for Dock {
             let position_key = position.key();
             let resizable = self.is_open() && self.resizable(cx);
             let island_metrics = IslandMetrics::current(cx);
-            let accent = cx.theme().colors().text_accent;
-            let divider_group = SharedString::new_static("dock-resize-handle");
-
-            let create_resize_handle = || {
-                let divider_inset = (RESIZE_HANDLE_SIZE - DOCK_DIVIDER_WIDTH) / 2.;
-                let divider = div()
-                    .debug_selector(move || format!("dock_divider_{position_key}"))
-                    .debug_selector(move || format!("tool_window_separator_{position_key}"))
-                    .rounded_full()
-                    .id(("dock-divider", position as usize))
-                    .when(resize_dragged, |divider| divider.bg(accent))
-                    .group_hover(divider_group.clone(), move |style| style.bg(accent))
-                    .group_active(divider_group.clone(), move |style| style.bg(accent))
-                    .map(|div| match position {
-                        DockPosition::Left | DockPosition::Right => div
-                            .absolute()
-                            .top(DOCK_DIVIDER_END_INSET)
-                            .bottom(DOCK_DIVIDER_END_INSET)
-                            .left(divider_inset)
-                            .w(DOCK_DIVIDER_WIDTH),
-                        DockPosition::Bottom => div
-                            .absolute()
-                            .left(DOCK_DIVIDER_END_INSET)
-                            .right(DOCK_DIVIDER_END_INSET)
-                            .top(divider_inset)
-                            .h(DOCK_DIVIDER_WIDTH),
-                    });
-                let handle = div()
-                    .id("resize-handle")
-                    .debug_selector(move || format!("dock_resize_handle_{position_key}"))
-                    .group(divider_group.clone())
-                    .on_drag(DraggedDock(position), {
-                        let dock = cx.weak_entity();
-                        move |dragged, _, _, cx| {
-                            cx.stop_propagation();
-                            dock.update(cx, |dock, cx| {
-                                dock.resize_dragged = true;
-                                cx.notify();
-                            })
-                            .log_err();
-                            cx.new(|_| dragged.clone())
-                        }
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|dock, e: &MouseUpEvent, window, cx| {
-                            if e.click_count == 2 {
-                                dock.reset_panel_sizes(window, cx);
-                                dock.workspace
-                                    .update(cx, |workspace, cx| {
-                                        workspace.serialize_workspace(window, cx);
-                                    })
-                                    .ok();
-                                cx.stop_propagation();
-                            }
-                        }),
-                    )
-                    .occlude()
-                    .child(divider)
-                    .map(|handle| match position {
-                        DockPosition::Left => handle
-                            .absolute()
-                            .right(-RESIZE_HANDLE_SIZE / 2.)
-                            .top(px(0.))
-                            .h_full()
-                            .w(RESIZE_HANDLE_SIZE)
-                            .cursor_col_resize(),
-                        DockPosition::Bottom => handle
-                            .absolute()
-                            .top((island_metrics.gap - RESIZE_HANDLE_SIZE) / 2.)
-                            .left(px(0.))
-                            .w_full()
-                            .h(RESIZE_HANDLE_SIZE)
-                            .cursor_row_resize(),
-                        DockPosition::Right => handle
-                            .absolute()
-                            .top(px(0.))
-                            .left((island_metrics.gap - RESIZE_HANDLE_SIZE) / 2.)
-                            .h_full()
-                            .w(RESIZE_HANDLE_SIZE)
-                            .cursor_col_resize(),
-                    });
-                deferred(handle)
+            let position_id = match position {
+                DockPosition::Left => "dock-resize-handle-left",
+                DockPosition::Bottom => "dock-resize-handle-bottom",
+                DockPosition::Right => "dock-resize-handle-right",
             };
-            let resize_handle = resizable.then(create_resize_handle);
+            let divider_inset = (RESIZE_HANDLE_SIZE - DOCK_DIVIDER_WIDTH) / 2.;
+            let resize_handle = resizable.then(|| {
+                let handle = if position == DockPosition::Bottom {
+                    ResizeHandle::between_rows(position_id)
+                } else {
+                    ResizeHandle::between_columns(position_id)
+                }
+                .dragging(resize_dragged)
+                .on_drag(DraggedDock(position), {
+                    let dock = cx.weak_entity();
+                    move |dragged, _, _, cx| {
+                        cx.stop_propagation();
+                        dock.update(cx, |dock, cx| {
+                            dock.resize_dragged = true;
+                            cx.notify();
+                        })
+                        .log_err();
+                        cx.new(|_| dragged.clone())
+                    }
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|dock, e: &MouseUpEvent, window, cx| {
+                        if e.click_count == 2 {
+                            dock.reset_panel_sizes(window, cx);
+                            dock.workspace
+                                .update(cx, |workspace, cx| {
+                                    workspace.serialize_workspace(window, cx);
+                                })
+                                .ok();
+                            cx.stop_propagation();
+                        }
+                    }),
+                );
+                deferred(
+                    div()
+                        .debug_selector(move || format!("dock_resize_handle_{position_key}"))
+                        .map(|this| match position {
+                            DockPosition::Left => this
+                                .absolute()
+                                .right(-RESIZE_HANDLE_SIZE / 2.)
+                                .top(px(0.))
+                                .h_full()
+                                .w(RESIZE_HANDLE_SIZE),
+                            DockPosition::Bottom => this
+                                .absolute()
+                                .top((island_metrics.gap - RESIZE_HANDLE_SIZE) / 2.)
+                                .left(px(0.))
+                                .w_full()
+                                .h(RESIZE_HANDLE_SIZE),
+                            DockPosition::Right => this
+                                .absolute()
+                                .top(px(0.))
+                                .left((island_metrics.gap - RESIZE_HANDLE_SIZE) / 2.)
+                                .h_full()
+                                .w(RESIZE_HANDLE_SIZE),
+                        })
+                        .child(handle)
+                        .child(
+                            div()
+                                .debug_selector(move || format!("dock_divider_{position_key}"))
+                                .debug_selector(move || {
+                                    format!("tool_window_separator_{position_key}")
+                                })
+                                .absolute()
+                                .map(|this| match position {
+                                    DockPosition::Left | DockPosition::Right => this
+                                        .top(DOCK_DIVIDER_END_INSET)
+                                        .bottom(DOCK_DIVIDER_END_INSET)
+                                        .left(divider_inset)
+                                        .w(DOCK_DIVIDER_WIDTH),
+                                    DockPosition::Bottom => this
+                                        .left(DOCK_DIVIDER_END_INSET)
+                                        .right(DOCK_DIVIDER_END_INSET)
+                                        .top(divider_inset)
+                                        .h(DOCK_DIVIDER_WIDTH),
+                                }),
+                        ),
+                )
+            });
             let beside_the_editor = position != DockPosition::Bottom;
             // Navigation lies on the frame, content in islands.
-            let on_frame = match position {
-                DockPosition::Left => true,
-                DockPosition::Bottom => false,
-                DockPosition::Right => entry.panel.pane(cx).is_none(),
-            };
+            let on_frame = position == DockPosition::Left;
             let header = render_tool_window_header(
                 self,
                 entry.panel.clone(),
@@ -1650,7 +1646,7 @@ impl Render for Dock {
             let panel_content = div()
                 .debug_selector(move || format!("tool_window_content_{position_key}"))
                 .flex_1()
-                .min_h_0()
+                .min_h(px(0.))
                 .w_full()
                 .map(|this| {
                     let panel = entry
@@ -1694,7 +1690,7 @@ impl Render for Dock {
                 .children(search_field)
                 .child(header)
                 .child(panel_content)
-                .children(footer.map(|footer| div().pt(island_metrics.gap).child(footer)));
+                .children(footer);
             let surface = if on_frame {
                 div()
                     .size_full()

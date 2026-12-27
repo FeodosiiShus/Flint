@@ -2,15 +2,14 @@ use anyhow::{Context as _, Result};
 use db::kvp::KeyValueStore;
 use gpui::{
     App, AsyncWindowContext, Context, DismissEvent, EventEmitter, FocusHandle, Focusable,
-    PromptButton, PromptLevel, Render, WeakEntity, Window,
+    PromptButton, PromptLevel, Render, WeakEntity, Window, px,
 };
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use ui::{
-    Color, CommonAnimationExt, DialogWidth, Icon, IconName, IconSize, IntoElement, Label,
-    LabelCommon, LabelSize, Modal, ModalHeader, ParentElement, Section, Styled, StyledSurface,
-    h_flex, v_flex,
+    Color, DialogWidth, IconSize, IntoElement, Label, LabelCommon, LabelSize, Modal, ModalHeader,
+    ParentElement, Section, Spinner, Styled, StyledSurface, h_flex, v_flex,
 };
 use util::ResultExt;
 use util::command::new_command;
@@ -176,23 +175,22 @@ impl Render for InstallingZedModal {
                         Section::new().child(
                             h_flex()
                                 .w_full()
-                                .gap_3()
-                                .child(
-                                    Icon::new(IconName::ArrowCircle)
-                                        .size(IconSize::Medium)
-                                        .color(Color::Accent)
-                                        .with_rotate_animation(3),
-                                )
+                                .items_start()
+                                .gap(px(8.))
+                                .child(h_flex().flex_none().pt(px(2.)).child(
+                                    Spinner::new("installing-flint-spinner").size(IconSize::Medium),
+                                ))
                                 .child(
                                     v_flex()
-                                        .gap_1()
+                                        .flex_1()
+                                        .min_w_0()
                                         .child(Label::new("Moving Flint to Applications"))
                                         .child(
                                             Label::new(
                                                 "Flint will reopen when installation is complete.",
                                             )
                                             .size(LabelSize::Small)
-                                            .color(Color::Muted),
+                                            .color(Color::Placeholder),
                                         ),
                                 ),
                         ),

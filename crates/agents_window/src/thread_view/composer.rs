@@ -38,9 +38,8 @@ use gpui::{
 use picker::Picker;
 use theme::ActiveTheme as _;
 use ui::{
-    ButtonLike, CircularProgress, ContextMenu, ContextMenuEntry, GLASS_RADIUS_MEDIUM,
-    GatedSurface as _, LoadingGate, PopoverMenu, PopoverMenuHandle, ReadyGate, SurfaceMotion,
-    SurfacePresence, Tooltip, prelude::*,
+    CircularProgress, ContextMenu, ContextMenuEntry, GatedSurface as _, LoadingGate, PopoverMenu,
+    PopoverMenuHandle, ReadyGate, RoundButton, SurfaceMotion, SurfacePresence, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 use zed_actions::editor::{MoveDown, MoveUp};
@@ -70,7 +69,7 @@ use super::{
     suggestions::{Completes, Completion, EarlyKey, SuggestionKind},
     timeline::EntryKey,
     tool_body::ToolSection,
-    tool_body::{ToolCache, ToolLook, render_sections},
+    tool_body::{ToolCache, ToolLook, render_sections, tool_running},
 };
 use crate::{
     SendMessage, StopTurn, composer_card, design,
@@ -97,11 +96,14 @@ const SHORT_PLACEHOLDER: &str = "Send follow-up…";
 const COMPOSER_CONTROL_WIDTH: Rems = rems(1.75);
 const MIN_OPTION_WIDTH: Rems = rems(3.5);
 const TRAILING_CONTROLS: usize = 3;
+const TEXT_INSET: Pixels = px(15.);
+const CONTROL_INSET: Pixels = px(7.);
+const CONTROL_GAP: Pixels = px(4.);
 const FOOTER_SIDE_PADDING: Pixels = px(9.);
 const FOOTER_ITEM_PADDING: Pixels = px(7.);
 const FOOTER_ITEM_GAP: Pixels = px(2.);
-const FOOTER_ICON_SIDE: Pixels = px(14.);
-const FOOTER_ICON_GAP: Pixels = design::LOCATION_ICON_GAP;
+const FOOTER_ICON_SIDE: Pixels = px(16.);
+const FOOTER_ICON_GAP: Pixels = px(6.);
 const FOOTER_BRANCH_WIDTH: Pixels = px(90.);
 /// From here on the agent soon has to forget something.
 const NEARLY_FULL_CONTEXT_PERCENT: f32 = 85.;
@@ -871,7 +873,7 @@ impl ComposerArea {
                     ))
             })
             .collect::<Vec<_>>();
-        (!cards.is_empty()).then(|| v_flex().gap_2().children(cards).into_any_element())
+        (!cards.is_empty()).then(|| v_flex().gap(px(8.)).children(cards).into_any_element())
     }
 
     /// What a permission is asked for, as the terminal's prompt shows it: the
@@ -885,8 +887,9 @@ impl ComposerArea {
         cx: &App,
     ) -> Option<(AnyElement, bool)> {
         let thread = self.thread.read(cx);
-        let sections = thread
-            .permission_tool(permission)
+        let permission_tool = thread.permission_tool(permission);
+        let running = permission_tool.is_some_and(tool_running);
+        let sections = permission_tool
             .and_then(|tool| {
                 self.permission_tools
                     .prepare(
@@ -914,6 +917,7 @@ impl ComposerArea {
                         &sections,
                         &thread.directory,
                         None,
+                        running,
                         None,
                         window,
                         cx,
@@ -1109,8 +1113,8 @@ impl ComposerArea {
                         Some(cx.new(|cx| {
                             Picker::list(delegate, window, cx)
                                 .popover()
-                                .initial_width(rems(26.))
-                                .max_height(rems(28.))
+                                .initial_width(rems_from_px(416.0_f32))
+                                .max_height(rems_from_px(448.0_f32))
                         }))
                     })
                     .trigger_with_tooltip(
@@ -1141,64 +1145,38 @@ impl ComposerArea {
     fn render_actions(&self, cx: &Context<Self>) -> AnyElement {
         let running = self.thread.read(cx).status.is_running();
         let has_text = !self.composer.read(cx).text(cx).trim().is_empty();
-        let can_send = self.can_send(cx);
         let (icon, title) = if self.sending_queues(cx) {
             (IconName::QueueMessage, "Queue for After This Turn")
         } else {
             (IconName::ArrowUp, "Send")
         };
-        let send_fill = if can_send && has_text {
-            cx.theme().colors().text_accent
-        } else {
-            ui::raised_fill(cx)
-        };
-        let send_icon_color = if can_send && has_text {
-            Color::Custom(gpui::white())
-        } else {
-            Color::Placeholder
-        };
-        let stop_fill = if cx.theme().appearance().is_light() {
-            gpui::black().opacity(0.10)
-        } else {
-            gpui::white().opacity(0.14)
-        };
+        let can_send_now = self.can_send(cx) && has_text;
         h_flex()
             .flex_none()
             .items_center()
-            .gap(px(2.))
+            .gap(CONTROL_GAP)
             .when(!running || has_text, |this| {
-                let button =
-                    ButtonLike::new("send-message")
-                        .style(ButtonStyle::Transparent)
-                        .width(design::ROUND_BUTTON_SIDE)
-                        .height(design::ROUND_BUTTON_SIDE.into())
-                        .disabled(!can_send)
-                        .aria_label(SharedString::from(title))
+                this.child(
+                    RoundButton::new("send-message", icon, title)
+                        .style(if can_send_now {
+                            ButtonStyle::Primary
+                        } else {
+                            ButtonStyle::Field
+                        })
+                        .disabled(!can_send_now)
                         .tooltip(Tooltip::for_action_title(title, &SendMessage))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.send_or_accept_suggestion(window, cx)
-                        }))
-                        .child(
-                            Icon::new(icon)
-                                .size(IconSize::Medium)
-                                .color(send_icon_color),
-                        );
-                this.child(round_action_button(icon, send_fill, button))
+                        })),
+                )
             })
             .when(running, |this| {
-                let button = ButtonLike::new("stop-turn")
-                    .style(ButtonStyle::Transparent)
-                    .width(design::ROUND_BUTTON_SIDE)
-                    .height(design::ROUND_BUTTON_SIDE.into())
-                    .aria_label("Stop")
-                    .tooltip(Tooltip::for_action_title("Stop", &StopTurn))
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_turn(cx)))
-                    .child(
-                        Icon::new(IconName::Stop)
-                            .size(IconSize::Medium)
-                            .color(Color::Default),
-                    );
-                this.child(round_action_button(IconName::Stop, stop_fill, button))
+                this.child(
+                    RoundButton::new("stop-turn", IconName::Stop, "Stop")
+                        .style(ButtonStyle::Secondary)
+                        .tooltip(Tooltip::for_action_title("Stop", &StopTurn))
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_turn(cx))),
+                )
             })
             .into_any_element()
     }
@@ -1231,7 +1209,11 @@ impl ComposerArea {
                 .id("context-usage")
                 .debug_selector(|| "context-usage".into())
                 .flex_none()
-                .px_1()
+                .w(design::ROUND_BUTTON_SIDE)
+                .h(design::ROUND_BUTTON_SIDE)
+                .flex()
+                .items_center()
+                .justify_center()
                 .child(
                     CircularProgress::new(percent.min(100.), 100., CONTEXT_RING_SIZE, cx)
                         .stroke_width(px(2.))
@@ -1255,7 +1237,7 @@ impl ComposerArea {
         let rem_size = window.rem_size();
         let room = self
             .column_width()
-            .map(|column| column - (px(1.) + px(8.)) * 2.);
+            .map(|column| column - (px(1.) + CONTROL_INSET) * 2.);
         let options_width = MIN_OPTION_WIDTH.to_pixels(rem_size) * option_count as f32;
         let controls_width =
             COMPOSER_CONTROL_WIDTH.to_pixels(rem_size) * (1 + TRAILING_CONTROLS) as f32;
@@ -1264,29 +1246,28 @@ impl ComposerArea {
         let wraps_options = room.is_some_and(|room| options_width > room);
         let left_options = h_flex()
             .min_w_0()
-            .ml(design::PLUS_GAP)
             .items_center()
-            .gap(px(2.))
+            .gap(CONTROL_GAP)
             .children(left_options);
         let right_options = h_flex()
             .min_w_0()
             .items_center()
-            .gap(px(2.))
+            .gap(CONTROL_GAP)
             .children(right_options);
         let context_usage = self.render_context_usage(cx);
         let toolbar = if stacks_options {
             v_flex()
                 .min_w_0()
-                .gap_1()
+                .gap(CONTROL_GAP)
                 .child(
                     h_flex()
                         .w_full()
                         .min_w_0()
                         .items_center()
-                        .gap(px(2.))
+                        .gap(CONTROL_GAP)
                         .when(wraps_options, |row| row.flex_wrap())
                         .child(left_options)
-                        .child(div().flex_1())
+                        .child(div().flex_1().min_w(px(16.)))
                         .child(right_options),
                 )
                 .child(
@@ -1294,23 +1275,23 @@ impl ComposerArea {
                         .w_full()
                         .min_w_0()
                         .items_center()
-                        .gap(px(2.))
+                        .gap(CONTROL_GAP)
                         .child(plus)
-                        .child(div().flex_1())
+                        .child(div().flex_1().min_w(px(16.)))
                         .children(context_usage)
-                        .child(div().ml(design::RING_GAP).child(actions)),
+                        .child(actions),
                 )
         } else {
             h_flex()
                 .min_w_0()
                 .items_center()
-                .gap(px(2.))
+                .gap(CONTROL_GAP)
                 .child(plus)
                 .child(left_options)
-                .child(div().flex_1())
+                .child(div().flex_1().min_w(px(16.)))
                 .child(right_options)
                 .children(context_usage)
-                .child(div().ml(design::RING_GAP).child(actions))
+                .child(actions)
         };
         let queued = self.render_queue(cx);
         let strip = self.render_strip(cx);
@@ -1331,9 +1312,9 @@ impl ComposerArea {
             .children(self.refused_pictures_note(cx))
             .child(
                 div()
-                    .pt(px(12.))
-                    .px(px(15.))
-                    .pb(px(6.))
+                    .pt(px(11.))
+                    .px(TEXT_INSET)
+                    .pb(px(1.))
                     // On the field alone: the card also holds the box of a waiting message.
                     // Before the editor moves its cursor: the keys walk an open list.
                     .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
@@ -1365,7 +1346,7 @@ impl ComposerArea {
                     }))
                     .child(text_field(&self.composer, AgentText::Message, cx)),
             )
-            .child(div().pt(px(2.)).px(px(8.)).pb(px(8.)).child(toolbar));
+            .child(div().pt(px(8.)).px(CONTROL_INSET).pb(px(7.)).child(toolbar));
         accept_file_drops(
             card,
             cx.listener(|this, paths: &ExternalPaths, window, cx| {
@@ -1458,10 +1439,8 @@ impl ComposerArea {
             })
             .trigger_with_tooltip(
                 IconButton::new("composer-menu", IconName::Plus)
-                    .icon_size(IconSize::Medium)
+                    .size(ButtonSize::Medium)
                     .icon_color(Color::Muted)
-                    .box_size(design::ROUND_BUTTON_SIDE)
-                    .corner_radius(GLASS_RADIUS_MEDIUM)
                     .aria_label("Add files and more"),
                 Tooltip::text("Add files and more"),
             )
@@ -2112,7 +2091,7 @@ impl Render for ComposerArea {
                         .min_h_0()
                         .pt(TRANSCRIPT_FADE_HEIGHT)
                         .pb(design::FOOTER_BOTTOM)
-                        .gap_2()
+                        .gap(px(8.))
                         .debug_selector(|| "thread-composer-column".into())
                         .when(!cards.is_empty() || shown_panel.is_some(), |this| {
                             // The composer always stays in sight: cards that would push it out
@@ -2129,7 +2108,7 @@ impl Render for ComposerArea {
                                     .when(self.harness_panel_presence.is_shown(), |this| {
                                         this.occlude()
                                     })
-                                    .gap_2()
+                                    .gap(px(8.))
                                     .children(cards.into_iter().map(|card| {
                                         div().flex_none().w_full().min_w_0().child(card)
                                     }))
@@ -2152,7 +2131,7 @@ impl Render for ComposerArea {
                                             .left_0()
                                             .bottom(relative(1.))
                                             .w_full()
-                                            .pb_2()
+                                            .pb(px(8.))
                                             .child(panel),
                                     )
                                 }))
@@ -2163,7 +2142,7 @@ impl Render for ComposerArea {
                                             .left_0()
                                             .bottom(relative(1.))
                                             .w_full()
-                                            .pb_2()
+                                            .pb(px(8.))
                                             .occlude()
                                             .child(suggestions),
                                     )
@@ -2185,19 +2164,6 @@ fn without_claude_prefix(label: SharedString) -> SharedString {
         Some(rest) => rest.to_string().into(),
         None => label,
     }
-}
-
-fn round_action_button(icon: IconName, fill: Hsla, button: ButtonLike) -> AnyElement {
-    named(
-        format!("ICON-{icon:?}"),
-        div()
-            .size(design::ROUND_BUTTON_SIDE)
-            .rounded_full()
-            .flex_none()
-            .bg(fill)
-            .child(button),
-    )
-    .into_any_element()
 }
 
 fn option_menu(
@@ -2305,7 +2271,7 @@ fn footer_parts_row(parts: Vec<FooterPart>, with_separators: bool) -> Div {
             .when(!is_pending, |item| item.flex_none())
             .children(
                 part.icon
-                    .map(|icon| Icon::new(icon).size(IconSize::Small).color(part.color)),
+                    .map(|icon| Icon::new(icon).size(IconSize::Medium).color(part.color)),
             )
             .child(
                 Label::new(part.text)

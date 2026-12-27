@@ -508,16 +508,27 @@ async fn test_new_path_prompt_asks_before_replacing_another_spelling(cx: &mut Te
     picker.update_in(cx, |picker, window, cx| {
         picker.delegate.confirm(false, window, cx)
     });
-    let (message, _) = cx.pending_prompt().expect("it would replace README.md");
-    assert!(message.contains("already exists"), "{message}");
-    cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
+    let pending = picker.read_with(cx, |picker, _| picker.delegate.pending_replace.clone());
+    assert_eq!(pending, Some(PathBuf::from(path!("/root/readme.md"))));
+    picker.update_in(cx, |picker, window, cx| {
+        picker.cancel(&menu::Cancel, window, cx);
+    });
+    cx.run_until_parked();
+    picker.read_with(cx, |picker, _| {
+        assert!(
+            picker.delegate.pending_replace.is_none(),
+            "Escape cancels the replace confirmation"
+        );
+    });
 
     insert_query(path!("/root/new.md"), &picker, cx).await;
     picker.update_in(cx, |picker, window, cx| {
         picker.delegate.confirm(false, window, cx)
     });
-    assert!(!cx.has_pending_prompt());
+    picker.read_with(cx, |picker, _| {
+        assert!(picker.delegate.pending_replace.is_none());
+    });
 }
 
 /// Opens the prompt for a new file like "Save As" does and types `query` into it.
@@ -595,15 +606,28 @@ async fn test_enter_on_a_file_in_the_new_path_prompt_replaces_that_file(cx: &mut
     fs.insert_tree(path!("/root"), json!({ "notes.md": "" }))
         .await;
     let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
-    let (_workspace, mut chosen, cx) = save_as(project, "note", cx);
+    let (workspace, mut chosen, cx) = save_as(project, "note", cx);
 
     cx.simulate_keystrokes("down enter");
     cx.run_until_parked();
-    let (message, _) = cx
-        .pending_prompt()
-        .expect("notes.md was selected and exists, so Flint has to ask");
-    assert!(message.contains("notes.md"), "{message}");
-    cx.simulate_prompt_answer("Replace");
+    let workspace_picker = workspace.read_with(cx, |workspace, cx| {
+        workspace.active_modal::<Picker<OpenPathDelegate>>(cx)
+    });
+    let picker = workspace_picker.expect("the path prompt stays open while asking");
+    picker.read_with(cx, |picker, _| {
+        assert_eq!(
+            picker.delegate.pending_replace,
+            Some(PathBuf::from(path!("/root/notes.md")))
+        );
+    });
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let replace_button = cx
+        .debug_bounds("open-path-replace-confirm")
+        .expect("the Replace button is drawn");
+    cx.simulate_click(replace_button.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     assert_eq!(
         chosen.try_recv(),
@@ -657,7 +681,7 @@ async fn test_new_path_prompt_asks_before_replacing_a_file_in_a_folder_it_cannot
     picker.update_in(cx, |picker, window, cx| {
         picker.delegate.confirm(false, window, cx)
     });
-    let asked = cx.pending_prompt().is_some();
+    let asked = picker.read_with(cx, |picker, _| picker.delegate.pending_replace.is_some());
     std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(asked, "it would replace notes.md");
 }

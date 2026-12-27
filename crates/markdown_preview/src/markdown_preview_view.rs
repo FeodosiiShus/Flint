@@ -27,7 +27,7 @@ use project::{Project, ProjectPath, image_store};
 use settings::{Settings, update_settings_file};
 use theme_settings::ThemeSettings;
 use ui::utils::WithRemSize;
-use ui::{LinkPreview, ScrollAxes, Scrollbars, WithScrollbar, prelude::*};
+use ui::{ScrollAxes, Scrollbars, WithScrollbar, prelude::*};
 use util::{
     ResultExt,
     markdown::{source_position_from_fragment, split_local_url_fragment},
@@ -450,12 +450,15 @@ impl MarkdownPreview {
 
         MarkdownElement::new(
             self.markdown.clone(),
-            crate::reading_page::style(MarkdownStyle::themed(MarkdownFont::Preview, window, cx)),
+            crate::reading_page::style(
+                MarkdownStyle::themed(MarkdownFont::Preview, window, cx),
+                cx,
+            ),
         )
         .input_focus_handle(self.focus_handle.clone())
         .code_block_renderer(CodeBlockRenderer::Default {
-            copy_button_visibility: CopyButtonVisibility::VisibleOnHover,
-            wrap_button_visibility: WrapButtonVisibility::Hidden,
+            copy_button_visibility: CopyButtonVisibility::AlwaysVisible,
+            wrap_button_visibility: WrapButtonVisibility::AlwaysVisible,
             border: false,
         })
         .scroll_handle(self.scroll_handle.clone())
@@ -943,6 +946,7 @@ impl Render for MarkdownPreview {
         let background_color = cx.theme().colors().editor_background;
         let preview_font_size = ThemeSettings::get_global(cx).markdown_preview_font_size(cx);
         let hovered_url = self.hovered_url.clone();
+        let is_empty = self.markdown.read(cx).source().trim().is_empty();
         div()
             .image_cache(self.image_cache.clone())
             .id("MarkdownPreview")
@@ -981,6 +985,7 @@ impl Render for MarkdownPreview {
                     self.markdown.clone(),
                     self.scroll_handle.clone(),
                     background_color,
+                    is_empty,
                 ),
             ))
             .custom_scrollbars(
@@ -991,15 +996,11 @@ impl Render for MarkdownPreview {
                 cx,
             )
             .when_some(hovered_url, |this, hovered_url| {
-                this.child(
-                    div()
-                        .absolute()
-                        .bottom_2()
-                        .left_0()
-                        .max_w_full()
-                        .overflow_hidden()
-                        .child(LinkPreview::new(hovered_url.as_ref(), cx)),
-                )
+                this.child(crate::reading_link_preview::reading_link_preview(
+                    hovered_url,
+                    preview_font_size,
+                    cx,
+                ))
             })
     }
 }

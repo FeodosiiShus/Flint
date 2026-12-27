@@ -1,14 +1,18 @@
 use std::{
+    cell::RefCell,
+    future::Future,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Arc,
 };
 
 use gpui::{
-    Entity, EntityId, EventEmitter, FocusHandle, Focusable, Image, MouseButton, ObjectFit,
-    Subscription, Task, img,
+    Asset, Bounds, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Image,
+    ImgResourceLoader, MouseButton, ObjectFit, Resource, StyledImage, Subscription, Task, Window,
+    canvas, fill, img, point, px, size,
 };
 use project::{ImageItem, Project, image_store::ImageItemEvent};
-use ui::prelude::*;
+use ui::{LoadingGate, Spinner, light_fill, prelude::*};
 use util::truncate_and_trailoff;
 use workspace::{
     Pane, WorkspaceId,
@@ -16,7 +20,22 @@ use workspace::{
     item::{Item, ItemBufferKind, ItemEvent, ProjectItem, TabContentParams},
 };
 
-use crate::MediaViewerEvent;
+use crate::{MediaViewerEvent, error_state::media_error_state};
+
+struct DecodedImageAsset;
+
+impl Asset for DecodedImageAsset {
+    type Source = Arc<Image>;
+    type Output = Result<Arc<gpui::RenderImage>, gpui::ImageCacheError>;
+
+    fn load(
+        source: Self::Source,
+        cx: &mut App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
+        let renderer = cx.svg_renderer();
+        async move { source.to_image_data(renderer).map_err(Into::into) }
+    }
+}
 
 enum ImageSource {
     Item(Entity<ImageItem>),
@@ -31,6 +50,7 @@ pub struct ImageView {
     focus_handle: FocusHandle,
     /// Shown over something else, which stays visible beside the picture.
     is_bare: bool,
+    loading: LoadingGate,
     _subscription: Option<Subscription>,
 }
 
@@ -47,6 +67,7 @@ impl ImageView {
             source: ImageSource::Item(image),
             focus_handle: cx.focus_handle(),
             is_bare: false,
+            loading: LoadingGate::new(),
             _subscription: Some(subscription),
         }
     }
@@ -56,6 +77,7 @@ impl ImageView {
             source: ImageSource::File(path),
             focus_handle: cx.focus_handle(),
             is_bare: false,
+            loading: LoadingGate::new(),
             _subscription: None,
         }
     }
@@ -65,6 +87,7 @@ impl ImageView {
             source: ImageSource::Data(image),
             focus_handle: cx.focus_handle(),
             is_bare: false,
+            loading: LoadingGate::new(),
             _subscription: None,
         }
     }
@@ -88,38 +111,163 @@ impl Focusable for ImageView {
 
 impl Render for ImageView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let picture = match &self.source {
-            ImageSource::Item(image) => img(image.read(cx).image.clone()),
-            ImageSource::File(path) => img(path.clone()),
-            ImageSource::Data(image) => img(image.clone()),
+        let path = match &self.source {
+            ImageSource::Item(image) => image.read(cx).abs_path(cx),
+            ImageSource::File(path) => Some(path.clone()),
+            ImageSource::Data(_) => None,
         };
+        let error_reason = Rc::new(RefCell::new(None));
+        let (source, load_result): (gpui::ImageSource, _) = match &self.source {
+            ImageSource::Item(image) => {
+                let image = image.read(cx).image.clone();
+                let result = cx.fetch_asset::<DecodedImageAsset>(&image);
+                let error_reason = error_reason.clone();
+                let source = gpui::ImageSource::from(move |window: &mut Window, cx: &mut App| {
+                    let result = window.use_asset::<DecodedImageAsset>(&image, cx);
+                    record_image_error(&error_reason, &result);
+                    result
+                });
+                (source, result)
+            }
+            ImageSource::File(path) => {
+                let resource = Resource::Path(path.clone().into());
+                let result = cx.fetch_asset::<ImgResourceLoader>(&resource);
+                let error_reason = error_reason.clone();
+                let source = gpui::ImageSource::from(move |window: &mut Window, cx: &mut App| {
+                    let result = window.use_asset::<ImgResourceLoader>(&resource, cx);
+                    record_image_error(&error_reason, &result);
+                    result
+                });
+                (source, result)
+            }
+            ImageSource::Data(image) => {
+                let image = image.clone();
+                let result = cx.fetch_asset::<DecodedImageAsset>(&image);
+                let error_reason = error_reason.clone();
+                let source = gpui::ImageSource::from(move |window: &mut Window, cx: &mut App| {
+                    let result = window.use_asset::<DecodedImageAsset>(&image, cx);
+                    record_image_error(&error_reason, &result);
+                    result
+                });
+                (source, result)
+            }
+        };
+        record_image_error(&error_reason, &load_result);
+        self.loading.set_loading(load_result.is_none(), cx);
+        let warning_color = ui::waiting_color(cx);
+        let preview = img(source)
+            .object_fit(ObjectFit::Contain)
+            .max_w_full()
+            .max_h_full()
+            .debug_selector(|| "image-preview".into())
+            .with_fallback({
+                let path = path.clone();
+                let error_reason = error_reason.clone();
+                move || {
+                    let reason = error_reason
+                        .borrow()
+                        .clone()
+                        .unwrap_or_else(|| SharedString::new_static("Could not open image"));
+                    image_error_state(path.clone(), reason, warning_color)
+                }
+            });
+        let is_bare = self.is_bare;
         v_flex()
             .size_full()
+            .relative()
             .track_focus(&self.focus_handle)
             .key_context("ImageView")
-            .when(!self.is_bare, |this| {
-                this.bg(cx.theme().colors().editor_background)
-            })
             .items_center()
             .justify_center()
             .overflow_hidden()
-            .map(|this| {
-                let preview = picture
-                    .object_fit(ObjectFit::Contain)
-                    .debug_selector(|| "image-preview".into());
-                if !self.is_bare {
-                    return this.child(preview.size_full());
-                }
-                // No larger than the picture, so that a click beside it is one on what is below.
+            .p(px(16.))
+            .child(
+                div()
+                    .relative()
+                    .max_w_full()
+                    .max_h_full()
+                    // No larger than the picture, so that a click beside it is one on what is below.
+                    .when(is_bare, |this| {
+                        this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    })
+                    .child(transparency_pattern())
+                    .child(preview),
+            )
+            .when(self.loading.placeholder_visible(), |this| {
                 this.child(
-                    div()
-                        .max_w_full()
-                        .max_h_full()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(preview.max_w_full().max_h_full()),
+                    v_flex()
+                        .absolute()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .debug_selector(|| "image-loading".into())
+                        .child(Spinner::new("image-loading").size(IconSize::Medium)),
                 )
             })
     }
+}
+
+fn record_image_error(
+    error_reason: &Rc<RefCell<Option<SharedString>>>,
+    result: &Option<Result<Arc<gpui::RenderImage>, gpui::ImageCacheError>>,
+) {
+    if let Some(Err(error)) = result {
+        *error_reason.borrow_mut() = Some(error.to_string().into());
+    }
+}
+
+fn image_error_state(
+    path: Option<PathBuf>,
+    reason: SharedString,
+    warning_color: Color,
+) -> AnyElement {
+    div()
+        .debug_selector(|| "image-error".into())
+        .child(media_error_state(
+            SharedString::new_static("Could not open file"),
+            reason,
+            path,
+            warning_color,
+            "image-open-with-system",
+        ))
+        .into_any_element()
+}
+
+fn transparency_pattern() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        |bounds, (), window, cx| {
+            let color = light_fill(0.09, cx);
+            let cell = 8.;
+            let columns = (f32::from(bounds.size.width) / cell).ceil() as i32;
+            let rows = (f32::from(bounds.size.height) / cell).ceil() as i32;
+            let left_edge = f32::from(bounds.origin.x);
+            let top_edge = f32::from(bounds.origin.y);
+            let right_edge = f32::from(bounds.right());
+            let bottom_edge = f32::from(bounds.bottom());
+            for row in 0..rows {
+                for column in (row % 2..columns).step_by(2) {
+                    let left = (left_edge + cell * column as f32).max(left_edge);
+                    let top = (top_edge + cell * row as f32).max(top_edge);
+                    let right = (left + cell).min(right_edge);
+                    let bottom = (top + cell).min(bottom_edge);
+                    if left < right && top < bottom {
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(px(left), px(top)),
+                                size(px(right - left), px(bottom - top)),
+                            ),
+                            color,
+                        ));
+                    }
+                }
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 impl Item for ImageView {

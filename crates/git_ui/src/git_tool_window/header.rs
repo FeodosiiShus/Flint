@@ -7,8 +7,8 @@ use gpui::{
     anchored, canvas, deferred, px,
 };
 use ui::{
-    CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, IconButton, IconButtonShape,
-    PopoverMenu, TextSize, Tooltip, prelude::*,
+    CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, IconButton, PopoverMenu, TextSize,
+    Tooltip, prelude::*, tab_row_button,
 };
 use util::ResultExt as _;
 
@@ -28,7 +28,7 @@ const MAX_TAB_WIDTH: Pixels = px(400.);
 const PILL_HORIZONTAL_OFFSET: Pixels = px(1.);
 const PILL_FULL_HEIGHT: f32 = 28.;
 const PILL_MIN_VERTICAL_OFFSET: f32 = 8.;
-const TOOLBAR_BUTTON_SIZE: Pixels = px(22.);
+const TOOLBAR_BUTTON_SIZE: Pixels = px(28.);
 const CLOSE_TAB_TOOLTIP: &str = "Close tab";
 const OPEN_LOG_TAB_TEXT: &str = "Open New Git Log Tab";
 const SHOW_HIDDEN_TABS_TEXT: &str = "Show Hidden Tabs";
@@ -410,7 +410,11 @@ impl GitToolWindowHeader {
             .into_any_element()
     }
 
-    fn render_hidden_tabs_button(&self, hidden: Vec<(ContentTabKey, SharedString)>) -> AnyElement {
+    fn render_hidden_tabs_button(
+        &self,
+        hidden: Vec<(ContentTabKey, SharedString)>,
+        cx: &App,
+    ) -> AnyElement {
         let tool_window = self.tool_window.clone();
         div()
             .ml_auto()
@@ -440,12 +444,14 @@ impl GitToolWindowHeader {
                             }))
                         })
                         .trigger_with_tooltip(
-                            IconButton::new(
-                                "git-tool-window-hidden-tabs-button",
-                                IconName::Ellipsis,
-                            )
-                            .shape(IconButtonShape::Square)
-                            .icon_size(IconSize::Medium),
+                            tab_row_button(
+                                IconButton::new(
+                                    "git-tool-window-hidden-tabs-button",
+                                    IconName::Ellipsis,
+                                )
+                                .icon_size(IconSize::Medium),
+                                cx,
+                            ),
                             move |_, cx| {
                                 Tooltip::with_meta(
                                     SHOW_HIDDEN_TABS_TEXT,
@@ -522,7 +528,7 @@ impl Render for GitToolWindowHeader {
         let tab_list_anchor = self.tab_list_anchor.clone();
         let header = cx.weak_entity();
         let hidden_tabs_button = (layout.has_dropped_tabs && !hidden_tabs.is_empty())
-            .then(|| self.render_hidden_tabs_button(hidden_tabs));
+            .then(|| self.render_hidden_tabs_button(hidden_tabs, cx));
 
         h_flex()
             .id("git-tool-window-header-tabs")

@@ -313,9 +313,9 @@ fn a_subagents_model_line_lists_what_it_knows() {
 
 #[test]
 fn one_changed_file_is_singular() {
-    assert_eq!(files_changed_label(0), "0 Files Changed");
-    assert_eq!(files_changed_label(1), "1 File Changed");
-    assert_eq!(files_changed_label(2), "2 Files Changed");
+    assert_eq!(files_changed_label(0), "0 files changed");
+    assert_eq!(files_changed_label(1), "1 file changed");
+    assert_eq!(files_changed_label(2), "2 files changed");
 }
 
 #[test]

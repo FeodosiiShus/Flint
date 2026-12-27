@@ -13,15 +13,14 @@ use std::{
 use editor::{Editor, MultiBufferOffset};
 use gpui::{
     AnyElement, AnyWindowHandle, App, Context, Entity, Focusable as _, FontWeight, HighlightStyle,
-    Pixels, ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window, px, uniform_list,
+    ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window, px, uniform_list,
 };
-use ui::{DENSE_ROW_HEIGHT, HighlightedLabel, ListItem, LoadingGate, prelude::*};
+use ui::{HighlightedLabel, LIST_ROW_HEIGHT, ListItem, LoadingGate, Spinner, prelude::*};
 use workspace::AppState;
 
 use super::composer::ComposerArea;
 use crate::{
     harness::Harness,
-    text_style::AgentText,
     thread::{
         OptionCategory, SlashCommand, ThreadOption,
         mentions::{self, FileIndex},
@@ -34,8 +33,6 @@ pub(crate) const MENTION_SEARCH_DELAY: Duration = Duration::from_millis(40);
 const MENTION_INDEX_LIFETIME: Duration = Duration::from_secs(20);
 const MAX_FILE_SUGGESTIONS: usize = 50;
 const MAX_MODEL_SUGGESTIONS: usize = 50;
-/// The room around the text of a suggestion.
-const SUGGESTION_PADDING: Pixels = px(8.);
 const MAX_VISIBLE_SUGGESTIONS: usize = 8;
 
 /// What the composer can complete at the cursor.
@@ -596,15 +593,25 @@ pub(crate) trait Completes: Sized + 'static {
             .filter(|suggestions| self.shows(suggestions))?;
         if suggestions.items.is_empty() {
             return Some(
-                div()
+                v_flex()
                     .id("composer-suggestions")
                     .popup_surface(cx)
-                    .px_3()
-                    .py_2()
+                    .p(px(6.))
                     .child(
-                        Label::new("Searching files…")
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
+                        h_flex()
+                            .h(LIST_ROW_HEIGHT)
+                            .px(px(8.))
+                            .gap(px(8.))
+                            .child(
+                                Spinner::new("composer-suggestions-spinner")
+                                    .size(IconSize::Small)
+                                    .color(Color::Muted),
+                            )
+                            .child(
+                                Label::new("Searching files…")
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder),
+                            ),
                     )
                     .into_any_element(),
             );
@@ -626,13 +633,13 @@ pub(crate) trait Completes: Sized + 'static {
         )
         .debug_selector(|| "composer-suggestion-list".into())
         .track_scroll(&self.completion().suggestion_scroll)
-        .h(suggestion_height(cx) * count.min(MAX_VISIBLE_SUGGESTIONS) as f32)
+        .h(LIST_ROW_HEIGHT * count.min(MAX_VISIBLE_SUGGESTIONS) as f32)
         .min_h_0();
         Some(
             v_flex()
                 .id("composer-suggestions")
                 .popup_surface(cx)
-                .p_1()
+                .p(px(6.))
                 .min_h_0()
                 .child(list)
                 .into_any_element(),
@@ -721,11 +728,6 @@ fn model_tags(option: Option<&ThreadOption>, query: &str) -> Vec<Suggestion> {
         .collect()
 }
 
-/// How high every row of the list is.
-fn suggestion_height(cx: &App) -> Pixels {
-    (AgentText::Body.row_height(cx) + SUGGESTION_PADDING).max(DENSE_ROW_HEIGHT)
-}
-
 fn selected_match_highlight(cx: &App) -> HighlightStyle {
     HighlightStyle {
         color: Some(cx.theme().colors().text),
@@ -771,15 +773,17 @@ fn render_suggestion<T: Completes>(
             None,
         ),
     };
-    let row = ListItem::dense(("composer-suggestion", index))
+    let row = ListItem::new(("composer-suggestion", index))
+        .horizontal_padding(px(8.), px(8.))
+        .rounded()
         .toggle_state(selected)
         .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
         .child(
             h_flex()
-                .h(suggestion_height(cx))
+                .h(LIST_ROW_HEIGHT)
                 .w_full()
                 .min_w_0()
-                .gap_2()
+                .gap(px(8.))
                 .child(label)
                 .when_some(hint, |this, hint| {
                     this.child(

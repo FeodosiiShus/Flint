@@ -11,7 +11,7 @@ use gpui::{
 use project::git_store::{Repository, RepositoryEvent};
 use std::sync::Arc;
 use time::{OffsetDateTime, UtcOffset};
-use ui::{Divider, ListItem, ListItemSpacing, LoadingGate, WithScrollbar, prelude::*};
+use ui::{Divider, ListItem, LoadingGate, Spinner, WithScrollbar, prelude::*, strong_text};
 use util::ResultExt as _;
 use workspace::{
     Workspace,
@@ -21,9 +21,6 @@ use workspace::{
 pub const COMPARE_COMMIT_LIMIT: usize = 500;
 const SHORT_SHA_LENGTH: usize = 8;
 const CURRENT_HEAD_REVISION: &str = "HEAD";
-// IntelliJ's compare tab is two log panels whose changes tree takes the right
-// part of each panel, like the log's 0.7 table split.
-const COMMIT_LIST_FRACTION: f32 = 0.7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompareSide {
@@ -306,6 +303,7 @@ impl CompareView {
         view: &WeakEntity<Self>,
         repository: &WeakEntity<Repository>,
         workspace: &WeakEntity<Workspace>,
+        cx: &App,
     ) -> ListItem {
         let sha = commit.sha.clone();
         let repository = repository.clone();
@@ -316,9 +314,7 @@ impl CompareView {
             commit.author_name,
             format_commit_time(commit.commit_timestamp)
         );
-        ListItem::new((id_prefix, index))
-            .inset(true)
-            .spacing(ListItemSpacing::Dense)
+        ListItem::dense((id_prefix, index))
             .toggle_state(selected)
             .start_slot(
                 Icon::new(IconName::GitCommit)
@@ -329,22 +325,28 @@ impl CompareView {
                 h_flex()
                     .w_full()
                     .min_w_0()
-                    .gap_2()
+                    .gap(px(8.))
                     .child(
                         Label::new(short_sha(&commit.sha))
                             .size(LabelSize::Small)
-                            .color(Color::Muted),
+                            .buffer_font(cx)
+                            .color(Color::Placeholder),
                     )
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Label::new(commit.subject.clone()).truncate()),
+                        div().flex_1().min_w_0().child(
+                            Label::new(commit.subject.clone())
+                                .color(if selected {
+                                    Color::Custom(strong_text(cx))
+                                } else {
+                                    Color::Default
+                                })
+                                .truncate(),
+                        ),
                     )
                     .child(
                         Label::new(author_and_time)
                             .size(LabelSize::Small)
-                            .color(Color::Muted),
+                            .color(Color::Placeholder),
                     ),
             )
             .on_click(move |event: &ClickEvent, window, cx| {
@@ -386,14 +388,17 @@ impl CompareView {
                 .into_any_element()
         };
         match list {
-            CommitList::Loading => {
-                let text = if self.loading.placeholder_visible() {
-                    "Loading commits…"
-                } else {
-                    ""
-                };
-                message(text.into(), Color::Muted)
-            }
+            CommitList::Loading if self.loading.placeholder_visible() => h_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .child(Spinner::new(SharedString::from(format!(
+                    "compare-loading-{id_prefix}"
+                ))))
+                .child(Label::new("Loading commits…").color(Color::Muted))
+                .into_any_element(),
+            CommitList::Loading => div().size_full().into_any_element(),
             CommitList::Failed(error) => message(error.clone(), Color::Error),
             CommitList::Loaded(commits) if commits.is_empty() => message(empty_text, Color::Muted),
             CommitList::Loaded(commits) => {
@@ -401,7 +406,7 @@ impl CompareView {
                 let repository = self.repository.downgrade();
                 let workspace = self.workspace.clone();
                 let view = cx.weak_entity();
-                uniform_list(id_prefix, commits.len(), move |range, _window, _cx| {
+                uniform_list(id_prefix, commits.len(), move |range, _window, cx| {
                     range
                         .filter_map(|index| {
                             commits.get(index).map(|commit| {
@@ -414,6 +419,7 @@ impl CompareView {
                                     &view,
                                     &repository,
                                     &workspace,
+                                    cx,
                                 )
                             })
                         })
@@ -426,47 +432,54 @@ impl CompareView {
         }
     }
 
-    fn render_heading(heading: SharedString, list: &CommitList, cx: &App) -> Div {
+    fn render_heading(heading: SharedString, list: &CommitList) -> Div {
         h_flex()
             .w_full()
-            .px_2()
-            .py_1()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().colors().border)
-            .child(Label::new(heading).size(LabelSize::Small))
+            .h(px(40.))
+            .px(px(8.))
+            .gap(px(8.))
+            .min_w_0()
+            .child(div().min_w_0().child(Label::new(heading).truncate()))
             .when_some(list.count_label(), |this, count| {
-                this.child(Label::new(count).size(LabelSize::Small).color(Color::Muted))
+                this.child(
+                    Label::new(count)
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder),
+                )
             })
     }
 }
 
 impl CompareView {
-    fn render_panel(
-        heading: Div,
-        body: Stateful<Div>,
-        changes: Entity<ChangesBrowser>,
-        cx: &App,
-    ) -> Div {
+    fn render_panel(heading: Div, body: Stateful<Div>, changes: Entity<ChangesBrowser>) -> Div {
         h_flex()
             .flex_1()
             .min_h_0()
             .w_full()
+            .items_stretch()
             .child(
                 v_flex()
                     .h_full()
                     .min_w_0()
-                    .w(relative(COMMIT_LIST_FRACTION))
+                    .flex_1()
+                    .px(px(8.))
                     .child(heading)
                     .child(body),
             )
             .child(
-                div()
+                h_flex()
+                    .flex_none()
                     .h_full()
-                    .min_w_0()
-                    .flex_1()
-                    .border_l_1()
-                    .border_color(cx.theme().colors().border)
+                    .py(px(12.))
+                    .items_stretch()
+                    .child(Divider::vertical().h_full()),
+            )
+            .child(
+                v_flex()
+                    .w(px(320.))
+                    .h_full()
+                    .flex_none()
+                    .px(px(8.))
                     .child(changes),
             )
     }
@@ -482,10 +495,6 @@ impl Focusable for CompareView {
 
 impl Item for CompareView {
     type Event = ItemEvent;
-
-    fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
-        Some(Icon::new(IconName::GitBranch).color(Color::Muted))
-    }
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
         self.refs.tab_title()
@@ -503,9 +512,9 @@ impl Item for CompareView {
 impl Render for CompareView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selected_only_heading =
-            Self::render_heading(self.refs.selected_only_heading(), &self.selected_only, cx);
+            Self::render_heading(self.refs.selected_only_heading(), &self.selected_only);
         let current_only_heading =
-            Self::render_heading(self.refs.current_only_heading(), &self.current_only, cx);
+            Self::render_heading(self.refs.current_only_heading(), &self.current_only);
 
         let mut selected_only_body = div()
             .id("compare-selected-only-body")
@@ -545,18 +554,28 @@ impl Render for CompareView {
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().colors().editor_background)
+            .child(ui::background_image_layer(
+                ui::BackgroundImageTarget::EditorAndTools,
+                ui::BackgroundImageArea::Window,
+                cx.theme().colors().editor_background,
+                true,
+                gpui::Corners::default(),
+            ))
             .child(Self::render_panel(
                 selected_only_heading,
                 selected_only_body,
                 self.selected_only_changes.clone(),
-                cx,
             ))
-            .child(Divider::horizontal())
+            .child(
+                h_flex()
+                    .flex_none()
+                    .px(px(16.))
+                    .child(Divider::horizontal()),
+            )
             .child(Self::render_panel(
                 current_only_heading,
                 current_only_body,
                 self.current_only_changes.clone(),
-                cx,
             ))
     }
 }

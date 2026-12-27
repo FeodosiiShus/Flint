@@ -164,7 +164,7 @@ fn show_install_error(
     workspace.show_notification(notification_id, cx, |cx| {
         cx.new(|cx| {
             MessageNotification::new(message.clone(), cx)
-                .content_icon(IconName::XCircle, Color::Error)
+                .content_icon(IconName::XCircle, Color::Custom(ui::danger_color(cx)))
                 .copy_text(message)
                 .show_suppress_button(false)
                 .secondary_content(format!(

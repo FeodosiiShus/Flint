@@ -6,6 +6,7 @@ mod accessibility;
 mod design_details;
 pub(crate) mod gutter_geometry;
 mod header;
+mod header_parts;
 pub(crate) mod inlay_hint_pill;
 mod inspection_widget;
 mod mouse;
@@ -19,7 +20,7 @@ use gutter_geometry::{
 #[cfg(test)]
 pub(crate) use header::StickyHeader;
 pub use header::file_status_label_color;
-pub(crate) use header::{header_jump_data, render_buffer_header};
+pub(crate) use header::{buffer_header_geometry, header_jump_data, render_buffer_header};
 
 use crate::{
     BUFFER_HEADER_PADDING, BlockId, ChunkRendererContext, ChunkReplacement, CodeActionSource,
@@ -43,8 +44,8 @@ use crate::{
     },
     git::blame::{BlameRenderer, GitBlame, GlobalBlameRenderer},
     hover_popover::{
-        self, HOVER_POPOVER_GAP, MIN_POPOVER_CHARACTER_WIDTH, MIN_POPOVER_LINE_HEIGHT,
-        POPOVER_RIGHT_OFFSET,
+        self, HOVER_POPOVER_CLEARANCE, HOVER_POPOVER_STACK_GAP, MIN_POPOVER_CHARACTER_WIDTH,
+        MIN_POPOVER_LINE_HEIGHT, POPOVER_RIGHT_OFFSET,
     },
     inlay_hint_settings,
     scroll::{
@@ -103,7 +104,9 @@ use text::{BufferId, ToPoint as _};
 use theme::{ActiveTheme, Appearance, PlayerColor};
 use theme_settings::BufferLineHeight;
 use ui::utils::ensure_minimum_contrast;
-use ui::{ButtonLike, POPOVER_Y_PADDING, Tooltip, prelude::*, scrollbars::ShowScrollbar};
+use ui::{
+    ButtonLike, POPOVER_Y_PADDING, Tooltip, prelude::*, scrollbars::ShowScrollbar, separator_color,
+};
 use unicode_segmentation::UnicodeSegmentation;
 use util::{ResultExt, debug_panic};
 use workspace::{
@@ -2124,13 +2127,16 @@ impl EditorElement {
 
         if let Some(mut element) = maybe_element {
             let size = element.layout_as_root(AvailableSpace::min_size(), window, cx);
-            let overall_height = size.height + HOVER_POPOVER_GAP;
+            let overall_height = size.height + HOVER_POPOVER_CLEARANCE;
             let popover_origin = if target_point.y > overall_height {
-                point(target_point.x, target_point.y - size.height)
+                point(
+                    target_point.x,
+                    target_point.y - HOVER_POPOVER_CLEARANCE - size.height,
+                )
             } else {
                 point(
                     target_point.x,
-                    target_point.y + line_height + HOVER_POPOVER_GAP,
+                    target_point.y + line_height + HOVER_POPOVER_CLEARANCE,
                 )
             };
 
@@ -3300,41 +3306,15 @@ impl EditorElement {
         Some((element, final_size, row, x_offset))
     }
 
-    /// The spacer pattern period must be an even factor of the line height, so
-    /// that two consecutive spacer blocks can render contiguously without an
-    /// obvious break in the pattern.
-    ///
-    /// Two consecutive spacers can appear when the other side has a diff hunk
-    /// and a custom block next to each other (e.g. merge conflict buttons).
-    fn spacer_pattern_period(line_height: f32, target_height: f32) -> f32 {
-        let k_approx = line_height / (2.0 * target_height);
-        let k_floor = (k_approx.floor() as u32).max(1);
-        let k_ceil = (k_approx.ceil() as u32).max(1);
-
-        let size_floor = line_height / (2 * k_floor) as f32;
-        let size_ceil = line_height / (2 * k_ceil) as f32;
-
-        if (size_floor - target_height).abs() <= (size_ceil - target_height).abs() {
-            size_floor
-        } else {
-            size_ceil
-        }
-    }
-
     pub fn render_spacer_block(
         block_id: BlockId,
         block_height: u32,
         line_height: Pixels,
         indent_guide_padding: Pixels,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &App,
     ) -> AnyElement {
-        let target_size = 16.0;
-        let scale = window.scale_factor();
-        let pattern_size =
-            Self::spacer_pattern_period(f32::from(line_height) * scale, target_size * scale);
-        let color = cx.theme().colors().panel_background;
-        let background = pattern_slash(color, 2.0, pattern_size - 2.0);
+        let background = pattern_slash(separator_color(cx), 1.0, 7.0);
 
         div()
             .id(block_id)
@@ -3697,6 +3677,7 @@ impl EditorElement {
         }
 
         let cursor_row_layout = &line_layouts[cursor.row().minus(start_row) as usize];
+        let anchor_offset = self.editor.read(cx).context_menu_anchor_offset();
         let target_position = content_origin
             + gpui::Point {
                 x: cmp::max(
@@ -3705,7 +3686,7 @@ impl EditorElement {
                         ScrollPixelOffset::from(
                             cursor_row_layout.x_for_index(cursor.column() as usize),
                         ) - scroll_pixel_position.x,
-                    ),
+                    ) - anchor_offset,
                 ),
                 y: cmp::max(
                     px(0.),
@@ -3923,9 +3904,10 @@ impl EditorElement {
         };
         window.with_text_style(Some(text_style), |window| {
             // If the max height won't fit below and there is more space above, put it above the line.
-            let bottom_y_when_flipped = target_position.y - line_height;
+            let bottom_y_when_flipped = target_position.y - line_height - MENU_GAP;
+            let below_y = target_position.y + MENU_GAP;
             let available_above = bottom_y_when_flipped - text_hitbox.top();
-            let available_below = text_hitbox.bottom() - target_position.y;
+            let available_below = text_hitbox.bottom() - below_y;
             let y_overflows_below = max_height > available_below;
             let mut y_flipped = match placement {
                 Some(ContextMenuPlacement::Above) => true,
@@ -3944,7 +3926,7 @@ impl EditorElement {
             // If the min height doesn't fit within text bounds, instead fit within the window.
             if height < min_height {
                 let available_above = bottom_y_when_flipped;
-                let available_below = viewport_bounds.bottom() - target_position.y;
+                let available_below = viewport_bounds.bottom() - below_y;
                 let (y_flipped_override, height_override) = match placement {
                     Some(ContextMenuPlacement::Above) => {
                         (true, cmp::min(available_above, min_height))
@@ -3993,7 +3975,7 @@ impl EditorElement {
                 y: if y_flipped {
                     bottom_y_when_flipped
                 } else {
-                    target_position.y
+                    below_y
                 },
             };
 
@@ -4219,7 +4201,7 @@ impl EditorElement {
                         .min(Pixels::ZERO);
                 match position {
                     itertools::Position::Middle | itertools::Position::Last => {
-                        overall_height += HOVER_POPOVER_GAP
+                        overall_height += HOVER_POPOVER_STACK_GAP
                     }
                     _ => {}
                 }
@@ -4243,7 +4225,7 @@ impl EditorElement {
                 .occlude()
                 .on_mouse_move(|_, _, cx| cx.stop_propagation())
                 .into_any_element();
-            occlusion.layout_as_root(size(width, HOVER_POPOVER_GAP).into(), window, cx);
+            occlusion.layout_as_root(size(width, HOVER_POPOVER_STACK_GAP).into(), window, cx);
             window.defer_draw(occlusion, origin, 2, None);
         }
 
@@ -4253,7 +4235,7 @@ impl EditorElement {
             window: &mut Window,
             cx: &mut App,
         ) {
-            let mut current_y = hovered_point.y;
+            let mut current_y = hovered_point.y - HOVER_POPOVER_CLEARANCE;
             for (position, popover) in measured_hover_popovers.into_iter().with_position() {
                 let size = popover.size;
                 let popover_origin = point(
@@ -4263,11 +4245,12 @@ impl EditorElement {
 
                 window.defer_draw(popover.element, popover_origin, 2, None);
                 if position != itertools::Position::Last {
-                    let origin = point(popover_origin.x, popover_origin.y - HOVER_POPOVER_GAP);
+                    let origin =
+                        point(popover_origin.x, popover_origin.y - HOVER_POPOVER_STACK_GAP);
                     draw_occluder(size.width, origin, window, cx);
                 }
 
-                current_y = popover_origin.y - HOVER_POPOVER_GAP;
+                current_y = popover_origin.y - HOVER_POPOVER_STACK_GAP;
             }
         }
 
@@ -4278,7 +4261,7 @@ impl EditorElement {
             window: &mut Window,
             cx: &mut App,
         ) {
-            let mut current_y = hovered_point.y + line_height;
+            let mut current_y = hovered_point.y + line_height + HOVER_POPOVER_CLEARANCE;
             for (position, popover) in measured_hover_popovers.into_iter().with_position() {
                 let size = popover.size;
                 let popover_origin = point(hovered_point.x + popover.horizontal_offset, current_y);
@@ -4289,7 +4272,7 @@ impl EditorElement {
                     draw_occluder(size.width, origin, window, cx);
                 }
 
-                current_y = popover_origin.y + size.height + HOVER_POPOVER_GAP;
+                current_y = popover_origin.y + size.height + HOVER_POPOVER_STACK_GAP;
             }
         }
 
@@ -4300,7 +4283,7 @@ impl EditorElement {
         };
 
         let can_place_above = {
-            let mut current_y = hovered_point.y;
+            let mut current_y = hovered_point.y - HOVER_POPOVER_CLEARANCE;
             measured_hover_popovers.iter().all(|popover| {
                 let size = popover.size;
                 let popover_origin = point(
@@ -4308,18 +4291,18 @@ impl EditorElement {
                     current_y - size.height,
                 );
                 let bounds = Bounds::new(popover_origin, size);
-                current_y = popover_origin.y - HOVER_POPOVER_GAP;
+                current_y = popover_origin.y - HOVER_POPOVER_STACK_GAP;
                 bounds.is_contained_within(hitbox) && !intersects_menu(bounds)
             })
         };
 
         let can_place_below = || {
-            let mut current_y = hovered_point.y + line_height;
+            let mut current_y = hovered_point.y + line_height + HOVER_POPOVER_CLEARANCE;
             measured_hover_popovers.iter().all(|popover| {
                 let size = popover.size;
                 let popover_origin = point(hovered_point.x + popover.horizontal_offset, current_y);
                 let bounds = Bounds::new(popover_origin, size);
-                current_y = popover_origin.y + size.height + HOVER_POPOVER_GAP;
+                current_y = popover_origin.y + size.height + HOVER_POPOVER_STACK_GAP;
                 bounds.is_contained_within(hitbox) && !intersects_menu(bounds)
             })
         };
@@ -4352,21 +4335,24 @@ impl EditorElement {
                 let possible_origins = [
                     // left of context menu
                     point(
-                        menu.bounds.left() - total_width - HOVER_POPOVER_GAP,
+                        menu.bounds.left() - total_width - HOVER_POPOVER_STACK_GAP,
                         y_for_horizontal_positioning,
                     ),
                     // right of context menu
                     point(
-                        menu.bounds.right() + HOVER_POPOVER_GAP,
+                        menu.bounds.right() + HOVER_POPOVER_STACK_GAP,
                         y_for_horizontal_positioning,
                     ),
                     // top of context menu
                     point(
                         menu.bounds.left(),
-                        menu.bounds.top() - overall_height - HOVER_POPOVER_GAP,
+                        menu.bounds.top() - overall_height - HOVER_POPOVER_STACK_GAP,
                     ),
                     // bottom of context menu
-                    point(menu.bounds.left(), menu.bounds.bottom() + HOVER_POPOVER_GAP),
+                    point(
+                        menu.bounds.left(),
+                        menu.bounds.bottom() + HOVER_POPOVER_STACK_GAP,
+                    ),
                 ];
                 possible_origins.into_iter().find(|&origin| {
                     Bounds::new(origin, size(total_width, overall_height))
@@ -4385,7 +4371,7 @@ impl EditorElement {
                         draw_occluder(size.width, origin, window, cx);
                     }
 
-                    current_y = popover_origin.y + size.height + HOVER_POPOVER_GAP;
+                    current_y = popover_origin.y + size.height + HOVER_POPOVER_STACK_GAP;
                 }
             } else {
                 // fallback to existing above/below cursor logic
@@ -4655,11 +4641,17 @@ impl EditorElement {
             let initial_x = target_point.x + horizontal_offset;
             (
                 Bounds::new(
-                    point(initial_x, target_point.y - actual_size.height),
+                    point(
+                        initial_x,
+                        target_point.y - HOVER_POPOVER_CLEARANCE - actual_size.height,
+                    ),
                     actual_size,
                 ),
                 Bounds::new(
-                    point(initial_x, target_point.y + line_height + HOVER_POPOVER_GAP),
+                    point(
+                        initial_x,
+                        target_point.y + line_height + HOVER_POPOVER_CLEARANCE,
+                    ),
                     actual_size,
                 ),
             )
@@ -4692,21 +4684,24 @@ impl EditorElement {
                 let possible_origins = [
                     // left of context menu
                     point(
-                        menu.bounds.left() - actual_size.width - HOVER_POPOVER_GAP,
+                        menu.bounds.left() - actual_size.width - HOVER_POPOVER_STACK_GAP,
                         y_for_horizontal_positioning,
                     ),
                     // right of context menu
                     point(
-                        menu.bounds.right() + HOVER_POPOVER_GAP,
+                        menu.bounds.right() + HOVER_POPOVER_STACK_GAP,
                         y_for_horizontal_positioning,
                     ),
                     // top of context menu
                     point(
                         menu.bounds.left(),
-                        menu.bounds.top() - actual_size.height - HOVER_POPOVER_GAP,
+                        menu.bounds.top() - actual_size.height - HOVER_POPOVER_STACK_GAP,
                     ),
                     // bottom of context menu
-                    point(menu.bounds.left(), menu.bounds.bottom() + HOVER_POPOVER_GAP),
+                    point(
+                        menu.bounds.left(),
+                        menu.bounds.bottom() + HOVER_POPOVER_STACK_GAP,
+                    ),
                 ];
                 possible_origins
                     .into_iter()
@@ -11188,7 +11183,6 @@ mod tests {
     use log::info;
     use lsp::DiagnosticSeverity;
     use multi_buffer::PathKey;
-    use rand::{RngCore, rngs::StdRng};
     use std::num::NonZeroU32;
     use text::PointUtf16;
     use util::test::sample_text;
@@ -13468,21 +13462,6 @@ mod tests {
     }
 
     #[test]
-    fn test_spacer_pattern_period() {
-        // line height is smaller than target height, so we just return half the line height
-        assert_eq!(EditorElement::spacer_pattern_period(10.0, 20.0), 5.0);
-
-        // line height is exactly half the target height, perfect match
-        assert_eq!(EditorElement::spacer_pattern_period(20.0, 10.0), 10.0);
-
-        // line height is close to half the target height
-        assert_eq!(EditorElement::spacer_pattern_period(20.0, 9.0), 10.0);
-
-        // line height is close to 1/4 the target height
-        assert_eq!(EditorElement::spacer_pattern_period(20.0, 4.8), 5.0);
-    }
-
-    #[test]
     fn cursor_animation_supports_bar_and_block_shapes() {
         assert!(cursor_shape_supports_cursor_animation(CursorShape::Bar));
         assert!(cursor_shape_supports_cursor_animation(CursorShape::Block));
@@ -13490,18 +13469,6 @@ mod tests {
             CursorShape::Underline
         ));
         assert!(!cursor_shape_supports_cursor_animation(CursorShape::Hollow));
-    }
-
-    #[gpui::test(iterations = 100)]
-    fn test_random_spacer_pattern_period(mut rng: StdRng) {
-        let line_height = rng.next_u32() as f32;
-        let target_height = rng.next_u32() as f32;
-
-        let result = EditorElement::spacer_pattern_period(line_height, target_height);
-
-        let k = line_height / result;
-        assert!(k - k.round() < 0.0000001); // approximately integer
-        assert!((k.round() as u32).is_multiple_of(2));
     }
 
     #[test]

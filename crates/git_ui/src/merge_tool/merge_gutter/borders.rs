@@ -6,6 +6,7 @@ use gpui::{
     GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId,
     MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Position, Style, Window, fill, point, px,
 };
+use theme::ActiveTheme;
 
 use super::geometry::{PixelRect, chunk_border_line_rects, editor_border_lines};
 use super::pane::PaneGeometry;
@@ -15,7 +16,7 @@ use crate::merge_tool::merge_ribbons::wave::{
     wave_vertical_offset,
 };
 use crate::merge_tool::palette::highlights::PaneChange;
-use crate::merge_tool::palette::{change_colors, current_palette, hex_color};
+use crate::merge_tool::palette::{RESOLVED_OUTLINE_OPACITY, change_colors, wave_color};
 
 const VISIBLE_CULL_MARGIN: f32 = 4.0;
 const EMPTY_MARKER_WIDTH: f32 = 2.0;
@@ -173,10 +174,15 @@ impl MergeEditorOverlay {
                     line.double_line,
                     line.dotted,
                 );
+                let color = if line.dotted {
+                    colors.solid.opacity(RESOLVED_OUTLINE_OPACITY)
+                } else {
+                    colors.solid
+                };
                 for content_rect in content_rects {
                     let window_rect =
                         content_rect_to_window(content_rect.rect, area_left, scroll_x);
-                    rects.push((rect_bounds(window_rect), colors.solid));
+                    rects.push((rect_bounds(window_rect), color));
                 }
             }
             if change.word_diff_ready && !change.resolved {
@@ -306,7 +312,7 @@ impl Element for MergeEditorOverlay {
             rects,
             waves,
             fold_regions,
-            wave_color: hex_color(current_palette(cx).wave),
+            wave_color: wave_color(cx.theme()),
         })
     }
 

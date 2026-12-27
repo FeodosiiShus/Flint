@@ -304,16 +304,16 @@ impl Completion {
     fn notice(&self) -> Option<BranchNotice> {
         match self {
             Completion::CheckedOut { label } => {
-                Some(BranchNotice::info(format!("Checked out {label}")))
+                Some(BranchNotice::success(format!("Checked out {label}")))
             }
-            Completion::CheckedOutNewBranch { name, start } => Some(BranchNotice::info(format!(
-                "Checked out new branch {name} from {start}"
-            ))),
+            Completion::CheckedOutNewBranch { name, start } => Some(BranchNotice::success(
+                format!("Checked out new branch {name} from {start}"),
+            )),
             Completion::BranchCreated { name } => {
-                Some(BranchNotice::info(format!("Branch {name} was created")))
+                Some(BranchNotice::success(format!("Branch {name} was created")))
             }
             Completion::RebasedOnto { branch, base } => Some(
-                BranchNotice::info(format!("Checked out {branch} and rebased it on {base}"))
+                BranchNotice::success(format!("Checked out {branch} and rebased it on {base}"))
                     .title("Rebase successful"),
             ),
             Completion::Silent => None,

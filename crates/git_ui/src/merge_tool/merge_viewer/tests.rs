@@ -7,11 +7,7 @@ use settings::SettingsStore;
 use super::{
     Appearance, MergeViewer, RediffState, ViewerNotification,
     operations::PopupAction,
-    panes::{
-        ABORT_RESOLVE_LABEL, CONFLICT_INVALID_TEXT, ERROR_NOTIFICATION_BACKGROUND_DARK,
-        ERROR_NOTIFICATION_BACKGROUND_LIGHT, ERROR_NOTIFICATION_BORDER_DARK,
-        ERROR_NOTIFICATION_BORDER_LIGHT,
-    },
+    panes::{ABORT_RESOLVE_LABEL, CONFLICT_INVALID_TEXT, invalid_conflict_severity},
     selection::{CaretSnapshot, EditorSelection, SelectedLines},
     viewer_settings,
 };
@@ -228,10 +224,15 @@ fn merge_tool_viewer_invalid_conflict_notice_matches_the_diff_bundle_and_islands
         "Conflict is not valid and no longer can be resolved."
     );
     assert_eq!(ABORT_RESOLVE_LABEL, "Abort Resolve");
-    assert_eq!(ERROR_NOTIFICATION_BACKGROUND_DARK, 0x56272B);
-    assert_eq!(ERROR_NOTIFICATION_BORDER_DARK, 0x80383E);
-    assert_eq!(ERROR_NOTIFICATION_BACKGROUND_LIGHT, 0xFFF6F5);
-    assert_eq!(ERROR_NOTIFICATION_BORDER_LIGHT, 0xFFC4C5);
+    assert_eq!(invalid_conflict_severity(), ui::Severity::Error);
+    assert_eq!(
+        ViewerNotification::DiffTooBig.severity(),
+        ui::Severity::Warning
+    );
+    assert_eq!(
+        ViewerNotification::ReadOnlyFile.severity(),
+        ui::Severity::Warning
+    );
 }
 
 #[gpui::test]

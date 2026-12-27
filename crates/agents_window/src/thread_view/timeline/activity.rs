@@ -17,7 +17,7 @@ pub(in crate::thread_view) fn activity_line(
         .w_full()
         .min_w_0()
         .min_h(px(28.))
-        .gap_2()
+        .gap(px(8.))
         .when(expanded.is_some(), |this| {
             this.cursor_pointer().on_click(on_click)
         })

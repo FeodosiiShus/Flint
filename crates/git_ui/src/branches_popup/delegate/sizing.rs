@@ -55,9 +55,11 @@ impl BranchesDelegate {
         let chrome = (metrics.pill_inset_x + metrics.content_padding_x) * 2.;
         let start_gap = DynamicSpacing::Base06.px(cx);
         let slot = px(ICON_SLOT_PX);
-        let slot_gap = px(4.);
-        let arrow = px(22.) + px(4.);
-        let tree_prefix = |depth: usize| px(INDENT_STEP_PX * depth as f32) + (slot + slot_gap) * 2.;
+        let slot_gap = px(HEADER_ICON_GAP_PX);
+        let arrow = px(ARROW_BOX_SIDE_PX);
+        let counter_icon = px(COUNTER_ICON_SIDE_PX);
+        let repository_color = px(REPOSITORY_COLOR_SIDE_PX);
+        let tree_prefix = |depth: usize| px(INDENT_STEP_PX * depth as f32) + slot + slot_gap + slot;
         let mut widest = px(0.);
         for row in &self.rows {
             let content = match row {
@@ -86,7 +88,8 @@ impl BranchesDelegate {
                             px(SECONDARY_TEXT_MARGIN_LEFT_PX) + measure(branch, false, window)
                         })
                         .unwrap_or(px(0.));
-                    slot + start_gap
+                    repository_color
+                        + start_gap
                         + measure(&repository_row.choice.name, false, window)
                         + branch
                         + arrow
@@ -105,7 +108,7 @@ impl BranchesDelegate {
                             return px(0.);
                         }
                         px(margins + COUNTER_ICON_TEXT_GAP_PX)
-                            + slot
+                            + counter_icon
                             + measure(&commit_count_label(count), true, window)
                     };
                     let incoming = counter(

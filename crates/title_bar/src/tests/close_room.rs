@@ -45,7 +45,7 @@ fn assert_crosses_lie_at_the_ends(cx: &mut VisualTestContext) {
     cx.simulate_mouse_move(point(px(1.), px(300.)), None, Modifiers::none());
     cx.run_until_parked();
     let at_rest = drawn_tabs(cx);
-    for (name, (tab, label)) in names.into_iter().zip(at_rest) {
+    for (index, (name, (tab, label))) in names.into_iter().zip(at_rest).enumerate() {
         let (Some(tab), Some(_)) = (tab, label) else {
             panic!("the {name} tab is drawn");
         };
@@ -55,14 +55,38 @@ fn assert_crosses_lie_at_the_ends(cx: &mut VisualTestContext) {
             Modifiers::none(),
         );
         cx.run_until_parked();
-        assert_eq!(drawn_tabs(cx), at_rest, "hovering {name} moves nothing");
+        let hovered = drawn_tabs(cx);
+        let hovered_tab = hovered[index]
+            .0
+            .unwrap_or_else(|| panic!("the hovered {name} tab is drawn"));
         let close = drawn(cx, format!("PROJECT_TAB_CLOSE-{name}"))
             .unwrap_or_else(|| panic!("the hovered {name} tab shows its cross"));
-        assert_eq!(tab.right() - close.right(), CLOSE_FROM_EDGE, "{name}");
-        assert!(
-            close.left() > tab.center().x,
-            "a click in the middle of {name} opens it: {close:?} in {tab:?}"
+        assert_eq!(
+            hovered_tab.right() - close.right(),
+            CLOSE_FROM_EDGE,
+            "{name}"
         );
+        assert!(
+            close.left() > hovered_tab.center().x,
+            "a click in the middle of {name} opens it: {close:?} in {hovered_tab:?}"
+        );
+        if name == SHORT_NAME {
+            assert_eq!(
+                hovered_tab.left(),
+                tab.left(),
+                "hovering {name} keeps its place"
+            );
+            let hovered_label = hovered[index]
+                .1
+                .unwrap_or_else(|| panic!("the hovered {name} label is drawn"));
+            assert!(
+                hovered_tab.left() <= hovered_label.left()
+                    && hovered_label.right() <= hovered_tab.right(),
+                "the label of {name} stays inside its tab: {hovered_label:?} in {hovered_tab:?}"
+            );
+        } else {
+            assert_eq!(hovered, at_rest, "hovering {name} moves nothing");
+        }
     }
 }
 

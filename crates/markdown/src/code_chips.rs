@@ -1,11 +1,12 @@
 use gpui::{BorderStyle, Bounds, Edges, Hsla, Pixels, Window, point, px, quad, size};
+use ui::GLASS_RADIUS_XSMALL;
 
 use crate::RenderedLine;
 
 impl RenderedLine {
     /// Painted before the glyphs so the text renders on top of the chips
     pub(super) fn paint_code_chips(&self, window: &mut Window) {
-        const CHIP_CORNER_RADIUS: Pixels = px(4.);
+        const CHIP_CORNER_RADIUS: Pixels = GLASS_RADIUS_XSMALL;
 
         if self.code_chips.is_empty() {
             return;
@@ -23,7 +24,10 @@ impl RenderedLine {
                     let horizontal_outset = self.code_chip_outset;
                     // Inset vertically so the chip hugs the glyphs like a badge
                     // instead of filling the whole line box
-                    let vertical_inset = bounds.size.height * 0.1;
+                    let vertical_inset = match self.code_chip_height {
+                        Some(height) => ((bounds.size.height - height) * 0.5).max(px(0.)),
+                        None => bounds.size.height * 0.1,
+                    };
                     let chip_bounds = Bounds {
                         origin: point(
                             bounds.origin.x - horizontal_outset,

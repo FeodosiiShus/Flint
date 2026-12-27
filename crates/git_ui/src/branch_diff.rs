@@ -28,7 +28,7 @@ use std::{
     any::{Any, TypeId},
     sync::Arc,
 };
-use ui::{DiffStat, Divider, PopoverMenu, Tooltip, prelude::*};
+use ui::{DiffStat, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*, strong_text};
 use workspace::{
     ItemHandle, ItemNavHistory, SerializableItem, ToolbarItemEvent, ToolbarItemLocation,
     ToolbarItemView, Workspace,
@@ -406,8 +406,7 @@ impl BranchDiff {
         });
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn editor(&self, cx: &App) -> Entity<SplittableEditor> {
+    pub(crate) fn editor(&self, cx: &App) -> Entity<SplittableEditor> {
         self.diff.read(cx).editor().clone()
     }
 }
@@ -422,10 +421,6 @@ impl Focusable for BranchDiff {
 
 impl Item for BranchDiff {
     type Event = EditorEvent;
-
-    fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
-        Some(Icon::new(IconName::GitBranch).color(Color::Muted))
-    }
 
     fn to_item_events(event: &EditorEvent, f: &mut dyn FnMut(ItemEvent)) {
         Editor::to_item_events(event, f)
@@ -675,11 +670,15 @@ impl SerializableItem for BranchDiff {
 
 pub struct BranchDiffToolbar {
     branch_diff: Option<WeakEntity<BranchDiff>>,
+    base_picker_handle: PopoverMenuHandle<branch_picker::BranchList>,
 }
 
 impl BranchDiffToolbar {
     pub fn new(_cx: &mut Context<Self>) -> Self {
-        Self { branch_diff: None }
+        Self {
+            branch_diff: None,
+            base_picker_handle: PopoverMenuHandle::default(),
+        }
     }
 
     fn branch_diff(&self, _: &App) -> Option<Entity<BranchDiff>> {
@@ -752,11 +751,16 @@ impl Render for BranchDiffToolbar {
             .multibuffer()
             .read(cx)
             .is_empty();
-
+        let base_picker_handle = self.base_picker_handle.clone();
+        let base_picker_open = base_picker_handle.is_deployed();
+        let selected_label_color = Color::Custom(strong_text(cx));
+        let base_label_color = if base_picker_open {
+            selected_label_color
+        } else {
+            Color::Muted
+        };
         h_flex()
-            .my_neg_1()
-            .py_1()
-            .gap_1p5()
+            .gap(px(16.))
             .flex_wrap()
             .justify_between()
             .when(!is_multibuffer_empty, |this| {
@@ -766,9 +770,9 @@ impl Render for BranchDiffToolbar {
                     deletions as usize,
                 ))
             })
-            .child(Divider::vertical().ml_1())
             .child(
                 PopoverMenu::new("branch-diff-base-branch-picker")
+                    .with_handle(base_picker_handle)
                     .menu(move |window, cx| {
                         let view_for_picker = view_for_picker.clone();
                         let workspace_for_select = workspace.clone();
@@ -816,12 +820,18 @@ impl Render for BranchDiffToolbar {
                             cx,
                         ))
                     })
+                    .offset(gpui::point(px(0.), px(4.)))
                     .trigger_with_tooltip(
-                        Button::new("branch-diff-base-branch", base_ref_label).end_icon(
-                            Icon::new(IconName::ChevronDown)
-                                .size(IconSize::XSmall)
-                                .color(Color::Muted),
-                        ),
+                        Button::new("branch-diff-base-branch", base_ref_label)
+                            .style(ButtonStyle::Ghost)
+                            .toggle_state(base_picker_open)
+                            .color(base_label_color)
+                            .selected_label_color(selected_label_color)
+                            .end_icon(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(IconSize::XSmall)
+                                    .color(base_label_color),
+                            ),
                         Tooltip::text("Select Base Branch"),
                     ),
             )

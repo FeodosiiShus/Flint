@@ -1,17 +1,14 @@
-use std::time::Duration;
-
-use gpui::{Animation, AnimationExt, Entity, EntityId, Hsla, Subscription, WeakEntity};
-use ui::{LoadingGate, StyledSurface as _, SurfaceMotion, SurfacePresence, Tooltip, prelude::*};
+#[cfg(any(test, feature = "test-support"))]
+use gpui::WeakEntity;
+use gpui::{Entity, EntityId, Subscription};
+use ui::{
+    GLASS_RADIUS_MEDIUM, LoadingGate, POPOVER_CONTENT_PADDING, ProgressBar, StyledSurface as _,
+    SurfaceMotion, SurfacePresence, Tooltip, prelude::*,
+};
 
 use crate::Workspace;
 
 const PROGRESS_BAR_WIDTH: Pixels = px(104.);
-const PROGRESS_BAR_HEIGHT: Pixels = px(4.);
-const INDETERMINATE_SEGMENT_FRACTION: f32 = 0.3;
-const INDETERMINATE_CYCLE: Duration = Duration::from_millis(1200);
-const PILL_VERTICAL_PADDING: Pixels = px(6.);
-const PILL_HORIZONTAL_PADDING: Pixels = px(10.);
-const PILL_CONTENT_GAP: Pixels = px(10.);
 
 #[derive(Clone)]
 pub struct BackgroundTaskProgress {
@@ -182,11 +179,12 @@ impl Workspace {
             })
             .peekable();
         indicators.peek()?;
-        Some(v_flex().items_end().gap_2().children(indicators))
+        Some(v_flex().items_end().gap(px(8.)).children(indicators))
     }
 }
 
 struct BackgroundTaskIndicator {
+    #[cfg(any(test, feature = "test-support"))]
     task: WeakEntity<BackgroundTaskProgress>,
     /// What the task last reported: the pill may outlast the task.
     progress: BackgroundTaskProgress,
@@ -199,6 +197,7 @@ impl BackgroundTaskIndicator {
         let mut gate = LoadingGate::new();
         gate.set_loading(true, cx);
         Self {
+            #[cfg(any(test, feature = "test-support"))]
             task: task.downgrade(),
             progress: task.read(cx).clone(),
             gate,
@@ -213,71 +212,50 @@ impl BackgroundTaskIndicator {
 impl Render for BackgroundTaskIndicator {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let progress = &self.progress;
-        let colors = cx.theme().colors();
         let indicator_id = cx.entity_id();
-        let accent = colors.text_accent;
-
-        let progress_bar = div()
-            .relative()
-            .flex_none()
-            .w(PROGRESS_BAR_WIDTH)
-            .h(PROGRESS_BAR_HEIGHT)
-            .rounded_full()
-            .overflow_hidden()
-            .bg(colors.border)
-            .child(match progress.fraction() {
-                Some(fraction) => determinate_fill(fraction, accent).into_any_element(),
-                None => indeterminate_segment(indicator_id, accent).into_any_element(),
-            });
+        let (selector, progress_bar) = match progress.fraction() {
+            Some(fraction) => (
+                "background_task_progress_fill",
+                ProgressBar::new(
+                    ("background_task_progress", indicator_id),
+                    fraction,
+                    1.0,
+                    cx,
+                ),
+            ),
+            None => (
+                "background_task_progress_indeterminate",
+                ProgressBar::indeterminate(("background_task_progress", indicator_id), cx),
+            ),
+        };
 
         h_flex()
             .id(("background_task_progress", indicator_id))
             .occlude()
-            .gap(PILL_CONTENT_GAP)
-            .py(PILL_VERTICAL_PADDING)
-            .px(PILL_HORIZONTAL_PADDING)
+            .h(px(32.))
+            .flex_none()
+            .px(POPOVER_CONTENT_PADDING)
+            .gap(px(12.))
             .popup_surface(cx)
+            .rounded(GLASS_RADIUS_MEDIUM)
             .child(Label::new(progress.title().clone()).size(LabelSize::Small))
-            .child(progress_bar)
+            .child(
+                div()
+                    .debug_selector(move || selector.into())
+                    .flex_none()
+                    .w(PROGRESS_BAR_WIDTH)
+                    .child(progress_bar),
+            )
             .when_some(progress.details().cloned(), |this, details| {
                 this.tooltip(Tooltip::text(details))
             })
     }
 }
 
-fn determinate_fill(fraction: f32, accent: Hsla) -> Div {
-    div()
-        .debug_selector(|| "background_task_progress_fill".into())
-        .h_full()
-        .w(relative(fraction))
-        .rounded_full()
-        .bg(accent)
-}
-
-fn indeterminate_segment(indicator_id: EntityId, accent: Hsla) -> impl IntoElement {
-    div()
-        .debug_selector(|| "background_task_progress_indeterminate".into())
-        .absolute()
-        .top_0()
-        .h_full()
-        .w(relative(INDETERMINATE_SEGMENT_FRACTION))
-        .rounded_full()
-        .bg(accent)
-        .with_animation(
-            ("background_task_progress_indeterminate", indicator_id),
-            Animation::new(INDETERMINATE_CYCLE)
-                .repeat_synced()
-                .with_max_fps(ui::SPINNER_MAX_FPS),
-            |segment, delta| segment.left(relative(indeterminate_segment_offset(delta))),
-        )
-}
-
-fn indeterminate_segment_offset(delta: f32) -> f32 {
-    delta * (1.0 + INDETERMINATE_SEGMENT_FRACTION) - INDETERMINATE_SEGMENT_FRACTION
-}
-
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use fs::FakeFs;
     use gpui::{TestAppContext, VisualTestContext};
     use project::Project;
@@ -502,13 +480,26 @@ mod tests {
             None,
             "a progress update replaces the indeterminate segment"
         );
-        let fill = cx
+        let bar = cx
             .debug_bounds("background_task_progress_fill")
             .expect("a determinate bar renders its fill");
+        let fill_width = cx.update(|window, cx| {
+            let accent = cx.theme().colors().text_accent;
+            let scale = window.scale_factor();
+            let bar_bounds = bar.scale(scale);
+            window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| {
+                    quad.background.as_solid() == Some(accent)
+                        && bar_bounds.contains(&quad.bounds.center())
+                })
+                .map(|quad| px(quad.bounds.size.width.0 / scale))
+                .expect("the fill is painted")
+        });
         assert!(
-            (fill.size.width - PROGRESS_BAR_WIDTH * 0.4).abs() < px(0.5),
-            "the fill covers the reported fraction of the bar, got {:?}",
-            fill.size.width
+            (fill_width - PROGRESS_BAR_WIDTH * 0.4).abs() < px(0.5),
+            "the fill covers the reported fraction of the bar, got {fill_width:?}"
         );
     }
 

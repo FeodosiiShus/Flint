@@ -6,6 +6,7 @@
     clippy::unwrap_used
 )]
 mod markdown_preview_view;
+mod reading_link_preview;
 mod reading_page;
 
 use editor::{Editor, EditorEvent, EditorPreview};

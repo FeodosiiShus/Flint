@@ -3,12 +3,20 @@ use ui::{Spinner, Tooltip, prelude::*};
 
 use crate::{design, thread::PlanItem};
 
-pub(super) fn render_plan_item((index, item): (usize, &PlanItem)) -> impl IntoElement {
+pub(super) fn render_plan_item((index, item): (usize, &PlanItem), cx: &App) -> impl IntoElement {
     // Only what is being done now stands out: what is done steps back, what comes next waits.
-    let (icon, color) = match item.status {
-        PlanEntryStatus::Completed => (IconName::TodoComplete, Color::Placeholder),
-        PlanEntryStatus::InProgress => (IconName::Spinner, Color::Default),
-        _ => (IconName::TodoPending, Color::Muted),
+    let (icon, color, text_color) = match item.status {
+        PlanEntryStatus::Completed => (
+            IconName::TodoComplete,
+            Color::Placeholder,
+            Color::Placeholder,
+        ),
+        PlanEntryStatus::InProgress => (
+            IconName::Spinner,
+            Color::Muted,
+            Color::Custom(ui::strong_text(cx)),
+        ),
+        _ => (IconName::TodoPending, Color::Muted, Color::Muted),
     };
     let mark = if item.status == PlanEntryStatus::InProgress {
         Spinner::new(("thread-plan-ring", index))
@@ -17,7 +25,7 @@ pub(super) fn render_plan_item((index, item): (usize, &PlanItem)) -> impl IntoEl
             .into_any_element()
     } else {
         Icon::new(icon)
-            .size(IconSize::Small)
+            .size(IconSize::Medium)
             .color(color)
             .into_any_element()
     };
@@ -30,14 +38,25 @@ pub(super) fn render_plan_item((index, item): (usize, &PlanItem)) -> impl IntoEl
         .min_w_0()
         .overflow_hidden()
         .h(design::PLAN_ROW_HEIGHT)
-        .gap_2()
+        .gap(px(8.))
         .items_center()
-        .child(mark)
+        .child(
+            h_flex()
+                .w(px(16.))
+                .h(px(16.))
+                .flex_none()
+                .justify_center()
+                .child(mark),
+        )
         .child(
             div()
                 .debug_selector(move || format!("thread-plan-item-text-{index}"))
                 .flex_1()
                 .min_w_0()
-                .child(Label::new(item.content.clone()).truncate().color(color)),
+                .child(
+                    Label::new(item.content.clone())
+                        .truncate()
+                        .color(text_color),
+                ),
         )
 }

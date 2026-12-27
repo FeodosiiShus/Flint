@@ -510,8 +510,7 @@ impl Render for FileDiffStyleToolbar {
         let editor = file_diff.read(cx).editor.clone();
 
         h_flex()
-            .pl_0p5()
-            .gap_1()
+            .gap(px(16.))
             .child(DiffStyleControls::new(editor))
             .into_any_element()
     }

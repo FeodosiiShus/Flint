@@ -684,7 +684,7 @@ pub(super) async fn update_notice(
         .await
         .log_err();
     let head_after = head_sha(context, cx).await.log_err().flatten();
-    let notice = BranchNotice::info(update_message(branch, onto))
+    let notice = BranchNotice::success(update_message(branch, onto))
         .title(update_title(files, progress.commits));
     match updated_commits_range(progress.head_before.as_deref(), head_after.as_deref()) {
         Some(range) => {
@@ -941,7 +941,7 @@ fn merged_notice(
     current: &str,
     protected_branches: &[String],
 ) -> BranchNotice {
-    let mut notice = BranchNotice::info(merge_success_message(&target.name, current));
+    let mut notice = BranchNotice::success(merge_success_message(&target.name, current));
     if target.kind == RefKind::Local && !is_protected_branch_name(&target.name, protected_branches)
     {
         let delete_context = context.clone();
@@ -1607,7 +1607,7 @@ async fn fast_forward_branches(
     }
     notify(
         context,
-        BranchNotice::info(fetched_targets_message(fetches.len())),
+        BranchNotice::success(fetched_targets_message(fetches.len())),
         cx,
     );
     Ok(())
@@ -1729,7 +1729,7 @@ async fn reset_flow(context: &BranchContext, cx: &mut AsyncWindowContext) -> Res
     )
     .await;
     result?;
-    let notice = BranchNotice::info(format!("Reset {} to {}", branch_name, tracked.reference))
+    let notice = BranchNotice::success(format!("Reset {} to {}", branch_name, tracked.reference))
         .title("Reset to the Remote Branch");
     notify(context, notice, cx);
     Ok(())

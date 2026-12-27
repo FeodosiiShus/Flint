@@ -4,7 +4,6 @@ use gpui::{
 use ui::prelude::*;
 
 use super::ConflictsDialog;
-use super::TABLE_VERTICAL_PADDING;
 use super::actions::{
     ConflictsCollapseRow, ConflictsExpandRow, ConflictsExtendPageDown, ConflictsExtendPageUp,
     ConflictsExtendSelectionDown, ConflictsExtendSelectionUp, ConflictsExtendToFirstRow,
@@ -67,13 +66,12 @@ impl ConflictsDialog {
 
     pub(super) fn render_speed_search(&self, cx: &App) -> Option<AnyElement> {
         let query = self.speed_search.as_ref()?;
-        let colors = cx.theme().colors();
         // SpeedSearchBase puts the popup's bottom edge on the top of the table rows at the
         // table's left edge, so it covers the column header and grows upwards.
         Some(
             div()
                 .absolute()
-                .top(px(TABLE_VERTICAL_PADDING))
+                .top_0()
                 .left_0()
                 .w_full()
                 .h(px(HEADER_HEIGHT))
@@ -83,12 +81,9 @@ impl ConflictsDialog {
                         .absolute()
                         .bottom_0()
                         .left_0()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(colors.border)
-                        .bg(colors.elevated_surface_background)
+                        .px(px(8.))
+                        .py(px(4.))
+                        .popup_surface(cx)
                         .child(Label::new(query.clone())),
                 )
                 .into_any_element(),

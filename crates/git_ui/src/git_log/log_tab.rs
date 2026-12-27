@@ -13,7 +13,7 @@ use gpui::{
 };
 use project::Project;
 use project::git_store::{GitStore, GitStoreEvent, Repository, RepositoryEvent};
-use ui::prelude::*;
+use ui::{EmptyState, prelude::*};
 use util::ResultExt as _;
 use workspace::Workspace;
 
@@ -32,9 +32,7 @@ const DIVIDER_RESET_CLICK_COUNT: usize = 2;
 const DIVIDER_RESET_PROPORTION: f32 = 0.5;
 const DETAILS_MINIMUM_SIZE: Pixels = px(20.);
 const TOOLBAR_MINIMUM_SIZE_FACTOR: f32 = 1.5;
-const STATUS_TEXT_LINE_GAP: Pixels = px(2.);
 const NO_REPOSITORY_TEXT: &str = "To track changes to code:";
-const STATUS_TEXT_LINE_PREFIX: &str = "\u{2014} ";
 const CREATE_REPOSITORY_TEXT: &str = "Create Git repository\u{2026}";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -699,7 +697,10 @@ impl GitLogTab {
                 };
                 self.set_tab_properties(properties, PropertiesSource::CommitTable, window, cx);
             }
-            CommitTableEvent::LoadingChanged(_) => {}
+            CommitTableEvent::LoadingChanged(is_loading) => {
+                self.filter_toolbar
+                    .update(cx, |toolbar, cx| toolbar.set_loading(*is_loading, cx));
+            }
         }
     }
 
@@ -775,7 +776,7 @@ impl GitLogTab {
             cx.entity_id(),
             first,
             second,
-            cx.theme().colors().border,
+            ui::separator_color(cx),
             cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() == DIVIDER_RESET_CLICK_COUNT {
                     this.set_splitter_proportion(kind, DIVIDER_RESET_PROPORTION, window, cx);
@@ -844,26 +845,15 @@ impl GitLogTab {
         self.render_splitter(changes_splitter, table_side, changes_side, cx)
     }
 
-    fn render_no_repository(&self) -> impl IntoElement {
-        v_flex().size_full().items_center().justify_center().child(
-            v_flex()
-                .items_start()
-                .gap(STATUS_TEXT_LINE_GAP)
-                .child(Label::new(NO_REPOSITORY_TEXT).color(Color::Muted))
-                .child(
-                    h_flex()
-                        .child(Label::new(STATUS_TEXT_LINE_PREFIX).color(Color::Muted))
-                        .child(
-                            div()
-                                .id("git-log-create-repository")
-                                .cursor_pointer()
-                                .child(Label::new(CREATE_REPOSITORY_TEXT).color(Color::Accent))
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(git::Init), cx)
-                                }),
-                        ),
-                ),
-        )
+    fn render_no_repository(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let action = Button::new("git-log-create-repository", CREATE_REPOSITORY_TEXT)
+            .style(ButtonStyle::Secondary)
+            .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
+                window.dispatch_action(Box::new(git::Init), cx)
+            }));
+        div()
+            .size_full()
+            .child(EmptyState::new(IconName::GitBranch, NO_REPOSITORY_TEXT).action(action))
     }
 }
 
@@ -938,11 +928,11 @@ impl Render for GitLogTab {
             .size_full()
             .flex()
             .flex_row()
-            .bg(cx.theme().colors().panel_background);
+            .bg(cx.theme().colors().editor_background);
         if self.repository.is_none() {
             return root
                 .track_focus(&self.focus_handle)
-                .child(self.render_no_repository())
+                .child(self.render_no_repository(cx))
                 .into_any_element();
         }
 

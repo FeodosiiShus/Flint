@@ -1,6 +1,6 @@
 use collections::HashSet;
 use gpui::{AnyElement, ClickEvent};
-use ui::{HighlightedLabel, prelude::*};
+use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
 
 use crate::branches_popup::tree::match_query;
 
@@ -135,33 +135,15 @@ pub fn render_suggestion_list<V: 'static>(
     select: fn(&mut V, usize, &mut Window, &mut Context<V>),
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let colors = cx.theme().colors();
-    let hover_background = colors.ghost_element_hover;
-    let selected_background = colors.ghost_element_selected;
-    let border_color = colors.border;
-    let surface = colors.elevated_surface_background;
     v_flex()
         .id(id)
         .w_full()
-        .py_0p5()
-        .rounded_md()
-        .border_1()
-        .border_color(border_color)
-        .bg(surface)
         .children(suggestions.iter().enumerate().map(|(index, suggestion)| {
-            h_flex()
-                .id((id, index))
-                .w_full()
-                .px_2()
-                .py_0p5()
-                .cursor_pointer()
-                .when(highlighted == Some(index), |row| {
-                    row.bg(selected_background)
-                })
-                .hover(move |style| style.bg(hover_background))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    select(this, index, window, cx)
-                }))
+            ListItem::new((id, index))
+                .spacing(ListItemSpacing::Dense)
+                .horizontal_padding(px(8.), px(8.))
+                .rounded()
+                .toggle_state(highlighted == Some(index))
                 .child(
                     HighlightedLabel::new(
                         suggestion.text.clone(),
@@ -170,6 +152,9 @@ pub fn render_suggestion_list<V: 'static>(
                     .size(LabelSize::Small)
                     .single_line(),
                 )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    select(this, index, window, cx)
+                }))
         }))
         .into_any_element()
 }

@@ -1,4 +1,12 @@
+use gpui::HighlightStyle;
 use ui::{HighlightedLabel, prelude::*};
+
+pub fn search_match_style(cx: &App) -> HighlightStyle {
+    HighlightStyle {
+        background_color: Some(cx.theme().colors().search_match_background),
+        ..Default::default()
+    }
+}
 
 #[derive(Clone)]
 pub struct HighlightedMatchWithPaths {
@@ -51,22 +59,32 @@ impl HighlightedMatch {
     }
 }
 impl RenderOnce for HighlightedMatch {
-    fn render(self, _window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let has_highlights = !self.highlight_positions.is_empty();
         HighlightedLabel::new(self.text, self.highlight_positions)
             .single_line()
             .color(self.color)
             .truncate()
+            .when(has_highlights, |this| {
+                this.highlight_style(search_match_style(cx))
+            })
     }
 }
 
 impl HighlightedMatchWithPaths {
-    pub fn render_paths_children(&mut self, element: Div) -> Div {
-        element.children(self.paths.clone().into_iter().map(|path| {
-            HighlightedLabel::new(path.text, path.highlight_positions)
+    pub fn render_paths_children(&mut self, element: Div, cx: &App) -> Div {
+        let joined = HighlightedMatch::join(self.paths.clone().into_iter(), ", ");
+        let has_highlights = !joined.highlight_positions.is_empty();
+        element.child(
+            HighlightedLabel::new(joined.text, joined.highlight_positions)
                 .single_line()
                 .size(LabelSize::Small)
-                .color(Color::Muted)
-        }))
+                .color(Color::Placeholder)
+                .truncate()
+                .when(has_highlights, |this| {
+                    this.highlight_style(search_match_style(cx))
+                }),
+        )
     }
 
     pub fn is_active(mut self, active: bool) -> Self {
@@ -76,26 +94,29 @@ impl HighlightedMatchWithPaths {
 }
 
 impl RenderOnce for HighlightedMatchWithPaths {
-    fn render(mut self, _window: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         v_flex()
             .min_w_0()
             .child(
                 h_flex()
-                    .gap_1()
+                    .min_w_0()
+                    .gap(px(6.))
                     .child(self.match_label.clone())
                     .when_some(self.prefix.as_ref(), |this, prefix| {
                         this.child(Label::new(format!("({})", prefix)).color(Color::Muted))
                     })
                     .when(self.active, |this| {
                         this.child(
-                            Icon::new(IconName::Check)
-                                .size(IconSize::Small)
-                                .color(Color::Accent),
+                            h_flex().pl(px(2.)).child(
+                                Icon::new(IconName::Check)
+                                    .size(IconSize::Medium)
+                                    .color(Color::Muted),
+                            ),
                         )
                     }),
             )
             .when(!self.paths.is_empty(), |this| {
-                self.render_paths_children(this)
+                self.render_paths_children(this, cx)
             })
     }
 }

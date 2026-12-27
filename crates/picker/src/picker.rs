@@ -53,9 +53,19 @@ pub use preview::PreviewSource;
 pub use preview::Update as PreviewUpdate;
 pub use ui_input::ErasedEditor;
 
-pub const DEFAULT_MODAL_WIDTH: Rems = Rems(34.0);
-pub const DEFAULT_MODAL_MAX_HEIGHT: Rems = Rems(24.0);
+pub const DEFAULT_MODAL_WIDTH: Rems = Rems(538.0 / 15.0);
+pub const DEFAULT_MODAL_MAX_HEIGHT: Rems = Rems(320.0 / 15.0);
 const ITEMS_SHOWN_ABOVE_SELECTION: usize = 3;
+const PICKER_HEAD_HEIGHT: Pixels = gpui::px(40.);
+const PICKER_FOOT_HEIGHT: Pixels = gpui::px(36.);
+const PICKER_EMPTY_HEIGHT: Pixels = gpui::px(40.);
+const PICKER_LIST_PADDING: Pixels = gpui::px(6.);
+const PICKER_TEXT_INSET: Pixels = gpui::px(14.);
+const PICKER_HEAD_TRAILING_INSET: Pixels = gpui::px(10.);
+const PICKER_FOOT_INSET: Pixels = gpui::px(8.);
+const PICKER_CONTROL_GAP: Pixels = gpui::px(2.);
+const PICKER_ICON_GAP: Pixels = gpui::px(8.);
+const PICKER_SURFACE_BORDER: Pixels = gpui::px(1.);
 const SHELL_RADIUS: Pixels = gpui::px(14.);
 const SHELL_LIST_PADDING: Pixels = gpui::px(6.);
 const SHELL_ROW_HEIGHT: Pixels = gpui::px(30.);
@@ -140,7 +150,8 @@ enum Presentation {
 fn default_shape_for_layout(hidden: shape::Centered, layout: preview::Layout) -> shape::Centered {
     match layout {
         preview::Layout::Hidden => hidden,
-        preview::Layout::Right | preview::Layout::Below => shape::Centered::default(),
+        preview::Layout::Right => shape::Centered::right(),
+        preview::Layout::Below => shape::Centered::below(),
     }
 }
 
@@ -325,6 +336,9 @@ pub trait PickerDelegate: Sized + 'static {
     }
     fn dismissed(&mut self, window: &mut Window, cx: &mut Context<Picker<Self>>);
     fn should_dismiss(&self) -> bool {
+        true
+    }
+    fn cancel(&mut self, _window: &mut Window, _cx: &mut Context<Picker<Self>>) -> bool {
         true
     }
     fn confirm_completion(
@@ -642,8 +656,8 @@ impl<D: PickerDelegate> Picker<D> {
         // For a plain picker the whole-picker minimum is just its opening width,
         // so it can't be resized/clamped narrower than it opens. Preview pickers
         // keep the standard per-pane minimums.
-        if !has_preview && let Some(width) = default_shape.width.as_rems() {
-            size_bounds.min_results.width = width;
+        if !has_preview {
+            size_bounds.min_results.width = default_shape.width;
         }
         let mut this = Self {
             delegate,
@@ -712,10 +726,8 @@ impl<D: PickerDelegate> Picker<D> {
         }
         // A plain picker's whole-picker minimum tracks its opening width. Preview
         // pickers keep the standard per-pane minimums.
-        if self.preview.is_none()
-            && let Some(rems) = width.as_rems()
-        {
-            self.size_bounds.min_results.width = rems;
+        if self.preview.is_none() {
+            self.size_bounds.min_results.width = width;
         }
         self
     }
@@ -763,6 +775,14 @@ impl<D: PickerDelegate> Picker<D> {
 
     fn is_panel(&self) -> bool {
         matches!(self.presentation, Presentation::Panel)
+    }
+
+    pub(crate) fn surface_border(&self) -> Pixels {
+        if self.draws_own_container() {
+            PICKER_SURFACE_BORDER
+        } else {
+            gpui::px(0.)
+        }
     }
 
     pub fn show_scrollbar(mut self, show_scrollbar: bool) -> Self {
@@ -1066,7 +1086,7 @@ impl<D: PickerDelegate> Picker<D> {
     }
 
     pub fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
-        if self.delegate.should_dismiss() {
+        if self.delegate.should_dismiss() && self.delegate.cancel(window, cx) {
             self.select_instead_of_open = false;
             self.delegate.clear_selection(cx);
             self.delegate.dismissed(window, cx);
@@ -1486,10 +1506,10 @@ impl<D: PickerDelegate> Picker<D> {
             .when(multi_select_active && selectable, |this| {
                 this.tooltip(Tooltip::element(move |_window, cx| {
                     h_flex()
-                        .gap_2()
+                        .gap(px(8.))
                         .child(
                             h_flex()
-                                .gap_1()
+                                .gap(px(6.))
                                 .child(KeyBinding::for_action_in(
                                     &MultiSelectNext,
                                     &focus_handle,
@@ -1500,7 +1520,7 @@ impl<D: PickerDelegate> Picker<D> {
                         .child(Divider::vertical())
                         .child(
                             h_flex()
-                                .gap_1()
+                                .gap(px(6.))
                                 .child(KeyBinding::for_action_in(&menu::Confirm, &focus_handle, cx))
                                 .child(Label::new("Open")),
                         )
@@ -1582,7 +1602,7 @@ impl<D: PickerDelegate> Picker<D> {
                 self.delegate.separators_after_indices().contains(&ix),
                 |picker| {
                     picker
-                        .border_color(cx.theme().colors().border_variant)
+                        .border_color(ui::separator_color(cx))
                         .border_b_1()
                         .py(px(-1.0))
                 },
@@ -1605,7 +1625,11 @@ impl<D: PickerDelegate> Picker<D> {
         )
     }
 
-    fn render_element_container(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_element_container(
+        &self,
+        cx: &mut Context<Self>,
+        rows_touch_border: bool,
+    ) -> impl IntoElement {
         // When the picker shrinks to fit its content, the list infers its size
         // from its items. When it fills its full height (preview visible), the
         // list fills the available space.
@@ -1614,11 +1638,18 @@ impl<D: PickerDelegate> Picker<D> {
         } else {
             ListSizingBehavior::Infer
         };
-        let popup_vertical_padding = if self.shell_style {
-            Some(SHELL_LIST_PADDING)
+        let border = self.surface_border();
+        let padding_top = if self.shell_style {
+            SHELL_LIST_PADDING
         } else {
-            self.draws_own_container()
-                .then_some(ui::POPUP_LIST_METRICS.vertical_padding)
+            PICKER_LIST_PADDING
+        };
+        let padding_bottom = if self.shell_style {
+            SHELL_LIST_PADDING
+        } else if rows_touch_border {
+            PICKER_LIST_PADDING - border
+        } else {
+            PICKER_LIST_PADDING
         };
 
         match &self.element_container {
@@ -1633,10 +1664,8 @@ impl<D: PickerDelegate> Picker<D> {
             )
             .with_sizing_behavior(sizing_behavior)
             .flex_grow_1()
-            .map(|this| match popup_vertical_padding {
-                Some(padding) => this.py(padding),
-                None => this.py_1(),
-            })
+            .pt(padding_top)
+            .pb(padding_bottom)
             .track_scroll(&scroll_handle)
             .into_any_element(),
             ElementContainer::List(state) => list(
@@ -1647,10 +1676,8 @@ impl<D: PickerDelegate> Picker<D> {
             )
             .with_sizing_behavior(sizing_behavior)
             .flex_grow_1()
-            .map(|this| match popup_vertical_padding {
-                Some(padding) => this.py(padding),
-                None => this.py(DynamicSpacing::Base04.rems(cx)),
-            })
+            .pt(padding_top)
+            .pb(padding_bottom)
             .into_any_element(),
         }
     }
@@ -1697,10 +1724,7 @@ impl<D: PickerDelegate> Picker<D> {
         let layout = self
             .preview_layout_rendered(window)
             .unwrap_or(preview::Layout::Hidden);
-        let pos = self
-            .shape
-            .results_position_and_size(layout, &self.size_bounds, window);
-        pos.right - pos.left
+        self.shape.width(Some(layout), &self.size_bounds, window)
     }
 
     fn toggle_preview(&mut self, _: &TogglePreview, window: &mut Window, cx: &mut Context<Self>) {

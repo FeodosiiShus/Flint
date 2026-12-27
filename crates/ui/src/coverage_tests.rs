@@ -1735,20 +1735,20 @@ fn balloon_actions_top_uses_content_title_or_zero() {
 #[test]
 fn balloon_metrics_constants_are_expected() {
     assert_eq!(BALLOON_METRICS.width, px(360.));
-    assert_eq!(BALLOON_METRICS.icon_column_width, px(32.));
-    assert_eq!(BALLOON_METRICS.icon_offset_x, px(10.));
+    assert_eq!(BALLOON_METRICS.icon_column_width, px(16.));
+    assert_eq!(BALLOON_METRICS.icon_offset_x, px(0.));
     assert_eq!(BALLOON_METRICS.action_gap, px(16.));
     assert_eq!(BALLOON_METRICS.border_stroke_width, px(1.));
     assert_eq!(BALLOON_METRICS.corner_radius, px(12.));
     assert_eq!(BALLOON_METRICS.window_inset, px(8.));
     assert_eq!(BALLOON_METRICS.stack_gap, px(8.));
-    assert_eq!(BALLOON_METRICS.close_inset, px(7.));
+    assert_eq!(BALLOON_METRICS.close_inset, px(12.));
     assert_eq!(BALLOON_MAX_VISIBLE_ACTIONS, 2);
-    assert_eq!(BALLOON_CONTENT_INSETS.top, px(4.));
-    assert_eq!(BALLOON_CONTENT_INSETS.left, px(4.));
-    assert_eq!(BALLOON_CONTENT_INSETS.bottom, px(6.));
-    assert_eq!(BALLOON_CONTENT_INSETS.right, px(0.));
-    assert_eq!(BALLOON_CONTENT_INSETS.gap, px(2.));
+    assert_eq!(BALLOON_CONTENT_INSETS.top, px(11.));
+    assert_eq!(BALLOON_CONTENT_INSETS.left, px(11.));
+    assert_eq!(BALLOON_CONTENT_INSETS.bottom, px(11.));
+    assert_eq!(BALLOON_CONTENT_INSETS.right, px(11.));
+    assert_eq!(BALLOON_CONTENT_INSETS.gap, px(8.));
 }
 
 #[test]

@@ -74,7 +74,7 @@ pub fn clone_and_open(
                         gpui::PromptLevel::Info,
                         &format!("Git Clone: {}", repo_name),
                         None,
-                        &["Add repo to project", "Open repo in new project"],
+                        &["Open repo in new project", "Add repo to project"],
                         cx,
                     )
                 })
@@ -83,13 +83,13 @@ pub fn clone_and_open(
                 .ok()?
             } else {
                 // Don't ask if project is empty
-                0
+                1
             };
 
             destination_dir.push(&repo_name);
 
             match prompt_answer {
-                0 => {
+                1 => {
                     workspace
                         .update_in(cx, |workspace, window, cx| {
                             let create_task = workspace.project().update(cx, |project, cx| {
@@ -111,7 +111,7 @@ pub fn clone_and_open(
                         })
                         .ok()?;
                 }
-                1 => {
+                0 => {
                     workspace
                         .update(cx, move |workspace, cx| {
                             let app_state = workspace.app_state().clone();

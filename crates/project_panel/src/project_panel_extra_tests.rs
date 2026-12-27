@@ -6,7 +6,7 @@ use super::*;
 use crate::project_panel_tests::init_test;
 use collections::HashMap;
 use git::status::TrackedSummary;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{TestAppContext, VisualTestContext, hsla};
 use project::{Entry, EntryKind, FakeFs, GitEntry, Project, ProjectEntryId};
 use serde_json::{Value, json};
 use settings::{ProjectPanelSortMode, ProjectPanelSortOrder, SettingsStore};
@@ -170,19 +170,19 @@ macro_rules! control_left_cases {
 }
 
 control_left_cases! {
-    control_left_compact_depth_four_with_ten_px_indent: UiDensity::Compact, 10., 4, 55.;
-    control_left_compact_depth_five_with_zero_indent: UiDensity::Compact, 0., 5, 15.;
-    control_left_compact_depth_two_with_fractional_indent: UiDensity::Compact, 12.5, 2, 40.;
-    control_left_default_depth_three_with_twelve_px_indent: UiDensity::Default, 12., 3, 51.;
-    control_left_default_depth_four_with_twelve_px_indent: UiDensity::Default, 12., 4, 63.;
-    control_left_default_depth_five_with_six_px_indent: UiDensity::Default, 6., 5, 45.;
-    control_left_comfortable_depth_zero_with_eight_px_indent: UiDensity::Comfortable, 8., 0, 15.;
-    control_left_comfortable_depth_one_with_eight_px_indent: UiDensity::Comfortable, 8., 1, 23.;
-    control_left_comfortable_depth_two_with_eight_px_indent: UiDensity::Comfortable, 8., 2, 31.;
-    control_left_comfortable_depth_three_with_sixteen_px_indent: UiDensity::Comfortable, 16., 3, 63.;
-    control_left_default_depth_zero_with_zero_indent: UiDensity::Default, 0., 0, 15.;
-    control_left_default_depth_one_with_zero_indent: UiDensity::Default, 0., 1, 15.;
-    control_left_compact_depth_ten_with_ten_px_indent: UiDensity::Compact, 10., 10, 115.;
+    control_left_compact_depth_four_with_ten_px_indent: UiDensity::Compact, 10., 4, 56.;
+    control_left_compact_depth_five_with_zero_indent: UiDensity::Compact, 0., 5, 16.;
+    control_left_compact_depth_two_with_fractional_indent: UiDensity::Compact, 12.5, 2, 41.;
+    control_left_default_depth_three_with_twelve_px_indent: UiDensity::Default, 12., 3, 52.;
+    control_left_default_depth_four_with_twelve_px_indent: UiDensity::Default, 12., 4, 64.;
+    control_left_default_depth_five_with_six_px_indent: UiDensity::Default, 6., 5, 46.;
+    control_left_comfortable_depth_zero_with_eight_px_indent: UiDensity::Comfortable, 8., 0, 16.;
+    control_left_comfortable_depth_one_with_eight_px_indent: UiDensity::Comfortable, 8., 1, 24.;
+    control_left_comfortable_depth_two_with_eight_px_indent: UiDensity::Comfortable, 8., 2, 32.;
+    control_left_comfortable_depth_three_with_sixteen_px_indent: UiDensity::Comfortable, 16., 3, 64.;
+    control_left_default_depth_zero_with_zero_indent: UiDensity::Default, 0., 0, 16.;
+    control_left_default_depth_one_with_zero_indent: UiDensity::Default, 0., 1, 16.;
+    control_left_compact_depth_ten_with_ten_px_indent: UiDensity::Compact, 10., 10, 116.;
 }
 
 macro_rules! entry_height_cases {
@@ -207,18 +207,18 @@ entry_height_cases! {
 }
 
 #[test]
-fn guide_left_compact_is_twenty_three() {
-    assert_eq!(metrics_compact().guide_left(), px(23.));
+fn guide_left_compact_is_twenty_four() {
+    assert_eq!(metrics_compact().guide_left(), px(24.));
 }
 
 #[test]
-fn guide_left_default_is_twenty_three() {
-    assert_eq!(metrics_default().guide_left(), px(23.));
+fn guide_left_default_is_twenty_four() {
+    assert_eq!(metrics_default().guide_left(), px(24.));
 }
 
 #[test]
-fn guide_left_comfortable_is_twenty_three() {
-    assert_eq!(metrics_comfortable().guide_left(), px(23.));
+fn guide_left_comfortable_is_twenty_four() {
+    assert_eq!(metrics_comfortable().guide_left(), px(24.));
 }
 
 #[test]
@@ -240,18 +240,18 @@ fn guide_left_matches_half_icon_past_inset_for_comfortable() {
 }
 
 #[test]
-fn end_slot_padding_compact_is_twelve() {
-    assert_eq!(metrics_compact().end_slot_padding(), px(12.));
+fn end_slot_padding_compact_is_sixteen() {
+    assert_eq!(metrics_compact().end_slot_padding(), px(16.));
 }
 
 #[test]
-fn end_slot_padding_default_is_twelve() {
-    assert_eq!(metrics_default().end_slot_padding(), px(12.));
+fn end_slot_padding_default_is_sixteen() {
+    assert_eq!(metrics_default().end_slot_padding(), px(16.));
 }
 
 #[test]
-fn end_slot_padding_comfortable_is_twelve() {
-    assert_eq!(metrics_comfortable().end_slot_padding(), px(12.));
+fn end_slot_padding_comfortable_is_sixteen() {
+    assert_eq!(metrics_comfortable().end_slot_padding(), px(16.));
 }
 
 #[test]

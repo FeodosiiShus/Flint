@@ -1,10 +1,10 @@
-use ui::prelude::*;
+use ui::{prelude::*, strong_text};
 
 use super::model::NodeKind;
 use crate::branch_refs::RefKind;
 
-pub(super) fn render_row_icon(kind: &NodeKind) -> Option<impl IntoElement> {
-    let (icon, color) = row_icon(kind)?;
+pub(super) fn render_row_icon(kind: &NodeKind, cx: &App) -> Option<impl IntoElement> {
+    let (icon, color) = row_icon(kind, cx)?;
     Some(
         div()
             .flex_none()
@@ -13,11 +13,14 @@ pub(super) fn render_row_icon(kind: &NodeKind) -> Option<impl IntoElement> {
     )
 }
 
-fn row_icon(kind: &NodeKind) -> Option<(IconName, Color)> {
+fn row_icon(kind: &NodeKind, cx: &App) -> Option<(IconName, Color)> {
     match kind {
         NodeKind::Ref(info) => Some(match (info.is_current, info.is_favorite) {
-            (true, true) => (IconName::CurrentBranchFavoriteLabel, Color::Warning),
-            (true, false) => (IconName::CurrentBranchLabel, Color::Warning),
+            (true, true) => (
+                IconName::CurrentBranchFavoriteLabel,
+                Color::Custom(strong_text(cx)),
+            ),
+            (true, false) => (IconName::CurrentBranchLabel, Color::Custom(strong_text(cx))),
             (false, true) => (IconName::NodesStar, Color::Warning),
             (false, false) if info.target.kind == RefKind::Tag => {
                 (IconName::TagLabel, Color::Muted)

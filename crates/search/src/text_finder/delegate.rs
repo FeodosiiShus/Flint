@@ -36,8 +36,8 @@ use editor::{Editor, MultiBufferSnapshot, PathKey, multibuffer_context_lines};
 use file_icons::FileIcons;
 use futures::StreamExt;
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, ClickEvent, DismissEvent, EntityId, HighlightStyle,
-    Modifiers, StyledText, Task, TextStyle, prelude::*,
+    AnyElement, App, AppContext, AsyncApp, DismissEvent, EntityId, HighlightStyle, Modifiers,
+    StyledText, Task, TextStyle, prelude::*,
 };
 use gpui::{Entity, FocusHandle, WeakEntity};
 use language::{Buffer, Language, LanguageAwareStyling};
@@ -48,10 +48,7 @@ use settings::Settings;
 use smol::future::yield_now;
 use text::Anchor;
 use theme_settings::ThemeSettings;
-use ui::{
-    Disclosure, Divider, FluentBuilder, ListItem, ListItemSpacing, Toggleable, Tooltip, prelude::*,
-    text_for_keystroke,
-};
+use ui::{Divider, ListItem, Tooltip, prelude::*, text_for_keystroke};
 use util::ResultExt;
 use workspace::SplitDirection;
 use workspace::Workspace;
@@ -86,6 +83,7 @@ pub struct Delegate {
     /// When `is_ready` there is not a search in progress
     pub(crate) in_progress_search: InProgressSearch,
     pub(crate) unique_files: HashSet<ProjectPath>,
+    pub(crate) match_counts: HashMap<ProjectPath, usize>,
     /// Largest line number across [`Self::matches`], used to size the line-number
     /// column so every row's number right-aligns to the widest one. Recomputed in
     /// [`Delegate::rebuild_entries`].
@@ -330,6 +328,7 @@ impl Delegate {
                 imported_from_project_search,
                 in_progress_search,
                 unique_files: HashSet::default(),
+                match_counts: HashMap::default(),
                 max_line_number: 0,
                 selected_matches: Vec::new(),
                 collapsed_paths: HashSet::default(),
@@ -392,6 +391,13 @@ impl Delegate {
             }
         }
         self.entries = entries;
+        self.match_counts.clear();
+        for search_match in &self.matches {
+            *self
+                .match_counts
+                .entry(search_match.path.clone())
+                .or_default() += 1;
+        }
         self.max_line_number = self
             .matches
             .iter()
@@ -761,7 +767,6 @@ impl PickerDelegate for Delegate {
                 ("text-finder-search-option", option as usize),
                 option.icon(),
             )
-            .icon_size(IconSize::Small)
             .toggle_state(active.contains(options))
             .tooltip(move |_window, cx| Tooltip::for_action_in(label, action, &focus_handle, cx))
             .on_click(move |_, window, cx| {
@@ -773,9 +778,9 @@ impl PickerDelegate for Delegate {
 
         Some(
             h_flex()
-                .gap_px()
-                .children(filter_buttons)
-                .child(Divider::vertical().ml_px().mr_0p5())
+                .gap(px(8.))
+                .child(h_flex().gap(px(2.)).children(filter_buttons))
+                .child(Divider::vertical())
                 .children(picker::parts::project_scan_indicator(
                     self.active_query.is_some(),
                     self.project(cx),
@@ -1079,12 +1084,7 @@ impl Delegate {
         cx: &mut Context<Picker<Self>>,
     ) -> Option<AnyElement> {
         match self.entries.get(ix)? {
-            Entry::Separator => Some(
-                div()
-                    .py(DynamicSpacing::Base04.rems(cx))
-                    .child(Divider::horizontal())
-                    .into_any_element(),
-            ),
+            Entry::Separator => Some(div().into_any_element()),
             Entry::Header(path) => {
                 let path_style = self.project(cx).read(cx).path_style(cx);
                 let file_name = path
@@ -1105,115 +1105,89 @@ impl Delegate {
                     .map(|icon| {
                         Icon::from_path(icon)
                             .color(Color::Muted)
-                            .size(IconSize::Small)
+                            .size(IconSize::Medium)
                     });
                 let is_collapsed = self.collapsed_paths.contains(path);
+                let match_count = self.match_counts.get(path).copied().unwrap_or(0);
+                let picker = cx.entity();
                 let toggle_path = path.clone();
                 let tooltip_focus_handle = self.focus_handle.clone();
 
                 Some(
-                    div()
-                        .px_1()
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .min_w_0()
-                                .p_1()
-                                .gap_1p5()
-                                .rounded_sm()
-                                .when(selected, |this| {
-                                    this.bg(cx.theme().colors().ghost_element_selected)
-                                })
-                                .child(
-                                    h_flex()
-                                        .gap_1()
-                                        .child(
-                                            Disclosure::new(
-                                                ("text-finder-fold", ix),
-                                                !is_collapsed,
-                                            )
-                                            .tooltip(move |_window, cx| {
-                                                let (label, action): (_, &dyn gpui::Action) =
-                                                    if is_collapsed {
-                                                        ("Unfold", &Unfold)
-                                                    } else {
-                                                        ("Fold", &Fold)
-                                                    };
-                                                Tooltip::with_meta_in(
-                                                    label,
-                                                    Some(action),
-                                                    format!(
-                                                        "{} to toggle all",
-                                                        text_for_keystroke(
-                                                            &Modifiers::alt(),
-                                                            "click",
-                                                            cx
-                                                        )
-                                                    ),
-                                                    &tooltip_focus_handle,
-                                                    cx,
-                                                )
-                                            })
-                                            .on_click(
-                                                cx.listener(
-                                                    move |this, event: &ClickEvent, _window, cx| {
-                                                        if event.modifiers().alt {
-                                                            this.delegate.toggle_all_collapsed(cx);
-                                                        } else {
-                                                            this.delegate.toggle_group_collapsed(
-                                                                &toggle_path,
-                                                            );
-                                                            cx.notify();
-                                                        }
-                                                    },
-                                                ),
-                                            ),
-                                        )
-                                        .children(file_icon),
-                                )
-                                .child(
-                                    h_flex()
-                                        .gap_1()
-                                        .child(Label::new(file_name).size(LabelSize::Small))
-                                        .when(!directory.is_empty(), |this| {
-                                            this.child(
-                                                Label::new(directory)
-                                                    .size(LabelSize::Small)
-                                                    .color(Color::Muted)
-                                                    .truncate_start(),
-                                            )
-                                        }),
+                    ListItem::new(ix)
+                        .rounded()
+                        .horizontal_padding(px(8.), px(8.))
+                        .toggle_state(selected)
+                        .toggle(!is_collapsed)
+                        .on_toggle(move |event, _window, cx| {
+                            picker.update(cx, |picker, cx| {
+                                if event.modifiers().alt {
+                                    picker.delegate.toggle_all_collapsed(cx);
+                                } else {
+                                    picker.delegate.toggle_group_collapsed(&toggle_path);
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .tooltip(move |_window, cx| {
+                            let (label, action): (_, &dyn gpui::Action) = if is_collapsed {
+                                ("Unfold", &Unfold)
+                            } else {
+                                ("Fold", &Fold)
+                            };
+                            Tooltip::with_meta_in(
+                                label,
+                                Some(action),
+                                format!(
+                                    "{} to toggle all",
+                                    text_for_keystroke(&Modifiers::alt(), "click", cx)
                                 ),
+                                &tooltip_focus_handle,
+                                cx,
+                            )
+                        })
+                        .when_some(file_icon, |this, icon| this.start_slot(icon))
+                        .child(Label::new(file_name))
+                        .when(!directory.is_empty(), |this| {
+                            this.child(
+                                Label::new(directory)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder)
+                                    .truncate_start(),
+                            )
+                        })
+                        .end_slot(
+                            Label::new(match_count.to_string())
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder),
                         )
                         .into_any_element(),
                 )
             }
             Entry::Match(match_index) => {
                 let search_match = self.matches.get(*match_index)?;
+                let line_number_width =
+                    px(32.).max(px((self.max_line_number.max(1).ilog10() + 1) as f32 * 7.));
                 Some(
                     ListItem::new(ix)
-                        .spacing(ListItemSpacing::Sparse)
-                        .inset(true)
+                        .rounded()
+                        .horizontal_padding(px(8.), px(8.))
                         .toggle_state(selected)
                         .when_some(checkbox, |this, checkbox| this.start_slot(checkbox))
                         .child(
                             h_flex()
                                 .w_full()
                                 .min_w_0()
-                                .gap_2p5()
+                                .gap(px(12.))
                                 .text_ui(cx)
                                 .child(
                                     h_flex()
-                                        .w(rems(
-                                            (self.max_line_number.max(1).ilog10() + 1) as f32 * 0.5,
-                                        ))
+                                        .w(line_number_width)
+                                        .flex_none()
                                         .justify_end()
                                         .child(
-                                            Label::new(search_match.line_number.to_string()).color(
-                                                Color::Custom(
-                                                    cx.theme().colors().text_muted.opacity(0.5),
-                                                ),
-                                            ),
+                                            Label::new(search_match.line_number.to_string())
+                                                .color(Color::Placeholder),
                                         ),
                                 )
                                 .child(

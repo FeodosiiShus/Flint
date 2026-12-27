@@ -1,0 +1,56 @@
+use super::*;
+use ui::{IconSize, Spinner};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompletionMenuPlaceholder {
+    Loading,
+    NoSuggestions,
+}
+
+impl CompletionsMenu {
+    pub(crate) fn set_placeholder(&mut self, placeholder: CompletionMenuPlaceholder) {
+        self.placeholder = Some(placeholder);
+        self.placeholder_visible = placeholder != CompletionMenuPlaceholder::Loading;
+    }
+
+    pub(crate) fn is_loading_placeholder(&self) -> bool {
+        self.placeholder == Some(CompletionMenuPlaceholder::Loading)
+    }
+
+    pub(crate) fn reveal_placeholder(&mut self) {
+        self.placeholder_visible = true;
+    }
+
+    pub(super) fn render_placeholder(
+        placeholder: CompletionMenuPlaceholder,
+        cx: &mut Context<Editor>,
+    ) -> AnyElement {
+        let (label, loading) = match placeholder {
+            CompletionMenuPlaceholder::Loading => ("Loading…", true),
+            CompletionMenuPlaceholder::NoSuggestions => ("No suggestions", false),
+        };
+        let lead = loading.then(|| {
+            div()
+                .w(px(16.))
+                .h(px(16.))
+                .flex()
+                .justify_center()
+                .items_center()
+                .child(Spinner::new("completion-loading").size(IconSize::Small))
+                .into_any_element()
+        });
+        let row = ListItem::dense(0usize)
+            .start_slot::<AnyElement>(lead)
+            .child(Label::new(label).color(Color::Placeholder));
+        v_flex()
+            .p(COMPLETION_MENU_POPOVER_PADDING)
+            .popup_surface(cx)
+            .child(
+                div()
+                    .min_w(COMPLETION_MENU_MIN_WIDTH - COMPLETION_MENU_CONTENT_INSET)
+                    .max_w(COMPLETION_MENU_MAX_WIDTH - COMPLETION_MENU_CONTENT_INSET)
+                    .child(row),
+            )
+            .into_any_element()
+    }
+}

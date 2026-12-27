@@ -1,20 +1,21 @@
 use component::{example_group, single_example};
 
-use gpui::{App, FocusHandle, Focusable, Hsla, Length};
-use std::sync::Arc;
+use gpui::{App, FocusHandle, Focusable, Hsla, Length, Pixels};
+use std::{ops::RangeInclusive, sync::Arc};
 
 use ui::prelude::*;
 use ui::{
-    CloseButton, CloseButtonSize, SurfaceMotion, Tooltip, component_corner_radii, field,
-    field_focus_ring, keyboard_focus_ring,
+    CloseButton, CloseButtonSize, FIELD_HEIGHT, FIELD_LABEL_GAP, FIELD_LINE_HEIGHT,
+    FIELD_PADDING_X, FIELD_PADDING_Y, GLASS_RADIUS_MEDIUM, SEARCH_FIELD_HEIGHT, SurfaceMotion,
+    Tooltip, danger_color, field, keyboard_focus_ring, raised_card, strong_text,
 };
 
 use crate::ErasedEditor;
 
 pub struct InputFieldStyle {
     text_color: Hsla,
-    background_color: Hsla,
     border_color: Hsla,
+    error_border: Hsla,
 }
 
 /// An Input Field component that can be used to create text fields like search inputs, form fields, etc.
@@ -48,6 +49,9 @@ pub struct InputField {
     /// and the message is shown as hint subtext below the field.
     error: Option<SharedString>,
     search: bool,
+    height: Option<Pixels>,
+    lines: Option<(usize, usize)>,
+    applied_max_lines: Option<Option<usize>>,
 }
 
 impl Focusable for InputField {
@@ -66,7 +70,7 @@ impl InputField {
 
         Self {
             label: None,
-            label_size: LabelSize::Small,
+            label_size: LabelSize::Default,
             placeholder: SharedString::new(placeholder_text),
             editor,
             start_icon: None,
@@ -76,6 +80,9 @@ impl InputField {
             masked: None,
             error: None,
             search: false,
+            height: None,
+            lines: None,
+            applied_max_lines: Some(None),
         }
     }
 
@@ -122,6 +129,23 @@ impl InputField {
         self
     }
 
+    pub fn height(mut self, height: Pixels) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    pub fn sidebar(mut self) -> Self {
+        self.height = Some(SEARCH_FIELD_HEIGHT);
+        self
+    }
+
+    pub fn lines(mut self, lines: RangeInclusive<usize>) -> Self {
+        let min_lines = (*lines.start()).max(1);
+        let max_lines = (*lines.end()).max(min_lines);
+        self.lines = Some((min_lines, max_lines));
+        self
+    }
+
     /// Sets a validation error message, turning the field's border red and
     /// showing the message as hint subtext below the field. Pass `None` to
     /// clear the error.
@@ -156,34 +180,60 @@ impl InputField {
 }
 
 impl InputField {
+    fn field_height(&self) -> Pixels {
+        self.height.unwrap_or(FIELD_HEIGHT)
+    }
+
+    fn style(cx: &App) -> InputFieldStyle {
+        InputFieldStyle {
+            text_color: strong_text(cx),
+            border_color: gpui::transparent_black(),
+            error_border: danger_color(cx).opacity(0.8),
+        }
+    }
+
     fn render_search_line(
         &self,
         focus_handle: &FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let focused = self.editor.focus_handle(cx).contains_focused(window, cx);
-        let focus_color = cx.theme().colors().border_focused;
-        let error_border = cx.theme().status().error_border;
+        let focus_ring = keyboard_focus_ring(cx.theme().colors().border_focused);
+        let style = Self::style(cx);
 
         field(cx)
             .debug_selector(|| "SEARCH_FIELD".into())
             .track_focus(focus_handle)
             .w_full()
             .min_w(self.min_width)
-            .when(self.error.is_some(), |this| this.border_color(error_border))
-            .when(focused, |this| {
-                this.shadow(vec![keyboard_focus_ring(focus_color)])
+            .h(self.field_height())
+            .border_color(style.border_color)
+            .text_color(style.text_color)
+            .when(self.error.is_some(), |this| {
+                this.border_color(style.error_border)
             })
-            .children(
-                self.start_icon
-                    .map(|icon| Icon::new(icon).size(IconSize::Small).color(Color::Muted)),
-            )
+            .focus_visible(|focused| focused.shadow(vec![focus_ring]))
+            .when_some(self.start_icon, |this, icon| {
+                this.child(
+                    div()
+                        .debug_selector(|| "SEARCH_ICON".into())
+                        .flex_none()
+                        .child(
+                            Icon::new(icon)
+                                .size(IconSize::Medium)
+                                .color(Color::Placeholder),
+                        ),
+                )
+            })
             .child(
                 div()
+                    .debug_selector(|| "SEARCH_TEXT".into())
                     .flex_1()
                     .min_w_0()
-                    .child(self.editor.render(window, cx)),
+                    .child(
+                        self.editor
+                            .render_with_text_color(style.text_color, window, cx),
+                    ),
             )
             .when(self.editor.has_text(cx), |this| {
                 this.child(
@@ -198,30 +248,123 @@ impl InputField {
             })
             .into_any_element()
     }
+
+    fn render_single_line(
+        &self,
+        focus_handle: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let has_error = self.error.is_some();
+        let style = Self::style(cx);
+
+        field(cx)
+            .debug_selector(|| "INPUT_FIELD".into())
+            .track_focus(focus_handle)
+            .min_w(self.min_width)
+            .w_full()
+            .h(self.field_height())
+            .border_color(style.border_color)
+            .text_color(style.text_color)
+            .when(has_error, |this| this.border_color(style.error_border))
+            .when_some(self.start_icon, |this, icon| {
+                this.child(Icon::new(icon).size(IconSize::Medium).color(Color::Muted))
+            })
+            .child(
+                div()
+                    .debug_selector(|| "INPUT_FIELD_TEXT".into())
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        self.editor
+                            .render_with_text_color(style.text_color, window, cx),
+                    ),
+            )
+            .when_some(self.masked, |this, is_masked| {
+                this.child(
+                    IconButton::new(
+                        "toggle-masked",
+                        if is_masked {
+                            IconName::Eye
+                        } else {
+                            IconName::EyeOff
+                        },
+                    )
+                    .icon_size(IconSize::Medium)
+                    .icon_color(Color::Muted)
+                    .tooltip(Tooltip::text(if is_masked { "Show" } else { "Hide" }))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(masked) = &mut this.masked {
+                            *masked = !*masked;
+                            this.editor.set_masked(*masked, window, cx);
+                            cx.notify();
+                        }
+                    })),
+                )
+            })
+            .when(!has_error, |this| {
+                let focus_ring = keyboard_focus_ring(cx.theme().colors().border_focused);
+                this.focus_visible(move |focused| focused.shadow(vec![focus_ring]))
+            })
+            .into_any_element()
+    }
+
+    fn render_multiline(
+        &self,
+        focus_handle: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let min_lines = self.lines.map_or(1, |(min_lines, _)| min_lines);
+        let has_error = self.error.is_some();
+        let style = Self::style(cx);
+        let corner_radius = GLASS_RADIUS_MEDIUM;
+        let min_height = FIELD_HEIGHT + FIELD_LINE_HEIGHT * (min_lines.saturating_sub(1) as f32);
+
+        raised_card(corner_radius, cx)
+            .debug_selector(|| "INPUT_FIELD".into())
+            .border_color(style.border_color)
+            .v_flex()
+            .flex_none()
+            .w_full()
+            .min_w(self.min_width)
+            .min_h(min_height)
+            .px(FIELD_PADDING_X)
+            .py(FIELD_PADDING_Y)
+            .track_focus(focus_handle)
+            .text_color(style.text_color)
+            .when(has_error, |this| this.border_color(style.error_border))
+            .child(
+                div()
+                    .debug_selector(|| "INPUT_FIELD_TEXT".into())
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        self.editor
+                            .render_with_text_color(style.text_color, window, cx),
+                    ),
+            )
+            .when(!has_error, |this| {
+                let focus_ring = keyboard_focus_ring(cx.theme().colors().border_focused);
+                this.focus_visible(move |focused| focused.shadow(vec![focus_ring]))
+            })
+            .into_any_element()
+    }
 }
 
 impl Render for InputField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let editor = self.editor.clone();
-
         if let Some(masked) = self.masked {
             self.editor.set_masked(masked, window, cx);
         }
 
-        let corner_radius = component_corner_radii(cx).input;
-        let theme_color = cx.theme().colors();
-
-        let style = InputFieldStyle {
-            text_color: theme_color.text,
-            background_color: theme_color.editor_background,
-            border_color: theme_color.border_variant,
-        };
+        let desired_max_lines = self.lines.map(|(_, max_lines)| max_lines);
+        if self.applied_max_lines != Some(desired_max_lines) {
+            self.editor.set_multiline(desired_max_lines, window, cx);
+            self.applied_max_lines = Some(desired_max_lines);
+        }
 
         let focus_handle = self.editor.focus_handle(cx);
-
-        let has_error = self.error.is_some();
-        let error_border = cx.theme().status().error_border;
-
         let configured_handle = if let Some(tab_index) = self.tab_index {
             focus_handle.tab_index(tab_index).tab_stop(self.tab_stop)
         } else if !self.tab_stop {
@@ -229,84 +372,40 @@ impl Render for InputField {
         } else {
             focus_handle
         };
+        let error_color = danger_color(cx);
 
         v_flex()
             .id(self.placeholder.clone())
             .w_full()
-            .gap_1()
+            .gap(FIELD_LABEL_GAP)
             .when_some(self.label.clone(), |this, label| {
-                this.child(Label::new(label).size(self.label_size))
+                this.child(
+                    div()
+                        .debug_selector(|| "INPUT_FIELD_LABEL".into())
+                        .child(Label::new(label).size(self.label_size)),
+                )
             })
             .map(|this| {
                 if self.search {
-                    return this.child(self.render_search_line(&configured_handle, window, cx));
+                    this.child(self.render_search_line(&configured_handle, window, cx))
+                } else if self.lines.is_some() {
+                    this.child(self.render_multiline(&configured_handle, window, cx))
+                } else {
+                    this.child(self.render_single_line(&configured_handle, window, cx))
                 }
-                this.child(
-                    h_flex()
-                        .track_focus(&configured_handle)
-                        .min_w(self.min_width)
-                        .min_h_8()
-                        .w_full()
-                        .px_2()
-                        .py_1p5()
-                        .flex_grow_1()
-                        .text_color(style.text_color)
-                        .rounded(corner_radius)
-                        .bg(style.background_color)
-                        .border_1()
-                        .border_color(style.border_color)
-                        .relative()
-                        .when(has_error, |this| this.border_color(error_border))
-                        .when_some(self.start_icon, |this, icon| {
-                            this.gap_1()
-                                .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
-                        })
-                        .child(self.editor.render(window, cx))
-                        .when_some(self.masked, |this, is_masked| {
-                            this.child(
-                                IconButton::new(
-                                    "toggle-masked",
-                                    if is_masked {
-                                        IconName::Eye
-                                    } else {
-                                        IconName::EyeOff
-                                    },
-                                )
-                                .icon_size(IconSize::Small)
-                                .icon_color(Color::Muted)
-                                .tooltip(Tooltip::text(if is_masked { "Show" } else { "Hide" }))
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        if let Some(ref mut masked) = this.masked {
-                                            *masked = !*masked;
-                                            this.editor.set_masked(*masked, window, cx);
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                            )
-                        })
-                        .when(
-                            !has_error && editor.focus_handle(cx).contains_focused(window, cx),
-                            |this| {
-                                this.border_color(gpui::transparent_black()).child(
-                                    field_focus_ring(
-                                        ("input-focus", cx.entity_id()),
-                                        corner_radius,
-                                        style.border_color,
-                                        cx,
-                                    ),
-                                )
-                            },
-                        ),
-                )
             })
             .when_some(self.error.clone(), |this, error| {
-                this.child(SurfaceMotion::ROW.present(
-                    ("input-error", cx.entity_id()),
-                    Label::new(error).size(LabelSize::Small).color(Color::Error),
-                    cx,
-                ))
+                this.child(
+                    SurfaceMotion::ROW.present(
+                        ("input-error", cx.entity_id()),
+                        div().debug_selector(|| "INPUT_FIELD_ERROR".into()).child(
+                            Label::new(error)
+                                .size(LabelSize::Small)
+                                .color(Color::Custom(error_color)),
+                        ),
+                        cx,
+                    ),
+                )
             })
     }
 }
@@ -323,8 +422,11 @@ impl Component for InputField {
     }
 
     fn preview(window: &mut Window, cx: &mut App) -> AnyElement {
-        let input_small =
-            cx.new(|cx| InputField::new(window, cx, "placeholder").label("Small Label"));
+        let input_small = cx.new(|cx| {
+            InputField::new(window, cx, "placeholder")
+                .label("Small Label")
+                .label_size(LabelSize::Small)
+        });
 
         let input_regular = cx.new(|cx| {
             InputField::new(window, cx, "placeholder")
@@ -340,18 +442,15 @@ impl Component for InputField {
         });
 
         v_flex()
-            .gap_6()
+            .gap(px(24.))
             .child(example_group(vec![
                 single_example("Search", div().child(search).into_any_element()),
                 single_example("Search with Text", div().child(filled).into_any_element()),
             ]))
             .children(vec![example_group(vec![
+                single_example("Small Label", div().child(input_small).into_any_element()),
                 single_example(
-                    "Small Label (Default)",
-                    div().child(input_small).into_any_element(),
-                ),
-                single_example(
-                    "Regular Label",
+                    "Default Label",
                     div().child(input_regular).into_any_element(),
                 ),
             ])])

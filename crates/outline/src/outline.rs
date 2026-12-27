@@ -15,13 +15,16 @@ use editor::{Anchor, AnchorRangeExt, Editor, scroll::Autoscroll};
 use editor::{MultiBufferOffset, RowHighlightOptions, SelectionEffects};
 use fuzzy_nucleo::StringMatch;
 use gpui::{
-    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, HighlightStyle,
-    ParentElement, Point, Rems, Render, Styled, StyledText, Task, WeakEntity, Window, div, rems,
+    AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    ParentElement, Point, Render, StyledText, Task, TextStyle, WeakEntity, Window, div, relative,
 };
 use language::{OffsetRangeExt, Outline, OutlineItem, OutlineSearchEntry};
+use picker::highlighted_match_with_paths::search_match_style;
 use picker::{MatchLocation, Picker, PickerDelegate, PreviewUpdate};
+use settings::Settings;
 use theme::ActiveTheme;
-use ui::{ListItem, ListItemSpacing, prelude::*, utils::buffer_text_style};
+use theme_settings::ThemeSettings;
+use ui::{ListItem, ListItemSpacing, prelude::*};
 use workspace::{DismissDecision, ModalView};
 
 pub fn init(cx: &mut App) {
@@ -190,12 +193,7 @@ impl OutlineView {
             } else {
                 Picker::uniform_list(delegate, window, cx)
             };
-            picker
-                .max_height(Rems::from_pixels(
-                    window.viewport_size().height * 0.75,
-                    window,
-                ))
-                .show_scrollbar(true)
+            picker.show_scrollbar(true)
         });
         OutlineView { picker }
     }
@@ -447,6 +445,14 @@ impl PickerDelegate for OutlineViewDelegate {
         self.restore_active_editor(window, cx);
     }
 
+    fn render_footer(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        Some(div().into_any_element())
+    }
+
     fn render_match(
         &self,
         ix: usize,
@@ -463,12 +469,8 @@ impl PickerDelegate for OutlineViewDelegate {
                 .inset(true)
                 .spacing(ListItemSpacing::Sparse)
                 .toggle_state(selected)
-                .child(
-                    div()
-                        .text_ui(cx)
-                        .pl(rems(outline_item.depth as f32))
-                        .child(render_item(outline_item, ranges, cx)),
-                ),
+                .indent_level(outline_item.depth)
+                .child(render_item(outline_item, ranges, cx)),
         )
     }
 }
@@ -478,22 +480,28 @@ fn render_item<T, M: IntoIterator<Item = Range<usize>>>(
     match_ranges: M,
     cx: &App,
 ) -> impl IntoElement + use<T, M> {
-    let highlight_style = HighlightStyle {
-        background_color: Some(cx.theme().colors().text_accent.alpha(0.3)),
-        ..Default::default()
-    };
+    let highlight_style = search_match_style(cx);
     let custom_highlights = match_ranges
         .into_iter()
         .map(|range| (range, highlight_style));
-
-    let text_style = buffer_text_style(cx);
-    let buffer_font_size = text_style.font_size;
+    let theme = cx.theme();
+    let settings = ThemeSettings::get_global(cx);
+    let text_style = TextStyle {
+        color: theme.colors().text,
+        font_family: settings.ui_font.family.clone(),
+        font_features: settings.ui_font.features.clone(),
+        font_fallbacks: settings.ui_font.fallbacks.clone(),
+        font_size: TextSize::Default.pixels(cx).into(),
+        font_weight: settings.ui_font.weight,
+        line_height: relative(1.),
+        ..Default::default()
+    };
     let highlights = gpui::combine_highlights(
         custom_highlights,
         outline_item.highlight_ranges.iter().cloned(),
     );
 
-    div().text_size(buffer_font_size).child(
+    div().child(
         StyledText::new(outline_item.text.clone()).with_default_highlights(&text_style, highlights),
     )
 }

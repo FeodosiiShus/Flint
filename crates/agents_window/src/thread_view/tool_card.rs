@@ -1,18 +1,18 @@
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::{AnyElement, Context, SharedString, Window};
 use theme::ActiveTheme as _;
-use ui::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, Tooltip, prelude::*};
+use ui::{DiffStat, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, Tooltip, prelude::*};
 use util::paths::PathWithPosition;
 
 use super::{
     child_session_view::SubagentState,
-    format::{format_duration, line_counts, tool_icon},
+    format::{format_duration, tool_icon},
     links,
     permission_prompts::{
         PermissionPrompts, command_box, is_in_transcript, question_header, question_title,
     },
     timeline::{CardPart, EntryKey, Timeline, tool_detail},
-    tool_body::{PreparedTool, ToolLook, ToolSummary, render_sections},
+    tool_body::{PreparedTool, ToolLook, ToolSummary, render_sections, tool_running},
 };
 use crate::{design, thread::ToolEntry};
 
@@ -61,6 +61,7 @@ impl Timeline {
         let prepared = self
             .tools
             .prepare(None, ToolLook::of(thread.harness), tool, opened);
+        let running = tool_running(tool);
         let summary = &prepared.summary;
         let started_subagent = prepared
             .subagents
@@ -87,7 +88,7 @@ impl Timeline {
                 .debug_selector(move || format!("thread-tool-body-{index}"))
                 .w_full()
                 .min_w_0()
-                .gap_2()
+                .gap(px(8.))
                 // The command of a question is opaque, so that the warmth of its card stays out.
                 .when(
                     needs_answer && !cx.theme().appearance().is_light(),
@@ -98,10 +99,10 @@ impl Timeline {
                 )
                 .when(!needs_answer, |this| {
                     this.ml(px(7.))
-                        .my_1()
+                        .my(px(4.))
                         .pl(px(16.))
                         .border_l_1()
-                        .border_color(colors.border_variant)
+                        .border_color(ui::separator_color(cx))
                 })
                 .map(|this| match plan {
                     Some(plan) => this.child(
@@ -116,6 +117,7 @@ impl Timeline {
                         sections,
                         &thread.directory,
                         None,
+                        running,
                         Some(&cx.weak_entity()),
                         window,
                         cx,
@@ -201,7 +203,7 @@ impl Timeline {
                     cx,
                 )
                 // Room between the line of a command and what it printed.
-                .map(|sections| sections.pt_1()),
+                .map(|sections| sections.pt(px(4.))),
             )
             .into_any_element()
     }
@@ -219,18 +221,20 @@ impl Timeline {
             .sections
             .as_ref()
             .filter(|sections| !sections.is_empty())?;
+        let running = tool_running(tool);
         Some(
             v_flex()
                 .debug_selector(move || format!("thread-tool-body-{index}"))
                 .w_full()
                 .min_w_0()
-                .gap_2()
-                .pb_2()
+                .gap(px(8.))
+                .pb(px(8.))
                 .children(render_sections(
                     &format!("tool-{}", tool.id),
                     sections,
                     &self.thread.read(cx).directory,
                     title,
+                    running,
                     Some(&cx.weak_entity()),
                     window,
                     cx,
@@ -283,7 +287,7 @@ impl Timeline {
             .w_full()
             .min_w_0()
             .min_h(px(28.))
-            .gap_2()
+            .gap(px(8.))
             .child(self.tool_status_icon(tool, cx))
             .child(h_flex().flex_1().min_w_0().child(label))
     }
@@ -301,9 +305,10 @@ impl Timeline {
         let colors = cx.theme().colors();
         let key = EntryKey::Tool(tool.id.clone());
         let is_rail = style == ToolHeaderStyle::Rail;
-        let counts = summary
-            .counts
-            .map(|(added, removed)| line_counts(added, removed));
+        let counts = summary.counts.map(|(added, removed)| {
+            DiffStat::new(("tool-diff-counts", index), added, removed)
+                .label_size(LabelSize::Default)
+        });
         let is_unfinished = tool.status == ToolCallStatus::Failed && tool.failure.is_some();
         let detail = summary
             .detail
@@ -317,7 +322,7 @@ impl Timeline {
             });
         let label = if is_rail && summary.command {
             Label::new(summary.label.clone())
-                .size(LabelSize::Small)
+                .size(LabelSize::Default)
                 .buffer_font(cx)
                 .color(Color::Muted)
                 .truncate()
@@ -337,7 +342,7 @@ impl Timeline {
             .debug_selector(move || format!("thread-tool-header-{index}"))
             .w_full()
             .min_w_0()
-            .gap_2()
+            .gap(px(8.))
             .map(|this| {
                 if is_rail {
                     this.min_h(px(28.))
@@ -383,14 +388,14 @@ impl Timeline {
                             IconName::ChevronRight
                         })
                         .size(IconSize::Small)
-                        .color(Color::Placeholder),
+                        .color(Color::Muted),
                     )
                 })
                 .when(started_subagent.is_some(), |this| {
                     this.child(
                         Icon::new(IconName::ChevronRight)
                             .size(IconSize::Small)
-                            .color(Color::Placeholder),
+                            .color(Color::Muted),
                     )
                 })
         };

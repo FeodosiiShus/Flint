@@ -2,12 +2,11 @@ use gpui::{ClickEvent, FontWeight};
 use smallvec::SmallVec;
 
 use crate::{
-    BALLOON_CONTENT_INSETS, BALLOON_METRICS, BalloonLayoutMetrics, CloseButton, CloseButtonSize,
-    SurfaceMotion, prelude::*,
+    BALLOON_CONTENT_INSETS, BALLOON_METRICS, CloseButton, CloseButtonSize, SurfaceMotion,
+    exact_icon_size, prelude::*, strong_text,
 };
 
-const MAX_MESSAGE_HEIGHT_FRACTION: f32 = 0.4;
-const BALLOON_HOVER_GROUP: &str = "notification-balloon";
+const MAX_MESSAGE_HEIGHT_FRACTION: f32 = 0.6;
 
 /// IntelliJ's notification balloon, the one notification surface of the app: a severity icon,
 /// a title that wraps, an optional message, action links and a close (×) that shows on hover.
@@ -16,12 +15,17 @@ pub struct Balloon {
     id: ElementId,
     icon: Icon,
     title: Option<SharedString>,
-    message: Option<AnyElement>,
+    message: Option<BalloonMessage>,
     actions: SmallVec<[AnyElement; 2]>,
     more_actions: Option<AnyElement>,
     header_buttons: SmallVec<[AnyElement; 1]>,
     on_close: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
     on_hover: Option<Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>>,
+}
+
+enum BalloonMessage {
+    Text(SharedString),
+    Element(AnyElement),
 }
 
 fn severity_glyph(severity: Severity) -> (IconName, Color) {
@@ -36,14 +40,6 @@ fn severity_glyph(severity: Severity) -> (IconName, Color) {
 pub fn severity_icon(severity: Severity) -> Icon {
     let (name, color) = severity_glyph(severity);
     Icon::new(name).size(IconSize::Medium).color(color)
-}
-
-fn title_weight(has_message: bool) -> FontWeight {
-    if has_message {
-        FontWeight::BOLD
-    } else {
-        FontWeight::NORMAL
-    }
 }
 
 impl Balloon {
@@ -74,14 +70,14 @@ impl Balloon {
     pub fn message(mut self, message: impl Into<SharedString>) -> Self {
         let message: SharedString = message.into();
         if !message.is_empty() {
-            self.message = Some(Label::new(message).into_any_element());
+            self.message = Some(BalloonMessage::Text(message));
         }
         self
     }
 
     /// A message that needs more than a label, such as Markdown.
     pub fn message_element(mut self, message: impl IntoElement) -> Self {
-        self.message = Some(message.into_any_element());
+        self.message = Some(BalloonMessage::Element(message.into_any_element()));
         self
     }
 
@@ -134,57 +130,69 @@ impl Balloon {
 
 impl RenderOnce for Balloon {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let has_title = self.title.is_some();
-        let has_message = self.message.is_some();
-        let has_actions = !self.actions.is_empty() || self.more_actions.is_some();
-        let layout = BalloonLayoutMetrics::for_content(has_title, has_message, has_actions);
-        let title_weight = title_weight(has_message);
+        let Self {
+            id,
+            icon,
+            title,
+            message,
+            actions,
+            more_actions,
+            header_buttons,
+            on_close,
+            on_hover,
+        } = self;
+        let has_title = title.is_some();
+        let has_actions = !actions.is_empty() || more_actions.is_some();
 
         let action_row = has_actions.then(|| {
             h_flex()
                 .debug_selector(|| "BALLOON_ACTIONS".into())
+                .flex_none()
                 .flex_wrap()
                 .items_center()
+                .pt(px(4.))
                 .gap_x(BALLOON_METRICS.action_gap)
-                .children(self.actions)
-                .children(self.more_actions)
+                .children(actions)
+                .children(more_actions)
         });
 
-        let message = self.message.map(|message| {
+        let message = message.map(|message| {
+            let content = match message {
+                BalloonMessage::Text(message) => {
+                    let label = Label::new(message);
+                    if has_title {
+                        label.color(Color::Muted).into_any_element()
+                    } else {
+                        label.into_any_element()
+                    }
+                }
+                BalloonMessage::Element(element) => element,
+            };
             div()
                 .id("balloon-message")
                 .max_h(vh(MAX_MESSAGE_HEIGHT_FRACTION, window))
                 .overflow_y_scroll()
-                .child(message)
+                .child(content)
         });
 
-        let close_column = h_flex()
-            .flex_none()
-            .items_start()
-            .gap_0p5()
-            .pt(BALLOON_METRICS.close_inset
-                - BALLOON_METRICS.border_stroke_width
-                - BALLOON_CONTENT_INSETS.top)
-            .pr(BALLOON_METRICS.close_inset
-                - BALLOON_METRICS.border_stroke_width
-                - BALLOON_CONTENT_INSETS.right)
-            .children(self.header_buttons.into_iter().map(|button| {
-                div()
-                    .invisible()
-                    .group_hover(BALLOON_HOVER_GROUP, |style| style.visible())
-                    .child(button)
-            }))
-            .when_some(self.on_close, |this, on_close| {
-                this.child(
-                    CloseButton::new("balloon-close", CloseButtonSize::Header)
-                        .visible_on_hover(BALLOON_HOVER_GROUP)
-                        .on_click(move |event, window, cx| on_close(event, window, cx)),
-                )
-            });
+        let has_header_buttons = !header_buttons.is_empty() || on_close.is_some();
+        let close_column = has_header_buttons.then(|| {
+            h_flex()
+                .h(px(20.))
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .children(header_buttons)
+                .when_some(on_close, |this, on_close| {
+                    this.child(
+                        CloseButton::new("balloon-close", CloseButtonSize::Header)
+                            .on_click(move |event, window, cx| on_close(event, window, cx)),
+                    )
+                })
+        });
 
         let balloon = h_flex()
-            .id(self.id)
-            .group(BALLOON_HOVER_GROUP)
+            .id(id)
             .occlude()
             .w(BALLOON_METRICS.width)
             .items_start()
@@ -194,44 +202,35 @@ impl RenderOnce for Balloon {
             .pl(BALLOON_CONTENT_INSETS.left)
             .pr(BALLOON_CONTENT_INSETS.right)
             .balloon_surface(cx)
-            .when_some(self.on_hover, |this, on_hover| {
+            .when_some(on_hover, |this, on_hover| {
                 this.on_hover(move |hovered, window, cx| on_hover(hovered, window, cx))
             })
             .child(
                 h_flex()
                     .flex_none()
                     .w(BALLOON_METRICS.icon_column_width)
-                    .pt(layout.icon_offset_y)
+                    .pt(px(2.))
                     .pl(BALLOON_METRICS.icon_offset_x)
-                    .child(self.icon),
+                    .child(icon.size(exact_icon_size(px(16.), window.rem_size()))),
             )
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .pt(layout.top)
-                    .pb(layout.bottom)
-                    .child(
-                        v_flex()
-                            .gap(layout.title_to_content)
-                            .when_some(self.title, |this, title| {
-                                this.child(
-                                    div()
-                                        .debug_selector(|| "BALLOON_TITLE".into())
-                                        .child(Label::new(title).weight(title_weight)),
-                                )
-                            })
-                            .children(message),
-                    )
-                    .when_some(action_row, |this, action_row| {
+                    .gap(px(4.))
+                    .when_some(title, |this, title| {
                         this.child(
-                            div()
-                                .pt(layout.actions_top(has_title, has_message))
-                                .child(action_row),
+                            div().debug_selector(|| "BALLOON_TITLE".into()).child(
+                                Label::new(title)
+                                    .color(Color::Custom(strong_text(cx)))
+                                    .weight(FontWeight::SEMIBOLD),
+                            ),
                         )
-                    }),
+                    })
+                    .children(message)
+                    .when_some(action_row, |this, action_row| this.child(action_row)),
             )
-            .child(close_column);
+            .when_some(close_column, |this, close_column| this.child(close_column));
         // Each notification draws its balloon in a view of its own, so the motion runs once per
         // notification.
         SurfaceMotion::BALLOON.present("balloon-motion", balloon, cx)
@@ -405,11 +404,5 @@ mod tests {
             severity_glyph(Severity::Error),
             (IconName::XCircle, Color::Error)
         ));
-    }
-
-    #[test]
-    fn a_title_is_bold_only_when_a_message_accompanies_it() {
-        assert_eq!(title_weight(true), FontWeight::BOLD);
-        assert_eq!(title_weight(false), FontWeight::NORMAL);
     }
 }

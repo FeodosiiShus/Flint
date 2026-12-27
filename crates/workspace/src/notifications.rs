@@ -4,8 +4,8 @@ use crate::{
 use anyhow::Context as _;
 use gpui::{
     AnyEntity, AnyView, App, AppContext as _, AsyncApp, AsyncWindowContext, ClickEvent, Context,
-    DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, PromptLevel, Render, ScrollHandle,
-    Task, TextStyleRefinement, UnderlineStyle, WeakEntity,
+    DismissEvent, EdgesRefinement, Entity, EventEmitter, FocusHandle, Focusable, PromptLevel,
+    Render, ScrollHandle, StyleRefinement, Task, TextStyleRefinement, UnderlineStyle, WeakEntity,
 };
 use markdown::{CopyButtonVisibility, Markdown, MarkdownElement, MarkdownStyle};
 use parking_lot::Mutex;
@@ -15,7 +15,10 @@ use theme_settings::ThemeSettings;
 
 use std::sync::{Arc, LazyLock};
 use std::{any::TypeId, time::Duration};
-use ui::{Balloon, CopyButton, SurfaceMotion, SurfacePresence, Tooltip, prelude::*};
+use ui::{
+    Balloon, CopyButton, GLASS_RADIUS_MEDIUM, SurfaceMotion, SurfacePresence, Tooltip,
+    flat_card_fill, prelude::*, raised_fill,
+};
 use util::ResultExt;
 
 /// The notifications of a workspace, with those that were dismissed and still fade out.
@@ -371,7 +374,7 @@ impl Render for LanguageServerPrompt {
         let suppress = window.modifiers().shift;
 
         let message = MarkdownElement::new(self.markdown.clone(), markdown_style(window, cx))
-            .text_size(TextSize::Small.pixels(cx))
+            .text_size(TextSize::Default.pixels(cx))
             .code_block_renderer(markdown::CodeBlockRenderer::Default {
                 copy_button_visibility: CopyButtonVisibility::Hidden,
                 wrap_button_visibility: markdown::WrapButtonVisibility::Hidden,
@@ -392,6 +395,7 @@ impl Render for LanguageServerPrompt {
             .message_element(message)
             .header_button(
                 CopyButton::new("copy-description", request.message.clone())
+                    .icon_size(IconSize::Medium)
                     .tooltip_label("Copy Description"),
             )
             .map(|balloon| {
@@ -462,15 +466,29 @@ pub fn markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
     base_text_style.refine(&TextStyleRefinement {
         font_family: Some(ui_font_family),
         font_fallbacks: ui_font_fallbacks,
-        color: Some(cx.theme().colors().text),
+        color: Some(cx.theme().colors().text_muted),
         ..Default::default()
     });
+    let mut code_block = StyleRefinement::default();
+    code_block.background = Some(flat_card_fill(cx).into());
+    code_block.padding = EdgesRefinement {
+        top: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(8.)))),
+        left: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(12.)))),
+        right: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(12.)))),
+        bottom: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(8.)))),
+    };
+    let code_block_radius = AbsoluteLength::Pixels(GLASS_RADIUS_MEDIUM);
+    code_block.corner_radii.top_left = Some(code_block_radius);
+    code_block.corner_radii.top_right = Some(code_block_radius);
+    code_block.corner_radii.bottom_left = Some(code_block_radius);
+    code_block.corner_radii.bottom_right = Some(code_block_radius);
 
     MarkdownStyle {
         base_text_style,
         selection_background_color: cx.theme().colors().element_selection_background,
+        code_block,
         inline_code: TextStyleRefinement {
-            background_color: Some(cx.theme().colors().editor_background.opacity(0.5)),
+            background_color: Some(raised_fill(cx)),
             font_family: Some(buffer_font_family),
             font_fallbacks: buffer_font_fallbacks,
             ..Default::default()

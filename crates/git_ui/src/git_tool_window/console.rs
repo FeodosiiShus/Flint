@@ -4,7 +4,6 @@ use editor::{Editor, HighlightKey, MultiBufferOffset, actions::MoveToEnd};
 use git::console::{GitConsoleContentType, GitConsoleLine};
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, HighlightStyle, Hsla, Pixels, Task, Window, px,
-    rgb,
 };
 use language::language_settings::SoftWrap;
 use project::git_store::GitStore;
@@ -14,9 +13,11 @@ use super::persistence;
 use super::{ClearConsole, ScrollConsoleToEnd, ToggleConsoleSoftWraps};
 
 const CONSOLE_KEY_CONTEXT: &str = "GitConsole";
-const TOOLBAR_WIDTH: Pixels = px(36.);
-const TOOLBAR_BUTTON_SIZE: Pixels = px(22.);
-const TOOLBAR_VERTICAL_INSET: Pixels = px(5.);
+const BUTTONS_WIDTH: Pixels = px(40.);
+const BUTTONS_TOP_PADDING: Pixels = px(4.);
+const BUTTONS_GAP: Pixels = px(4.);
+const TEXT_HORIZONTAL_PADDING: Pixels = px(16.);
+const TEXT_VERTICAL_PADDING: Pixels = px(4.);
 const SOFT_WRAP_TEXT: &str = "Soft-Wrap";
 const SOFT_WRAP_DESCRIPTION: &str = "Toggle using soft wraps in the current editor";
 const SCROLL_TO_END_TEXT: &str = "Scroll to End";
@@ -36,17 +37,13 @@ fn content_type_index(content_type: GitConsoleContentType) -> usize {
     }
 }
 
-pub(crate) fn console_color(content_type: GitConsoleContentType, light: bool) -> Hsla {
-    let color = match (content_type, light) {
-        (GitConsoleContentType::ErrorOutput, false) => rgb(0xF75464),
-        (GitConsoleContentType::NormalOutput | GitConsoleContentType::SystemOutput, false) => {
-            rgb(0xBCBEC4)
-        }
-        (GitConsoleContentType::ErrorOutput, true) => rgb(0x7F0000),
-        (GitConsoleContentType::NormalOutput, true) => rgb(0x000000),
-        (GitConsoleContentType::SystemOutput, true) => rgb(0x00007F),
-    };
-    color.into()
+pub(crate) fn console_color(content_type: GitConsoleContentType, cx: &App) -> Hsla {
+    let colors = cx.theme().colors();
+    match content_type {
+        GitConsoleContentType::ErrorOutput => cx.theme().status().error,
+        GitConsoleContentType::NormalOutput => colors.text,
+        GitConsoleContentType::SystemOutput => colors.text_muted,
+    }
 }
 
 pub(crate) fn line_length(line: &GitConsoleLine) -> usize {
@@ -165,7 +162,6 @@ impl GitConsoleView {
         let kept_count = self.shown_lines.len() - kept_start;
         let appended = console_document(lines.get(kept_count..).unwrap_or_default()).text;
         let document = console_document(&lines);
-        let light = cx.theme().appearance().is_light();
 
         self.editor.update(cx, |editor, cx| {
             let display_snapshot = editor.display_snapshot(cx);
@@ -219,7 +215,7 @@ impl GitConsoleView {
                         key,
                         ranges,
                         HighlightStyle {
-                            color: Some(console_color(content_type, light)),
+                            color: Some(console_color(content_type, cx)),
                             ..HighlightStyle::default()
                         },
                         cx,
@@ -258,37 +254,42 @@ impl GitConsoleView {
         let has_content = !self.shown_lines.is_empty();
         v_flex()
             .flex_none()
-            .w(TOOLBAR_WIDTH)
+            .w(BUTTONS_WIDTH)
             .h_full()
-            .py(TOOLBAR_VERTICAL_INSET)
+            .pt(BUTTONS_TOP_PADDING)
+            .gap(BUTTONS_GAP)
             .items_center()
-            .child(toolbar_slot(
+            .child(
                 IconButton::new("git-console-soft-wrap", IconName::GeneralSoftWrap)
                     .shape(IconButtonShape::Square)
                     .icon_size(IconSize::Medium)
+                    .icon_color(Color::Muted)
                     .toggle_state(self.soft_wraps)
+                    .selected_icon_color(Some(Color::Default))
                     .tooltip(move |_, cx| {
                         Tooltip::with_meta(SOFT_WRAP_TEXT, None, SOFT_WRAP_DESCRIPTION, cx)
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_soft_wraps(cx))),
-            ))
-            .child(toolbar_slot(
+            )
+            .child(
                 IconButton::new("git-console-scroll-to-end", IconName::GeneralScrollDown)
                     .shape(IconButtonShape::Square)
                     .icon_size(IconSize::Medium)
+                    .icon_color(Color::Muted)
                     .tooltip(Tooltip::text(SCROLL_TO_END_TEXT))
                     .on_click(cx.listener(|this, _, window, cx| this.scroll_to_end(window, cx))),
-            ))
-            .child(toolbar_slot(
+            )
+            .child(
                 IconButton::new("git-console-clear-all", IconName::GeneralDelete)
                     .shape(IconButtonShape::Square)
                     .icon_size(IconSize::Medium)
+                    .icon_color(Color::Muted)
                     .disabled(!has_content)
                     .tooltip(move |_, cx| {
                         Tooltip::with_meta(CLEAR_ALL_TEXT, None, CLEAR_ALL_DESCRIPTION, cx)
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
-            ))
+            )
     }
 }
 
@@ -298,14 +299,6 @@ fn soft_wrap_mode(soft_wraps: bool) -> SoftWrap {
     } else {
         SoftWrap::None
     }
-}
-
-fn toolbar_slot(button: IconButton) -> impl IntoElement {
-    h_flex()
-        .flex_none()
-        .size(TOOLBAR_BUTTON_SIZE)
-        .justify_center()
-        .child(button)
 }
 
 impl Focusable for GitConsoleView {
@@ -326,7 +319,16 @@ impl Render for GitConsoleView {
                 this.scroll_to_end(window, cx)
             }))
             .on_action(cx.listener(|this, _: &ClearConsole, _, cx| this.clear(cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .px(TEXT_HORIZONTAL_PADDING)
+                    .py(TEXT_VERTICAL_PADDING)
+                    .overflow_hidden()
+                    .child(self.editor.clone()),
+            )
             .child(self.render_toolbar(cx))
-            .child(div().flex_1().min_w_0().h_full().child(self.editor.clone()))
     }
 }

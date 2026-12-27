@@ -10,9 +10,7 @@ use crate::SetPreviewRight;
 use crate::ToggleActionsMenu;
 use crate::TogglePreview;
 use crate::preview;
-
-const FOOTER_PADDING_X: Pixels = px(8.);
-const FOOTER_PADDING_Y: Pixels = px(5.);
+use crate::{PICKER_CONTROL_GAP, PICKER_FOOT_HEIGHT, PICKER_FOOT_INSET};
 
 /// Line in the Actions menu on the default footer.
 pub enum PickerAction {
@@ -113,20 +111,46 @@ impl<D: PickerDelegate> Picker<D> {
             return Some(self.render_shell_footer(has_rows, cx).into_any_element());
         }
 
+        let border = self.surface_border();
+        let height = if self.delegate.editor_position() == crate::PickerEditorPosition::End {
+            PICKER_FOOT_HEIGHT
+        } else {
+            PICKER_FOOT_HEIGHT - border
+        };
+        let selected_count = self.delegate.selected_item_count();
+        let footer = h_flex()
+            .w_full()
+            .h(height)
+            .flex_none()
+            .px(PICKER_FOOT_INSET - border)
+            .gap(PICKER_CONTROL_GAP)
+            .items_center()
+            .when(self.preview.is_some(), |this| {
+                this.child(self.render_preview_controls(window, cx))
+            })
+            .when(
+                self.delegate.supports_multi_select() && selected_count > 0,
+                |this| {
+                    this.child(
+                        h_flex().flex_none().px(crate::PICKER_LIST_PADDING).child(
+                            Label::new(format!("{selected_count} selected"))
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder),
+                        ),
+                    )
+                },
+            )
+            .child(div().flex_1())
+            .when(!actions.is_empty(), |this| {
+                this.child(self.render_actions_button(actions.into(), focus_handle, window, cx))
+            });
+
         Some(
-            h_flex()
+            v_flex()
                 .w_full()
-                .px(FOOTER_PADDING_X)
-                .py(FOOTER_PADDING_Y)
-                .justify_between()
-                .border_t_1()
-                .border_color(cx.theme().colors().border_variant)
-                .when(self.preview.is_some(), |this| {
-                    this.child(self.render_preview_controls(window, cx))
-                })
-                .when(!actions.is_empty(), |this| {
-                    this.child(self.render_actions_button(actions.into(), focus_handle, window, cx))
-                })
+                .flex_none()
+                .child(Divider::horizontal())
+                .child(footer)
                 .into_any_element(),
         )
     }
@@ -143,30 +167,26 @@ impl<D: PickerDelegate> Picker<D> {
             .flex_none()
             .h(crate::SHELL_ROW_HEIGHT)
             .px(crate::SHELL_TEXT_INSET)
-            .gap_2()
+            .gap(px(8.))
+            .items_center()
             .justify_between()
-            // With nothing between the header and the footer, the header's line serves both.
             .when(has_rows, |this| {
-                this.border_t_1()
-                    .border_color(cx.theme().colors().border_variant)
+                this.border_t_1().border_color(ui::separator_color(cx))
             })
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap(px(8.))
+                    .items_center()
                     .child(
-                        div()
-                            .id("picker-preview-toggle")
-                            .debug_selector(|| "picker_shell_preview_toggle".into())
-                            .role(gpui::Role::Button)
-                            .aria_label("Preview")
-                            .cursor_pointer()
-                            .child(Label::new("Preview").size(LabelSize::Small).color(
-                                if preview_visible {
-                                    Color::Default
-                                } else {
-                                    Color::Placeholder
-                                },
-                            ))
+                        Button::new("picker-preview-toggle", "Preview")
+                            .style(ButtonStyle::Ghost)
+                            .label_size(LabelSize::Small)
+                            .color(if preview_visible {
+                                Color::Default
+                            } else {
+                                Color::Placeholder
+                            })
+                            .tooltip(Tooltip::for_action_title("Preview", &TogglePreview))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_preview_visible(window, cx)
                             })),
@@ -177,7 +197,6 @@ impl<D: PickerDelegate> Picker<D> {
             )
             .child(
                 KeyBinding::for_action_in(&TogglePreview, &focus_handle, cx)
-                    .size(rems_from_px(12_f32))
                     .color(Color::Placeholder),
             )
     }
@@ -187,6 +206,8 @@ impl<D: PickerDelegate> Picker<D> {
         let below_focus_handle = right_focus_handle.clone();
         let current = self.preview_layout().unwrap_or(preview::Layout::Hidden);
         h_flex()
+            .gap(PICKER_CONTROL_GAP)
+            .items_center()
             .when(
                 !self.is_panel()
                     || self.panel_preview_position == preview::PanelPreviewPosition::Below,
@@ -238,9 +259,8 @@ impl<D: PickerDelegate> Picker<D> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let focus_handle = self.focus_handle(cx);
-        let right_focus_handle = focus_handle.clone();
-        let below_focus_handle = focus_handle.clone();
+        let right_focus_handle = self.focus_handle(cx);
+        let below_focus_handle = right_focus_handle.clone();
         let current = self.preview_layout().unwrap_or(preview::Layout::Hidden);
         let preview_visible = current != preview::Layout::Hidden;
         let show_below_button =
@@ -255,60 +275,60 @@ impl<D: PickerDelegate> Picker<D> {
         };
 
         h_flex()
+            .flex_none()
+            .items_center()
+            .gap(PICKER_CONTROL_GAP)
             .child(
                 Button::new("picker-preview-toggle", "Preview")
+                    .style(ButtonStyle::Ghost)
                     .label_size(LabelSize::Small)
                     .color(if preview_visible {
-                        Color::Accent
+                        Color::Default
                     } else {
                         Color::Placeholder
                     })
-                    .key_binding(
-                        KeyBinding::for_action_in(&TogglePreview, &focus_handle, cx)
-                            .size(rems_from_px(12_f32)),
-                    )
+                    .tooltip(Tooltip::for_action_title("Preview", &TogglePreview))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.toggle_preview_visible(window, cx)),
                     ),
             )
             .when(preview_visible, |this| {
-                this.child(Divider::vertical().mx_1())
-                    .when(show_below_button, |this| {
-                        this.child(
-                            IconButton::new("picker-preview-below", IconName::DiffUnified)
-                                .icon_size(IconSize::Small)
-                                .toggle_state(current == preview::Layout::Below)
-                                .tooltip(move |_window, cx| {
-                                    Tooltip::for_action_in(
-                                        "Preview Below",
-                                        &SetPreviewBelow,
-                                        &below_focus_handle,
-                                        cx,
-                                    )
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.set_preview_layout(preview::Layout::Below, window, cx)
-                                })),
-                        )
-                    })
-                    .when(show_right_button, |this| {
-                        this.child(
-                            IconButton::new("picker-preview-right", diff_split)
-                                .icon_size(IconSize::Small)
-                                .toggle_state(current == preview::Layout::Right)
-                                .tooltip(move |_window, cx| {
-                                    Tooltip::for_action_in(
-                                        "Preview to the Right",
-                                        &SetPreviewRight,
-                                        &right_focus_handle,
-                                        cx,
-                                    )
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.set_preview_layout(preview::Layout::Right, window, cx)
-                                })),
-                        )
-                    })
+                this.when(show_below_button, |this| {
+                    this.child(
+                        IconButton::new("picker-preview-below", IconName::DiffUnified)
+                            .icon_size(IconSize::Small)
+                            .toggle_state(current == preview::Layout::Below)
+                            .tooltip(move |_window, cx| {
+                                Tooltip::for_action_in(
+                                    "Preview Below",
+                                    &SetPreviewBelow,
+                                    &below_focus_handle,
+                                    cx,
+                                )
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.set_preview_layout(preview::Layout::Below, window, cx)
+                            })),
+                    )
+                })
+                .when(show_right_button, |this| {
+                    this.child(
+                        IconButton::new("picker-preview-right", diff_split)
+                            .icon_size(IconSize::Small)
+                            .toggle_state(current == preview::Layout::Right)
+                            .tooltip(move |_window, cx| {
+                                Tooltip::for_action_in(
+                                    "Preview to the Right",
+                                    &SetPreviewRight,
+                                    &right_focus_handle,
+                                    cx,
+                                )
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.set_preview_layout(preview::Layout::Right, window, cx)
+                            })),
+                    )
+                })
             })
     }
 
@@ -323,13 +343,15 @@ impl<D: PickerDelegate> Picker<D> {
             .with_handle(self.actions_menu_handle.clone())
             .trigger(
                 Button::new("picker-actions-trigger", "Actions…")
-                    .label_size(LabelSize::Small)
-                    .color(Color::Placeholder)
-                    .key_binding(
-                        KeyBinding::for_action_in(&ToggleActionsMenu, &focus_handle, cx)
-                            .size(rems_from_px(12_f32)),
-                    )
-                    .selected_style(ui::ButtonStyle::Tinted(ui::TintColor::Accent)),
+                    .style(ButtonStyle::Ghost)
+                    .color(Color::Muted)
+                    .selected_label_color(Color::Default)
+                    .key_binding(KeyBinding::for_action_in(
+                        &ToggleActionsMenu,
+                        &focus_handle,
+                        cx,
+                    ))
+                    .selected_style(ButtonStyle::Secondary),
             )
             .menu(move |window, cx| {
                 let actions = Rc::clone(&actions);
@@ -346,7 +368,7 @@ impl<D: PickerDelegate> Picker<D> {
             .anchor(gpui::Anchor::BottomRight)
             .offset(gpui::Point {
                 x: px(0.0),
-                y: px(-2.0),
+                y: px(-4.0),
             })
     }
 }

@@ -31,6 +31,11 @@ pub enum WorktreeKind {
 }
 
 const ONE_LINE_ROW_HEIGHT: Pixels = px(32.);
+const TWO_LINE_ROW_INSET: Pixels = px(8.);
+const TWO_LINE_ROW_PADDING_Y: Pixels = px(3.);
+const TWO_LINE_FIRST_LINE_HEIGHT: Pixels = px(20.);
+const TWO_LINE_SECOND_LINE_HEIGHT: Pixels = px(18.);
+const TWO_LINE_GAP: Pixels = px(8.);
 
 #[derive(Clone, Default)]
 pub struct ThreadItemWorktreeInfo {
@@ -62,14 +67,14 @@ fn render_tooltip_details(
             .debug_selector(|| "thread-item-tooltip-meta".into())
             .flex_wrap()
             .items_center()
-            .gap_1p5()
+            .gap(px(8.))
             .children(state.details.iter().enumerate().map(|(index, detail)| {
                 div()
                     .debug_selector(move || format!("thread-item-tooltip-detail-{index}"))
                     .child(
                         Label::new(detail.clone())
                             .size(LabelSize::Small)
-                            .color(Color::Muted),
+                            .color(Color::Placeholder),
                     )
                     .into_any_element()
             }))
@@ -92,7 +97,7 @@ fn render_tooltip_status(status: AgentThreadStatus) -> Option<AnyElement> {
     match status {
         AgentThreadStatus::Error => Some(
             h_flex()
-                .gap_1()
+                .gap(px(4.))
                 .child(
                     Icon::new(IconName::Close)
                         .size(IconSize::Small)
@@ -103,7 +108,7 @@ fn render_tooltip_status(status: AgentThreadStatus) -> Option<AnyElement> {
         ),
         AgentThreadStatus::WaitingForConfirmation => Some(
             h_flex()
-                .gap_1()
+                .gap(px(4.))
                 .child(
                     Icon::new(IconName::Warning)
                         .size(IconSize::Small)
@@ -439,6 +444,7 @@ impl RenderOnce for ThreadItem {
             Label::new("•")
                 .size(LabelSize::Small)
                 .color(separator_color)
+                .flex_none()
         };
 
         let icon_id = format!("icon-{}", self.id);
@@ -446,7 +452,7 @@ impl RenderOnce for ThreadItem {
         let icon_container = || {
             h_flex()
                 .id(icon_id.clone())
-                .size_4()
+                .size(px(16.))
                 .flex_none()
                 .justify_center()
                 .when(!icon_visible, |this| this.invisible())
@@ -569,12 +575,7 @@ impl RenderOnce for ThreadItem {
             .collect();
 
         let has_worktree = !linked_worktrees.is_empty();
-
-        let has_metadata = has_project_name
-            || has_project_paths
-            || has_worktree
-            || has_diff_stats
-            || has_timestamp;
+        let shows_action = self.hovered && self.action_slot.is_some();
 
         v_flex()
             .id(self.id.clone())
@@ -584,8 +585,8 @@ impl RenderOnce for ThreadItem {
             .flex_shrink_0()
             .overflow_hidden()
             .w_full()
-            .py_1()
-            .px_1p5()
+            .py(TWO_LINE_ROW_PADDING_Y)
+            .px(TWO_LINE_ROW_INSET)
             .when(self.selected, |s| s.bg(selected_fill))
             .border_1()
             .map(|s| {
@@ -604,25 +605,19 @@ impl RenderOnce for ThreadItem {
                 h_flex()
                     .min_w_0()
                     .w_full()
-                    .h_6()
-                    .gap_2()
-                    .justify_between()
-                    .child(
-                        h_flex()
-                            .id("content")
-                            .min_w_0()
-                            .flex_1()
-                            .gap_1p5()
-                            .child(icon)
-                            .child(title_label),
+                    .h(TWO_LINE_FIRST_LINE_HEIGHT)
+                    .gap(TWO_LINE_GAP)
+                    .child(icon)
+                    .child(h_flex().id("content").min_w_0().flex_1().child(title_label))
+                    .when(
+                        self.is_truncated && opaque_window && !shows_action,
+                        |this| this.child(gradient_overlay),
                     )
-                    .when(self.is_truncated && opaque_window, |this| {
-                        this.child(gradient_overlay)
-                    })
                     .when(self.hovered, |this| {
                         this.when_some(self.action_slot, |this, slot| {
                             this.child(
                                 h_flex()
+                                    .flex_none()
                                     .relative()
                                     .when(opaque_window, |this| {
                                         this.child(
@@ -635,7 +630,7 @@ impl RenderOnce for ThreadItem {
                                     })
                                     .child(
                                         h_flex()
-                                            .pr_1p5()
+                                            .pr(px(6.))
                                             .child(slot)
                                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                 cx.stop_propagation()
@@ -643,137 +638,145 @@ impl RenderOnce for ThreadItem {
                                     ),
                             )
                         })
+                    })
+                    .when(!shows_action && has_timestamp, |this| {
+                        this.child(
+                            h_flex()
+                                .flex_none()
+                                .debug_selector(|| "thread-item-time".into())
+                                .child(
+                                    Label::new(timestamp)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                ),
+                        )
                     }),
             )
-            .when(has_metadata, |this| {
-                this.child(
-                    h_flex()
-                        .gap_1p5()
-                        .child(icon_container()) // Icon Spacing
-                        .when(self.archived, |this| {
-                            this.child(
-                                Icon::new(IconName::Archive).size(IconSize::XSmall).color(
-                                    Color::Custom(cx.theme().colors().icon_muted.opacity(0.5)),
-                                ),
-                            )
-                        })
-                        .when(
-                            has_project_name || has_project_paths || has_worktree,
-                            |this| {
-                                this.when_some(self.project_name, |this, name| {
-                                    this.child(
-                                        Label::new(name).size(LabelSize::Small).color(Color::Muted),
-                                    )
-                                })
-                                .when(
-                                    has_project_name && (has_project_paths || has_worktree),
-                                    |this| this.child(dot_separator()),
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .w_full()
+                    .h(TWO_LINE_SECOND_LINE_HEIGHT)
+                    .gap(TWO_LINE_GAP)
+                    .child(icon_container()) // Icon Spacing
+                    .when(self.archived, |this| {
+                        this.child(
+                            Icon::new(IconName::Archive)
+                                .size(IconSize::XSmall)
+                                .color(Color::Custom(cx.theme().colors().icon_muted.opacity(0.5))),
+                        )
+                    })
+                    .when(
+                        has_project_name || has_project_paths || has_worktree,
+                        |this| {
+                            this.when_some(self.project_name, |this, name| {
+                                this.child(
+                                    Label::new(name)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted)
+                                        .truncate(),
                                 )
-                                .when_some(project_paths, |this, paths| {
-                                    this.child(
-                                        Label::new(paths)
-                                            .size(LabelSize::Small)
-                                            .color(Color::Muted),
-                                    )
-                                })
-                                .when(has_project_paths && has_worktree, |this| {
-                                    this.child(dot_separator())
-                                })
-                                .children(
-                                    linked_worktrees.into_iter().map(|wt| {
-                                        let worktree_label = wt.worktree_name.clone().map(|name| {
-                                            if wt.highlight_positions.is_empty() {
-                                                Label::new(name)
-                                                    .size(LabelSize::Small)
-                                                    .color(Color::Muted)
-                                                    .truncate()
-                                                    .into_any_element()
-                                            } else {
-                                                HighlightedLabel::new(
-                                                    name,
-                                                    wt.highlight_positions.clone(),
-                                                )
+                            })
+                            .when(
+                                has_project_name && (has_project_paths || has_worktree),
+                                |this| this.child(dot_separator()),
+                            )
+                            .when_some(project_paths, |this, paths| {
+                                this.child(
+                                    Label::new(paths)
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted)
+                                        .truncate(),
+                                )
+                            })
+                            .when(has_project_paths && has_worktree, |this| {
+                                this.child(dot_separator())
+                            })
+                            .children(
+                                linked_worktrees.into_iter().map(|wt| {
+                                    let worktree_label = wt.worktree_name.clone().map(|name| {
+                                        if wt.highlight_positions.is_empty() {
+                                            Label::new(name)
                                                 .size(LabelSize::Small)
                                                 .color(Color::Muted)
                                                 .truncate()
                                                 .into_any_element()
-                                            }
-                                        });
+                                        } else {
+                                            HighlightedLabel::new(
+                                                name,
+                                                wt.highlight_positions.clone(),
+                                            )
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted)
+                                            .truncate()
+                                            .into_any_element()
+                                        }
+                                    });
 
-                                        // When only the branch is shown, lead with a branch icon;
-                                        // otherwise keep the worktree icon (which "covers" both the
-                                        // worktree and any accompanying branch).
-                                        let chip_icon = if wt.worktree_name.is_none()
-                                            && wt.branch_name.is_some()
-                                        {
+                                    // When only the branch is shown, lead with a branch icon;
+                                    // otherwise keep the worktree icon (which "covers" both the
+                                    // worktree and any accompanying branch).
+                                    let chip_icon =
+                                        if wt.worktree_name.is_none() && wt.branch_name.is_some() {
                                             IconName::GitBranch
                                         } else {
                                             IconName::GitWorktree
                                         };
 
-                                        let branch_label = wt.branch_name.map(|branch| {
-                                            Label::new(branch)
-                                                .size(LabelSize::Small)
-                                                .color(Color::Muted)
-                                                .truncate()
-                                                .into_any_element()
-                                        });
+                                    let branch_label = wt.branch_name.map(|branch| {
+                                        Label::new(branch)
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted)
+                                            .truncate()
+                                            .into_any_element()
+                                    });
 
-                                        let show_separator =
-                                            worktree_label.is_some() && branch_label.is_some();
+                                    let show_separator =
+                                        worktree_label.is_some() && branch_label.is_some();
 
-                                        h_flex()
-                                            .min_w_0()
-                                            .gap_0p5()
-                                            .child(
+                                    h_flex()
+                                        .min_w_0()
+                                        .gap(px(4.))
+                                        .child(
+                                            div().flex_none().child(
                                                 Icon::new(chip_icon)
                                                     .size(IconSize::XSmall)
                                                     .color(Color::Muted),
+                                            ),
+                                        )
+                                        .when_some(worktree_label, |this, label| this.child(label))
+                                        .when(show_separator, |this| {
+                                            this.child(
+                                                Label::new("/")
+                                                    .size(LabelSize::Small)
+                                                    .color(separator_color)
+                                                    .flex_shrink_0(),
                                             )
-                                            .when_some(worktree_label, |this, label| {
-                                                this.child(label)
-                                            })
-                                            .when(show_separator, |this| {
-                                                this.child(
-                                                    Label::new("/")
-                                                        .size(LabelSize::Small)
-                                                        .color(separator_color)
-                                                        .flex_shrink_0(),
-                                                )
-                                            })
-                                            .when_some(branch_label, |this, label| {
-                                                this.child(label)
-                                            })
-                                    }),
-                                )
-                            },
-                        )
-                        .when(
-                            (has_project_name || has_project_paths || has_worktree)
-                                && (has_diff_stats || has_timestamp),
-                            |this| this.child(dot_separator()),
-                        )
-                        .when(has_diff_stats, |this| {
-                            this.child(DiffStat::new(diff_stat_id, added_count, removed_count))
-                        })
-                        .when(has_diff_stats && has_timestamp, |this| {
-                            this.child(dot_separator())
-                        })
-                        .when(has_timestamp, |this| {
-                            this.child(
-                                Label::new(timestamp.clone())
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
+                                        })
+                                        .when_some(branch_label, |this, label| this.child(label))
+                                }),
                             )
-                        }),
-                )
-            })
+                        },
+                    )
+                    .when(
+                        (has_project_name || has_project_paths || has_worktree) && has_diff_stats,
+                        |this| this.child(dot_separator()),
+                    )
+                    .when(has_diff_stats, |this| {
+                        this.child(div().flex_none().child(DiffStat::new(
+                            diff_stat_id,
+                            added_count,
+                            removed_count,
+                        )))
+                    }),
+            )
             .when_some(self.excerpt, |this, (text, positions)| {
                 this.child(
                     h_flex()
                         .debug_selector(|| "thread-item-excerpt".into())
                         .min_w_0()
-                        .gap_1p5()
+                        .h(TWO_LINE_SECOND_LINE_HEIGHT)
+                        .gap(TWO_LINE_GAP)
                         .child(icon_container()) // Icon Spacing
                         .child(
                             HighlightedLabel::new(text, positions)
@@ -791,7 +794,7 @@ impl RenderOnce for ThreadItem {
                     let details = render_tooltip_details(state, tooltip_diff_stat_id.clone());
                     v_flex()
                         .debug_selector(|| "thread-item-tooltip".into())
-                        .gap_1()
+                        .gap(px(4.))
                         .children(status)
                         .child(Label::new(state.title.clone()))
                         .children(details)
@@ -1012,7 +1015,7 @@ impl ThreadItem {
                     let details = render_tooltip_details(state, tooltip_diff_stat_id.clone());
                     v_flex()
                         .debug_selector(|| "thread-item-tooltip".into())
-                        .gap_1()
+                        .gap(px(4.))
                         .children(status)
                         .child(Label::new(state.title.clone()))
                         .children(details)
@@ -1041,7 +1044,7 @@ impl Component for ThreadItem {
 
         let container = || {
             v_flex()
-                .w_72()
+                .w(px(288.))
                 .border_1()
                 .border_color(color.border_variant)
                 .bg(bg)

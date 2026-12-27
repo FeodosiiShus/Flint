@@ -4048,10 +4048,7 @@ pub(crate) mod window {
                             "{case}: {sidebar:?} {conversation:?}"
                         );
                         assert!(
-                            nearly_equal(
-                                inspector.left(),
-                                conversation.right() + metrics.column_gap
-                            ),
+                            nearly_equal(inspector.left(), conversation.right() + metrics.gap),
                             "{case}: {conversation:?} {inspector:?}"
                         );
                         vec![sidebar, conversation, inspector]
@@ -5138,7 +5135,7 @@ pub(crate) mod window {
             window.refresh();
             window.draw(cx).clear(cx);
         });
-        let titlebar = point(px(100.), px(10.));
+        let titlebar = point(px(200.), px(10.));
         cx.simulate_mouse_down(titlebar, gpui::MouseButton::Left, gpui::Modifiers::none());
         assert!(view.read_with(&cx, |this, _| this.should_move_window));
         cx.simulate_mouse_down(

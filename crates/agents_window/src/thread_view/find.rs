@@ -1,6 +1,5 @@
 use std::{ops::Range, time::Duration};
 
-use editor::{Editor, EditorEvent};
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, Focusable as _, Render, Subscription, Task,
     Window,
@@ -11,16 +10,19 @@ use markdown::{
 };
 use menu::Cancel;
 use regex::Regex;
-use ui::{CloseButton, CloseButtonSize, IconButton, IconName, IconSize, Tooltip, prelude::*};
+use ui::{IconButton, IconName, Tooltip, prelude::*};
+use ui_input::{ErasedEditorEvent, InputField};
 
 use super::{
     named,
     timeline::{Timeline, TimelineEvent},
 };
-use crate::text_style::{AgentText, text_field};
 
 const REFRESH_DELAY: Duration = Duration::from_millis(300);
-const FIND_BAR_WIDTH: gpui::Pixels = gpui::px(380.);
+const FIND_BAR_WIDTH: Pixels = px(320.);
+const FIND_BAR_HEIGHT: Pixels = px(40.);
+const FIND_BAR_INSET: Pixels = px(5.);
+const FIND_COUNT_WIDTH: Pixels = px(24.);
 
 #[derive(Clone)]
 struct TextMatch {
@@ -163,7 +165,7 @@ fn matches_in(markdown: &Entity<Markdown>, row: usize, regex: &Regex, cx: &App) 
 
 pub(crate) struct FindBar {
     timeline: Entity<Timeline>,
-    query: Entity<Editor>,
+    query: Entity<InputField>,
     matches: Vec<TextMatch>,
     active: Option<usize>,
     highlighted: Vec<Entity<Markdown>>,
@@ -179,17 +181,23 @@ impl FindBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let query = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Find in conversation…", window, cx);
-            editor
-        });
+        let query = cx.new(|cx| InputField::new(window, cx, "Find in conversation…").search());
+        let query_events = {
+            let editor = query.read(cx).editor().clone();
+            let weak = cx.weak_entity();
+            editor.subscribe(
+                Box::new(move |event, _window, cx| {
+                    if matches!(event, ErasedEditorEvent::BufferEdited) {
+                        weak.update(cx, |this, cx| this.refresh_matches(true, cx))
+                            .ok();
+                    }
+                }),
+                window,
+                cx,
+            )
+        };
         let subscriptions = vec![
-            cx.subscribe(&query, |this, _, event: &EditorEvent, cx| {
-                if matches!(event, EditorEvent::BufferEdited) {
-                    this.refresh_matches(true, cx);
-                }
-            }),
+            query_events,
             cx.subscribe(&timeline, |this, _, event: &TimelineEvent, cx| {
                 if matches!(
                     event,
@@ -208,15 +216,16 @@ impl FindBar {
             _refresh: None,
             _subscriptions: subscriptions,
         };
-        window.focus(&this.query.focus_handle(cx), cx);
+        let focus = this.query.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
         this
     }
 
     pub(super) fn focus_and_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.query.focus_handle(cx), cx);
-        self.query.update(cx, |editor, cx| {
-            editor.select_all(&editor::actions::SelectAll, window, cx)
-        });
+        let editor = self.query.read(cx).editor().clone();
+        let focus = self.query.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        editor.select_all(window, cx);
     }
 
     pub(super) fn next_match(&mut self, cx: &mut Context<Self>) {
@@ -370,39 +379,48 @@ impl FindBar {
 impl Render for FindBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.query.read(cx).text(cx);
+        let total = self.matches.len();
         let count = (!query.trim().is_empty()).then(|| {
-            let total = self.matches.len();
             let active = self.active.map_or(0, |active| active + 1);
-            format!("{active}/{total}")
+            let label = format!("{active}/{total}");
+            let color = if total == 0 {
+                Color::Custom(ui::danger_color(cx))
+            } else {
+                Color::Placeholder
+            };
+            (label, color)
         });
-        ui::field(cx)
+        let has_matches = total > 0;
+        h_flex()
             .w(FIND_BAR_WIDTH)
+            .h(FIND_BAR_HEIGHT)
+            .flex_none()
+            .px(FIND_BAR_INSET)
+            .py(FIND_BAR_INSET)
+            .gap(px(2.))
+            .popup_surface(cx)
             .debug_selector(|| "thread-find".into())
             .occlude()
             .key_context("AgentFind")
             .on_action(cx.listener(|this, _: &Cancel, window, cx| this.dismiss(window, cx)))
-            .child(
-                Icon::new(IconName::MagnifyingGlass)
-                    .size(IconSize::Small)
-                    .color(Color::Muted),
-            )
+            .child(div().flex_1().min_w_0().child(self.query.clone()))
             .child(
                 div()
-                    .min_w_0()
-                    .flex_1()
-                    .child(text_field(&self.query, AgentText::Body, cx)),
-            )
-            .children(count.map(|label| {
-                let selector_label = label.clone();
-                div()
-                    .debug_selector(move || format!("thread-find-count-{selector_label}"))
+                    .flex()
                     .flex_none()
-                    .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
-            }))
+                    .justify_end()
+                    .min_w(FIND_COUNT_WIDTH)
+                    .children(count.map(|(label, color)| {
+                        let selector_label = label.clone();
+                        div()
+                            .debug_selector(move || format!("thread-find-count-{selector_label}"))
+                            .child(Label::new(label).size(LabelSize::Small).color(color))
+                    })),
+            )
             .child(named(
                 "thread-find-previous",
                 IconButton::new("thread-find-previous", IconName::ChevronUp)
-                    .icon_size(IconSize::Small)
+                    .disabled(!has_matches)
                     .icon_color(Color::Muted)
                     .aria_label("Previous Match")
                     .tooltip(Tooltip::text("Previous Match"))
@@ -411,7 +429,7 @@ impl Render for FindBar {
             .child(named(
                 "thread-find-next",
                 IconButton::new("thread-find-next", IconName::ChevronDown)
-                    .icon_size(IconSize::Small)
+                    .disabled(!has_matches)
                     .icon_color(Color::Muted)
                     .aria_label("Next Match")
                     .tooltip(Tooltip::text("Next Match"))
@@ -419,7 +437,8 @@ impl Render for FindBar {
             ))
             .child(named(
                 "thread-find-close",
-                CloseButton::new("thread-find-close", CloseButtonSize::Inline)
+                IconButton::new("thread-find-close", IconName::Close)
+                    .icon_color(Color::Muted)
                     .aria_label("Close Find")
                     .tooltip(Tooltip::text("Close"))
                     .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),

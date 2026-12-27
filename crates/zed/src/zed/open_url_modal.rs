@@ -1,16 +1,16 @@
-use editor::Editor;
-use gpui::{AppContext as _, DismissEvent, Entity, EventEmitter, Focusable, ReadGlobal, Styled};
+use gpui::{AppContext as _, DismissEvent, Entity, EventEmitter, Focusable, ReadGlobal};
 use ui::{
-    ActiveTheme, App, Color, Context, DialogWidth, FluentBuilder, InteractiveElement, IntoElement,
-    Label, LabelCommon, LabelSize, Modal, ModalHeader, ParentElement, Render, Section,
-    SharedString, StyledSurface, Window, component_corner_radii, div, v_flex,
+    App, Color, Context, DIALOG_METRICS, DialogWidth, FIELD_LABEL_GAP, FluentBuilder,
+    InteractiveElement, IntoElement, Label, LabelCommon, LabelSize, Modal, ModalHeader,
+    ParentElement, Render, SharedString, Styled, StyledSurface, Window, v_flex,
 };
+use ui_input::InputField;
 use workspace::ModalView;
 
 use super::{OpenListener, RawOpenRequest};
 
 pub struct OpenUrlModal {
-    editor: Entity<Editor>,
+    input: Entity<InputField>,
     last_error: Option<SharedString>,
 }
 
@@ -19,20 +19,16 @@ impl ModalView for OpenUrlModal {}
 
 impl Focusable for OpenUrlModal {
     fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
-        self.editor.focus_handle(cx)
+        self.input.focus_handle(cx)
     }
 }
 
 impl OpenUrlModal {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("flint://...", window, cx);
-            editor
-        });
+        let input = cx.new(|cx| InputField::new(window, cx, "flint://..."));
 
         Self {
-            editor,
+            input,
             last_error: None,
         }
     }
@@ -42,11 +38,8 @@ impl OpenUrlModal {
     }
 
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        let url = self.editor.update(cx, |editor, cx| {
-            let text = editor.text(cx).trim().to_string();
-            editor.clear(window, cx);
-            text
-        });
+        let url = self.input.read(cx).text(cx).trim().to_string();
+        self.input.update(cx, |input, cx| input.clear(window, cx));
 
         if url.is_empty() {
             cx.emit(DismissEvent);
@@ -70,7 +63,10 @@ impl OpenUrlModal {
                 cx.emit(DismissEvent);
             }
             Err(e) => {
-                self.last_error = Some(format!("Invalid URL: {}", e).into());
+                let error: SharedString = format!("Invalid URL: {}", e).into();
+                self.last_error = Some(error.clone());
+                self.input
+                    .update(cx, |input, cx| input.set_error(Some(error), cx));
                 cx.notify();
             }
         }
@@ -79,8 +75,6 @@ impl OpenUrlModal {
 
 impl Render for OpenUrlModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors();
-
         v_flex()
             .key_context("OpenUrlModal")
             .on_action(cx.listener(Self::cancel))
@@ -93,28 +87,17 @@ impl Render for OpenUrlModal {
                             .headline("Open URL")
                             .show_dismiss_button(true),
                     )
-                    .section(
-                        Section::new()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded(component_corner_radii(cx).input)
-                                    .border_1()
-                                    .border_color(colors.border)
-                                    .bg(colors.editor_background)
-                                    .child(self.editor.clone()),
-                            )
-                            .when_some(self.last_error.clone(), |this, error| {
-                                this.child(
-                                    Label::new(error).size(LabelSize::Small).color(Color::Error),
-                                )
-                            })
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .px(DIALOG_METRICS.padding_x)
+                            .pb(DIALOG_METRICS.footer_padding_bottom)
+                            .gap(FIELD_LABEL_GAP)
+                            .child(self.input.clone())
                             .when(self.last_error.is_none(), |this| {
                                 this.child(
                                     Label::new("Paste a URL to open.")
-                                        .color(Color::Muted)
+                                        .color(Color::Placeholder)
                                         .size(LabelSize::Small),
                                 )
                             }),

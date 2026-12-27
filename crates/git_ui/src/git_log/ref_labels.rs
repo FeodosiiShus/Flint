@@ -8,11 +8,10 @@ use std::{cmp::Ordering, ops::Range};
 
 use collections::HashMap;
 use gpui::{
-    AnyView, Bounds, ContentMask, Font, Hsla, PathBuilder, Point, ShapedLine, Size, TextAlign,
-    TextRun, TransformationMatrix, canvas, fill, point, rgba, size,
+    AnyView, Bounds, ContentMask, Corners, Font, Hsla, PathBuilder, Point, ShapedLine, Size,
+    TextAlign, TextRun, TransformationMatrix, canvas, fill, point, size,
 };
-use theme::Appearance;
-use ui::{prelude::*, tooltip_container};
+use ui::{GLASS_RADIUS_XSMALL, prelude::*, tooltip_container, window_fills};
 use util::ResultExt;
 
 use crate::git_log::{graph::natural_compare, properties::HEAD_REVISION};
@@ -31,14 +30,13 @@ const DETACHED_HEAD_GROUP_NAME: &str = "Detached HEAD";
 
 pub(crate) const DETACHED_HEAD_TOOLTIP: &str = "New commits may be lost because the current commit is not on any branch.\nCheck out a branch to avoid that.";
 
-const TOP_TEXT_PADDING: Pixels = px(1.);
-const BOTTOM_TEXT_PADDING: Pixels = px(2.);
-const RIGHT_PADDING: Pixels = px(4.);
-const LEFT_PADDING: Pixels = px(4.);
-const COMPACT_MIDDLE_PADDING: Pixels = px(6.);
-const MIDDLE_PADDING: Pixels = px(12.);
-const ICON_TEXT_PADDING: Pixels = px(1.);
-const ICON_ADDITIONAL_PADDING: Pixels = px(3.);
+const CHIP_HEIGHT: Pixels = px(18.);
+const CHIP_HORIZONTAL_PADDING: Pixels = px(6.);
+const CHIP_GAP: Pixels = px(4.);
+const TAG_ICON_HEIGHT: Pixels = px(12.);
+const COMPACT_MIDDLE_PADDING: Pixels = px(4.);
+const ICON_TEXT_PADDING: Pixels = px(4.);
+const ICON_ADDITIONAL_PADDING: Pixels = px(4.);
 const WARNING_ICON_SIZE: Pixels = px(16.);
 const MAX_LENGTH: usize = 22;
 const TWO_DOTS: &str = "..";
@@ -64,8 +62,8 @@ const TAG_OUTLINE: [TagSegment; 10] = [
 ];
 
 const REFS_LIMIT: usize = 10;
-const TOOLTIP_HORIZONTAL_GAP: Pixels = px(4.);
-const TOOLTIP_ICON_TEXT_GAP: Pixels = px(2.);
+const TOOLTIP_HORIZONTAL_GAP: Pixels = Pixels::ZERO;
+const TOOLTIP_ICON_TEXT_GAP: Pixels = px(8.);
 const REFERENCE_FONT_SIZE_DECREMENT: Pixels = px(1.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -127,43 +125,14 @@ fn ref_label_kind(name: &str, remote_names: &[SharedString]) -> RefLabelKind {
     }
 }
 
-struct RefIconColors {
-    head: u32,
-    local_branch: u32,
-    remote_branch: u32,
-    tag: u32,
-    other: u32,
-}
-
-const ISLANDS_DARK_REF_ICON_COLORS: RefIconColors = RefIconColors {
-    head: 0xF5D273FF,
-    local_branch: 0x5FAD65FF,
-    remote_branch: 0xB589ECFF,
-    tag: 0x868A91FF,
-    other: 0x868A91FF,
-};
-
-const ISLANDS_LIGHT_REF_ICON_COLORS: RefIconColors = RefIconColors {
-    head: 0xFFAF0FFF,
-    local_branch: 0x369650FF,
-    remote_branch: 0x834DF0FF,
-    tag: 0x6C707EFF,
-    other: 0x6C707EFF,
-};
-
 pub(crate) fn ref_label_color(kind: RefLabelKind, cx: &App) -> Hsla {
-    let colors = match cx.theme().appearance() {
-        Appearance::Light => &ISLANDS_LIGHT_REF_ICON_COLORS,
-        Appearance::Dark => &ISLANDS_DARK_REF_ICON_COLORS,
-    };
-    let color = match kind {
-        RefLabelKind::Head => colors.head,
-        RefLabelKind::LocalBranch => colors.local_branch,
-        RefLabelKind::RemoteBranch => colors.remote_branch,
-        RefLabelKind::Tag => colors.tag,
-        RefLabelKind::Other => colors.other,
-    };
-    rgba(color).into()
+    let colors = cx.theme().colors();
+    match kind {
+        RefLabelKind::Head => cx.theme().status().warning,
+        RefLabelKind::LocalBranch => colors.version_control_added,
+        RefLabelKind::RemoteBranch => colors.version_control_modified,
+        RefLabelKind::Tag | RefLabelKind::Other => colors.text_muted,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -483,7 +452,7 @@ impl RefLabelsLayout {
         if self.labels.is_empty() {
             Pixels::ZERO
         } else {
-            self.font_height + TOP_TEXT_PADDING + BOTTOM_TEXT_PADDING
+            CHIP_HEIGHT
         }
     }
 
@@ -507,7 +476,10 @@ impl LabelPresentation {
         icon_width: Pixels,
         icon_padding: Pixels,
     ) -> Self {
-        let width = icon_width + icon_padding + padded_text_width(text.width());
+        let width = CHIP_HORIZONTAL_PADDING * 2.
+            + icon_width
+            + icon_padding
+            + padded_text_width(text.width());
         Self {
             text,
             icon,
@@ -524,9 +496,12 @@ enum LabelPresentationIcon {
 }
 
 impl LabelPresentationIcon {
-    fn size(&self, font_height: Pixels) -> Size<Pixels> {
+    fn size(&self, _font_height: Pixels) -> Size<Pixels> {
         match self {
-            Self::Tags(colors) => size(label_icon_width(font_height, colors.len()), font_height),
+            Self::Tags(colors) => size(
+                label_icon_width(TAG_ICON_HEIGHT, colors.len()),
+                TAG_ICON_HEIGHT,
+            ),
             Self::Warning(_) => size(WARNING_ICON_SIZE, WARNING_ICON_SIZE),
         }
     }
@@ -542,7 +517,7 @@ fn middle_padding(compact: bool) -> Pixels {
     if compact {
         COMPACT_MIDDLE_PADDING
     } else {
-        MIDDLE_PADDING
+        CHIP_GAP
     }
 }
 
@@ -609,7 +584,7 @@ pub(crate) fn layout_ref_labels(
     let detached_head_width = detached_head
         .as_ref()
         .map_or(Pixels::ZERO, |label| label.width + middle_padding);
-    let remaining_width = available_width - detached_head_width - (LEFT_PADDING + RIGHT_PADDING);
+    let remaining_width = available_width - detached_head_width;
     let group_colors: Vec<Vec<Hsla>> = groups
         .iter()
         .map(|group| {
@@ -624,17 +599,16 @@ pub(crate) fn layout_ref_labels(
         groups,
         &group_colors,
         remaining_width,
-        font_height,
         style.compact,
         &measure,
     );
 
     if let Some(detached_head) = detached_head {
-        layout.warning_range = Some(LEFT_PADDING..LEFT_PADDING + detached_head.width);
+        layout.warning_range = Some(Pixels::ZERO..detached_head.width);
         layout.labels.push(detached_head);
     }
     for planned_label in planned_labels {
-        let icon_width = label_icon_width(font_height, planned_label.colors.len());
+        let icon_width = label_icon_width(TAG_ICON_HEIGHT, planned_label.colors.len());
         layout.labels.push(LabelPresentation::new(
             shape(planned_label.text, foreground),
             LabelPresentationIcon::Tags(planned_label.colors),
@@ -642,12 +616,7 @@ pub(crate) fn layout_ref_labels(
             Pixels::ZERO,
         ));
     }
-    let labels_width = presentations_width(&layout.labels, middle_padding);
-    layout.width = if labels_width > Pixels::ZERO {
-        labels_width + LEFT_PADDING + RIGHT_PADDING
-    } else {
-        Pixels::ZERO
-    };
+    layout.width = presentations_width(&layout.labels, middle_padding);
     layout
 }
 
@@ -662,7 +631,6 @@ fn plan_reference_labels(
     groups: &[RefLabelGroup],
     group_colors: &[Vec<Hsla>],
     available_width: Pixels,
-    font_height: Pixels,
     compact: bool,
     measure: &dyn Fn(&str) -> Pixels,
 ) -> Vec<PlannedLabel> {
@@ -674,27 +642,31 @@ fn plan_reference_labels(
             continue;
         }
         let is_last = index + 1 == groups.len();
+        let gap = if labels.is_empty() {
+            Pixels::ZERO
+        } else {
+            middle_padding
+        };
         let do_not_fit_width = if !compact && !is_last {
-            label_icon_width(
-                font_height,
-                combined_colors(group_colors.get(index + 1..).unwrap_or_default()).len(),
-            )
+            CHIP_HORIZONTAL_PADDING * 2.
+                + label_icon_width(
+                    TAG_ICON_HEIGHT,
+                    combined_colors(group_colors.get(index + 1..).unwrap_or_default()).len(),
+                )
+                + middle_padding
         } else {
             Pixels::ZERO
         };
-        let mut new_width = references_width
-            + label_icon_width(font_height, colors.len())
-            + if is_last {
-                Pixels::ZERO
-            } else {
-                middle_padding
-            };
+        let new_width_start = references_width
+            + gap
+            + CHIP_HORIZONTAL_PADDING * 2.
+            + label_icon_width(TAG_ICON_HEIGHT, colors.len());
         let text = shorten_ref_name(
             &group.name,
-            available_width - new_width - do_not_fit_width,
+            available_width - new_width_start - do_not_fit_width,
             measure,
         );
-        new_width += padded_text_width(measure(text.as_ref()));
+        let new_width = new_width_start + padded_text_width(measure(text.as_ref()));
         if !compact && available_width - new_width - do_not_fit_width < Pixels::ZERO {
             let collapsed_text = if labels.is_empty() {
                 text
@@ -785,23 +757,37 @@ pub(crate) fn paint_ref_labels(
     if layout.labels.is_empty() {
         return;
     }
-    let height = bounds.size.height;
-    let baseline = ((height - layout.font_height + px(1.)) / 2.).floor() + layout.ascent;
+    let row_height = bounds.size.height;
+    let labels_height = layout.height();
+    let top = bounds.origin.y + ((row_height - labels_height) / 2.).floor();
+    let baseline = ((labels_height - layout.font_height) / 2.).floor() + layout.ascent;
     window.paint_quad(fill(
-        Bounds::new(bounds.origin, size(layout.width, height)),
+        Bounds::new(bounds.origin, size(layout.width, row_height)),
         background,
     ));
     let middle_padding = middle_padding(layout.compact);
-    let mut x = bounds.origin.x + LEFT_PADDING;
+    let chip_fill = window_fills(cx).open;
+    let mut x = bounds.origin.x;
     for label in &layout.labels {
+        let chip_start = x;
+        let content_x = match &label.icon {
+            LabelPresentationIcon::Tags(_) => {
+                let chip_bounds = Bounds::new(point(x, top), size(label.width, labels_height));
+                let mut quad = fill(chip_bounds, chip_fill);
+                quad.corner_radii = Corners::all(GLASS_RADIUS_XSMALL);
+                window.paint_quad(quad);
+                x + CHIP_HORIZONTAL_PADDING
+            }
+            LabelPresentationIcon::Warning(_) => x,
+        };
         let icon_size = label.icon.size(layout.font_height);
         let icon_origin = point(
-            x,
-            bounds.origin.y + ((height - icon_size.height) / 2.).floor(),
+            content_x,
+            top + ((labels_height - icon_size.height) / 2.).floor(),
         );
         match &label.icon {
             LabelPresentationIcon::Tags(colors) => {
-                paint_label_icon(icon_origin, layout.font_height, colors, background, window);
+                paint_label_icon(icon_origin, TAG_ICON_HEIGHT, colors, chip_fill, window);
             }
             LabelPresentationIcon::Warning(color) => {
                 window
@@ -816,8 +802,8 @@ pub(crate) fn paint_ref_labels(
                     .log_err();
             }
         }
-        x += icon_size.width + ICON_TEXT_PADDING + label.icon_padding;
-        let text_origin = point(x, bounds.origin.y + baseline - label.text.ascent);
+        let text_x = content_x + icon_size.width + ICON_TEXT_PADDING + label.icon_padding;
+        let text_origin = point(text_x, top + baseline - label.text.ascent);
         label
             .text
             .paint(
@@ -829,7 +815,7 @@ pub(crate) fn paint_ref_labels(
                 cx,
             )
             .log_err();
-        x += label.text.width() + middle_padding;
+        x = chip_start + label.width + middle_padding;
     }
 }
 
@@ -1387,8 +1373,8 @@ mod tests {
 
     #[test]
     fn collapsed_icon_colors_merge_equal_colors_across_groups() {
-        let tag_color: Hsla = rgba(0x868A91FF).into();
-        let branch_color: Hsla = rgba(0x5FAD65FF).into();
+        let tag_color = Hsla::blue();
+        let branch_color = Hsla::green();
         assert_eq!(
             combined_colors(&[vec![branch_color], vec![tag_color], vec![tag_color]]),
             vec![branch_color, tag_color, tag_color]

@@ -8,7 +8,10 @@ use super::{
     Highlights,
     inlay_map::{InlayBufferRows, InlayChunks, InlayEdit, InlayOffset, InlayPoint, InlaySnapshot},
 };
-use gpui::{AnyElement, App, ElementId, HighlightStyle, Pixels, SharedString, Stateful, Window};
+use gpui::{
+    AnyElement, App, ElementId, HighlightStyle, Pixels, SharedString, Stateful,
+    StatefulInteractiveElement, Window, px,
+};
 use language::{Edit, HighlightId, LanguageAwareStyling, Point};
 use multi_buffer::{
     Anchor, AnchorRangeExt, MBTextSummary, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot,
@@ -23,7 +26,10 @@ use std::{
     sync::Arc,
 };
 use sum_tree::{Bias, Cursor, Dimensions, FilterCursor, SumTree, Summary, TreeMap};
-use ui::IntoElement as _;
+use ui::{
+    CHIP_HEIGHT, GLASS_RADIUS_XSMALL, IntoElement as _, OPEN_FILL_OPACITY, PRESSED_FILL_OPACITY,
+    light_fill,
+};
 use util::post_inc;
 
 #[derive(Clone)]
@@ -58,31 +64,26 @@ impl FoldPlaceholder {
     /// look (background, hover, active, rounded corners, full size).
     /// Callers add children and event handlers on top.
     pub fn fold_element(fold_id: FoldId, cx: &App) -> Stateful<gpui::Div> {
-        use gpui::{
-            InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _,
-            Styled as _,
-        };
-        use settings::Settings as _;
+        use gpui::{InteractiveElement as _, Styled as _};
         use theme::ActiveTheme as _;
-        use theme_settings::ThemeSettings;
-        let settings = ThemeSettings::get_global(cx);
         let colors = cx.theme().colors();
-        let background = colors.element_background;
+        let fill = light_fill(OPEN_FILL_OPACITY, cx);
+        let hover_fill = light_fill(PRESSED_FILL_OPACITY, cx);
+        let hover_text = colors.text;
         gpui::div()
             .id(fold_id)
-            .font(settings.buffer_font.clone())
-            .text_color(colors.text_placeholder)
-            .bg(background)
-            .hover(|style| style.bg(background.blend(colors.ghost_element_hover)))
-            .active(|style| style.bg(background.blend(colors.ghost_element_active)))
-            .size_full()
-            .child(
-                gpui::div()
-                    .absolute()
-                    .inset_0()
-                    .border_1()
-                    .border_color(colors.border),
-            )
+            .flex()
+            .items_center()
+            .h(CHIP_HEIGHT)
+            .mx(px(2.))
+            .px(px(6.))
+            .rounded(GLASS_RADIUS_XSMALL)
+            .text_size(px(12.))
+            .line_height(px(18.))
+            .text_color(colors.text_muted)
+            .bg(fill)
+            .hover(move |style| style.bg(hover_fill).text_color(hover_text))
+            .active(move |style| style.bg(hover_fill))
     }
 
     #[cfg(any(test, feature = "test-support"))]

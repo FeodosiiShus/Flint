@@ -53,7 +53,7 @@ impl Editor {
             return;
         }
 
-        if self.mode.is_single_line() {
+        if self.mode.is_single_line() || self.is_inline_input {
             cx.propagate();
             return;
         }
@@ -273,7 +273,7 @@ impl Editor {
             return;
         }
 
-        if self.mode.is_single_line() {
+        if self.mode.is_single_line() || self.is_inline_input {
             cx.propagate();
             return;
         }

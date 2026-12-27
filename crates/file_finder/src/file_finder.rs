@@ -22,6 +22,7 @@ use gpui::{
 };
 use language::{BufferSnapshot, Point};
 use open_path_prompt::{OpenPathPrompt, file_finder_settings::FileFinderSettings};
+use picker::highlighted_match_with_paths::search_match_style;
 use picker::{Picker, PickerDelegate};
 use project::{
     PathMatchCandidateSet, Project, ProjectPath, WorktreeId, worktree_store::WorktreeStore,
@@ -1260,6 +1261,22 @@ impl FileFinderDelegate {
         }
     }
 
+    fn match_is_ignored(&self, path_match: &Match, cx: &App) -> bool {
+        let project = self.project.read(cx);
+        match path_match {
+            Match::History { path, .. } => project
+                .entry_for_path(&path.project, cx)
+                .is_some_and(|entry| entry.is_ignored),
+            Match::Search(ProjectPanelOrdMatch(path_match)) => {
+                let project_path = project_path_for_search_match(&self.project, path_match, cx);
+                project
+                    .entry_for_path(&project_path, cx)
+                    .is_some_and(|entry| entry.is_ignored)
+            }
+            Match::CreateNew(_) => false,
+        }
+    }
+
     fn labels_for_match(
         &self,
         path_match: &Match,
@@ -1267,6 +1284,7 @@ impl FileFinderDelegate {
         cx: &App,
     ) -> (HighlightedLabel, HighlightedLabel) {
         let path_style = self.project.read(cx).path_style(cx);
+        let is_ignored = self.match_is_ignored(path_match, cx);
         let (file_name, file_name_positions, mut full_path, mut full_path_positions) =
             match &path_match {
                 Match::History {
@@ -1385,11 +1403,23 @@ impl FileFinderDelegate {
         }
 
         (
-            HighlightedLabel::new(file_name, file_name_positions).single_line(),
+            HighlightedLabel::new(file_name, file_name_positions)
+                .single_line()
+                .color(if is_ignored {
+                    Color::Ignored
+                } else {
+                    Color::Default
+                })
+                .highlight_style(search_match_style(cx)),
             HighlightedLabel::new(full_path, full_path_positions)
                 .single_line()
                 .size(LabelSize::Small)
-                .color(Color::Muted),
+                .color(if is_ignored {
+                    Color::Ignored
+                } else {
+                    Color::Placeholder
+                })
+                .highlight_style(search_match_style(cx)),
         )
     }
 
@@ -1795,7 +1825,8 @@ impl PickerDelegate for FileFinderDelegate {
             });
         Some(
             h_flex()
-                .gap_1()
+                .gap(px(2.))
+                .items_center()
                 .child(filter_button)
                 .children(picker::parts::project_scan_indicator(
                     self.latest_search_query.is_some(),
@@ -2107,7 +2138,7 @@ impl FileFinderDelegate {
         let (file_name_label, full_path_label) = self.labels_for_match(path_match, window, cx);
 
         let start_icon = match path_match {
-            Match::CreateNew(_) => Some(Icon::new(IconName::Plus).size(IconSize::Small)),
+            Match::CreateNew(_) => Some(Icon::new(IconName::Plus).color(Color::Muted)),
             _ => maybe!({
                 if !settings.file_icons {
                     return None;
@@ -2130,30 +2161,30 @@ impl FileFinderDelegate {
             }
         });
 
-        let start_slot: Option<AnyElement> = match (checkbox, start_icon) {
-            (Some(checkbox), icon) => Some(
+        let icon = match start_icon {
+            Some(icon) => icon.into_any_element(),
+            None => div().flex_none().size(px(16.)).into_any_element(),
+        };
+        let start_slot: Option<AnyElement> = match checkbox {
+            Some(checkbox) => Some(
                 h_flex()
-                    .gap_1p5()
+                    .gap(px(8.))
+                    .items_center()
                     .child(checkbox)
-                    .children(icon)
+                    .child(icon)
                     .into_any_element(),
             ),
-            (None, icon) => icon.map(IntoElement::into_any_element),
+            None => Some(icon),
         };
 
         let end_slot: Option<AnyElement> = match path_match {
             Match::History { .. } => Some(
                 Icon::new(IconName::HistoryRerun)
-                    .color(Color::Muted)
-                    .size(IconSize::Small)
+                    .color(Color::Placeholder)
+                    .size(IconSize::Medium)
                     .into_any_element(),
             ),
-            Match::Search(_) => Some(
-                div()
-                    .flex_none()
-                    .size(IconSize::Small.rems())
-                    .into_any_element(),
-            ),
+            Match::Search(_) => Some(div().flex_none().size(px(16.)).into_any_element()),
             Match::CreateNew(_) => None,
         };
 
@@ -2167,7 +2198,7 @@ impl FileFinderDelegate {
                     h_flex()
                         .w_full()
                         .min_w_0()
-                        .gap_1p5()
+                        .gap(px(8.))
                         .child(file_name_label.flex_none().truncate_middle())
                         .child(full_path_label.flex_1().truncate_start()),
                 )

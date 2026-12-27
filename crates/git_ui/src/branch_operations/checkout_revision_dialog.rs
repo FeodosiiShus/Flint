@@ -1,15 +1,20 @@
-use editor::{Editor, EditorEvent};
+use editor::EditorEvent;
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task,
     Window,
 };
 use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use project::git_store::Repository;
-use ui::{DIALOG_METRICS, DialogButton, DialogWidth, Modal, ModalFooter, ModalHeader, prelude::*};
+use ui::{
+    Button, ButtonSize, ButtonStyle, DIALOG_METRICS, DialogWidth, Modal, ModalFooter, ModalHeader,
+    prelude::*,
+};
+use ui_input::InputField;
 use util::ResultExt as _;
 use workspace::ModalView;
 
 use crate::branch_operations::BranchContext;
+use crate::branch_operations::input_helpers::input_field_editor;
 use crate::branch_operations::manage::settle;
 use crate::branch_operations::ref_suggestions::{
     HighlightMove, MAX_SUGGESTIONS, RefSuggestion, highlighted_suggestion, move_highlight,
@@ -40,7 +45,7 @@ pub fn open(
 type SubmitHandler = Box<dyn FnOnce(String, &mut Window, &mut App)>;
 
 struct CheckoutRevisionDialog {
-    editor: Entity<Editor>,
+    input: Entity<InputField>,
     on_submit: Option<SubmitHandler>,
     local_branches: Vec<String>,
     remote_branches: Vec<String>,
@@ -60,7 +65,8 @@ impl CheckoutRevisionDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let editor = cx.new(|cx| Editor::single_line(window, cx));
+        let input = cx.new(|cx| InputField::new(window, cx, "").label(PROMPT));
+        let editor = input_field_editor(input.read(cx));
         let editor_subscription =
             cx.subscribe_in(&editor, window, |this, _, event: &EditorEvent, _, cx| {
                 if let EditorEvent::BufferEdited = event {
@@ -95,7 +101,7 @@ impl CheckoutRevisionDialog {
             .ok();
         });
         let mut dialog = Self {
-            editor,
+            input,
             on_submit: Some(Box::new(on_submit)),
             local_branches,
             remote_branches,
@@ -120,7 +126,7 @@ impl CheckoutRevisionDialog {
     }
 
     fn refresh_suggestions(&mut self, cx: &App) {
-        let text = self.editor.read(cx).text(cx);
+        let text = self.input.read(cx).text(cx);
         self.suggestions = if self.suppressed_text.as_deref() == Some(text.as_str()) {
             Vec::new()
         } else {
@@ -138,13 +144,10 @@ impl CheckoutRevisionDialog {
         self.suppressed_text = Some(suggestion.text.clone());
         self.suggestions.clear();
         self.highlighted = None;
-        self.editor.update(cx, |editor, cx| {
-            editor.set_text(suggestion.text, window, cx);
-            editor.change_selections(Default::default(), window, cx, |selections| {
-                selections.select_ranges([editor::Anchor::Max..editor::Anchor::Max]);
-            });
-        });
-        window.focus(&self.editor.focus_handle(cx), cx);
+        let editor = self.input.read(cx).editor().clone();
+        editor.set_text(&suggestion.text, window, cx);
+        editor.move_selection_to_end(window, cx);
+        window.focus(&self.input.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -196,7 +199,7 @@ impl CheckoutRevisionDialog {
     }
 
     fn revision(&self, cx: &App) -> Option<String> {
-        normalize_revision_input(&self.editor.read(cx).text(cx))
+        normalize_revision_input(&self.input.read(cx).text(cx))
     }
 
     fn cancel(&mut self, _: &Cancel, _window: &mut Window, cx: &mut Context<Self>) {
@@ -232,7 +235,7 @@ impl ModalView for CheckoutRevisionDialog {}
 
 impl Focusable for CheckoutRevisionDialog {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor.focus_handle(cx)
+        self.input.focus_handle(cx)
     }
 }
 
@@ -267,32 +270,22 @@ impl Render for CheckoutRevisionDialog {
                     .child(
                         v_flex()
                             .px(DIALOG_METRICS.padding_x)
-                            .py_2()
-                            .gap_2()
-                            .child(Label::new(PROMPT))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(cx.theme().colors().border)
-                                    .bg(cx.theme().colors().editor_background)
-                                    .child(self.editor.clone()),
-                            )
+                            .gap(px(12.))
+                            .child(self.input.clone())
                             .children(suggestion_list),
                     )
                     .footer(
                         ModalFooter::new()
                             .end_button(
-                                DialogButton::new("checkout-revision-cancel", "Cancel")
-                                    .default_button(false)
+                                Button::new("checkout-revision-cancel", "Cancel")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Secondary)
                                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                             )
                             .end_button(
-                                DialogButton::new("checkout-revision-confirm", CONFIRM_LABEL)
-                                    .default_button(true)
+                                Button::new("checkout-revision-confirm", CONFIRM_LABEL)
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Primary)
                                     .disabled(!can_confirm)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.submit(window, cx)),

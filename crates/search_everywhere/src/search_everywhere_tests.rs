@@ -348,11 +348,15 @@ async fn test_all_tab_groups_results_and_more_row_switches_tab(cx: &mut TestAppC
     assert_eq!(all_entries.first().map(String::as_str), Some("# Files"));
     assert_eq!(
         all_entries.len(),
-        10,
-        "two sections have headers, six files and a more row: {all_entries:?}"
+        11,
+        "two sections have headers, six files, a more row and the text finder row: {all_entries:?}"
     );
     assert_eq!(all_entries.get(7).map(String::as_str), Some("more Files"));
     assert_eq!(all_entries.get(8).map(String::as_str), Some("# Text"));
+    assert_eq!(
+        all_entries.get(10).map(String::as_str),
+        Some("open in text finder")
+    );
 
     picker.update_in(cx, |picker, window, cx| {
         assert_eq!(
@@ -362,7 +366,7 @@ async fn test_all_tab_groups_results_and_more_row_switches_tab(cx: &mut TestAppC
         assert!(!picker.delegate.can_select(0, window, cx));
         picker.set_selected_index(0, Some(Direction::Up), true, window, cx);
         assert_eq!(
-            picker.delegate.selected_index, 9,
+            picker.delegate.selected_index, 10,
             "moving up from the header skips it and wraps to the last row"
         );
         picker.set_selected_index(8, Some(Direction::Up), true, window, cx);
@@ -524,7 +528,13 @@ async fn test_symbol_tabs_filter_by_kind(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(
         entries(&picker, cx),
-        vec!["# Classes", "QzWidget", "# Symbols", "qz_widget_factory"],
+        vec![
+            "# Classes",
+            "QzWidget",
+            "# Symbols",
+            "qz_widget_factory",
+            "open in text finder"
+        ],
         "the All tab shows classes and the remaining symbols in their own sections"
     );
     picker.read_with(cx, |picker, _| {
@@ -1071,7 +1081,7 @@ async fn the_window_has_the_sizes_of_the_design(cx: &mut TestAppContext) {
     assert_eq!(field.size.height, gpui::px(46.));
     let tabs = bounds(cx, "search_everywhere_tabs");
     assert_eq!(tabs.top(), field.bottom(), "the tabs stand under the field");
-    assert_eq!(tabs.size.height, gpui::px(30.));
+    assert_eq!(tabs.size.height, gpui::px(36.));
     let first_tab = bounds(cx, "search_everywhere_tab-0");
     let second_tab = bounds(cx, "search_everywhere_tab-1");
     // Each focus outline reaches 4 px beyond its text on both sides.
@@ -1176,7 +1186,10 @@ async fn typing_never_blanks_the_list_while_sources_search(cx: &mut TestAppConte
 
     cx.executor().advance_clock(Duration::from_secs(2));
     cx.run_until_parked();
-    assert_eq!(entries(&picker, cx), vec!["zzz_target"]);
+    assert_eq!(
+        entries(&picker, cx),
+        vec!["zzz_target", "open in text finder"]
+    );
 }
 
 #[gpui::test]

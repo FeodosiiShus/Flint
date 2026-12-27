@@ -887,7 +887,7 @@ async fn failed_video_shows_error_and_controls_without_opening_external_app(
     draw_window(cx);
 
     assert!(cx.debug_bounds("video-error").is_some());
-    assert!(cx.debug_bounds("video-open-with-system").is_some());
+    assert!(cx.debug_bounds("EMPTY_STATE-action").is_some());
     assert!(cx.debug_bounds("video-play-pause").is_some());
     assert!(cx.debug_bounds("video-seek").is_some());
     assert!(cx.debug_bounds("video-time").is_some());
@@ -910,7 +910,7 @@ async fn failed_video_shows_error_and_controls_without_opening_external_app(
     assert!(cx.opened_with_system().is_empty());
 
     let open_bounds = cx
-        .debug_bounds("video-open-with-system")
+        .debug_bounds("EMPTY_STATE-action")
         .expect("failed video offers opening with the default app");
     cx.simulate_click(open_bounds.center(), Modifiers::none());
     cx.run_until_parked();
@@ -944,7 +944,7 @@ async fn a_program_behind_a_video_link_is_shown_in_its_folder_instead_of_opened(
     view.update(cx, |view, cx| view.replace_backend(Box::new(backend), cx));
     draw_window(cx);
     let button = cx
-        .debug_bounds("video-open-with-system")
+        .debug_bounds("EMPTY_STATE-action")
         .expect("failed video offers opening with the default app");
     cx.simulate_click(button.center(), Modifiers::none());
     cx.run_until_parked();

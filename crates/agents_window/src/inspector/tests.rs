@@ -381,7 +381,7 @@ async fn the_changes_tab_closes_like_a_file_and_the_last_tab_closes_the_panel(
     inspector.update_in(cx, |inspector, window, cx| {
         inspector.open_file(path("b.txt"), window, cx)
     });
-    click("inspector-close-changes", cx);
+    inspector.update(cx, |inspector, cx| inspector.close_changes(cx));
     inspector.read_with(cx, |inspector, _| {
         assert_eq!(inspector.active_file(), Some(path("b.txt").as_path()));
     });
@@ -704,7 +704,7 @@ fn draw(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-async fn the_panels_dividers_use_the_border_that_shows_on_light_themes(cx: &mut TestAppContext) {
+async fn the_review_panel_has_no_divider_lines(cx: &mut TestAppContext) {
     use theme::ActiveTheme as _;
 
     init(cx);
@@ -727,16 +727,8 @@ async fn the_panels_dividers_use_the_border_that_shows_on_light_themes(cx: &mut 
         .map(|quad| quad.border_widths)
         .collect::<Vec<_>>();
     assert!(
-        dividers
-            .iter()
-            .any(|widths| widths.bottom.as_f32() > 0. && widths.top.as_f32() == 0.),
-        "under the tabs and the header: {dividers:?}"
-    );
-    assert!(
-        dividers
-            .iter()
-            .any(|widths| widths.left.as_f32() > 0. && widths.right.as_f32() == 0.),
-        "beside the tree: {dividers:?}"
+        dividers.is_empty(),
+        "the review panel has no divider lines: {dividers:?}"
     );
 }
 

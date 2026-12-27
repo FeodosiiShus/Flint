@@ -10,20 +10,20 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use collections::HashSet;
-use editor::{Editor, EditorEvent};
 use git::repository::{Branch, FetchOptions, Tag, Upstream};
 use gpui::{
-    Anchor, AnyElement, AnyView, App, Bounds, Context, DismissEvent, Entity, EventEmitter,
-    FocusHandle, Focusable, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    Anchor, AnyElement, AnyView, App, Bounds, ClickEvent, Context, DismissEvent, Entity,
+    EventEmitter, FocusHandle, Focusable, Hsla, KeyDownEvent, MouseDownEvent, Pixels, Point,
     ScrollStrategy, ShapedLine, SharedString, Subscription, Task, TransformationMatrix,
     UniformListScrollHandle, WeakEntity, Window, actions, anchored, canvas, deferred, point, px,
-    radians, rgb, uniform_list,
+    radians, uniform_list,
 };
 use project::git_store::{Repository, RepositoryEvent};
 use ui::{
-    CommonAnimationExt as _, ContextMenu, ContextMenuEntry, HighlightedLabel, IconButton,
-    IconButtonShape, LoadingGate, PopoverMenu, TextSize, Tooltip, prelude::*,
+    ContextMenu, ContextMenuEntry, HighlightedLabel, IconButton, IconButtonShape, ListItem,
+    LoadingGate, PopoverMenu, Spinner, TextSize, Tooltip, prelude::*,
 };
+use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt as _;
 use workspace::Workspace;
 
@@ -62,13 +62,8 @@ const STRIPE_LABEL: &str = "Branches";
 const NO_TRACKING_BRANCH: &str = "No tracking branch";
 const PUNCTUATION_MARKS: &str = "*_-+\"'/.#$>: ,;?!@%^&";
 const FILTER_DEBOUNCE: Duration = Duration::from_millis(100);
-const ROW_HEIGHT: Pixels = px(24.);
-const TREE_LEFT_INSET: Pixels = px(12.);
-const TREE_INDENT: Pixels = px(18.);
-const RENDERER_INSET: Pixels = px(3.);
-const ICON_TEXT_GAP: Pixels = px(2.);
-const COUNTER_GAP: Pixels = px(3.);
-const COUNTER_ICON_GAP: Pixels = px(1.);
+const COUNTER_GAP: Pixels = px(6.);
+const COUNTER_ICON_GAP: Pixels = px(2.);
 pub(crate) const TOOLBAR_WIDTH: Pixels = px(36.);
 const TOOLBAR_BUTTON_SIZE: Pixels = px(22.);
 const TOOLBAR_VERTICAL_INSET: Pixels = px(5.);
@@ -77,18 +72,10 @@ const TOOLBAR_SEPARATOR_INSET: Pixels = px(2.);
 const STRIPE_ICON_TOP: Pixels = px(8.);
 const STRIPE_ICON_SIZE: Pixels = px(16.);
 const STRIPE_LABEL_TOP: Pixels = px(34.);
-const SELECTION_INSET: Pixels = px(4.);
-const SELECTION_RADIUS: Pixels = px(6.);
-const PROGRESS_STRIPE_HEIGHT: Pixels = px(2.);
 const DEFAULT_TOOLBAR_HEIGHT: Pixels = px(40.);
-const INACTIVE_SELECTION_OPACITY: f32 = 0.5;
 const MAX_COMMIT_COUNTER: u32 = 99;
 const SHORT_SHA_LENGTH: usize = 8;
 const REMOTE_HEAD_NAME: &str = "HEAD";
-const INCOMING_LIGHT: u32 = 0x3574F0;
-const INCOMING_DARK: u32 = 0x548AF7;
-const OUTGOING_LIGHT: u32 = 0x369650;
-const OUTGOING_DARK: u32 = 0x57965C;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum BranchesPaneEvent {
@@ -109,18 +96,11 @@ struct PaneData {
     has_commits: bool,
 }
 
-struct RowStyle {
-    selection: Hsla,
-    hover: Hsla,
-    incoming: Hsla,
-    outgoing: Hsla,
-}
-
 pub(crate) struct BranchesPane {
     workspace: WeakEntity<Workspace>,
     repository: Option<Entity<Repository>>,
     focus_handle: FocusHandle,
-    search_editor: Entity<Editor>,
+    search_input: Entity<InputField>,
     scroll_handle: UniformListScrollHandle,
     expanded: bool,
     single_click: BranchesSingleClickAction,
@@ -159,19 +139,22 @@ impl BranchesPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search_editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text(SEARCH_PLACEHOLDER, window, cx);
-            editor
+        let search_input = cx.new(|cx| {
+            InputField::new(window, cx, SEARCH_PLACEHOLDER)
+                .search()
+                .label_min_width(px(0.))
         });
-        let editor_subscription = cx.subscribe_in(
-            &search_editor,
-            window,
-            |this, _, event: &EditorEvent, window, cx| {
-                if let EditorEvent::BufferEdited = event {
-                    this.schedule_filter(window, cx);
+        let pane = cx.entity().downgrade();
+        let editor = search_input.read(cx).editor().clone();
+        let editor_subscription = editor.subscribe(
+            Box::new(move |event, window, cx| {
+                if event == ErasedEditorEvent::BufferEdited {
+                    pane.update(cx, |this, cx| this.schedule_filter(window, cx))
+                        .ok();
                 }
-            },
+            }),
+            window,
+            cx,
         );
         let state_subscription =
             cx.observe_global::<SavedPopupStates>(|this, cx| this.apply_saved_shared_state(cx));
@@ -179,7 +162,7 @@ impl BranchesPane {
             workspace,
             repository: None,
             focus_handle: cx.focus_handle(),
-            search_editor,
+            search_input,
             scroll_handle: UniformListScrollHandle::new(),
             expanded,
             single_click,
@@ -306,7 +289,7 @@ impl BranchesPane {
     }
 
     pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let handle = self.search_editor.focus_handle(cx);
+        let handle = self.search_input.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
     }
 
@@ -499,7 +482,7 @@ impl BranchesPane {
     }
 
     fn schedule_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.query = self.search_editor.read(cx).text(cx);
+        self.query = self.search_input.read(cx).text(cx);
         self._filter_task = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(FILTER_DEBOUNCE).await;
             this.update_in(cx, |this, _, cx| this.refilter(cx)).ok();
@@ -905,8 +888,9 @@ impl BranchesPane {
     }
 
     fn set_query_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_editor.update(cx, |editor, cx| {
-            editor.set_text(text, window, cx);
+        self.search_input.update(cx, |input, cx| {
+            input.set_text(&text, window, cx);
+            input.editor().move_selection_to_end(window, cx);
         });
     }
 
@@ -1488,12 +1472,7 @@ impl BranchesPane {
                 .flex_none()
                 .size(TOOLBAR_BUTTON_SIZE)
                 .justify_center()
-                .child(
-                    Icon::new(IconName::ArrowCircle)
-                        .size(IconSize::Medium)
-                        .color(Color::Muted)
-                        .with_rotate_animation(2),
-                )
+                .child(Spinner::new("git-log-branches-fetching-spinner").size(IconSize::Medium))
                 .tooltip(tooltip(
                     "Fetch",
                     Some(SharedString::new_static("Fetch in progress…")),
@@ -1592,16 +1571,14 @@ impl BranchesPane {
     }
 
     fn render_search(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors();
         h_flex()
             .key_context(SEARCH_KEY_CONTEXT)
             .flex_none()
             .w_full()
             .h(self.toolbar_height)
-            .px_2()
-            .gap_1p5()
-            .border_b_1()
-            .border_color(colors.border_variant)
+            .px(px(8.))
+            .gap(px(8.))
+            .items_center()
             .when(self.no_hits, |this| {
                 this.bg(cx.theme().status().error_background)
             })
@@ -1614,17 +1591,11 @@ impl BranchesPane {
             .on_action(
                 cx.listener(|this, _: &menu::Cancel, window, cx| this.search_cancel(window, cx)),
             )
-            .child(
-                Icon::new(IconName::MagnifyingGlass)
-                    .size(IconSize::Small)
-                    .color(Color::Muted),
-            )
-            .child(div().flex_1().min_w_0().child(self.search_editor.clone()))
+            .child(div().flex_1().min_w_0().child(self.search_input.clone()))
     }
 
     fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors();
-        let showing_progress = self.loading.indicator_visible() || self.fetching;
+        let last_row = self.rows.len().saturating_sub(1);
         div()
             .id("git-log-branches-tree")
             .key_context(TREE_KEY_CONTEXT)
@@ -1633,6 +1604,7 @@ impl BranchesPane {
             .flex_1()
             .min_h_0()
             .w_full()
+            .pb(px(8.))
             .on_action(
                 cx.listener(|this, _: &menu::SelectNext, _, cx| this.move_selection(true, cx)),
             )
@@ -1640,10 +1612,9 @@ impl BranchesPane {
                 cx.listener(|this, _: &menu::SelectPrevious, _, cx| this.move_selection(false, cx)),
             )
             .on_action(cx.listener(|this, _: &menu::SelectFirst, _, cx| this.select_row(0, cx)))
-            .on_action(cx.listener(|this, _: &menu::SelectLast, _, cx| {
-                let last = this.rows.len().saturating_sub(1);
-                this.select_row(last, cx)
-            }))
+            .on_action(
+                cx.listener(move |this, _: &menu::SelectLast, _, cx| this.select_row(last_row, cx)),
+            )
             .on_action(cx.listener(|this, _: &menu::SelectParent, _, cx| this.select_parent(cx)))
             .on_action(cx.listener(|this, _: &menu::SelectChild, _, cx| this.select_child(cx)))
             .on_action(cx.listener(|this, _: &menu::Confirm, _, cx| this.update_branch_filter(cx)))
@@ -1651,32 +1622,32 @@ impl BranchesPane {
                 cx.listener(|this, _: &menu::Cancel, window, cx| this.tree_cancel(window, cx)),
             )
             .on_key_down(cx.listener(Self::tree_key_down))
-            .when(showing_progress, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(PROGRESS_STRIPE_HEIGHT)
-                        .bg(colors.text_accent),
-                )
-            })
             .map(|this| {
                 if self.rows.is_empty() {
-                    let text = if self.loading.placeholder_visible() {
-                        LOADING_TEXT
+                    if self.loading.placeholder_visible() {
+                        this.child(
+                            h_flex().size_full().justify_center().items_center().child(
+                                h_flex()
+                                    .gap(px(8.))
+                                    .items_center()
+                                    .child(
+                                        Spinner::new("git-log-branches-loading-spinner")
+                                            .size(IconSize::Medium),
+                                    )
+                                    .child(Label::new(LOADING_TEXT).color(Color::Muted)),
+                            ),
+                        )
                     } else if self.loading.is_loading() {
-                        ""
+                        this.child(div().size_full())
                     } else {
-                        EMPTY_TEXT
-                    };
-                    this.child(
-                        h_flex()
-                            .size_full()
-                            .justify_center()
-                            .child(Label::new(text).color(Color::Muted)),
-                    )
+                        this.child(
+                            h_flex()
+                                .size_full()
+                                .justify_center()
+                                .items_center()
+                                .child(Label::new(EMPTY_TEXT).color(Color::Muted)),
+                        )
+                    }
                 } else {
                     this.child(
                         uniform_list(
@@ -1694,36 +1665,16 @@ impl BranchesPane {
     fn render_rows(
         &mut self,
         range: Range<usize>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let focused = self.focus_handle.contains_focused(window, cx)
-            || self
-                .search_editor
-                .focus_handle(cx)
-                .contains_focused(window, cx);
-        let colors = cx.theme().colors();
-        let light = cx.theme().appearance().is_light();
-        let style = RowStyle {
-            selection: if focused {
-                colors.element_selected
-            } else {
-                colors
-                    .element_selected
-                    .grayscale()
-                    .opacity(INACTIVE_SELECTION_OPACITY)
-            },
-            hover: colors.element_hover,
-            incoming: Hsla::from(rgb(if light { INCOMING_LIGHT } else { INCOMING_DARK })),
-            outgoing: Hsla::from(rgb(if light { OUTGOING_LIGHT } else { OUTGOING_DARK })),
-        };
         let matcher = (!self.applied_query.trim().is_empty())
             .then(|| BranchesTreeMatcher::new(&self.applied_query));
         range
             .filter_map(|index| {
                 self.rows
                     .get(index)
-                    .map(|row| self.render_row(index, row, &style, matcher.as_ref(), cx))
+                    .map(|row| self.render_row(index, row, matcher.as_ref(), cx))
             })
             .collect()
     }
@@ -1732,36 +1683,11 @@ impl BranchesPane {
         &self,
         index: usize,
         row: &TreeRow,
-        style: &RowStyle,
         matcher: Option<&BranchesTreeMatcher>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let selected = self.selection.contains(&row.id);
-        let indent = TREE_LEFT_INSET + TREE_INDENT * row.depth as f32;
-        let chevron = row.has_children.then(|| {
-            let id = row.id.clone();
-            let expand = !row.expanded;
-            div()
-                .id(("git-log-branches-chevron", index))
-                .flex_none()
-                .child(
-                    Icon::new(if row.expanded {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    })
-                    .size(IconSize::Medium)
-                    .color(Color::Muted),
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.set_node_expanded(&id, expand, cx);
-                    }),
-                )
-        });
-        let icon = render_row_icon(&row.kind);
+        let icon = render_row_icon(&row.kind, cx);
         let highlights = matcher
             .zip(row.match_text.as_ref())
             .and_then(|(matcher, text)| {
@@ -1773,7 +1699,7 @@ impl BranchesPane {
             .unwrap_or_default();
         let counters = match &row.kind {
             NodeKind::Ref(info) if info.incoming > 0 || info.outgoing > 0 => {
-                Some(render_counters(index, info, style))
+                Some(render_counters(index, info))
             }
             _ => None,
         };
@@ -1788,8 +1714,33 @@ impl BranchesPane {
             }
             _ => None,
         };
-        let left_id = row.id.clone();
-        let right_id = row.id.clone();
+        let click_id = row.id.clone();
+        let secondary_id = row.id.clone();
+        let toggle_id = row.id.clone();
+        let expanded = row.expanded;
+        let item = ListItem::dense(("git-log-branches-item", index))
+            .indent_level(row.depth)
+            .toggle(row.has_children.then_some(row.expanded))
+            .when(!row.has_children, |this| this.leaf())
+            .toggle_state(selected)
+            .when_some(icon, |this, icon| this.start_slot(icon))
+            .child(HighlightedLabel::new(row.display_name.clone(), highlights))
+            .when_some(counters, |this, counters| this.end_slot(counters))
+            .when_some(row_tooltip, |this, text| this.tooltip(Tooltip::text(text)))
+            .when(row.has_children, |this| {
+                this.on_toggle(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.set_node_expanded(&toggle_id, !expanded, cx);
+                }))
+            })
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.row_click(&click_id, event, window, cx)
+            }))
+            .on_secondary_mouse_down(cx.listener(
+                move |this, event: &MouseDownEvent, window, cx| {
+                    this.row_secondary_mouse_down(&secondary_id, event, window, cx)
+                },
+            ));
         div()
             .id(("git-log-branches-row", index))
             .debug_selector(|| match &row.kind {
@@ -1799,55 +1750,21 @@ impl BranchesPane {
                 | NodeKind::RemoteGroup
                 | NodeKind::Group { .. } => format!("BRANCH_ROW-{}", row.display_name),
             })
-            .relative()
-            .h(ROW_HEIGHT)
             .w_full()
-            .cursor_pointer()
-            .when(!selected, |this| {
-                this.hover(|row_style| row_style.bg(style.hover))
-            })
-            .when(selected, |this| {
-                this.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(SELECTION_INSET)
-                        .right(SELECTION_INSET)
-                        .rounded(SELECTION_RADIUS)
-                        .bg(style.selection),
-                )
-            })
-            .when_some(row_tooltip, |this, text| this.tooltip(Tooltip::text(text)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    this.row_mouse_down(&left_id, event, window, cx)
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    this.row_secondary_mouse_down(&right_id, event, window, cx)
-                }),
-            )
-            .child(
-                h_flex()
-                    .relative()
-                    .h_full()
-                    .pl(indent)
-                    .child(div().flex_none().w(TREE_INDENT).children(chevron))
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .pl(RENDERER_INSET)
-                            .gap(ICON_TEXT_GAP)
-                            .children(icon)
-                            .child(HighlightedLabel::new(row.display_name.clone(), highlights))
-                            .children(counters),
-                    ),
-            )
+            .child(item)
             .into_any_element()
+    }
+
+    fn row_click(
+        &mut self,
+        id: &SharedString,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let ClickEvent::Mouse(mouse) = event {
+            self.row_mouse_down(id, &mouse.down, window, cx);
+        }
     }
 }
 
@@ -1977,38 +1894,32 @@ fn counters_tooltip(info: &RefInfo) -> Option<SharedString> {
     }
 }
 
-fn render_counters(index: usize, info: &RefInfo, style: &RowStyle) -> AnyElement {
-    let counter = |icon: IconName, count: u32, color: Hsla| {
+fn render_counters(index: usize, info: &RefInfo) -> AnyElement {
+    let counter = |icon: IconName, count: u32| {
         h_flex()
             .gap(COUNTER_ICON_GAP)
+            .items_center()
             .child(
                 Icon::new(icon)
-                    .size(IconSize::Medium)
-                    .color(Color::Custom(color)),
+                    .size(IconSize::XSmall)
+                    .color(Color::Placeholder),
             )
             .child(
                 Label::new(counter_label(count))
                     .size(LabelSize::Small)
-                    .color(Color::Custom(color)),
+                    .color(Color::Placeholder),
             )
     };
     h_flex()
         .id(("git-log-branches-counters", index))
         .flex_none()
+        .items_center()
         .gap(COUNTER_GAP)
         .when(info.incoming > 0, |this| {
-            this.child(counter(
-                IconName::IncomingCommits,
-                info.incoming,
-                style.incoming,
-            ))
+            this.child(counter(IconName::IncomingCommits, info.incoming))
         })
         .when(info.outgoing > 0, |this| {
-            this.child(counter(
-                IconName::OutgoingCommits,
-                info.outgoing,
-                style.outgoing,
-            ))
+            this.child(counter(IconName::OutgoingCommits, info.outgoing))
         })
         .when_some(counters_tooltip(info), |this, text| {
             this.tooltip(Tooltip::text(text))
@@ -2114,12 +2025,11 @@ impl Render for BranchesPane {
             return self.render_stripe(window, cx);
         }
         let colors = cx.theme().colors();
-        let panel_background = colors.panel_background;
         let border = colors.border;
         h_flex()
             .key_context(KEY_CONTEXT)
             .size_full()
-            .bg(panel_background)
+            .bg(colors.editor_background)
             .on_action(cx.listener(|this, _: &ToggleSearchFocus, window, cx| {
                 this.toggle_search_focus(window, cx)
             }))

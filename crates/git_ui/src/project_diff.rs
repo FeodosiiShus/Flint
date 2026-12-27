@@ -31,7 +31,7 @@ use serde::Deserialize;
 use settings::GitDiffBaseSetting;
 use std::any::{Any, TypeId};
 use std::sync::Arc;
-use ui::{DiffStat, Divider, Tooltip, prelude::*};
+use ui::{DiffStat, KeyBinding, Tooltip, prelude::*};
 use workspace::{
     ItemNavHistory, SerializableItem, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
     Workspace,
@@ -376,10 +376,6 @@ impl Focusable for ProjectDiff {
 
 impl Item for ProjectDiff {
     type Event = EditorEvent;
-
-    fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
-        Some(Icon::new(IconName::GitBranch).color(Color::Muted))
-    }
 
     fn to_item_events(event: &EditorEvent, f: &mut dyn FnMut(ItemEvent)) {
         Editor::to_item_events(event, f)
@@ -752,13 +748,9 @@ impl Render for ProjectDiffToolbar {
 
         let (additions, deletions) = project_diff.read(cx).calculate_changed_lines(cx);
         let is_multibuffer_empty = project_diff.read(cx).multibuffer(cx).read(cx).is_empty();
-
-        let stage_all_button_width = rems(5.);
-
+        let stage_all_button_width = px(80.);
         h_flex()
-            .my_neg_1()
-            .py_1()
-            .gap_1p5()
+            .gap(px(16.))
             .flex_wrap()
             .justify_between()
             .when(!is_multibuffer_empty, |this| {
@@ -767,7 +759,6 @@ impl Render for ProjectDiffToolbar {
                     additions as usize,
                     deletions as usize,
                 ))
-                .child(Divider::vertical().ml_1())
             })
             // n.b. the only reason these arrows are here is because we don't
             // support "undo" for staging so we need a way to go back.
@@ -800,7 +791,6 @@ impl Render for ProjectDiffToolbar {
                             })),
                     ),
             )
-            .child(Divider::vertical())
             .child(
                 h_group_sm()
                     .when(button_states.selection, |this| {
@@ -844,7 +834,6 @@ impl Render for ProjectDiffToolbar {
                         )
                     }),
             )
-            .child(Divider::vertical())
             .when(
                 button_states.unstage_all && !button_states.stage_all,
                 |this| {
@@ -882,9 +871,9 @@ impl Render for ProjectDiffToolbar {
                     )
                 },
             )
-            .child(Divider::vertical())
             .child(
                 Button::new("commit", "Commit")
+                    .key_binding(KeyBinding::for_action_in(&Commit, &focus_handle, cx))
                     .tooltip(Tooltip::for_action_title_in(
                         "Commit",
                         &Commit,

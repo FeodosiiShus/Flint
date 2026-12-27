@@ -4,7 +4,9 @@ use gpui::App;
 use ui::Window;
 
 use crate::preview;
-use crate::shape::{self, Centered, RelativeHeight, RelativeWidth, Shape, ViewportFraction};
+use crate::shape::{
+    self, Centered, PreviewSize, RelativeHeight, RelativeWidth, Shape, ViewportFraction,
+};
 
 const PICKERS_NAMESPACE: &str = "pickers_v2";
 
@@ -15,7 +17,7 @@ pub(crate) fn store_shape_for_this_layout(
     window: &ui::Window,
     cx: &App,
 ) {
-    let shape = PickerConfig::from_centered(shape, window);
+    let shape = PickerConfig::from_centered(shape, preview_layout, window);
 
     let kvp = KeyValueStore::global(cx);
     db::write_and_log(cx, async move || {
@@ -132,11 +134,18 @@ pub(crate) struct PickerConfig {
 }
 
 impl PickerConfig {
-    pub(crate) fn from_centered(shape: Centered, window: &Window) -> Self {
+    pub(crate) fn from_centered(
+        shape: Centered,
+        preview_layout: Option<preview::Layout>,
+        window: &Window,
+    ) -> Self {
         PickerConfig {
             width: shape.width.as_viewport_fraction(window).raw(),
             height: shape.height.as_viewport_fraction(window).raw(),
-            preview_size: shape.preview_size.raw(),
+            preview_size: shape
+                .preview_size
+                .as_viewport_fraction(preview_layout, window)
+                .raw(),
         }
     }
 
@@ -144,7 +153,9 @@ impl PickerConfig {
         Centered {
             width: RelativeWidth::viewport(self.width.clamp(0.0, 1.0)),
             height: RelativeHeight::viewport(self.height.clamp(0.0, 1.0)),
-            preview_size: ViewportFraction::fraction(self.preview_size.clamp(0.0, 1.0)),
+            preview_size: PreviewSize::ViewportFraction(ViewportFraction::fraction(
+                self.preview_size.clamp(0.0, 1.0),
+            )),
         }
     }
 }

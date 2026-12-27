@@ -97,9 +97,9 @@ pub(crate) fn total_counts_if_known(diffs: &[ComputedDiff]) -> Option<(usize, us
 
 pub(crate) fn files_changed_label(count: usize) -> String {
     if count == 1 {
-        "1 File Changed".to_string()
+        "1 file changed".to_string()
     } else {
-        format!("{count} Files Changed")
+        format!("{count} files changed")
     }
 }
 

@@ -484,7 +484,7 @@ impl ModalPlacement<'_> {
                 .into_any_element(),
             None => v_flex()
                 .h(px(0.0))
-                .top_20()
+                .top(DIALOG_TOP_OFFSET)
                 .items_center()
                 .when_some(focus_handle, |this, focus_handle| {
                     this.track_focus(focus_handle)

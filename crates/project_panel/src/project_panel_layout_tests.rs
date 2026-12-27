@@ -5,7 +5,7 @@
 use super::*;
 use crate::project_panel_tests::init_test;
 use git::status::TrackedSummary;
-use gpui::{TestAppContext, VisualTestContext, point, size};
+use gpui::{TestAppContext, VisualTestContext, hsla, point, size};
 use project::FakeFs;
 use serde_json::json;
 use settings::SettingsStore;
@@ -30,9 +30,9 @@ macro_rules! content_metrics_tests {
 }
 
 content_metrics_tests! {
-    compact_content_metrics_use_tight_insets: UiDensity::Compact, 2., 2.;
-    default_content_metrics_use_standard_insets: UiDensity::Default, 2., 4.;
-    comfortable_content_metrics_use_standard_insets: UiDensity::Comfortable, 2., 4.;
+    compact_content_metrics_use_tight_insets: UiDensity::Compact, 0., 0.;
+    default_content_metrics_use_standard_insets: UiDensity::Default, 0., 0.;
+    comfortable_content_metrics_use_standard_insets: UiDensity::Comfortable, 0., 0.;
 }
 
 #[test]
@@ -44,15 +44,15 @@ fn compact_content_metrics_are_tighter_than_default() {
 }
 
 #[test]
-fn content_metrics_keep_positive_padding_at_every_density() {
+fn content_metrics_leave_the_tree_flush_at_every_density() {
     for density in [
         UiDensity::Compact,
         UiDensity::Default,
         UiDensity::Comfortable,
     ] {
         let metrics = ProjectPanelContentMetrics::for_density(density);
-        assert!(metrics.inset_top > Pixels::ZERO);
-        assert!(metrics.inset_bottom > Pixels::ZERO);
+        assert_eq!(metrics.inset_top, Pixels::ZERO);
+        assert_eq!(metrics.inset_bottom, Pixels::ZERO);
     }
 }
 
@@ -156,14 +156,14 @@ macro_rules! control_left_tests {
 }
 
 control_left_tests! {
-    compact_control_left_at_root_with_16px_indent: UiDensity::Compact, 16., 0, 15.;
-    compact_control_left_at_depth_1_with_16px_indent: UiDensity::Compact, 16., 1, 31.;
-    compact_control_left_at_depth_2_with_16px_indent: UiDensity::Compact, 16., 2, 47.;
-    compact_control_left_at_depth_3_with_16px_indent: UiDensity::Compact, 16., 3, 63.;
-    default_control_left_at_root_with_16px_indent: UiDensity::Default, 16., 0, 15.;
-    default_control_left_at_depth_1_with_16px_indent: UiDensity::Default, 16., 1, 31.;
-    default_control_left_at_depth_2_with_22px_indent: UiDensity::Default, 22., 2, 59.;
-    default_control_left_at_depth_3_with_22px_indent: UiDensity::Default, 22., 3, 81.;
+    compact_control_left_at_root_with_16px_indent: UiDensity::Compact, 16., 0, 16.;
+    compact_control_left_at_depth_1_with_16px_indent: UiDensity::Compact, 16., 1, 32.;
+    compact_control_left_at_depth_2_with_16px_indent: UiDensity::Compact, 16., 2, 48.;
+    compact_control_left_at_depth_3_with_16px_indent: UiDensity::Compact, 16., 3, 64.;
+    default_control_left_at_root_with_16px_indent: UiDensity::Default, 16., 0, 16.;
+    default_control_left_at_depth_1_with_16px_indent: UiDensity::Default, 16., 1, 32.;
+    default_control_left_at_depth_2_with_22px_indent: UiDensity::Default, 22., 2, 60.;
+    default_control_left_at_depth_3_with_22px_indent: UiDensity::Default, 22., 3, 82.;
 }
 
 #[test]
@@ -185,12 +185,12 @@ fn guide_left_is_centered_on_the_chevron() {
         UiDensity::Comfortable,
     ] {
         let metrics = TreeRowMetrics::for_density(density);
-        assert_eq!(metrics.guide_left(), px(23.));
+        assert_eq!(metrics.guide_left(), px(24.));
         assert_eq!(
             metrics.guide_left(),
             metrics.control_left(px(0.), 0) + TREE_ICON_SIZE / 2.
         );
-        assert_eq!(metrics.end_slot_padding(), px(12.));
+        assert_eq!(metrics.end_slot_padding(), px(16.));
     }
 }
 

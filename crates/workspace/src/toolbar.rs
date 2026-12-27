@@ -8,6 +8,10 @@ use std::sync::Arc;
 use ui::prelude::*;
 use ui::{BackgroundImageArea, BackgroundImageTarget, background_image_layer, h_flex, v_flex};
 
+const TOOLBAR_HEIGHT: Pixels = px(36.);
+const TOOLBAR_HORIZONTAL_INSET: Pixels = px(16.);
+const TOOLBAR_GAP: Pixels = px(8.);
+
 pub struct PaneSearchBarCallbacks {
     pub setup_search_bar:
         fn(Option<Arc<LanguageRegistry>>, &Entity<Toolbar>, &mut Window, &mut App),
@@ -136,26 +140,18 @@ impl Render for Toolbar {
         let has_right_items = self.right_items().count() > 0;
         let region = ui::ChromeRegion::Toolbar;
         let toolbar_height = ui::chrome_height(region, cx);
-        let row_min_height = toolbar_height.map(|height| {
-            let padding = DynamicSpacing::Base06.px(cx) * 2.;
-            (height - padding - px(1.)).max(px(0.))
-        });
-        let button_height = ui::chrome_button_height(region, ButtonSize::Default, cx);
 
         v_flex()
             .debug_selector(|| "pane_toolbar".into())
             .group("toolbar")
             .relative()
-            .when_some(toolbar_height, |this, height| {
-                this.min_h(height).justify_center()
-            })
-            .py(DynamicSpacing::Base06.rems(cx))
-            .px(DynamicSpacing::Base08.rems(cx))
-            .when(has_left_items || has_right_items, |this| {
-                this.gap(DynamicSpacing::Base06.rems(cx))
-            })
+            .when_some(toolbar_height, |this, height| this.min_h(height))
+            .when(toolbar_height.is_none(), |this| this.min_h(TOOLBAR_HEIGHT))
+            .justify_center()
+            .px(TOOLBAR_HORIZONTAL_INSET)
+            .gap(TOOLBAR_GAP)
             .border_b_1()
-            .border_color(cx.theme().colors().border_variant)
+            .border_color(ui::separator_color(cx))
             .bg(cx.theme().colors().toolbar_background)
             .child(background_image_layer(
                 BackgroundImageTarget::EditorAndTools,
@@ -167,17 +163,14 @@ impl Render for Toolbar {
             .when(has_left_items || has_right_items, |this| {
                 this.child(
                     h_flex()
-                        .items_start()
+                        .items_center()
                         .justify_between()
-                        .gap(DynamicSpacing::Base08.rems(cx))
+                        .gap(TOOLBAR_GAP)
                         .when(has_left_items, |this| {
                             this.child(
                                 h_flex()
-                                    .map(|this| match row_min_height {
-                                        Some(height) => this.min_h(height),
-                                        None => this.min_h_8(),
-                                    })
                                     .flex_auto()
+                                    .items_center()
                                     .justify_start()
                                     .overflow_x_hidden()
                                     .children(self.left_items().map(|item| item.to_any())),
@@ -186,13 +179,9 @@ impl Render for Toolbar {
                         .when(has_right_items, |this| {
                             this.child(
                                 h_flex()
-                                    .map(|this| match (row_min_height, button_height) {
-                                        (Some(height), _) => this.min_h(height),
-                                        (None, Some(_)) => this.min_h_8(),
-                                        (None, None) => this.h_8(),
-                                    })
                                     .flex_row_reverse()
                                     .when(has_left_items, |this| this.flex_none())
+                                    .items_center()
                                     .justify_end()
                                     .children(self.right_items().map(|item| item.to_any())),
                             )

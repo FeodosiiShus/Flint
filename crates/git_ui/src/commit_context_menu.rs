@@ -1,6 +1,9 @@
 use crate::commit_view::CommitView;
 use git::Oid;
-use gpui::{Action, ClipboardItem, Entity, FocusHandle, SharedString, WeakEntity, Window, actions};
+use gpui::{
+    Action, ClipboardItem, Entity, FocusHandle, Pixels, SharedString, WeakEntity, Window, actions,
+    px,
+};
 use project::git_store::Repository;
 use ui::{ContextMenu, ContextMenuEntry, prelude::*};
 use workspace::Workspace;
@@ -17,7 +20,7 @@ actions!(
     ]
 );
 
-const COMMIT_TAG_LIST_WIDTH_IN_REMS: Rems = rems(10.);
+const COMMIT_TAG_LIST_WIDTH: Pixels = px(150.);
 
 pub(crate) struct CommitContextMenuData {
     pub(crate) sha: Oid,
@@ -99,7 +102,7 @@ pub(crate) fn commit_context_menu(
                             )
                         }
                         _ => menu.submenu(copy_tag_label, move |menu, _window, _cx| {
-                            let mut menu = menu.fixed_width(COMMIT_TAG_LIST_WIDTH_IN_REMS.into());
+                            let mut menu = menu.fixed_width(COMMIT_TAG_LIST_WIDTH.into());
 
                             for tag_name in tag_names.clone() {
                                 let tag_name_to_copy = tag_name.clone();

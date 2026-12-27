@@ -4,13 +4,11 @@ use editor::{Editor, MultiBufferOffset};
 use gpui::{
     A11ySubtreeBuilder, AccessibleAction, ElementId, Entity, Focusable, Role,
     accesskit::{self, ActionData},
+    transparent_black,
 };
-use ui::{component_corner_radii, field_focus_ring, prelude::*};
+use ui::{GLASS_RADIUS_MEDIUM, danger_color, field, field_focus_ring, prelude::*, strong_text};
 
-use crate::components::{
-    CONTROL_HEIGHT, CONTROL_TEXT_MARGIN_BOTTOM, CONTROL_TEXT_MARGIN_LEFT,
-    CONTROL_TEXT_MARGIN_RIGHT, CONTROL_TEXT_MARGIN_TOP, TEXT_FIELD_MIN_WIDTH,
-};
+use crate::components::{CONTROL_HEIGHT, TEXT_FIELD_WIDTH};
 
 #[derive(IntoElement)]
 pub struct SettingsInputField {
@@ -21,6 +19,8 @@ pub struct SettingsInputField {
     tab_index: Option<isize>,
     aria_label: Option<SharedString>,
     aria_description: Option<SharedString>,
+    disabled: bool,
+    error: Option<SharedString>,
 }
 
 impl SettingsInputField {
@@ -39,7 +39,19 @@ impl SettingsInputField {
             tab_index: None,
             aria_label: None,
             aria_description: None,
+            disabled: false,
+            error: None,
         }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn error(mut self, error: impl Into<SharedString>) -> Self {
+        self.error = Some(error.into());
+        self
     }
 
     pub fn with_initial_text(mut self, initial_text: String) -> Self {
@@ -152,10 +164,22 @@ impl RenderOnce for SettingsInputField {
         let (a11y_value, a11y_text_runs) =
             text_field_a11y_state(self.id.clone(), &editor, window, cx);
 
-        let corner_radius = component_corner_radii(cx).input;
         let theme_colors = cx.theme().colors();
+        let is_focused = editor.focus_handle(cx).is_focused(window);
+        let has_error = self.error.is_some();
+        let text_color = if self.disabled {
+            theme_colors.text_disabled
+        } else {
+            strong_text(cx)
+        };
+        let focus_handle = editor.focus_handle(cx);
+        let focus_handle = if let Some(tab_index) = self.tab_index {
+            focus_handle.tab_index(tab_index).tab_stop(true)
+        } else {
+            focus_handle
+        };
 
-        h_flex()
+        let field_element = field(cx)
             .id(self.id.clone())
             .role(Role::TextInput)
             .when_some(aria_label, |this, label| this.aria_label(label))
@@ -187,36 +211,23 @@ impl RenderOnce for SettingsInputField {
                     }
                 }
             })
-            .pt(CONTROL_TEXT_MARGIN_TOP)
-            .pl(CONTROL_TEXT_MARGIN_LEFT)
-            .pb(CONTROL_TEXT_MARGIN_BOTTOM)
-            .pr(CONTROL_TEXT_MARGIN_RIGHT)
+            .w(TEXT_FIELD_WIDTH)
             .h(CONTROL_HEIGHT)
-            .min_w(TEXT_FIELD_MIN_WIDTH)
-            .rounded(corner_radius)
-            .border_1()
-            .border_color(theme_colors.border)
-            .bg(theme_colors.panel_background)
-            .relative()
-            .when(editor.focus_handle(cx).is_focused(window), |this| {
-                this.border_color(gpui::transparent_black())
+            .text_color(text_color)
+            .when(has_error, |this| {
+                this.border_color(danger_color(cx).opacity(0.8))
+            })
+            .when(is_focused && !has_error, |this| {
+                this.border_color(transparent_black())
                     .child(field_focus_ring(
                         ("field-focus", editor.entity_id()),
-                        corner_radius,
-                        theme_colors.border,
+                        GLASS_RADIUS_MEDIUM,
+                        transparent_black(),
                         cx,
                     ))
             })
-            .map(|this| {
-                let focus_handle = editor.focus_handle(cx);
-                let focus_handle = if let Some(tab_index) = self.tab_index {
-                    focus_handle.tab_index(tab_index).tab_stop(true)
-                } else {
-                    focus_handle
-                };
-                this.track_focus(&focus_handle)
-            })
-            .child(editor)
+            .track_focus(&focus_handle)
+            .child(div().flex_1().min_w_0().child(editor))
             .when_some(self.confirm, |this, confirm| {
                 this.on_action::<menu::Confirm>({
                     move |_, window, cx| {
@@ -227,6 +238,17 @@ impl RenderOnce for SettingsInputField {
                         confirm(confirmed_value(new_value), window, cx);
                     }
                 })
+            });
+
+        v_flex()
+            .gap(px(4.))
+            .child(field_element)
+            .when_some(self.error, |this, error| {
+                this.child(
+                    Label::new(error)
+                        .size(LabelSize::Small)
+                        .color(Color::Custom(danger_color(cx))),
+                )
             })
     }
 }

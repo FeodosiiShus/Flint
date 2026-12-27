@@ -387,7 +387,7 @@ async fn continue_cherry_pick_flow(
     };
     integrate::notify(
         context,
-        BranchNotice::info(applied_commits_message(&applied))
+        BranchNotice::success(applied_commits_message(&applied))
             .title(CHERRY_PICK_CONTINUE_SUCCESS_TITLE),
         cx,
     );
@@ -563,7 +563,7 @@ async fn complete_rebase(
             )
             .await
         }
-        None => BranchNotice::info(rebase_success_message(
+        None => BranchNotice::success(rebase_success_message(
             report.branch.as_deref(),
             report.onto.as_deref(),
         ))

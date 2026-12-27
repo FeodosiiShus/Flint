@@ -3,8 +3,8 @@ use std::sync::Arc;
 use cloud_api_types::ExtensionProvides;
 use extension::{ExtensionManifest, SchemaVersion};
 use extension_host::{ExtensionOperation, ExtensionStatus, ExtensionStore};
-use gpui::{ElementId, SharedString, prelude::*};
-use ui::{Chip, Tooltip, prelude::*};
+use gpui::{ElementId, FontWeight, SharedString, prelude::*};
+use ui::{Chip, GLASS_RADIUS_LARGE, Tooltip, prelude::*, raised_card, strong_text};
 
 type ExtensionCardActions = [Option<Button>; 2];
 
@@ -92,11 +92,15 @@ impl ExtensionCard {
         (SharedString::from(extension_id.clone()), operation as usize).into()
     }
 
-    fn uninstall_button(extension_id: &Arc<str>) -> Button {
+    fn uninstall_button(extension_id: &Arc<str>, status: &ExtensionStatus) -> Button {
         Button::new(
             Self::button_id(extension_id, ExtensionOperation::Remove),
             "Uninstall",
         )
+        .size(ButtonSize::Medium)
+        .style(ButtonStyle::Secondary)
+        .loading(matches!(status, ExtensionStatus::Removing))
+        .disabled(Self::disables_actions(status))
         .on_click({
             let extension_id = extension_id.clone();
             move |_, _, cx| {
@@ -120,7 +124,8 @@ impl ExtensionCard {
                 SharedString::from(format!("rebuild-{}", extension.id)),
                 "Rebuild",
             )
-            .color(Color::Accent)
+            .size(ButtonSize::Medium)
+            .style(ButtonStyle::Secondary)
             .disabled(Self::disables_actions(status))
             .on_click({
                 let extension_id = extension.id.clone();
@@ -131,13 +136,7 @@ impl ExtensionCard {
                 }
             })
         });
-        let uninstall = Self::uninstall_button(&extension.id)
-            .when_else(
-                is_dev,
-                |button| button.color(Color::Accent),
-                |button| button.style(ButtonStyle::OutlinedGhost),
-            )
-            .disabled(Self::disables_actions(status));
+        let uninstall = Self::uninstall_button(&extension.id, status);
 
         if is_dev {
             [rebuild, Some(uninstall)]
@@ -244,7 +243,7 @@ impl Component for ExtensionCard {
         ];
 
         div()
-            .w_128()
+            .w(px(640.))
             .child(example_group(examples).vertical())
             .into_any_element()
     }
@@ -265,105 +264,108 @@ impl RenderOnce for ExtensionCard {
         } = details;
         let is_dev = source.is_dev();
         let repository_button_id = SharedString::from(format!("repository-{name}"));
+        let name_color = Color::Custom(strong_text(cx));
+        let version_text = if is_dev {
+            format!("v{version} (dev)")
+        } else {
+            format!("v{version}")
+        };
 
-        div().w_full().child(
-            v_flex()
-                .mt_4()
-                .w_full()
-                .h(rems_from_px(110_f32))
-                .p_3()
-                .gap_2()
-                .bg(cx.theme().colors().elevated_surface_background.opacity(0.5))
-                .border_1()
-                .border_color(cx.theme().colors().border_variant)
-                .rounded_md()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .justify_between()
-                        .child(
-                            h_flex()
-                                .flex_shrink_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .gap_2()
-                                .child(Headline::new(name).size(HeadlineSize::Small))
-                                .child(
-                                    Headline::new(if is_dev {
-                                        format!("v{version} (dev)")
-                                    } else {
-                                        format!("v{version}")
-                                    })
-                                    .size(HeadlineSize::XSmall)
-                                    .color(Color::Muted),
+        raised_card(GLASS_RADIUS_LARGE, cx)
+            .w_full()
+            .h(px(102.))
+            .p(px(11.))
+            .flex()
+            .flex_col()
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(px(28.))
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .gap(px(8.))
+                            .child(
+                                Label::new(name)
+                                    .weight(FontWeight::SEMIBOLD)
+                                    .color(name_color)
+                                    .truncate(),
+                            )
+                            .child(
+                                Label::new(version_text)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder)
+                                    .flex_none(),
+                            )
+                            .when(!provided_features.is_empty(), |parent| {
+                                parent.child(
+                                    h_flex()
+                                        .flex_none()
+                                        .gap(px(8.))
+                                        .children(provided_features.into_iter().map(Chip::new)),
                                 )
-                                .when(!provided_features.is_empty(), |parent| {
-                                    parent.child(
-                                        h_flex()
-                                            .gap_1()
-                                            .children(provided_features.into_iter().map(Chip::new)),
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap(px(8.))
+                            .children(actions.into_iter().flatten()),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(px(22.))
+                    .flex_none()
+                    .gap(px(8.))
+                    .when_some(description, |this, description| {
+                        this.child(Label::new(description).color(Color::Default).truncate())
+                    }),
+            )
+            .child(div().flex_1())
+            .child(
+                h_flex()
+                    .w_full()
+                    .h(px(22.))
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        Icon::new(IconName::Person)
+                            .size(IconSize::Medium)
+                            .color(Color::Placeholder),
+                    )
+                    .child(
+                        Label::new(authors)
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder)
+                            .truncate(),
+                    )
+                    .child(div().flex_1())
+                    .when_some(repository_url, |this, repository_url| {
+                        let repository_url_for_tooltip = repository_url.clone();
+                        this.child(
+                            IconButton::new(repository_button_id, repository_icon)
+                                .icon_color(Color::Muted)
+                                .tooltip(move |_, cx| {
+                                    Tooltip::with_meta(
+                                        "Visit Extension Repository",
+                                        None,
+                                        repository_url_for_tooltip.clone(),
+                                        cx,
                                     )
+                                })
+                                .on_click(move |_, _, cx| {
+                                    cx.open_url(&repository_url);
                                 }),
                         )
-                        .child(
-                            h_flex()
-                                .flex_shrink_0()
-                                .gap_1()
-                                .children(actions.into_iter().flatten()),
-                        ),
-                )
-                .child(h_flex().gap_2().justify_between().children(description.map(
-                    |description| {
-                        Label::new(description)
-                            .size(LabelSize::Small)
-                            .color(Color::Default)
-                            .truncate()
-                    },
-                )))
-                .child(
-                    h_flex()
-                        .min_w_0()
-                        .w_full()
-                        .justify_between()
-                        .child(
-                            h_flex()
-                                .min_w_0()
-                                .gap_1()
-                                .child(
-                                    Icon::new(IconName::Person)
-                                        .size(IconSize::XSmall)
-                                        .color(Color::Muted),
-                                )
-                                .child(
-                                    Label::new(authors)
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted)
-                                        .truncate(),
-                                ),
-                        )
-                        .child(h_flex().gap_1().flex_shrink_0().when_some(
-                            repository_url,
-                            |this, repository_url| {
-                                let repository_url_for_tooltip = repository_url.clone();
-                                this.child(
-                                    IconButton::new(repository_button_id, repository_icon)
-                                        .icon_size(IconSize::Small)
-                                        .tooltip(move |_, cx| {
-                                            Tooltip::with_meta(
-                                                "Visit Extension Repository",
-                                                None,
-                                                repository_url_for_tooltip.clone(),
-                                                cx,
-                                            )
-                                        })
-                                        .on_click(move |_, _, cx| {
-                                            cx.open_url(&repository_url);
-                                        }),
-                                )
-                            },
-                        )),
-                ),
-        )
+                    }),
+            )
     }
 }

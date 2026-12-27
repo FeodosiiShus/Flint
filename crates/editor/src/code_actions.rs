@@ -172,6 +172,15 @@ impl Editor {
         &self.context_menu
     }
 
+    pub fn context_menu_anchor_offset(&self) -> Pixels {
+        match self.context_menu.borrow().as_ref() {
+            Some(CodeContextMenu::Completions(_)) => {
+                crate::code_context_menus::COMPLETION_MENU_ANCHOR_OFFSET
+            }
+            _ => Pixels::ZERO,
+        }
+    }
+
     pub(super) fn render_inline_code_actions(
         &self,
         icon_size: ui::IconSize,

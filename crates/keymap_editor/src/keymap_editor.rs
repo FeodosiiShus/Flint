@@ -13,11 +13,12 @@ use std::{
 };
 
 mod action_completion_provider;
+mod keymap_text;
 mod ui_components;
 
 use anyhow::{Context as _, anyhow};
 use collections::{HashMap, HashSet};
-use editor::{CompletionProvider, Editor, EditorEvent, EditorMode, SizingBehavior};
+use editor::{CompletionProvider, Editor, EditorMode, SizingBehavior};
 use fs::Fs;
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{
@@ -25,8 +26,8 @@ use gpui::{
     FocusHandle, Focusable, Global, IsZero,
     KeyBindingContextPredicate::{And, Descendant, Equal, Identifier, Not, NotEqual, Or},
     KeyContext, KeybindingKeystroke, MouseButton, PlatformKeyboardMapper, Point, ScrollStrategy,
-    ScrollWheelEvent, Stateful, StyledText, Subscription, TextStyleRefinement, WeakEntity, actions,
-    anchored, deferred, div,
+    ScrollWheelEvent, Stateful, Subscription, TextStyleRefinement, WeakEntity, actions, anchored,
+    deferred, div,
 };
 use language::{Language, LanguageConfig, ToOffset as _};
 
@@ -36,12 +37,14 @@ use settings::{
     BaseKeymap, KeybindSource, KeymapFile, Settings as _, SettingsAssets, infer_json_indent_size,
 };
 use ui::{
-    ActiveTheme as _, App, Banner, BorrowAppContext, ColumnWidthConfig, ContextMenu, DialogWidth,
-    IconButtonShape, IconPosition, Indicator, Modal, ModalFooter, ModalHeader, ParentElement as _,
-    PopoverMenu, RedistributableColumnsState, Render, Section, SharedString, Styled as _, Table,
-    TableInteractionState, TableResizeBehavior, Tooltip, Window, prelude::*,
+    ActiveTheme as _, App, BANNER_FILL_OPACITY, Banner, BorrowAppContext, ColumnWidthConfig,
+    ContextMenu, DialogWidth, EmptyState, GLASS_RADIUS_MEDIUM, IconButtonShape, IconPosition,
+    Indicator, Modal, ModalFooter, ModalHeader, ParentElement as _, PopoverMenu,
+    RedistributableColumnsState, Render, Section, SharedString, Styled as _, Table,
+    TableInteractionState, TableResizeBehavior, Tooltip, Window, danger_color, field,
+    field_focus_ring, prelude::*, window_fills,
 };
-use ui_input::InputField;
+use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt;
 use workspace::{
     Item, ModalView, SerializableItem, Workspace, notifications::NotifyTaskExt as _,
@@ -53,6 +56,7 @@ use zed_actions::{ChangeKeybinding, OpenKeymap};
 
 use crate::{
     action_completion_provider::ActionCompletionProvider,
+    keymap_text::{SyntaxHighlightedText, muted_styled_text},
     persistence::KeybindingEditorDb,
     ui_components::keystroke_input::{
         ClearKeystrokes, KeystrokeInput, StartRecording, StopRecording,
@@ -123,9 +127,8 @@ pub fn init(cx: &mut App) {
 
         if let Some(filter) = filter {
             keymap_editor.update(cx, |editor, cx| {
-                editor.filter_editor.update(cx, |editor, cx| {
-                    editor.clear(window, cx);
-                    editor.insert(&filter, window, cx);
+                editor.filter_editor.update(cx, |input, cx| {
+                    input.set_text(&filter, window, cx);
                 });
                 if !editor.has_binding_for(&filter) {
                     open_binding_modal_after_loading(cx)
@@ -446,7 +449,7 @@ struct KeymapEditor {
     string_match_candidates: Arc<Vec<StringMatchCandidate>>,
     matches: Vec<StringMatch>,
     table_interaction_state: Entity<TableInteractionState>,
-    filter_editor: Entity<Editor>,
+    filter_editor: Entity<InputField>,
     keystroke_editor: Entity<KeystrokeInput>,
     selected_index: Option<usize>,
     context_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
@@ -490,7 +493,7 @@ impl Focusable for KeymapEditor {
         if self.selected_index.is_some() {
             self.focus_handle.clone()
         } else {
-            self.filter_editor.focus_handle(cx)
+            self.filter_editor.read(cx).focus_handle(cx)
         }
     }
 }
@@ -582,20 +585,26 @@ impl KeymapEditor {
             keystroke_editor
         });
 
-        let filter_editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Filter action names…", window, cx);
+        let filter_editor =
+            cx.new(|cx| InputField::new(window, cx, "Filter action names…").search());
+
+        {
+            let editor = filter_editor.read(cx).editor().clone();
+            let keymap_editor = cx.weak_entity();
             editor
-        });
-
-        cx.subscribe(&filter_editor, |this, _, e: &EditorEvent, cx| {
-            if !matches!(e, EditorEvent::BufferEdited) {
-                return;
-            }
-
-            this.on_query_changed(cx);
-        })
-        .detach();
+                .subscribe(
+                    Box::new(move |event, _window, cx| {
+                        if let ErasedEditorEvent::BufferEdited = event {
+                            keymap_editor
+                                .update(cx, |this, cx| this.on_query_changed(cx))
+                                .ok();
+                        }
+                    }),
+                    window,
+                    cx,
+                )
+                .detach();
+        }
 
         cx.subscribe(&keystroke_editor, |this, _, _, cx| {
             if matches!(this.search_mode, SearchMode::Normal) {
@@ -654,20 +663,20 @@ impl KeymapEditor {
                 RedistributableColumnsState::new(
                     COLS,
                     vec![
-                        DefiniteLength::Absolute(AbsoluteLength::Pixels(px(36.))),
                         DefiniteLength::Fraction(0.25),
-                        DefiniteLength::Fraction(0.20),
-                        DefiniteLength::Fraction(0.14),
-                        DefiniteLength::Fraction(0.45),
-                        DefiniteLength::Fraction(0.08),
+                        DefiniteLength::Fraction(0.25),
+                        DefiniteLength::Absolute(AbsoluteLength::Pixels(px(112.))),
+                        DefiniteLength::Fraction(0.25),
+                        DefiniteLength::Absolute(AbsoluteLength::Pixels(px(80.))),
+                        DefiniteLength::Absolute(AbsoluteLength::Pixels(px(38.))),
                     ],
                     vec![
+                        TableResizeBehavior::Resizable,
+                        TableResizeBehavior::Resizable,
+                        TableResizeBehavior::Resizable,
+                        TableResizeBehavior::Resizable,
+                        TableResizeBehavior::Resizable,
                         TableResizeBehavior::None,
-                        TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
                     ],
                 )
             }),
@@ -691,7 +700,7 @@ impl KeymapEditor {
 
     fn clear_action_query(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.filter_editor
-            .update(cx, |editor, cx| editor.clear(window, cx))
+            .update(cx, |input, cx| input.clear(window, cx))
     }
 
     fn on_query_changed(&mut self, cx: &mut Context<Self>) {
@@ -1018,16 +1027,12 @@ impl KeymapEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self
-            .filter_editor
-            .focus_handle(cx)
-            .contains_focused(window, cx)
-        {
-            window.focus(&self.filter_editor.focus_handle(cx), cx);
+        let editor = self.filter_editor.read(cx).editor().clone();
+        let focus_handle = editor.focus_handle(cx);
+        if !focus_handle.contains_focused(window, cx) {
+            window.focus(&focus_handle, cx);
         } else {
-            self.filter_editor.update(cx, |editor, cx| {
-                editor.select_all(&Default::default(), window, cx);
-            });
+            editor.select_all(window, cx);
         }
         self.selected_index.take();
     }
@@ -1083,7 +1088,8 @@ impl KeymapEditor {
                 selected_binding_is_unmapped || selected_binding_is_suppressed;
 
             let context_menu = ContextMenu::build(window, cx, |menu, _window, _cx| {
-                menu.context(self.focus_handle.clone())
+                menu.fixed_width(px(260.).into())
+                    .context(self.focus_handle.clone())
                     .when(selected_binding_is_unmapped, |this| {
                         this.action("Create", Box::new(CreateBinding))
                     })
@@ -1247,7 +1253,7 @@ impl KeymapEditor {
             (FilterState::All, SearchMode::Normal) => "No matches found for the provided query",
         };
 
-        Label::new(hint).color(Color::Muted).into_any_element()
+        EmptyState::new(IconName::Keyboard, hint).into_any_element()
     }
 
     fn select_next(&mut self, _: &menu::SelectNext, window: &mut Window, cx: &mut Context<Self>) {
@@ -1518,7 +1524,8 @@ impl KeymapEditor {
                     editor.stop_recording(&StopRecording, window, cx);
                     editor.clear_keystrokes(&ClearKeystrokes, window, cx);
                 });
-                window.focus(&self.filter_editor.focus_handle(cx), cx);
+                let focus_handle = self.filter_editor.read(cx).focus_handle(cx);
+                window.focus(&focus_handle, cx);
             }
         }
     }
@@ -1590,6 +1597,7 @@ impl KeymapEditor {
                             });
 
                         menu = menu
+                            .fixed_width(px(240.).into())
                             .context(focus_handle.clone())
                             .header("Filters")
                             .map(add_filter(
@@ -1637,15 +1645,19 @@ impl KeymapEditor {
             .anchor(gpui::Anchor::TopRight)
             .offset(gpui::Point {
                 x: px(0.0),
-                y: px(2.0),
+                y: px(4.0),
             })
             .trigger_with_tooltip(
-                IconButton::new("KeymapEditorFilterMenuButton", IconName::Filter)
-                    .icon_size(IconSize::Small)
-                    .when(
-                        self.keybinding_conflict_state.any_user_binding_conflicts(),
-                        |this| this.indicator(Indicator::dot().color(Color::Warning)),
-                    ),
+                {
+                    let conflict_color = ui::waiting_color(cx);
+                    ui::tab_row_button(
+                        IconButton::new("KeymapEditorFilterMenuButton", IconName::Filter).when(
+                            self.keybinding_conflict_state.any_user_binding_conflicts(),
+                            |this| this.indicator(Indicator::dot().color(conflict_color)),
+                        ),
+                        cx,
+                    )
+                },
                 Tooltip::text("Filters"),
             );
 
@@ -1898,14 +1910,6 @@ impl RenderOnce for KeybindContextString {
     }
 }
 
-fn muted_styled_text(text: SharedString, cx: &App) -> StyledText {
-    let len = text.len();
-    StyledText::new(text).with_highlights([(
-        0..len,
-        gpui::HighlightStyle::color(cx.theme().colors().text_muted),
-    )])
-}
-
 impl Item for KeymapEditor {
     type Event = ();
 
@@ -1927,6 +1931,8 @@ impl Render for KeymapEditor {
                     )
                 })
                 .shape(IconButtonShape::Square)
+                .icon_color(Color::Muted)
+                .selected_icon_color(Color::Default)
                 .toggle_state(exact_match)
                 .on_click(cx.listener(|_, _, window, cx| {
                     window.dispatch_action(ToggleExactKeystrokeMatching.boxed_clone(), cx);
@@ -1943,7 +1949,7 @@ impl Render for KeymapEditor {
 
         let row_count = self.matches.len();
         let focus_handle = &self.focus_handle;
-        let theme = cx.theme();
+        let editor_background = cx.theme().colors().editor_background;
         let search_mode = self.search_mode;
 
         v_flex()
@@ -1970,22 +1976,22 @@ impl Render for KeymapEditor {
                 this.show_hover_menus = true;
             }))
             .size_full()
-            .p_2()
-            .gap_1()
-            .bg(theme.colors().editor_background)
+            .bg(editor_background)
             .child(ui::background_image_layer(
                 ui::BackgroundImageTarget::EditorAndTools,
                 ui::BackgroundImageArea::Window,
-                theme.colors().editor_background,
+                editor_background,
                 true,
                 gpui::Corners::default(),
             ))
             .child(
                 v_flex()
-                    .gap_2()
+                    .px(px(16.))
+                    .py(px(6.))
+                    .gap(px(8.))
                     .child(
                         h_flex()
-                            .gap_2()
+                            .gap(px(8.))
                             .child(
                                 h_flex()
                                     .key_context({
@@ -1995,30 +2001,24 @@ impl Render for KeymapEditor {
                                     })
                                     .flex_1()
                                     .min_w_0()
-                                    .h_8()
-                                    .px_2()
-                                    .border_1()
-                                    .border_color(theme.colors().border)
-                                    .rounded_md()
                                     .child(self.filter_editor.clone()),
                             )
                             .child(
                                 h_flex()
-                                    .gap_1()
+                                    .gap(px(4.))
                                     .flex_none()
-                                    // Make sure this min-width value aligns with the spacer
-                                    // div in the keystroke search input
-                                    .min_w_80()
                                     .child(
-                                        IconButton::new(
-                                            "KeymapEditorKeystrokeSearchButton",
-                                            IconName::Keyboard,
+                                        ui::tab_row_button(
+                                            IconButton::new(
+                                                "KeymapEditorKeystrokeSearchButton",
+                                                IconName::Keyboard,
+                                            )
+                                            .toggle_state(matches!(
+                                                search_mode,
+                                                SearchMode::KeyStroke { .. }
+                                            )),
+                                            cx,
                                         )
-                                        .icon_size(IconSize::Small)
-                                        .toggle_state(matches!(
-                                            search_mode,
-                                            SearchMode::KeyStroke { .. }
-                                        ))
                                         .tooltip({
                                             let focus_handle = focus_handle.clone();
                                             move |_window, cx| {
@@ -2042,9 +2042,11 @@ impl Render for KeymapEditor {
                                     )
                                     .child(
                                         Button::new("edit-in-json", "Edit in JSON")
+                                            .size(ButtonSize::Medium)
+                                            .style(ButtonStyle::Ghost)
                                             .key_binding(
                                                 ui::KeyBinding::for_action_in(&zed_actions::OpenKeymapFile, &focus_handle, cx)
-                                                    .map(|kb| kb.size(rems_from_px(10_f32))),
+                                                    .map(|kb| kb.size(px(12.))),
                                             )
                                             .on_click(|_, window, cx| {
                                                 window.dispatch_action(
@@ -2055,10 +2057,11 @@ impl Render for KeymapEditor {
                                     )
                                     .child(
                                         Button::new("create", "Create Keybinding")
-                                            .style(ButtonStyle::Outlined)
+                                            .size(ButtonSize::Medium)
+                                            .style(ButtonStyle::Secondary)
                                             .key_binding(
                                                 ui::KeyBinding::for_action_in(&OpenCreateKeybindingModal, &focus_handle, cx)
-                                                    .map(|kb| kb.size(rems_from_px(10_f32))),
+                                                    .map(|kb| kb.size(px(12.))),
                                             )
                                             .on_click(|_, window, cx| {
                                                 window.dispatch_action(
@@ -2071,20 +2074,19 @@ impl Render for KeymapEditor {
                     )
                     .when(
                         matches!(self.search_mode, SearchMode::KeyStroke { .. }),
-                        |this| {
-                            this.child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(self.keystroke_editor.clone())
-                                    .child(div().min_w_80()), // Spacer div to align with the search input
-                            )
-                        },
+                        |this| this.child(self.keystroke_editor.clone()),
                     ),
             )
             .child(
-                Table::new(COLS)
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .px(px(8.))
+                    .overflow_hidden()
+                    .child(
+                        Table::new(COLS)
                     .interactable(&self.table_interaction_state)
-                    .striped()
                     .empty_table_callback({
                         let this = cx.entity();
                         move |window, cx| this.read(cx).render_no_matches_hint(window, cx)
@@ -2092,7 +2094,7 @@ impl Render for KeymapEditor {
                     .width_config(ColumnWidthConfig::redistributable(
                         self.current_widths.clone(),
                     ))
-                    .header(vec!["", "Action", "Arguments", "Keystrokes", "Context", "Source"])
+                    .header(vec!["Action", "Arguments", "Keystrokes", "Context", "Source", ""])
                     .uniform_list(
                         "keymap-editor-table",
                         row_count,
@@ -2164,13 +2166,27 @@ impl Render for KeymapEditor {
                                             .into_any_element(),
                                         |binding| ui::KeyBinding::from_keystrokes(binding.keystrokes.clone(), false).into_any_element()
                                     );
+                                    let keystrokes = ui::row_content(
+                                        this.selected_index == Some(index),
+                                        keystrokes,
+                                    );
 
                                     let action_arguments = match binding.action().arguments.clone()
                                     {
-                                        Some(arguments) => arguments.into_any_element(),
+                                        Some(arguments) => div()
+                                            .text_ui_sm(cx)
+                                            .font_buffer(cx)
+                                            .child(arguments)
+                                            .into_any_element(),
                                         None => {
                                             if binding.action().has_schema {
-                                                muted_styled_text(NO_ACTION_ARGUMENTS_TEXT, cx)
+                                                div()
+                                                    .text_ui_sm(cx)
+                                                    .font_buffer(cx)
+                                                    .child(muted_styled_text(
+                                                        NO_ACTION_ARGUMENTS_TEXT,
+                                                        cx,
+                                                    ))
                                                     .into_any_element()
                                             } else {
                                                 gpui::Empty.into_any_element()
@@ -2185,6 +2201,8 @@ impl Render for KeymapEditor {
 
                                             div()
                                                 .id(("keymap context", index))
+                                                .text_ui_sm(cx)
+                                                .font_buffer(cx)
                                                 .child(context.clone())
                                                 .when(
                                                     is_local
@@ -2203,19 +2221,22 @@ impl Render for KeymapEditor {
                                         },
                                     );
 
-                                    let source = binding
-                                        .keybind_source()
-                                        .map(|source| source.name())
-                                        .unwrap_or_default()
-                                        .into_any_element();
+                                    let source = Label::new(
+                                        binding
+                                            .keybind_source()
+                                            .map(|source| source.name())
+                                            .unwrap_or_default(),
+                                    )
+                                    .color(Color::Muted)
+                                    .into_any_element();
 
                                     Some(vec![
-                                        icon.into_any_element(),
                                         action,
                                         action_arguments,
                                         keystrokes,
                                         context,
                                         source,
+                                        icon.into_any_element(),
                                     ])
                                 })
                                 .collect()
@@ -2223,13 +2244,17 @@ impl Render for KeymapEditor {
                     )
                     .map_row(cx.processor(
                         |this, (row_index, row): (usize, Stateful<Div>), _window, cx| {
-                        let conflict = this.get_conflict(row_index);
+                            let conflict = this.get_conflict(row_index);
                             let candidate_id = this.matches.get(row_index).map(|candidate| candidate.candidate_id);
                             let is_unbound_by_unbind = candidate_id
                                 .and_then(|candidate_id| this.keybindings.get(candidate_id))
                                 .is_some_and(ProcessedBinding::is_unbound_by_unbind);
                             let is_selected = this.selected_index == Some(row_index);
-
+                            let is_conflict = conflict.is_some_and(|conflict| {
+                                conflict.is_user_keybind_conflict()
+                            });
+                            let selected_fill = window_fills(cx).open;
+                            let conflict_fill = danger_color(cx).opacity(BANNER_FILL_OPACITY);
                             let row_id = row_group_id(row_index);
 
                             div()
@@ -2302,21 +2327,14 @@ impl Render for KeymapEditor {
                                         )
                                         .when(is_unbound_by_unbind, |row| {
                                             row.tooltip(Tooltip::text("This action is unbound"))
-                                        }),
+                                        })
+                                        .when(is_conflict, |row| row.bg(conflict_fill))
+                                        .when(is_selected, |row| row.bg(selected_fill)),
                                 )
-                                .border_2()
-                                .when(
-                                    conflict.is_some_and(|conflict| {
-                                        conflict.is_user_keybind_conflict()
-                                    }),
-                                    |row| row.bg(cx.theme().status().error_background),
-                                )
-                                .when(is_selected, |row| {
-                                    row.border_color(cx.theme().colors().panel_focused_border)
-                                })
                                 .into_any_element()
                         }),
                     ),
+            )
             )
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
                 // This ensures that the menu is not dismissed in cases where scroll events
@@ -2345,60 +2363,7 @@ fn row_group_id(row_index: usize) -> SharedString {
 fn base_button_style(row_index: usize, icon: IconName) -> IconButton {
     IconButton::new(("keymap-icon", row_index), icon)
         .shape(IconButtonShape::Square)
-        .size(ButtonSize::Compact)
-}
-
-#[derive(Debug, Clone, IntoElement)]
-struct SyntaxHighlightedText {
-    text: SharedString,
-    language: Arc<Language>,
-}
-
-impl SyntaxHighlightedText {
-    pub fn new(text: impl Into<SharedString>, language: Arc<Language>) -> Self {
-        Self {
-            text: text.into(),
-            language,
-        }
-    }
-}
-
-impl RenderOnce for SyntaxHighlightedText {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let text_style = window.text_style();
-        let syntax_theme = cx.theme().syntax();
-
-        let text = self.text.clone();
-
-        let highlights = self
-            .language
-            .highlight_text(&text.as_ref().into(), 0..text.len());
-        let mut runs = Vec::with_capacity(highlights.len());
-        let mut offset = 0;
-
-        for (highlight_range, highlight_id) in highlights {
-            // Add un-highlighted text before the current highlight
-            if highlight_range.start > offset {
-                runs.push(text_style.to_run(highlight_range.start - offset));
-            }
-
-            let mut run_style = text_style.clone();
-            if let Some(highlight_style) = syntax_theme.get(highlight_id).cloned() {
-                run_style = run_style.highlight(highlight_style);
-            }
-
-            // add the highlighted range
-            runs.push(run_style.to_run(highlight_range.len()));
-            offset = highlight_range.end;
-        }
-
-        // Add any remaining un-highlighted text
-        if offset < text.len() {
-            runs.push(text_style.to_run(text.len() - offset));
-        }
-
-        StyledText::new(text).with_runs(runs)
-    }
+        .icon_color(Color::Muted)
 }
 
 #[derive(PartialEq)]
@@ -2861,7 +2826,7 @@ impl KeybindingEditorModal {
                                 move |this, _cx| {
                                     this.icon(
                                         Icon::new(IconName::Check)
-                                            .size(IconSize::Small)
+                                            .size(IconSize::Medium)
                                             .color(Color::Success),
                                     )
                                     // .action("Undo", f) todo: wire the undo functionality
@@ -3060,7 +3025,7 @@ impl Render for KeybindingEditorModal {
                     .section(
                         Section::new().child(
                             v_flex()
-                                .gap_2p5()
+                                .gap(px(12.))
                                 .when_some(
                                     self.creating
                                         .then_some(())
@@ -3069,10 +3034,10 @@ impl Render for KeybindingEditorModal {
                                 )
                                 .child(
                                     v_flex()
-                                        .gap_1()
+                                        .gap(px(4.))
                                         .child(Label::new("Edit Keystroke"))
                                         .child(self.keybind_editor.clone())
-                                        .child(h_flex().gap_px().when(
+                                        .child(h_flex().h(px(20.)).flex_none().gap(px(6.)).when(
                                             matching_bindings_count > 0,
                                             |this| {
                                                 let label = format!(
@@ -3093,7 +3058,7 @@ impl Render for KeybindingEditorModal {
                                                 this.child(
                                                     Label::new(label)
                                                         .size(LabelSize::Small)
-                                                        .color(Color::Muted),
+                                                        .color(Color::Placeholder),
                                                 )
                                                 .child(
                                                     Button::new("show_matching", "View")
@@ -3117,7 +3082,7 @@ impl Render for KeybindingEditorModal {
                                 .when_some(self.action_arguments_editor.clone(), |this, editor| {
                                     this.child(
                                         v_flex()
-                                            .gap_1()
+                                            .gap(px(4.))
                                             .child(Label::new("Edit Arguments"))
                                             .child(editor),
                                     )
@@ -3136,13 +3101,18 @@ impl Render for KeybindingEditorModal {
                         ModalFooter::new()
                             .end_button(
                                 Button::new("cancel", "Cancel")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Secondary)
                                     .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                             )
-                            .end_button(Button::new("save-btn", "Save").on_click(cx.listener(
-                                |this, _event, _window, cx| {
-                                    this.save_or_display_error(cx);
-                                },
-                            ))),
+                            .end_button(
+                                Button::new("save-btn", "Save")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Primary)
+                                    .on_click(cx.listener(|this, _event, _window, cx| {
+                                        this.save_or_display_error(cx);
+                                    })),
+                            ),
                     ),
             )
     }
@@ -3400,40 +3370,36 @@ impl ActionArgumentsEditor {
 impl Render for ActionArgumentsEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = theme_settings::ThemeSettings::get_global(cx);
-        let colors = cx.theme().colors();
+        let text_disabled = cx.theme().colors().text_disabled;
+        let focused = self.focus_handle.contains_focused(window, cx);
 
-        let border_color = if self.is_loading {
-            colors.border_disabled
-        } else if self.focus_handle.contains_focused(window, cx) {
-            colors.border_focused
-        } else {
-            colors.border_variant
-        };
-
-        let text_style = {
-            TextStyleRefinement {
-                font_size: Some(rems(0.875).into()),
-                font_weight: Some(settings.buffer_font.weight),
-                line_height: Some(relative(1.2)),
-                color: self.is_loading.then_some(colors.text_disabled),
-                ..Default::default()
-            }
+        let text_style = TextStyleRefinement {
+            font_size: Some(TextSize::Default.pixels(cx).into()),
+            font_weight: Some(settings.buffer_font.weight),
+            line_height: Some(relative(1.2)),
+            color: self.is_loading.then_some(text_disabled),
+            ..Default::default()
         };
 
         self.editor
             .update(cx, |editor, _| editor.set_text_style_refinement(text_style));
 
-        h_flex()
-            .min_h_8()
-            .min_w_48()
-            .px_2()
+        field(cx)
+            .w_full()
+            .min_w(px(192.))
             .flex_grow_1()
-            .rounded_md()
-            .bg(cx.theme().colors().editor_background)
-            .border_1()
-            .border_color(border_color)
+            .overflow_hidden()
             .track_focus(&self.focus_handle)
+            .when(self.is_loading, |this| this.text_color(text_disabled))
             .child(self.editor.clone())
+            .when(focused && !self.is_loading, |this| {
+                this.child(field_focus_ring(
+                    ("action-arguments-focus", cx.entity_id()),
+                    GLASS_RADIUS_MEDIUM,
+                    gpui::transparent_black(),
+                    cx,
+                ))
+            })
     }
 }
 

@@ -2,8 +2,8 @@ use crate::actions::ShowSignatureHelp;
 use crate::hover_popover::open_markdown_url;
 use crate::{BufferOffset, Editor, EditorSettings, ToggleAutoSignatureHelp, hover_markdown_style};
 use gpui::{
-    App, Context, Entity, HighlightStyle, MouseButton, ScrollHandle, Size, StyledText, Task,
-    TextStyle, Window, combine_highlights,
+    App, Context, Entity, FontWeight, HighlightStyle, Hsla, MouseButton, ScrollHandle, Size,
+    StyledText, Task, TextStyle, WeakEntity, Window, combine_highlights, px,
 };
 use language::BufferSnapshot;
 
@@ -15,10 +15,11 @@ use std::time::Duration;
 use text::Rope;
 use theme_settings::ThemeSettings;
 use ui::{
-    ActiveTheme, AnyElement, ButtonCommon, ButtonStyle, Clickable, FluentBuilder, IconButton,
-    IconButtonShape, IconName, IconSize, InteractiveElement, IntoElement, Label, LabelCommon,
-    LabelSize, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
-    StyledSurface, WithScrollbar, div, relative,
+    ActiveTheme, AnyElement, ButtonCommon, ButtonSize, ButtonStyle, Clickable, Color, Divider,
+    FluentBuilder, IconButton, IconButtonShape, IconName, IconSize, InteractiveElement,
+    IntoElement, Label, LabelCommon, LabelSize, POPOVER_CONTENT_PADDING, ParentElement, Pixels,
+    SharedString, StatefulInteractiveElement, Styled, StyledSurface, WithScrollbar, div, h_flex,
+    relative, strong_text, v_flex,
 };
 
 // Language-specific settings may define quotes as "brackets", so filter them out separately.
@@ -263,6 +264,11 @@ impl Editor {
                                 label: s.label,
                                 documentation: s.documentation,
                                 highlights: s.highlights,
+                                parameter_ranges: s
+                                    .parameters
+                                    .iter()
+                                    .map(|param| param.label_range.clone())
+                                    .collect(),
                                 active_parameter: s.active_parameter,
                                 parameter_documentation: s
                                     .active_parameter
@@ -359,8 +365,73 @@ pub struct SignatureHelp {
     pub(crate) label: SharedString,
     documentation: Option<Entity<Markdown>>,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
+    parameter_ranges: Vec<Option<Range<usize>>>,
     active_parameter: Option<usize>,
     parameter_documentation: Option<Entity<Markdown>>,
+}
+
+fn signature_parameter_highlights(
+    parameter_ranges: &[Option<Range<usize>>],
+    active_parameter: Option<usize>,
+    muted: Hsla,
+    strong: Hsla,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut highlights = Vec::new();
+    let mut previous_end = None;
+    for (index, range) in parameter_ranges.iter().enumerate() {
+        let Some(range) = range else {
+            continue;
+        };
+        if let Some(start) = previous_end
+            && start < range.start
+        {
+            highlights.push((
+                start..range.start,
+                HighlightStyle {
+                    color: Some(muted),
+                    ..Default::default()
+                },
+            ));
+        }
+        let highlight = if Some(index) == active_parameter {
+            HighlightStyle {
+                font_weight: Some(FontWeight::BOLD),
+                color: Some(strong),
+                ..Default::default()
+            }
+        } else {
+            HighlightStyle {
+                color: Some(muted),
+                ..Default::default()
+            }
+        };
+        highlights.push((range.clone(), highlight));
+        previous_end = Some(range.end);
+    }
+    highlights
+}
+
+fn signature_label_highlights(
+    signature: &SignatureHelp,
+    cx: &App,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let parameter_highlights = signature_parameter_highlights(
+        &signature.parameter_ranges,
+        signature.active_parameter,
+        cx.theme().colors().text_muted,
+        strong_text(cx),
+    );
+    let base_highlights: Vec<_> = signature
+        .highlights
+        .iter()
+        .filter(|(range, _)| {
+            !parameter_highlights
+                .iter()
+                .any(|(param, _)| range.start < param.end && param.start < range.end)
+        })
+        .cloned()
+        .collect();
+    combine_highlights(base_highlights, parameter_highlights).collect()
 }
 
 #[derive(Clone, Debug)]
@@ -383,141 +454,152 @@ impl SignatureHelpPopover {
         };
 
         let editor = cx.weak_entity();
-        let main_content = div()
-            .occlude()
-            .p_2()
-            .child(
-                div()
-                    .id("signature_help_container")
-                    .overflow_y_scroll()
-                    .max_w(max_size.width)
-                    .max_h(max_size.height)
-                    .track_scroll(&self.scroll_handle)
-                    .child(
-                        StyledText::new(signature.label.clone()).with_default_highlights(
-                            &self.style,
-                            signature.highlights.iter().cloned(),
-                        ),
-                    )
-                    .when_some(
-                        signature.parameter_documentation.clone(),
-                        |this, param_doc| {
-                            this.child(div().h_px().bg(cx.theme().colors().border_variant).my_1())
-                                .child(
-                                    MarkdownElement::new(
-                                        param_doc,
-                                        hover_markdown_style(window, cx),
-                                    )
-                                    .code_block_renderer(markdown::CodeBlockRenderer::Default {
-                                        copy_button_visibility: CopyButtonVisibility::Hidden,
-                                        wrap_button_visibility:
-                                            markdown::WrapButtonVisibility::Hidden,
-                                        border: false,
-                                    })
-                                    .on_url_click({
-                                        let editor = editor.clone();
-                                        move |link, window, cx| {
-                                            open_markdown_url(
-                                                editor
-                                                    .read_with(cx, |editor, _| editor.workspace())
-                                                    .ok()
-                                                    .flatten(),
-                                                link,
-                                                window,
-                                                cx,
-                                            )
-                                        }
-                                    }),
-                                )
-                        },
-                    )
-                    .when_some(signature.documentation.clone(), |this, description| {
-                        this.child(div().h_px().bg(cx.theme().colors().border_variant).my_1())
-                            .child(
-                                MarkdownElement::new(description, hover_markdown_style(window, cx))
-                                    .code_block_renderer(markdown::CodeBlockRenderer::Default {
-                                        copy_button_visibility: CopyButtonVisibility::Hidden,
-                                        wrap_button_visibility:
-                                            markdown::WrapButtonVisibility::Hidden,
-                                        border: false,
-                                    })
-                                    .on_url_click(move |link, window, cx| {
-                                        open_markdown_url(
-                                            editor
-                                                .read_with(cx, |editor, _| editor.workspace())
-                                                .ok()
-                                                .flatten(),
-                                            link,
-                                            window,
-                                            cx,
-                                        )
-                                    }),
-                            )
-                    }),
-            )
-            .vertical_scrollbar_for(&self.scroll_handle, window, cx);
+        let has_pager = self.signatures.len() > 1;
+        let content_max_width = max_size.width.min(px(536.));
+        let text_max_width = max_size
+            .width
+            .min(if has_pager { px(464.) } else { px(536.) });
+        let content_max_height = max_size.height.min(px(240.));
+        let pager = self.render_pager(cx);
 
-        let controls = if self.signatures.len() > 1 {
-            let prev_button = IconButton::new("signature_help_prev", IconName::ChevronUp)
-                .shape(IconButtonShape::Square)
-                .style(ButtonStyle::Subtle)
-                .icon_size(IconSize::Small)
-                .tooltip(move |_window, cx| {
-                    ui::Tooltip::for_action("Previous Signature", &crate::SignatureHelpPrevious, cx)
-                })
-                .on_click(cx.listener(|editor, _, window, cx| {
-                    editor.signature_help_prev(&crate::SignatureHelpPrevious, window, cx);
-                }));
+        let label_highlights = signature_label_highlights(signature, cx);
+        let mut content = v_flex().gap(px(8.)).child(
+            h_flex()
+                .items_start()
+                .gap(px(12.))
+                .when_some(pager, |this, pager| this.child(pager))
+                .child(
+                    div().flex_1().min_w_0().max_w(text_max_width).child(
+                        StyledText::new(signature.label.clone())
+                            .with_default_highlights(&self.style, label_highlights),
+                    ),
+                ),
+        );
 
-            let next_button = IconButton::new("signature_help_next", IconName::ChevronDown)
-                .shape(IconButtonShape::Square)
-                .style(ButtonStyle::Subtle)
-                .icon_size(IconSize::Small)
-                .tooltip(move |_window, cx| {
-                    ui::Tooltip::for_action("Next Signature", &crate::SignatureHelpNext, cx)
-                })
-                .on_click(cx.listener(|editor, _, window, cx| {
-                    editor.signature_help_next(&crate::SignatureHelpNext, window, cx);
-                }));
+        if let Some(param_doc) = signature.parameter_documentation.clone() {
+            content = content
+                .child(Divider::horizontal())
+                .child(signature_markdown(param_doc, editor.clone(), window, cx));
+        }
+        if let Some(documentation) = signature.documentation.clone() {
+            content = content
+                .child(Divider::horizontal())
+                .child(signature_markdown(documentation, editor, window, cx));
+        }
 
-            let page = Label::new(format!(
-                "{}/{}",
-                self.current_signature + 1,
-                self.signatures.len()
-            ))
-            .size(LabelSize::Small);
-
-            Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_0p5()
-                    .px_0p5()
-                    .py_0p5()
-                    .children([
-                        prev_button.into_any_element(),
-                        div().child(page).into_any_element(),
-                        next_button.into_any_element(),
-                    ])
-                    .into_any_element(),
-            )
-        } else {
-            None
-        };
         div()
             .popup_surface(cx)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .flex()
-            .flex_row()
-            .when_some(controls, |this, controls| {
-                this.children(vec![
-                    div().flex().items_end().child(controls),
-                    div().w_px().bg(cx.theme().colors().border_variant),
-                ])
-            })
-            .child(main_content)
+            .p(POPOVER_CONTENT_PADDING)
+            .child(
+                div()
+                    .id("signature_help_container")
+                    .max_w(content_max_width)
+                    .max_h(content_max_height)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .child(content)
+                    .vertical_scrollbar_for(&self.scroll_handle, window, cx),
+            )
             .into_any_element()
     }
+
+    fn render_pager(&self, cx: &mut Context<Editor>) -> Option<AnyElement> {
+        if self.signatures.len() <= 1 {
+            return None;
+        }
+        let prev_button = IconButton::new("signature_help_prev", IconName::ChevronUp)
+            .shape(IconButtonShape::Square)
+            .size(ButtonSize::Compact)
+            .style(ButtonStyle::Subtle)
+            .icon_size(IconSize::Small)
+            .tooltip(move |_window, cx| {
+                ui::Tooltip::for_action("Previous Signature", &crate::SignatureHelpPrevious, cx)
+            })
+            .on_click(cx.listener(|editor, _, window, cx| {
+                editor.signature_help_prev(&crate::SignatureHelpPrevious, window, cx);
+            }));
+        let next_button = IconButton::new("signature_help_next", IconName::ChevronDown)
+            .shape(IconButtonShape::Square)
+            .size(ButtonSize::Compact)
+            .style(ButtonStyle::Subtle)
+            .icon_size(IconSize::Small)
+            .tooltip(move |_window, cx| {
+                ui::Tooltip::for_action("Next Signature", &crate::SignatureHelpNext, cx)
+            })
+            .on_click(cx.listener(|editor, _, window, cx| {
+                editor.signature_help_next(&crate::SignatureHelpNext, window, cx);
+            }));
+        let page = Label::new(format!(
+            "{}/{}",
+            self.current_signature + 1,
+            self.signatures.len()
+        ))
+        .size(LabelSize::Small)
+        .color(Color::Placeholder);
+        Some(
+            h_flex()
+                .flex_none()
+                .items_center()
+                .gap(px(2.))
+                .child(prev_button)
+                .child(next_button)
+                .child(page)
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::hsla;
+
+    #[test]
+    fn signature_parameter_highlights_mark_active_parameter_bold_and_strong() {
+        let muted = hsla(0.5, 0.5, 0.5, 1.);
+        let strong = hsla(0.2, 0.5, 0.5, 1.);
+        let highlights = signature_parameter_highlights(
+            &[Some(0..5), None, Some(9..14)],
+            Some(2),
+            muted,
+            strong,
+        );
+
+        assert_eq!(highlights.len(), 3);
+        assert_eq!(highlights[0].0, 0..5);
+        assert_eq!(highlights[0].1.color, Some(muted));
+        assert_eq!(highlights[0].1.font_weight, None);
+        assert_eq!(highlights[1].0, 5..9);
+        assert_eq!(highlights[1].1.color, Some(muted));
+        assert_eq!(highlights[2].0, 9..14);
+        assert_eq!(highlights[2].1.color, Some(strong));
+        assert_eq!(highlights[2].1.font_weight, Some(FontWeight::BOLD));
+    }
+}
+
+fn signature_markdown(
+    documentation: Entity<Markdown>,
+    editor: WeakEntity<Editor>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> MarkdownElement {
+    MarkdownElement::new(documentation, hover_markdown_style(window, cx))
+        .code_block_renderer(markdown::CodeBlockRenderer::Default {
+            copy_button_visibility: CopyButtonVisibility::Hidden,
+            wrap_button_visibility: markdown::WrapButtonVisibility::Hidden,
+            border: false,
+        })
+        .on_url_click(move |link, window, cx| {
+            open_markdown_url(
+                editor
+                    .read_with(cx, |editor, _| editor.workspace())
+                    .ok()
+                    .flatten(),
+                link,
+                window,
+                cx,
+            )
+        })
 }

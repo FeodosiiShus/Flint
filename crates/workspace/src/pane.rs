@@ -336,15 +336,17 @@ const MAX_NAVIGATION_HISTORY_LEN: usize = 1024;
 const HIDDEN_TAB_VISIBILITY_TOLERANCE: Pixels = px(1.);
 const MINIMUM_UNPINNED_TABS_WIDTH: Pixels = px(120.);
 const TAB_BAR_DROP_TARGET_WIDTH: Pixels = px(24.);
+const END_BUTTON_GAP: Pixels = px(4.);
 const PINNED_TABS_SHRINK_FACTOR: f32 = 1000.;
 const TAB_ICON_SIZE: f32 = 16.;
 const TAB_ICON_LABEL_GAP: Pixels = px(8.);
 /// The room the end of a tab keeps for its close button, so that hovering moves nothing. The
 /// button is wider than the slot and reaches into the padding around it.
 const TAB_END_BUTTON_SIZE: Pixels = px(16.);
-const TAB_DIRTY_DOT_DIAMETER: Pixels = px(7.);
+const TAB_DIRTY_DOT_DIAMETER: Pixels = px(8.);
 const TAB_CLOSE_SLOT_GROUP: &str = "file_tab_close_slot";
 const TAB_CLOSE_HOVER_ALPHA: f32 = 0.13;
+const DROP_FILL_OPACITY: f32 = 0.14;
 
 pub enum Event {
     AddItem {
@@ -3043,18 +3045,15 @@ impl Pane {
             .preview_item_id
             .map(|id| id == item.item_id())
             .unwrap_or(false);
-
         let pane_focused = self.has_focus(window, cx);
-        let label_color = ui::pill_tab_label_color(is_active, cx);
+        let label_color = ui::pill_tab_label_color(is_active && pane_focused, cx);
         let label_size = island_tab_label_size(window, cx);
         let file_color = island_tab_file_color(item, cx);
-
         let tab_icon_size = if ui::chrome_icon_scale(ui::ChromeRegion::TabBar, cx).is_none() {
             IconSize::Custom(gpui::rems(TAB_ICON_SIZE / f32::from(window.rem_size())))
         } else {
             ui::chrome_icon_size(ui::ChromeRegion::TabBar, IconSize::Small, cx)
         };
-
         let settings = ItemSettings::get_global(cx);
         let close_side = &settings.close_position;
         let show_close_button = &settings.show_close_button;
@@ -3165,7 +3164,6 @@ impl Pane {
                 })
             }
         };
-
         let mut icon = self.tab_icon_element(item, tab_icon_size, window, cx);
         // A pinned tab shows its pin where the file icon is, unless the icon has something to
         // say: then the pin moves to the end of the tab.
@@ -3187,7 +3185,6 @@ impl Pane {
             (!capability.editable())
                 .then(|| read_only_toggle(capability == Capability::Read).into_any_element())
         });
-
         let cross_only_under_mouse = close_button.is_some()
             && matches!(show_close_button, ShowCloseButton::Hover)
             && !is_active
@@ -3320,21 +3317,20 @@ impl Pane {
                 |tab, _, _, cx| cx.new(|_| tab.clone()),
             )
             .drag_over::<DraggedTab>(move |tab, dragged_tab: &DraggedTab, _, cx| {
+                let accent = cx.theme().colors().text_accent;
                 let mut styled_tab = tab
-                    .bg(cx.theme().colors().drop_target_background)
-                    .border_color(cx.theme().colors().drop_target_border)
+                    .bg(accent.opacity(DROP_FILL_OPACITY))
+                    .border_color(accent)
                     .border_0();
-
                 if ix < dragged_tab.ix {
                     styled_tab = styled_tab.border_l_2();
                 } else if ix > dragged_tab.ix {
                     styled_tab = styled_tab.border_r_2();
                 }
-
                 styled_tab
             })
             .drag_over::<DraggedSelection>(|tab, _, _, cx| {
-                tab.bg(cx.theme().colors().drop_target_background)
+                tab.bg(cx.theme().colors().text_accent.opacity(DROP_FILL_OPACITY))
             })
             .when_some(self.can_drop_predicate.clone(), |this, p| {
                 this.can_drop(move |a, window, cx| p(a, window, cx))
@@ -3383,55 +3379,56 @@ impl Pane {
         }
 
         let focus_handle = self.focus_handle.clone();
-
-        let navigate_backward = IconButton::new("navigate_backward", IconName::ArrowLeft)
-            .icon_size(IconSize::Small)
-            .chrome_region(ui::ChromeRegion::TabBar)
-            .on_click({
-                let entity = cx.entity();
-                move |_, window, cx| {
-                    entity.update(cx, |pane, cx| {
-                        pane.navigate_backward(&Default::default(), window, cx)
-                    })
-                }
-            })
-            .disabled(!self.can_navigate_backward())
-            .tooltip({
-                let focus_handle = focus_handle.clone();
-                move |window, cx| {
-                    Tooltip::for_action_in(
-                        "Go Back",
-                        &GoBack,
-                        &window.focused(cx).unwrap_or_else(|| focus_handle.clone()),
-                        cx,
-                    )
-                }
-            });
-
-        let navigate_forward = IconButton::new("navigate_forward", IconName::ArrowRight)
-            .icon_size(IconSize::Small)
-            .chrome_region(ui::ChromeRegion::TabBar)
-            .on_click({
-                let entity = cx.entity();
-                move |_, window, cx| {
-                    entity.update(cx, |pane, cx| {
-                        pane.navigate_forward(&Default::default(), window, cx)
-                    })
-                }
-            })
-            .disabled(!self.can_navigate_forward())
-            .tooltip({
-                let focus_handle = focus_handle.clone();
-                move |window, cx| {
-                    Tooltip::for_action_in(
-                        "Go Forward",
-                        &GoForward,
-                        &window.focused(cx).unwrap_or_else(|| focus_handle.clone()),
-                        cx,
-                    )
-                }
-            });
-
+        let navigate_backward = ui::tab_row_button(
+            IconButton::new("navigate_backward", IconName::ArrowLeft)
+                .chrome_region(ui::ChromeRegion::TabBar)
+                .on_click({
+                    let entity = cx.entity();
+                    move |_, window, cx| {
+                        entity.update(cx, |pane, cx| {
+                            pane.navigate_backward(&Default::default(), window, cx)
+                        })
+                    }
+                })
+                .disabled(!self.can_navigate_backward())
+                .tooltip({
+                    let focus_handle = focus_handle.clone();
+                    move |window, cx| {
+                        Tooltip::for_action_in(
+                            "Go Back",
+                            &GoBack,
+                            &window.focused(cx).unwrap_or_else(|| focus_handle.clone()),
+                            cx,
+                        )
+                    }
+                }),
+            cx,
+        );
+        let navigate_forward = ui::tab_row_button(
+            IconButton::new("navigate_forward", IconName::ArrowRight)
+                .chrome_region(ui::ChromeRegion::TabBar)
+                .on_click({
+                    let entity = cx.entity();
+                    move |_, window, cx| {
+                        entity.update(cx, |pane, cx| {
+                            pane.navigate_forward(&Default::default(), window, cx)
+                        })
+                    }
+                })
+                .disabled(!self.can_navigate_forward())
+                .tooltip({
+                    let focus_handle = focus_handle.clone();
+                    move |window, cx| {
+                        Tooltip::for_action_in(
+                            "Go Forward",
+                            &GoForward,
+                            &window.focused(cx).unwrap_or_else(|| focus_handle.clone()),
+                            cx,
+                        )
+                    }
+                }),
+            cx,
+        );
         let mut tab_items = self
             .items
             .iter()
@@ -3456,11 +3453,9 @@ impl Pane {
         let unpinned_tabs = tab_items.split_off(self.pinned_tab_count);
         let pinned_tabs = tab_items;
         let rendered_hidden_tabs = self.update_hidden_tabs_button_visibility(cx);
-
         let tab_bar_settings = TabBarSettings::get_global(cx);
         let use_separate_rows = tab_bar_settings.show_pinned_tabs_in_separate_row
             && !self.shows_tab_bar_in_tool_window_header();
-
         if use_separate_rows && !pinned_tabs.is_empty() && !unpinned_tabs.is_empty() {
             self.render_two_row_tab_bar(
                 pinned_tabs,
@@ -3510,7 +3505,8 @@ impl Pane {
             .map(|tab_bar| {
                 let item_actions = self
                     .active_item()
-                    .and_then(|item| item.tab_bar_actions(window, cx));
+                    .and_then(|item| item.tab_bar_actions(window, cx))
+                    .map(|actions| div().ml(END_BUTTON_GAP - ui::PILL_TAB_GAP).child(actions));
                 // The row of a tool window has tabs only; its buttons are in the row's menu.
                 if self.shows_tab_bar_in_tool_window_header() {
                     return tab_bar;
@@ -3738,7 +3734,6 @@ impl Pane {
                         IconButton::new("hidden_tabs_button", IconName::ChevronDownLarge),
                         cx,
                     )
-                    .icon_size(IconSize::Small)
                     .chrome_region(ui::ChromeRegion::TabBar),
                     Tooltip::text("Show Hidden Tabs"),
                 )
@@ -3762,10 +3757,10 @@ impl Pane {
             // despite us setting a min width above.
             .child("")
             .drag_over::<DraggedTab>(|bar, _, _, cx| {
-                bar.bg(cx.theme().colors().drop_target_background)
+                bar.bg(cx.theme().colors().text_accent.opacity(DROP_FILL_OPACITY))
             })
             .drag_over::<DraggedSelection>(|bar, _, _, cx| {
-                bar.bg(cx.theme().colors().drop_target_background)
+                bar.bg(cx.theme().colors().text_accent.opacity(DROP_FILL_OPACITY))
             })
             .on_drop(
                 cx.listener(move |this, dragged_tab: &DraggedTab, window, cx| {
@@ -3806,10 +3801,10 @@ impl Pane {
             // despite us setting a min width above.
             .child("")
             .drag_over::<DraggedTab>(|bar, _, _, cx| {
-                bar.bg(cx.theme().colors().drop_target_background)
+                bar.bg(cx.theme().colors().text_accent.opacity(DROP_FILL_OPACITY))
             })
             .drag_over::<DraggedSelection>(|bar, _, _, cx| {
-                bar.bg(cx.theme().colors().drop_target_background)
+                bar.bg(cx.theme().colors().text_accent.opacity(DROP_FILL_OPACITY))
             })
             .on_drop(
                 cx.listener(move |this, dragged_tab: &DraggedTab, window, cx| {
@@ -4414,6 +4409,7 @@ fn default_render_tab_bar_buttons(
     let weak_pane = cx.weak_entity();
     let more_button = div()
         .debug_selector(|| "tab_bar_more_button".into())
+        .ml(END_BUTTON_GAP - ui::PILL_TAB_GAP)
         .child(
             PopoverMenu::new("pane-tab-bar-more-menu")
                 .trigger_with_tooltip(
@@ -4421,7 +4417,6 @@ fn default_render_tab_bar_buttons(
                         IconButton::new("pane-tab-bar-more", IconName::EllipsisVertical),
                         cx,
                     )
-                    .icon_size(IconSize::Small)
                     .chrome_region(ui::ChromeRegion::TabBar),
                     Tooltip::text(TAB_BAR_MORE_MENU_TOOLTIP),
                 )
@@ -4712,7 +4707,10 @@ impl Render for Pane {
                         div()
                             .invisible()
                             .absolute()
-                            .bg(cx.theme().colors().drop_target_background)
+                            .bg(cx.theme().colors().text_accent.opacity(DROP_FILL_OPACITY))
+                            .border_1()
+                            .border_color(cx.theme().colors().text_accent)
+                            .rounded(ui::IslandMetrics::current(cx).corner_radius)
                             .group_drag_over::<DraggedTab>("", |style| style.visible())
                             .group_drag_over::<DraggedSelection>("", |style| style.visible())
                             .when(accepts_external_paths, |div| {
@@ -9205,8 +9203,8 @@ mod tests {
             );
         }
         assert!(
-            (more_button.left() - hidden_button.right() - ui::PILL_TAB_GAP).abs() <= px(0.01),
-            "the end buttons stand as close as the tabs: {hidden_button:?}, {more_button:?}"
+            (more_button.left() - hidden_button.right() - END_BUTTON_GAP).abs() <= px(0.01),
+            "the end buttons stand 4 px apart: {hidden_button:?}, {more_button:?}"
         );
     }
 

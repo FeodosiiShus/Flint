@@ -14,8 +14,8 @@ use gpui::{
 use smallvec::SmallVec;
 use std::mem;
 use ui::{
-    prelude::*,
-    utils::{TRAFFIC_LIGHT_PADDING, platform_title_bar_height},
+    TITLE_ROW_BUTTON_GAP, TITLE_ROW_BUTTON_SIDE, TITLE_ROW_EDGE_PADDING, prelude::*,
+    utils::platform_title_bar_height,
 };
 use workspace::{MultiWorkspace, SidebarRenderState, SidebarSide};
 
@@ -25,25 +25,25 @@ pub use system_window_tabs::{
     DraggedWindowTab, MergeAllWindows, MoveTabToNewWindow, ShowNextWindowTab, ShowPreviousWindowTab,
 };
 
-const DEFAULT_TRAFFIC_LIGHT_POSITION: gpui::Point<Pixels> = gpui::point(px(9.), px(9.));
+const DEFAULT_TRAFFIC_LIGHT_POSITION: gpui::Point<Pixels> = gpui::point(px(20.), px(9.));
+const TRAFFIC_LIGHT_PLACE_WIDTH: Pixels = px(68.);
 
 pub const PLATFORM_TITLE_BAR_DEBUG_SELECTOR: &str = "platform_title_bar";
 const DEFAULT_TITLE_BAR_HEIGHT: Pixels = px(34.);
-const START_PADDING: Pixels = px(8.);
 
 /// How far a window's title bar reaches from its top edge, down to where its islands begin.
 pub fn title_bar_extent(window: &Window, cx: &App) -> Pixels {
-    platform_title_bar_height(window, cx)
+    platform_title_bar_height(window, cx).max(TITLE_ROW_BUTTON_SIDE)
 }
 
 /// The free room before the title bar's content: the macOS window buttons, or a plain margin.
 pub fn title_bar_start_padding(window: &Window, sidebar_covers_window_buttons: bool) -> Pixels {
     if window.is_fullscreen() || window.is_simple_fullscreen() {
-        START_PADDING
+        TITLE_ROW_EDGE_PADDING
     } else if PlatformStyle::platform() == PlatformStyle::Mac && !sidebar_covers_window_buttons {
-        px(TRAFFIC_LIGHT_PADDING)
+        TITLE_ROW_EDGE_PADDING + TRAFFIC_LIGHT_PLACE_WIDTH + TITLE_ROW_BUTTON_GAP
     } else {
-        START_PADDING
+        TITLE_ROW_EDGE_PADDING
     }
 }
 
@@ -158,7 +158,7 @@ impl Render for PlatformTitleBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let supported_controls = window.window_controls();
         let decorations = window.window_decorations();
-        let height = platform_title_bar_height(window, cx);
+        let height = platform_title_bar_height(window, cx).max(TITLE_ROW_BUTTON_SIDE);
         self.update_traffic_light_position(height, window);
         let close_action = Box::new(workspace::CloseWindow);
         let children = mem::take(&mut self.children);
@@ -183,8 +183,8 @@ impl Render for PlatformTitleBar {
                 )
                 .on_mouse_down(
                     gpui::MouseButton::Left,
-                    cx.listener(move |this, _ev, _window, _cx| {
-                        this.should_move = true;
+                    cx.listener(move |this, _ev, window, _cx| {
+                        this.should_move = !window.default_prevented();
                     }),
                 )
                 .on_mouse_move(cx.listener(move |this, _ev, window, _| {

@@ -290,7 +290,7 @@ fn diff_sections(tool: &ToolEntry) -> impl Iterator<Item = ToolSection> {
     let names_files = tool.diffs.len() > 1 || tool.status != ToolCallStatus::Completed;
     tool.diffs.iter().map(move |diff| ToolSection::Diff {
         path: names_files.then(|| diff.file.path.clone()),
-        diff: PreparedDiff::new(diff.lines.clone()),
+        diff: PreparedDiff::with_file(diff.lines.clone(), diff.file.clone()),
     })
 }
 
@@ -501,6 +501,14 @@ fn render_file_name(id: &str, path: &Path, directory: &Path) -> AnyElement {
 /// The longest command a line of the steps shows whole.
 const MAX_TITLE_COMMAND_CHARS: usize = 80;
 
+pub(super) fn tool_running(tool: &ToolEntry) -> bool {
+    tool.background
+        || matches!(
+            tool.status,
+            ToolCallStatus::Pending | ToolCallStatus::InProgress
+        )
+}
+
 /// Draws a body; `prefix` tells the parts of one body from those of every other. The paths in it
 /// are shown and opened from `directory`. A command that `title` above the body already says
 /// whole is not said again.
@@ -509,6 +517,7 @@ pub(super) fn render_sections(
     sections: &[ToolSection],
     directory: &Path,
     title: Option<&str>,
+    running: bool,
     timeline: Option<&WeakEntity<Timeline>>,
     window: &Window,
     cx: &App,
@@ -530,11 +539,11 @@ pub(super) fn render_sections(
                 } => v_flex()
                     .w_full()
                     .min_w_0()
-                    .gap_1()
+                    .gap(px(4.))
                     .child(render_file_name(&id, path, directory))
                     .child(render_diff_card(id, diff, window, cx))
                     .into_any_element(),
-                ToolSection::Output(output) => render_output(id, output, cx),
+                ToolSection::Output(output) => render_output(id, output, running, cx),
                 ToolSection::Command {
                     selector,
                     command,
@@ -545,6 +554,7 @@ pub(super) fn render_sections(
                     command,
                     !is_said_by(title, command),
                     output.as_ref(),
+                    running,
                     cx,
                 ),
                 ToolSection::Lines { selector, lines } => render_lines(id, selector, lines, cx),

@@ -1,16 +1,19 @@
 use git::repository::CommitSummary;
 use gpui::{
     AnyElement, App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, IntoElement,
-    Render, SharedString, Window, rems,
+    Render, ScrollHandle, SharedString, Window,
 };
 use menu::{Cancel, Confirm};
 use ui::{
-    Checkbox, DialogButton, DialogWidth, Modal, ModalFooter, ModalHeader, Section, prelude::*,
+    Button, ButtonSize, ButtonStyle, Checkbox, DIALOG_METRICS, DialogWidth, GLASS_RADIUS_MEDIUM,
+    ListItem, ListItemSpacing, Modal, ModalFooter, ModalHeader, WithScrollbar, flat_card_fill,
+    prelude::*,
 };
 use workspace::ModalView;
 
-const COMMIT_LIST_MAX_HEIGHT: f32 = 16.;
 const SHORT_SHA_LENGTH: usize = 8;
+const COMMIT_ROW_HEIGHT: f32 = 28.;
+const COMMIT_WELL_PADDING: f32 = 4.;
 
 pub type DeleteRemoteConfirm = Box<dyn FnOnce(bool, &mut Window, &mut App)>;
 pub type RestoreBranchConfirm = Box<dyn FnOnce(&mut Window, &mut App)>;
@@ -68,43 +71,64 @@ pub fn render_commit_list(
     id: &'static str,
     commits: &[CommitSummary],
     empty_message: &'static str,
+    max_rows: usize,
+    scroll_handle: &ScrollHandle,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
     if commits.is_empty() {
         return Label::new(empty_message)
-            .size(LabelSize::Small)
             .color(Color::Muted)
             .into_any_element();
     }
 
+    let max_height = px(COMMIT_WELL_PADDING * 2. + max_rows as f32 * COMMIT_ROW_HEIGHT);
     v_flex()
-        .id(id)
         .w_full()
-        .max_h(rems(COMMIT_LIST_MAX_HEIGHT))
-        .overflow_y_scroll()
-        .children(commits.iter().enumerate().map(|(index, commit)| {
-            h_flex()
-                .id((id, index))
+        .rounded(GLASS_RADIUS_MEDIUM)
+        .bg(flat_card_fill(cx))
+        .overflow_hidden()
+        .child(
+            v_flex()
+                .id(id)
                 .w_full()
-                .gap_2()
-                .px_1()
-                .child(
-                    Label::new(short_sha(&commit.sha).to_string())
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Label::new(commit.subject.clone())
-                            .size(LabelSize::Small)
-                            .truncate(),
-                    ),
-                )
-                .child(
-                    Label::new(commit.author_name.clone())
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted),
-                )
-        }))
+                .max_h(max_height)
+                .px(px(COMMIT_WELL_PADDING))
+                .py(px(COMMIT_WELL_PADDING))
+                .overflow_y_scroll()
+                .track_scroll(scroll_handle)
+                .children(commits.iter().enumerate().map(|(index, commit)| {
+                    ListItem::new((id, index))
+                        .spacing(ListItemSpacing::Dense)
+                        .selectable(false)
+                        .horizontal_padding(px(8.), px(8.))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap(px(8.))
+                                .child(
+                                    Label::new(short_sha(&commit.sha).to_string())
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted)
+                                        .buffer_font(cx),
+                                )
+                                .child(
+                                    Label::new(commit.subject.clone())
+                                        .size(LabelSize::Small)
+                                        .truncate()
+                                        .flex_1(),
+                                )
+                                .child(
+                                    Label::new(commit.author_name.clone())
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted)
+                                        .flex_none(),
+                                ),
+                        )
+                }))
+                .vertical_scrollbar_for(scroll_handle, window, cx),
+        )
         .into_any_element()
 }
 
@@ -176,14 +200,14 @@ impl DeleteRemoteBranchDialog {
 
         Some(
             v_flex()
-                .gap_1()
-                .child(checkbox)
+                .w_full()
+                .child(h_flex().h(px(28.)).items_center().child(checkbox))
                 .when(lists_branches, |this| {
                     this.children(self.tracking_branches.iter().map(|branch| {
-                        div().ml_6().child(
+                        h_flex().pl(px(24.)).child(
                             Label::new(branch.clone())
                                 .size(LabelSize::Small)
-                                .color(Color::Muted),
+                                .color(Color::Placeholder),
                         )
                     }))
                 })
@@ -216,16 +240,13 @@ impl Render for DeleteRemoteBranchDialog {
                 Modal::new("delete-remote-branch-dialog", None)
                     .header(
                         ModalHeader::new()
-                            .icon(
-                                Icon::new(IconName::GitBranch)
-                                    .size(IconSize::Small)
-                                    .color(Color::Muted),
-                            )
                             .headline(delete_remote_branches_title(self.remote_branches.len()))
                             .show_dismiss_button(true),
                     )
-                    .section(
-                        Section::new()
+                    .child(
+                        v_flex()
+                            .px(DIALOG_METRICS.padding_x)
+                            .gap(px(12.))
                             .child(Label::new(delete_remote_branches_question(
                                 &self.remote_branches,
                             )))
@@ -234,18 +255,20 @@ impl Render for DeleteRemoteBranchDialog {
                     .footer(
                         ModalFooter::new()
                             .end_button(
-                                DialogButton::new("delete-remote-cancel", "Cancel")
-                                    .default_button(false)
+                                Button::new("delete-remote-cancel", "Cancel")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Secondary)
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(DismissEvent);
                                     })),
                             )
                             .end_button(
-                                DialogButton::new(
+                                Button::new(
                                     "delete-remote-confirm",
                                     delete_remote_branches_button(self.remote_branches.len()),
                                 )
-                                .default_button(true)
+                                .size(ButtonSize::Medium)
+                                .style(ButtonStyle::Danger)
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
                                         this.confirm(&Confirm, window, cx);
@@ -263,6 +286,7 @@ pub struct UnmergedCommitsDialog {
     commits: Vec<CommitSummary>,
     on_restore: Option<RestoreBranchConfirm>,
     focus_handle: FocusHandle,
+    commit_scroll_handle: ScrollHandle,
 }
 
 impl UnmergedCommitsDialog {
@@ -279,6 +303,7 @@ impl UnmergedCommitsDialog {
             commits,
             on_restore: Some(on_restore),
             focus_handle: cx.focus_handle(),
+            commit_scroll_handle: ScrollHandle::new(),
         }
     }
 
@@ -321,16 +346,13 @@ impl Render for UnmergedCommitsDialog {
                 Modal::new("unmerged-commits-dialog", None)
                     .header(
                         ModalHeader::new()
-                            .icon(
-                                Icon::new(IconName::GitBranch)
-                                    .size(IconSize::Small)
-                                    .color(Color::Muted),
-                            )
                             .headline("Branch Was Not Fully Merged")
                             .show_dismiss_button(true),
                     )
-                    .section(
-                        Section::new()
+                    .child(
+                        v_flex()
+                            .px(DIALOG_METRICS.padding_x)
+                            .gap(px(12.))
                             .children(
                                 unmerged_commits_description(
                                     &self.branch,
@@ -338,28 +360,38 @@ impl Render for UnmergedCommitsDialog {
                                     !self.commits.is_empty(),
                                 )
                                 .into_iter()
-                                .map(Label::new),
+                                .enumerate()
+                                .map(|(index, line)| {
+                                    Label::new(line)
+                                        .when(index > 0, |label| label.color(Color::Muted))
+                                }),
                             )
-                            .when(!self.commits.is_empty(), |section| {
-                                section.child(render_commit_list(
+                            .when(!self.commits.is_empty(), |this| {
+                                this.child(render_commit_list(
                                     "unmerged-commits",
                                     &self.commits,
                                     "",
+                                    6,
+                                    &self.commit_scroll_handle,
+                                    window,
+                                    cx,
                                 ))
                             }),
                     )
                     .footer(
                         ModalFooter::new()
                             .start_slot(
-                                DialogButton::new("unmerged-restore", "Restore")
-                                    .default_button(false)
+                                Button::new("unmerged-restore", "Restore")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Secondary)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.restore(window, cx);
                                     })),
                             )
                             .end_button(
-                                DialogButton::new("unmerged-cancel", "Cancel")
-                                    .default_button(true)
+                                Button::new("unmerged-cancel", "Cancel")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Primary)
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(DismissEvent);
                                     })),

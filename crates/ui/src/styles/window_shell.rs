@@ -11,6 +11,12 @@ pub const SIDEBAR_WIDTH: Pixels = px(260.);
 /// How far the rows and controls of the sidebar end before its edges.
 pub const SIDEBAR_INSET: Pixels = px(8.);
 pub const SEARCH_FIELD_HEIGHT: Pixels = px(30.);
+pub const FIELD_HEIGHT: Pixels = px(28.);
+pub const FIELD_PADDING_X: Pixels = px(7.);
+pub const FIELD_PADDING_Y: Pixels = px(3.);
+pub const FIELD_GAP: Pixels = px(8.);
+pub const FIELD_LINE_HEIGHT: Pixels = px(20.);
+pub const FIELD_LABEL_GAP: Pixels = px(4.);
 /// The button at the foot of the sidebar.
 pub const SIDEBAR_BUTTON_HEIGHT: Pixels = px(32.);
 pub const SIDEBAR_BUTTON_RADIUS: Pixels = GLASS_RADIUS_MEDIUM;
@@ -128,9 +134,9 @@ pub fn field(cx: &App) -> Div {
         .border_color(gpui::transparent_black())
         .h_flex()
         .flex_none()
-        .h_7()
-        .px_2()
-        .gap_1p5()
+        .h(FIELD_HEIGHT)
+        .px(FIELD_PADDING_X)
+        .gap(FIELD_GAP)
 }
 
 /// The same in every theme: themes paint warnings from yellow to nearly red.

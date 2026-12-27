@@ -30,7 +30,7 @@ async fn a_program_behind_a_link_is_shown_in_its_folder_instead_of_opened(cx: &m
     });
     cx.run_until_parked();
     let button = cx
-        .debug_bounds("invalid-item-open-with-system")
+        .debug_bounds("EMPTY_STATE-action")
         .expect("the button is shown");
     cx.simulate_click(button.center(), Modifiers::none());
     cx.run_until_parked();

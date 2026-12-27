@@ -1,8 +1,8 @@
-use gpui::{App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, Window};
+use gpui::{App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, Window, px};
 use menu::{Cancel, Confirm};
 use ui::{
-    Checkbox, ContextMenu, DialogButton, DialogWidth, DropdownMenu, Modal, ModalFooter,
-    ModalHeader, Section, prelude::*,
+    Checkbox, ContextMenu, DIALOG_METRICS, DialogWidth, DropdownMenu, Modal, ModalFooter,
+    ModalHeader, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::ModalView;
@@ -78,7 +78,7 @@ impl Render for FindUsagesDialog {
                     },
                 );
             }
-            menu
+            menu.fixed_width(px(180.).into())
         });
         v_flex()
             .key_context(KEY_CONTEXT)
@@ -89,8 +89,11 @@ impl Render for FindUsagesDialog {
             .child(
                 Modal::new("find-usages-dialog", None)
                     .header(ModalHeader::new().headline(TITLE).show_dismiss_button(true))
-                    .section(
-                        Section::new()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .px(DIALOG_METRICS.padding_x)
+                            .gap(px(12.))
                             .child(
                                 Label::new(self.session.title().text())
                                     .color(Color::Muted)
@@ -99,11 +102,11 @@ impl Render for FindUsagesDialog {
                             )
                             .child(
                                 v_flex()
-                                    .w_full()
-                                    .gap_1()
-                                    .child(Label::new("Find:").color(Color::Muted))
+                                    .flex_none()
+                                    .gap(px(4.))
+                                    .child(Label::new("Find:"))
                                     .child(
-                                        div().pl_2().child(
+                                        h_flex().h(px(28.)).child(
                                             Checkbox::new(
                                                 "find-usages-usages",
                                                 ToggleState::Selected,
@@ -114,30 +117,36 @@ impl Render for FindUsagesDialog {
                                     ),
                             )
                             .child(
-                                h_flex().w_full().gap_2().child(Label::new("Scope:")).child(
-                                    div().flex_1().min_w_0().child(
-                                        DropdownMenu::new(
-                                            "find-usages-scope",
-                                            current_scope.display_name(),
-                                            scope_menu,
-                                        )
-                                        .full_width(true),
+                                v_flex()
+                                    .flex_none()
+                                    .gap(px(4.))
+                                    .child(Label::new("Scope:"))
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            DropdownMenu::new(
+                                                "find-usages-scope",
+                                                current_scope.display_name(),
+                                                scope_menu,
+                                            )
+                                            .full_width(true),
+                                        ),
                                     ),
-                                ),
                             ),
                     )
                     .footer(
                         ModalFooter::new()
                             .end_button(
-                                DialogButton::new("find-usages-cancel", "Cancel")
-                                    .default_button(false)
+                                Button::new("find-usages-cancel", "Cancel")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Secondary)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.cancel(&Cancel, window, cx)
                                     })),
                             )
                             .end_button(
-                                DialogButton::new("find-usages-find", "Find")
-                                    .default_button(true)
+                                Button::new("find-usages-find", "Find")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Primary)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm(&Confirm, window, cx)
                                     })),
