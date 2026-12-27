@@ -174,7 +174,7 @@ pub enum DialogWidth {
 impl DialogWidth {
     pub const fn rems(self) -> Rems {
         match self {
-            DialogWidth::Small => rems(30.),
+            DialogWidth::Small => rems(32.),
             DialogWidth::Medium => rems(36.),
             DialogWidth::Large => rems(48.),
         }
@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(SurfaceKind::Popup.standard().corner_radius, px(12.));
         assert_eq!(SurfaceKind::Dialog.standard().corner_radius, px(16.));
         assert_eq!(SurfaceKind::Balloon.standard().corner_radius, px(12.));
-        assert_eq!(SurfaceKind::Tooltip.standard().corner_radius, px(6.));
+        assert_eq!(SurfaceKind::Tooltip.standard().corner_radius, px(8.));
     }
 
     #[test]

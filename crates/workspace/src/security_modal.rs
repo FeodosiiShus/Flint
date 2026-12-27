@@ -17,8 +17,8 @@ use project::{
 use smallvec::SmallVec;
 use theme::ActiveTheme;
 use ui::{
-    AlertModal, Checkbox, DialogWidth, FluentBuilder, KeyBinding, ListBulletItem, ToggleState,
-    WithScrollbar, prelude::*,
+    AlertModal, Checkbox, DialogWidth, FluentBuilder, KeyBinding, ListBulletItem, ModalFooter,
+    ToggleState, WithScrollbar, prelude::*,
 };
 use ui_input::InputField;
 
@@ -261,13 +261,11 @@ impl Render for SecurityModal {
                     }),
             )
             .footer(
-                h_flex()
-                    .px_3()
-                    .pb_3()
-                    .gap_1()
-                    .justify_end()
-                    .child(
+                ModalFooter::new()
+                    .end_button(
                         Button::new("rm", "Stay in Restricted Mode")
+                            .style(ButtonStyle::Secondary)
+                            .size(ButtonSize::Medium)
                             .key_binding(
                                 KeyBinding::for_action(
                                     &ToggleWorktreeSecurity,
@@ -281,10 +279,10 @@ impl Render for SecurityModal {
                                 cx.stop_propagation();
                             })),
                     )
-                    .child(
+                    .end_button(
                         Button::new("tc", "Trust and Continue")
-                            .style(ButtonStyle::Filled)
-                            .layer(ui::ElevationIndex::ModalSurface)
+                            .style(ButtonStyle::Primary)
+                            .size(ButtonSize::Medium)
                             .key_binding(
                                 KeyBinding::for_action(&menu::Confirm, cx)
                                     .map(|kb| kb.size(rems_from_px(12_f32))),

@@ -6,7 +6,10 @@ use crate::{
     Color, KeyBinding, Label, LabelSize, SurfaceMotion, TOOLTIP_CURSOR_OFFSET, TOOLTIP_METRICS,
     h_flex, v_flex,
 };
-use gpui::{Action, AnyElement, AnyView, AppContext, FocusHandle, IntoElement, Render};
+use gpui::{
+    Action, AnyElement, AnyView, AppContext, FocusHandle, IntoElement, KeybindingKeystroke,
+    Keystroke, Render,
+};
 
 #[derive(RegisterComponent)]
 pub struct Tooltip {
@@ -207,7 +210,7 @@ impl Render for Tooltip {
                     )
                     .when_some(self.key_binding.clone(), |this, key_binding| {
                         this.justify_between()
-                            .child(key_binding.color(Color::Muted))
+                            .child(key_binding.color(Color::Placeholder))
                     }),
             )
             .when_some(self.meta.clone(), |this, meta| {
@@ -291,13 +294,58 @@ impl Component for Tooltip {
         optionally showing a keybinding or additional metadata."
     }
 
-    fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
-        example_group(vec![single_example(
-            "Text only",
-            Button::new("delete-example", "Delete")
-                .tooltip(Tooltip::text("This is a tooltip!"))
-                .into_any_element(),
-        )])
-        .into_any_element()
+    fn preview(window: &mut Window, cx: &mut App) -> AnyElement {
+        let mut example = |name: &'static str, tooltip: Tooltip| {
+            single_example(
+                name,
+                window
+                    .use_keyed_state(example_id("tooltip", name), cx, |_, _| tooltip)
+                    .into_any_element(),
+            )
+        };
+        let keys = |input: &str| {
+            let keystrokes: Vec<_> = Keystroke::parse(input)
+                .ok()
+                .map(KeybindingKeystroke::from_keystroke)
+                .into_iter()
+                .collect();
+            KeyBinding::from_keystrokes(keystrokes.into(), false)
+        };
+        v_flex()
+            .child(
+                example_group_with_title(
+                    "Content",
+                    vec![
+                        example("Text", Tooltip::new("Close")),
+                        example(
+                            "With keys",
+                            Tooltip::new("Close").key_binding(keys("ctrl-w")),
+                        ),
+                        example(
+                            "With an explanation",
+                            Tooltip::new("Fetch").meta("Last fetched 5 minutes ago"),
+                        ),
+                        example(
+                            "With both",
+                            Tooltip::new("Fetch")
+                                .key_binding(keys("ctrl-t"))
+                                .meta("Last fetched 5 minutes ago"),
+                        ),
+                    ],
+                )
+                .description("13 px, the explanation 12 px. Never glass."),
+            )
+            .child(
+                example_group_with_title(
+                    "Long",
+                    vec![example(
+                        "Text and explanation wrap",
+                        Tooltip::new("Compare the open file with its version on another branch")
+                            .meta("Only branches that contain the file are offered in the list."),
+                    )],
+                )
+                .description("Text of at most 250 px."),
+            )
+            .into_any_element()
     }
 }

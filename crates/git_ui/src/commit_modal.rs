@@ -7,7 +7,7 @@ use git_ui_core::GitPickerPopover;
 use settings::Settings;
 use ui::{
     ContextMenu, ContextMenuEntry, DialogButton, DialogWidth, DocumentationSide, KeybindingHint,
-    PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*,
+    PopoverMenu, PopoverMenuHandle, SurfaceKind, Tooltip, prelude::*,
 };
 use zed_actions::{DecreaseBufferFontSize, IncreaseBufferFontSize, ResetBufferFontSize};
 
@@ -32,7 +32,7 @@ impl ModalContainerProperties {
         let container_padding = 5.0;
 
         // A narrow font must not make the dialog narrower than its row of buttons.
-        let minimum_width = f32::from(rems(28.75).to_pixels(window.rem_size()));
+        let minimum_width = f32::from(DialogWidth::Medium.pixels(window.rem_size()));
         let mut modal_width = minimum_width;
         let style = window.text_style();
         let font_id = window.text_system().resolve_font(&style.font());
@@ -431,8 +431,20 @@ impl CommitModal {
             .anchor(Anchor::TopRight)
     }
 
+    /// As wide as the commit message's preferred line length, if the window has the room.
+    fn fitted_width(&self, window: &Window) -> Pixels {
+        let viewport = window.viewport_size();
+        SurfaceKind::Dialog
+            .fit_to_viewport(
+                size(px(self.properties.modal_width), viewport.height),
+                viewport,
+            )
+            .width
+    }
+
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    pub fn render_footer(&self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_footer(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_squeezed = self.fitted_width(window) < px(self.properties.modal_width).round();
         let batch_commit = self.completion.is_some();
         let (can_commit, tooltip, commit_label, active_repo, commit_options, workspace) =
             self.git_panel.update(cx, |git_panel, cx| {
@@ -461,7 +473,8 @@ impl CommitModal {
             .map(|b| b.name().to_owned())
             .unwrap_or_else(|| "<no branch>".to_owned());
 
-        let branch_picker_button = Button::new("branch_picker_button", branch)
+        let branch_picker_button = Button::new("branch_picker_button", branch.clone())
+            .truncate(true)
             .label_size(LabelSize::Default)
             .start_icon(
                 Icon::new(IconName::GitBranch)
@@ -473,14 +486,20 @@ impl CommitModal {
             }));
 
         let branch_picker = PopoverMenu::new("popover-button")
+            // Without it the button keeps its width, and its text is cut off without an ellipsis.
+            .full_width(true)
             .menu(move |window, cx| {
                 git_ui_core::build_branch_picker(workspace.clone(), active_repo.clone(), window, cx)
             })
             .with_handle(self.branch_list_handle.clone())
-            .trigger_with_tooltip(
-                branch_picker_button,
-                Tooltip::for_action_title("Switch Branch", &zed_actions::git::Branch),
-            )
+            .trigger_with_tooltip(branch_picker_button, move |_, cx| {
+                let action = &zed_actions::git::Branch;
+                if is_squeezed {
+                    Tooltip::with_meta("Switch Branch", Some(action), branch.clone(), cx)
+                } else {
+                    Tooltip::for_action("Switch Branch", action, cx)
+                }
+            })
             .anchor(Anchor::BottomLeft)
             .offset(gpui::Point {
                 x: px(0.0),
@@ -501,17 +520,31 @@ impl CommitModal {
             .flex_none()
             .justify_between()
             .child(
-                h_flex().gap_1().flex_shrink_1().overflow_x_hidden().child(
-                    h_flex()
-                        .flex_shrink_1()
-                        .overflow_x_hidden()
-                        .child(branch_picker),
-                ),
+                h_flex()
+                    .debug_selector(|| "commit-modal-branch".into())
+                    .gap_1()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_x_hidden()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_x_hidden()
+                            .child(branch_picker),
+                    ),
             )
             .child(
                 h_flex()
+                    .flex_none()
                     .gap_2()
-                    .child(close_kb_hint)
+                    .when(!is_squeezed, |this| {
+                        this.child(
+                            div()
+                                .debug_selector(|| "commit-modal-cancel-hint".into())
+                                .child(close_kb_hint),
+                        )
+                    })
                     .child(
                         div()
                             .debug_selector(|| "commit-modal-commit-button".into())
@@ -720,7 +753,7 @@ impl CommitModal {
 impl Render for CommitModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let properties = self.properties;
-        let width = px(properties.modal_width);
+        let width = self.fitted_width(window);
         let container_padding = px(properties.container_padding);
         let editor_focus_handle = self.commit_editor.focus_handle(cx);
 
@@ -763,7 +796,6 @@ impl Render for CommitModal {
                 }),
             )
             .dialog_surface(DialogWidth::Small, window, cx)
-            // The dialog is as wide as the commit message's preferred line length.
             .w(width)
             .min_h_112()
             .p(container_padding)

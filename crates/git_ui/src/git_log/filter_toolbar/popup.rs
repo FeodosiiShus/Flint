@@ -7,8 +7,8 @@ use gpui::{
     anchored, canvas, deferred, point, px,
 };
 use ui::{
-    HighlightedLabel, ListItem, POPUP_MENU_METRICS, PopupRowStyle, SurfaceMotion, Tooltip,
-    prelude::*,
+    HighlightedLabel, ListItem, POPUP_MENU_METRICS, PopupRowMetrics, PopupRowStyle, SurfaceMotion,
+    Tooltip, prelude::*, separator_color,
 };
 
 use crate::branches_popup::tree::match_query;
@@ -460,23 +460,29 @@ impl FilterPopup {
     }
 
     fn render_row(&self, index: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors();
         let reserve_icon_column = self.items.iter().any(
             |item| matches!(item, PopupItem::Action(action) if action.icon != PopupIcon::None),
         );
         let selected = self.selected == Some(index);
         let element = match row {
-            Row::Separator(Some(text)) => h_flex()
-                .w_full()
-                .px(px(12.))
-                .pt_1()
-                .child(
-                    Label::new(text.clone())
-                        .size(LabelSize::Small)
-                        .weight(FontWeight::SEMIBOLD)
-                        .color(Color::Muted),
-                )
-                .into_any_element(),
+            Row::Separator(Some(text)) => {
+                let row_metrics = PopupRowMetrics::for_style(PopupRowStyle::Menu);
+                h_flex()
+                    .w_full()
+                    .px(row_metrics.pill_inset_x + row_metrics.content_padding_x)
+                    .pt_1()
+                    .gap(DynamicSpacing::Base06.rems(cx))
+                    .when(reserve_icon_column, |this| {
+                        this.child(div().flex_none().w(POPUP_MENU_METRICS.icon_column_width))
+                    })
+                    .child(
+                        Label::new(text.clone())
+                            .size(LabelSize::Small)
+                            .weight(FontWeight::SEMIBOLD)
+                            .color(Color::Muted),
+                    )
+                    .into_any_element()
+            }
             Row::Separator(None) => div()
                 .w_full()
                 .flex_none()
@@ -487,7 +493,7 @@ impl FilterPopup {
                     div()
                         .w_full()
                         .h(POPUP_MENU_METRICS.separator_line_thickness)
-                        .bg(colors.border_variant),
+                        .bg(separator_color(cx)),
                 )
                 .into_any_element(),
             Row::Action { item, highlights } => {

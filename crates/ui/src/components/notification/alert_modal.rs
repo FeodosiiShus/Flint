@@ -1,15 +1,13 @@
 use crate::component_prelude::*;
 use crate::prelude::*;
 use crate::{
-    Checkbox, DIALOG_METRICS, DialogButton, DialogWidth, ListBulletItem, ModalFooter, ModalHeader,
-    ToggleState,
+    Checkbox, DIALOG_METRICS, DialogWidth, ListBulletItem, ModalFooter, ModalHeader, ToggleState,
 };
 use gpui::Action;
 use gpui::FocusHandle;
 use gpui::IntoElement;
 use gpui::Stateful;
 use smallvec::{SmallVec, smallvec};
-use theme::ActiveTheme;
 
 type ActionHandler = Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div>>;
 
@@ -19,6 +17,7 @@ pub struct AlertModal {
     header: Option<AnyElement>,
     children: SmallVec<[AnyElement; 2]>,
     footer: Option<AnyElement>,
+    icon: Option<Icon>,
     title: Option<SharedString>,
     primary_action: Option<SharedString>,
     dismiss_label: Option<SharedString>,
@@ -35,6 +34,7 @@ impl AlertModal {
             header: None,
             children: smallvec![],
             footer: None,
+            icon: None,
             title: None,
             primary_action: None,
             dismiss_label: None,
@@ -47,6 +47,12 @@ impl AlertModal {
 
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
+        self
+    }
+
+    /// Shown beside the title. A [`Self::header`] of its own replaces both.
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
         self
     }
 
@@ -116,7 +122,11 @@ impl RenderOnce for AlertModal {
         if let Some(header) = self.header {
             modal = modal.child(header);
         } else if let Some(title) = self.title {
-            modal = modal.child(ModalHeader::new().headline(title));
+            let mut header = ModalHeader::new().headline(title);
+            if let Some(icon) = self.icon {
+                header = header.icon(icon);
+            }
+            modal = modal.child(header);
         }
 
         if !self.children.is_empty() {
@@ -143,10 +153,15 @@ impl RenderOnce for AlertModal {
 
             modal = modal.child(
                 ModalFooter::new()
-                    .end_button(DialogButton::new(dismiss_label.clone(), dismiss_label))
                     .end_button(
-                        DialogButton::new(primary_action.clone(), primary_action)
-                            .default_button(true),
+                        Button::new(dismiss_label.clone(), dismiss_label)
+                            .style(ButtonStyle::Secondary)
+                            .size(ButtonSize::Medium),
+                    )
+                    .end_button(
+                        Button::new(primary_action.clone(), primary_action)
+                            .style(ButtonStyle::Primary)
+                            .size(ButtonSize::Medium),
                     ),
             );
         }
@@ -171,76 +186,85 @@ impl Component for AlertModal {
     }
 
     fn description() -> &'static str {
-        "A modal dialog that presents an alert message with primary and dismiss actions."
+        "A question with two or three answers."
     }
 
-    fn preview(_window: &mut Window, cx: &mut App) -> AnyElement {
+    fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
+        let text = AlertModal::new("text")
+            .title("Do you want to leave the current call?")
+            .child("The window closes, and the others can't see your projects any more.")
+            .primary_action("Leave call")
+            .dismiss_label("Stay");
+        let icon = AlertModal::new("icon")
+            .icon(Icon::new(IconName::Warning).color(Color::Warning))
+            .title("Unknown folder")
+            .child("Projects you don't know can run commands when they open.")
+            .child(ListBulletItem::new("Settings of the project"))
+            .child(ListBulletItem::new("Language servers"))
+            .primary_action("Trust")
+            .dismiss_label("Open without them");
+        let button = |label: &'static str, style| {
+            Button::new(label, label)
+                .style(style)
+                .size(ButtonSize::Medium)
+        };
+        let three_answers = AlertModal::new("three-answers")
+            .icon(Icon::new(IconName::Warning).color(Color::Warning))
+            .title("Save the changes to button.tsx?")
+            .child("They are lost if you don't save them.")
+            .footer(
+                ModalFooter::new()
+                    .start_slot(button("Don't save", ButtonStyle::Danger))
+                    .end_button(button("Cancel", ButtonStyle::Secondary))
+                    .end_button(button("Save", ButtonStyle::Primary)),
+            );
+        let checkbox = AlertModal::new("checkbox").title("Close 12 tabs?").footer(
+            ModalFooter::new()
+                .start_slot(Checkbox::new("ask", ToggleState::Unselected).label("Don't ask again"))
+                .end_button(button("Cancel", ButtonStyle::Secondary))
+                .end_button(button("Close tabs", ButtonStyle::Primary)),
+        );
+        let long_labels = AlertModal::new("long-labels")
+            .icon(Icon::new(IconName::Warning).color(Color::Warning))
+            .title("Unrecognized project")
+            .child("Projects you don't know can run commands when they open.")
+            .footer(
+                ModalFooter::new()
+                    .start_slot(
+                        Checkbox::new("trust-parent", ToggleState::Unselected)
+                            .label("Trust all projects in the parent folder"),
+                    )
+                    .end_button(button("Stay in Restricted Mode", ButtonStyle::Secondary))
+                    .end_button(button("Trust and Continue", ButtonStyle::Primary)),
+            );
         v_flex()
-                .gap_6()
-                .p_4()
-                .children(vec![
-                    example_group(vec![single_example(
-                        "Basic Alert",
-                        AlertModal::new("simple-modal")
-                            .title("Do you want to leave the current call?")
-                            .child(
-                                "The current window will be closed, and connections to any shared projects will be terminated."
-                            )
-                            .primary_action("Leave Call")
-                            .dismiss_label("Cancel")
-                            .into_any_element(),
-                    )]),
-                    example_group(vec![single_example(
-                        "Custom Header",
-                        AlertModal::new("custom-header-modal")
-                            .header(
-                                v_flex()
-                                    .p_3()
-                                    .bg(cx.theme().colors().background)
-                                    .gap_1()
-                                    .child(
-                                        h_flex()
-                                            .gap_1()
-                                            .child(Icon::new(IconName::Warning).color(Color::Warning))
-                                            .child(Headline::new("Unrecognized Workspace").size(HeadlineSize::Small))
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .pl(IconSize::default().rems() + rems(0.5))
-                                            .child(Label::new("~/projects/my-project").color(Color::Muted))
-                                    )
-                            )
-                            .child(
-                                "Untrusted workspaces are opened in Restricted Mode to protect your system.
-Review .zed/settings.json for any extensions or commands configured by this project.",
-                            )
-                            .child(
-                                v_flex()
-                                    .mt_1()
-                                    .child(Label::new("Restricted mode prevents:").color(Color::Muted))
-                                    .child(ListBulletItem::new("Project settings from being applied"))
-                                    .child(ListBulletItem::new("Language servers from running"))
-                                    .child(ListBulletItem::new("MCP integrations from installing"))
-                            )
-                            .footer(
-                                h_flex()
-                                    .p_3()
-                                    .justify_between()
-                                    .child(
-                                        Checkbox::new("trust-parent", ToggleState::Unselected)
-                                            .label("Trust all projects in parent directory")
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .gap_1()
-                                            .child(Button::new("restricted", "Stay in Restricted Mode").color(Color::Muted))
-                                            .child(Button::new("trust", "Trust and Continue").style(ButtonStyle::Filled))
-                                    )
-                            )
-                            .width(DialogWidth::Medium)
-                            .into_any_element(),
-                    )]),
-                ])
-                .into_any_element()
+            .child(
+                example_group_with_title(
+                    "Two answers",
+                    vec![
+                        single_example("Title and text", text.into_any_element()),
+                        single_example("Icon and a list", icon.into_any_element()),
+                    ],
+                )
+                .description("480 px wide, the icon beside the title."),
+            )
+            .child(example_group_with_title(
+                "Three answers",
+                vec![single_example(
+                    "The one that loses something stands apart",
+                    three_answers.into_any_element(),
+                )],
+            ))
+            .child(example_group_with_title(
+                "With a choice",
+                vec![
+                    single_example("Only a title", checkbox.into_any_element()),
+                    single_example(
+                        "Too long for one line: the buttons get their own",
+                        long_labels.into_any_element(),
+                    ),
+                ],
+            ))
+            .into_any_element()
     }
 }

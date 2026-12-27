@@ -195,3 +195,49 @@ async fn saving_drafts_while_a_repository_loads_keeps_its_draft(cx: &mut TestApp
         .and_then(|draft| draft.message.as_deref());
     assert_eq!(draft, Some("Draft of the second"));
 }
+
+#[gpui::test]
+async fn the_commit_dialog_fits_into_a_narrow_window(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "file.txt", "one\n", "first");
+    git(
+        &root,
+        &[
+            "checkout",
+            "-b",
+            "feature/a-name-that-is-longer-than-its-room",
+        ],
+    );
+    write(&root, "file.txt", "two\n");
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.open_commit_modal().await;
+
+    let margin = ui::SurfaceKind::Dialog.standard().viewport_margin;
+    for (width, shows_hint) in [(px(460.), false), (px(1200.), true)] {
+        harness.cx.simulate_resize(gpui::size(width, px(700.)));
+        harness.cx.run_until_parked();
+        for name in [
+            ui::SurfaceKind::Dialog.debug_selector(),
+            "commit-modal-branch",
+            "commit-modal-commit-button",
+            "commit-modal-commit-and-push-button",
+            "commit-modal-options",
+        ] {
+            let bounds = harness
+                .cx
+                .debug_bounds(name)
+                .unwrap_or_else(|| panic!("{name} is painted at {width:?}"));
+            assert!(
+                bounds.left() >= margin && bounds.right() <= width - margin,
+                "{name} is at {bounds:?} in a window of {width:?}"
+            );
+            assert!(
+                bounds.size.width >= px(20.),
+                "{name} has room at {width:?}: {bounds:?}"
+            );
+        }
+        let hint = harness.cx.debug_bounds("commit-modal-cancel-hint");
+        assert_eq!(hint.is_some(), shows_hint, "the hint at {width:?}");
+    }
+}
