@@ -24,6 +24,8 @@ use crate::commit_view::{ApplyCurrentStash, CommitView, DropCurrentStash};
 use crate::project_diff::DeployBranchDiff;
 use crate::stash_picker::{DropStashItem, ShowStashItem, StashList};
 
+mod partial_staging;
+
 const TICK: Duration = Duration::from_millis(20);
 const TIMEOUT: Duration = Duration::from_secs(60);
 const FIXED_DATE: &str = "2026-01-02T03:04:05+0000";
@@ -754,43 +756,6 @@ async fn committing_from_a_diff_commits_the_repository_the_diff_shows(cx: &mut T
     assert_eq!(git(&root, &["log", "-1", "--format=%s"]), "From the diff");
     assert_eq!(head(&second), second_head);
     assert_eq!(status(&second), [" M other.txt"]);
-}
-
-#[gpui::test]
-async fn staging_one_hunk_and_committing_leaves_the_other_hunk_uncommitted(
-    cx: &mut TestAppContext,
-) {
-    let (directory, root) = new_repository(cx);
-    let lines = (1..=30)
-        .map(|line| format!("line {line}\n"))
-        .collect::<String>();
-    commit_file(&root, "file.txt", &lines, "base");
-    let changed = lines
-        .replace("line 1\n", "first change\n")
-        .replace("line 30\n", "last change\n");
-    write(&root, "file.txt", &changed);
-    let mut harness = Harness::open(cx, directory).await;
-    harness.wait_for_changes(1).await;
-    harness.show_uncommitted_changes(&["file.txt"]).await;
-    harness.place_cursor_on_first_row();
-
-    harness.cx.dispatch_action(git::ToggleStaged);
-    harness.wait_for_status(&root, &["MM file.txt"]).await;
-    harness
-        .wait_for("the panel to see the staged hunk", |harness| {
-            harness
-                .panel
-                .read_with(&harness.cx, |panel, _| panel.has_staged_changes())
-        })
-        .await;
-    harness.set_message("First hunk");
-    harness.commit().await;
-
-    let committed = git(&root, &["show", "HEAD:file.txt"]);
-    assert!(committed.starts_with("first change\n"), "{committed}");
-    assert!(committed.ends_with("line 30"), "{committed}");
-    assert_eq!(read(&root, "file.txt"), changed);
-    assert_eq!(status(&root), [" M file.txt"]);
 }
 
 #[gpui::test]
