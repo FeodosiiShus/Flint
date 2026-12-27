@@ -36,19 +36,17 @@ impl DiffStat {
 impl RenderOnce for DiffStat {
     fn render(self, _: &mut Window, _cx: &mut App) -> impl IntoElement {
         let tooltip = self.tooltip;
-        let added = self.added.to_formatted_string(&Locale::en);
-        let removed = self.removed.to_formatted_string(&Locale::en);
 
         h_flex()
             .id(self.id)
             .gap_1()
             .child(
-                Label::new(format!("+\u{2009}{added}"))
+                Label::new(added_text(self.added))
                     .color(Color::VersionControlAdded)
                     .size(self.label_size),
             )
             .child(
-                Label::new(format!("\u{2012}\u{2009}{removed}"))
+                Label::new(removed_text(self.removed))
                     .color(Color::VersionControlDeleted)
                     .size(self.label_size),
             )
@@ -56,6 +54,14 @@ impl RenderOnce for DiffStat {
                 this.tooltip(Tooltip::text(tooltip))
             })
     }
+}
+
+fn added_text(count: usize) -> String {
+    format!("+\u{2009}{}", count.to_formatted_string(&Locale::en))
+}
+
+fn removed_text(count: usize) -> String {
+    format!("\u{2012}\u{2009}{}", count.to_formatted_string(&Locale::en))
 }
 
 impl Component for DiffStat {
@@ -89,5 +95,17 @@ impl Component for DiffStat {
         example_group(diff_stat_example)
             .vertical()
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_have_a_sign_right_before_them() {
+        assert_eq!(added_text(12), "+12");
+        assert_eq!(removed_text(3), "\u{2212}3");
+        assert_eq!(added_text(1_234), "+1,234");
     }
 }
