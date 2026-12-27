@@ -1,25 +1,8 @@
-use gpui::{Anchor, AnyView, Entity, Pixels, Point, Role};
-use theme::UiDensity;
+use gpui::{AnyView, Entity, Role};
 
-use crate::{
-    ButtonLike, ComponentCornerRadii, ContextMenu, PopoverMenu, TOOLBAR_ICON_SIDE, exact_icon_size,
-    prelude::*, ui_density,
-};
+use crate::{ButtonLike, ContextMenu, PopoverMenu, TOOLBAR_ICON_SIDE, exact_icon_size, prelude::*};
 
 use super::PopoverMenuHandle;
-
-const LABEL_LEFT_PADDING: Pixels = px(9.);
-const COMPACT_LABEL_LEFT_PADDING: Pixels = px(6.);
-const ARROW_RIGHT_PADDING: Pixels = px(6.);
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DropdownStyle {
-    #[default]
-    Solid,
-    Outlined,
-    Subtle,
-    Ghost,
-}
 
 enum LabelKind {
     Text(SharedString),
@@ -30,18 +13,12 @@ enum LabelKind {
 pub struct DropdownMenu {
     id: ElementId,
     label: LabelKind,
-    trigger_size: ButtonSize,
     trigger_tooltip: Option<Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>>,
-    trigger_icon: Option<IconName>,
-    style: DropdownStyle,
     menu: Entity<ContextMenu>,
     full_width: bool,
     disabled: bool,
     handle: Option<PopoverMenuHandle<ContextMenu>>,
-    attach: Option<Anchor>,
-    offset: Option<Point<Pixels>>,
     tab_index: Option<isize>,
-    chevron: bool,
     aria_label: Option<SharedString>,
     aria_description: Option<SharedString>,
     aria_value: Option<SharedString>,
@@ -56,18 +33,12 @@ impl DropdownMenu {
         Self {
             id: id.into(),
             label: LabelKind::Text(label.into()),
-            trigger_size: ButtonSize::Medium,
             trigger_tooltip: None,
-            trigger_icon: Some(IconName::ChevronDown),
-            style: DropdownStyle::default(),
             menu,
             full_width: false,
             disabled: false,
             handle: None,
-            attach: None,
-            offset: None,
             tab_index: None,
-            chevron: true,
             aria_label: None,
             aria_description: None,
             aria_value: None,
@@ -82,32 +53,16 @@ impl DropdownMenu {
         Self {
             id: id.into(),
             label: LabelKind::Element(label),
-            trigger_size: ButtonSize::Medium,
             trigger_tooltip: None,
-            trigger_icon: Some(IconName::ChevronDown),
-            style: DropdownStyle::default(),
             menu,
             full_width: false,
             disabled: false,
             handle: None,
-            attach: None,
-            offset: None,
             tab_index: None,
-            chevron: true,
             aria_label: None,
             aria_description: None,
             aria_value: None,
         }
-    }
-
-    pub fn style(mut self, style: DropdownStyle) -> Self {
-        self.style = style;
-        self
-    }
-
-    pub fn trigger_size(mut self, size: ButtonSize) -> Self {
-        self.trigger_size = size;
-        self
     }
 
     pub fn trigger_tooltip(
@@ -115,11 +70,6 @@ impl DropdownMenu {
         tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
     ) -> Self {
         self.trigger_tooltip = Some(Box::new(tooltip));
-        self
-    }
-
-    pub fn trigger_icon(mut self, icon: IconName) -> Self {
-        self.trigger_icon = Some(icon);
         self
     }
 
@@ -133,25 +83,8 @@ impl DropdownMenu {
         self
     }
 
-    /// Defines which corner of the handle to attach the menu's anchor to.
-    pub fn attach(mut self, attach: Anchor) -> Self {
-        self.attach = Some(attach);
-        self
-    }
-
-    /// Offsets the position of the menu by that many pixels.
-    pub fn offset(mut self, offset: Point<Pixels>) -> Self {
-        self.offset = Some(offset);
-        self
-    }
-
     pub fn tab_index(mut self, arg: isize) -> Self {
         self.tab_index = Some(arg);
-        self
-    }
-
-    pub fn no_chevron(mut self) -> Self {
-        self.chevron = false;
         self
     }
 
@@ -186,116 +119,61 @@ impl Disableable for DropdownMenu {
 
 impl RenderOnce for DropdownMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let button_style = match self.style {
-            DropdownStyle::Solid => ButtonStyle::Filled,
-            DropdownStyle::Subtle => ButtonStyle::Subtle,
-            DropdownStyle::Outlined => ButtonStyle::Outlined,
-            DropdownStyle::Ghost => ButtonStyle::Transparent,
-        };
-
         let full_width = self.full_width;
-        let trigger_size = self.trigger_size;
-        let density = ui_density(cx);
-        let left_padding = if density == UiDensity::Compact {
-            COMPACT_LABEL_LEFT_PADDING
-        } else {
-            LABEL_LEFT_PADDING
-        };
-        let corner_radius = ComponentCornerRadii::for_density(density).input;
         let arrow_color = if self.disabled {
             cx.theme().colors().icon_disabled
         } else {
             cx.theme().colors().icon
         };
-        let arrow = self.trigger_icon.filter(|_| self.chevron).map(|icon| {
-            Icon::new(icon)
-                .size(exact_icon_size(TOOLBAR_ICON_SIDE, window.rem_size()))
-                .color(Color::Custom(arrow_color))
-        });
-        // Ensure a handle exists so assistive technology can open/close the menu
-        // via the Expand/Collapse accessibility actions (used by UIA on Windows
-        // and AX on macOS; on Linux/AT-SPI the click action is used instead).
+        let arrow = h_flex()
+            .flex_none()
+            .debug_selector(|| format!("ICON-{:?}", IconName::ChevronDown))
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .size(exact_icon_size(TOOLBAR_ICON_SIDE, window.rem_size()))
+                    .color(Color::Custom(arrow_color)),
+            );
         let handle = self.handle.unwrap_or_default();
         let expanded = handle.is_deployed();
-
-        // A combobox should announce its current value (the selected option).
-        // Default to the trigger's visible text label when no explicit value
-        // is provided.
         let aria_value = self.aria_value.clone().or_else(|| match &self.label {
             LabelKind::Text(text) => Some(text.clone()),
             LabelKind::Element(_) => None,
         });
         let aria_description = self.aria_description.clone();
-
-        let a11y_actions = |button: Button| {
-            let show_handle = handle.clone();
-            let hide_handle = handle.clone();
-            button
-                .on_a11y_action(gpui::accesskit::Action::Expand, move |_, window, cx| {
-                    show_handle.show(window, cx);
-                })
-                .on_a11y_action(gpui::accesskit::Action::Collapse, move |_, _window, cx| {
-                    hide_handle.hide(cx);
-                })
+        let label = match self.label {
+            LabelKind::Text(text) => Label::new(text).truncate().into_any_element(),
+            LabelKind::Element(element) => element,
         };
-        let a11y_actions_element = |button: ButtonLike| {
-            let show_handle = handle.clone();
-            let hide_handle = handle.clone();
-            button
-                .on_a11y_action(gpui::accesskit::Action::Expand, move |_, window, cx| {
-                    show_handle.show(window, cx);
-                })
-                .on_a11y_action(gpui::accesskit::Action::Collapse, move |_, _window, cx| {
-                    hide_handle.hide(cx);
-                })
-        };
-
-        let (text_button, element_button) = match self.label {
-            LabelKind::Text(text) => (
-                Some(
-                    a11y_actions(Button::new(self.id.clone(), text))
-                        .aria_role(Role::ComboBox)
-                        .when_some(self.aria_label, |this, label| this.aria_label(label))
-                        .when_some(aria_description, |this, description| {
-                            this.aria_description(description)
-                        })
-                        .when_some(aria_value, |this, value| this.aria_value(value))
-                        .aria_expanded(expanded)
-                        .style(button_style)
-                        .end_icon(arrow)
-                        .when(full_width, |this| this.full_width())
-                        .spread_content(full_width)
-                        .horizontal_padding(left_padding, ARROW_RIGHT_PADDING)
-                        .corner_radius(corner_radius)
-                        .size(trigger_size)
-                        .disabled(self.disabled)
-                        .when_some(self.tab_index, |this, tab_index| this.tab_index(tab_index)),
-                ),
-                None,
-            ),
-            LabelKind::Element(element) => (
-                None,
-                Some(
-                    a11y_actions_element(ButtonLike::new(self.id.clone()))
-                        .aria_role(Role::ComboBox)
-                        .when_some(self.aria_label, |this, label| this.aria_label(label))
-                        .when_some(aria_description, |this, description| {
-                            this.aria_description(description)
-                        })
-                        .when_some(aria_value, |this, value| this.aria_value(value))
-                        .aria_expanded(expanded)
-                        .child(element)
-                        .style(button_style)
-                        .children(arrow)
-                        .when(full_width, |this| this.full_width())
-                        .horizontal_padding(left_padding, ARROW_RIGHT_PADDING)
-                        .corner_radius(corner_radius)
-                        .size(trigger_size)
-                        .disabled(self.disabled)
-                        .when_some(self.tab_index, |this, tab_index| this.tab_index(tab_index)),
-                ),
-            ),
-        };
+        let show_handle = handle.clone();
+        let hide_handle = handle.clone();
+        let trigger = ButtonLike::new(self.id.clone())
+            .aria_role(Role::ComboBox)
+            .when_some(self.aria_label, |this, label| this.aria_label(label))
+            .when_some(aria_description, |this, description| {
+                this.aria_description(description)
+            })
+            .when_some(aria_value, |this, value| this.aria_value(value))
+            .aria_expanded(expanded)
+            .style(ButtonStyle::Field)
+            .size(ButtonSize::Medium)
+            .when(full_width, |this| this.full_width())
+            .when_some(self.tab_index, |this, tab_index| this.tab_index(tab_index))
+            .disabled(self.disabled)
+            .on_a11y_action(gpui::accesskit::Action::Expand, move |_, window, cx| {
+                show_handle.show(window, cx);
+            })
+            .on_a11y_action(gpui::accesskit::Action::Collapse, move |_, _window, cx| {
+                hide_handle.hide(cx);
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .justify_between()
+                    .gap_1p5()
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(label))
+                    .child(arrow),
+            );
 
         // When the menu opens, move the selection to the current value (or the
         // first item) so assistive technology announces a meaningful item
@@ -304,6 +182,7 @@ impl RenderOnce for DropdownMenu {
         let menu_for_open = self.menu.clone();
         let mut popover = PopoverMenu::new((self.id.clone(), "popover"))
             .full_width(self.full_width)
+            .fits_trigger()
             .with_handle(handle)
             .on_open(std::rc::Rc::new(move |window, cx| {
                 menu_for_open.update(cx, |menu, cx| {
@@ -312,24 +191,18 @@ impl RenderOnce for DropdownMenu {
             }))
             .menu(move |_window, _cx| Some(self.menu.clone()));
 
-        popover = match (text_button, element_button, self.trigger_tooltip) {
-            (Some(text_button), None, Some(tooltip)) => {
-                popover.trigger_with_tooltip(text_button, tooltip)
-            }
-            (Some(text_button), None, None) => popover.trigger(text_button),
-            (None, Some(element_button), Some(tooltip)) => {
-                popover.trigger_with_tooltip(element_button, tooltip)
-            }
-            (None, Some(element_button), None) => popover.trigger(element_button),
-            _ => popover,
-        };
+        if let Some(tooltip) = self.trigger_tooltip {
+            popover = popover.trigger_with_tooltip(trigger, tooltip);
+        } else {
+            popover = popover.trigger(trigger);
+        }
 
         popover
-            .attach(match self.attach {
-                Some(attach) => attach,
-                None => Anchor::BottomRight,
+            .attach(gpui::Anchor::BottomLeft)
+            .offset(gpui::Point {
+                x: px(0.),
+                y: px(0.),
             })
-            .when_some(self.offset, |this, offset| this.offset(offset))
     }
 }
 
@@ -406,23 +279,6 @@ impl Component for DropdownMenu {
                         DropdownMenu::new("submenu", "Submenu", menu_with_submenu)
                             .into_any_element(),
                     )],
-                ),
-                example_group_with_title(
-                    "Styles",
-                    vec![
-                        single_example(
-                            "Outlined",
-                            DropdownMenu::new("outlined", "Outlined Dropdown", menu.clone())
-                                .style(DropdownStyle::Outlined)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Ghost",
-                            DropdownMenu::new("ghost", "Ghost Dropdown", menu.clone())
-                                .style(DropdownStyle::Ghost)
-                                .into_any_element(),
-                        ),
-                    ],
                 ),
                 example_group_with_title(
                     "States",

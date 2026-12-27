@@ -1,5 +1,5 @@
 use crate::prelude::*;
-use crate::{POPOVER_VERTICAL_PADDING, v_flex};
+use crate::{POPOVER_CONTENT_PADDING, POPOVER_VERTICAL_PADDING, v_flex};
 use gpui::{AnyElement, App, Element, IntoElement, ParentElement, RenderOnce, Styled, Window, div};
 use smallvec::SmallVec;
 
@@ -30,25 +30,35 @@ use smallvec::SmallVec;
 ///
 /// Example: A theme select control. Displays "One Dark", clicking it opens a list of themes.
 /// When one is selected, the theme select control displays the selected theme.
-#[derive(IntoElement)]
+#[derive(IntoElement, RegisterComponent)]
 pub struct Popover {
     children: SmallVec<[AnyElement; 2]>,
+    holds_list: bool,
     aside: Option<AnyElement>,
 }
 
 impl RenderOnce for Popover {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let holds_list = self.holds_list;
+        let surface = |cx: &App| {
+            v_flex()
+                .popup_surface(cx)
+                .when(!holds_list, |this| this.p(POPOVER_CONTENT_PADDING))
+        };
         div()
             .flex()
             .gap_1()
             .child(
-                v_flex()
-                    .popup_surface(cx)
-                    .py(POPOVER_VERTICAL_PADDING)
+                surface(cx)
+                    .when(holds_list, |this| this.py(POPOVER_VERTICAL_PADDING))
                     .child(div().children(self.children)),
             )
             .when_some(self.aside, |this, aside| {
-                this.child(v_flex().popup_surface(cx).px_1().child(aside))
+                this.child(
+                    surface(cx)
+                        .when(holds_list, |this| this.px_1())
+                        .child(aside),
+                )
             })
     }
 }
@@ -63,7 +73,17 @@ impl Popover {
     pub fn new() -> Self {
         Self {
             children: SmallVec::new(),
+            holds_list: false,
             aside: None,
+        }
+    }
+
+    /// For a list whose rows are as wide as the popover. It has room only above and below it,
+    /// [`POPOVER_Y_PADDING`](crate::POPOVER_Y_PADDING) in all.
+    pub fn for_list() -> Self {
+        Self {
+            holds_list: true,
+            ..Self::new()
         }
     }
 
@@ -79,5 +99,66 @@ impl Popover {
 impl ParentElement for Popover {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
         self.children.extend(elements)
+    }
+}
+
+impl Component for Popover {
+    fn scope() -> ComponentScope {
+        ComponentScope::Overlays
+    }
+
+    fn name() -> &'static str {
+        "Popover"
+    }
+
+    fn description() -> &'static str {
+        "Free content beside the control that opened it."
+    }
+
+    fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
+        let content = || {
+            v_flex()
+                .items_start()
+                .gap_2()
+                .child(Label::new("Indexing"))
+                .child(Label::new("1,204 of 3,310 files are ready.").color(Color::Muted))
+                .child(
+                    Button::new("pause", "Pause")
+                        .style(ButtonStyle::Secondary)
+                        .size(ButtonSize::Medium),
+                )
+        };
+        let row = |name: &'static str| div().px_2().child(Label::new(name));
+        v_flex()
+            .child(
+                example_group_with_title(
+                    "Content",
+                    vec![
+                        single_example(
+                            "Beside a control",
+                            Popover::new().child(content()).into_any_element(),
+                        ),
+                        single_example(
+                            "With an explanation",
+                            Popover::new()
+                                .child(content())
+                                .aside(Label::new("Search finds more when it is done."))
+                                .into_any_element(),
+                        ),
+                    ],
+                )
+                .description("12 px inside."),
+            )
+            .child(example_group_with_title(
+                "List",
+                vec![single_example(
+                    "Rows reach its edges",
+                    Popover::for_list()
+                        .child(row("button.tsx"))
+                        .child(row("button.module.css"))
+                        .into_any_element(),
+                )],
+            ))
+            .into_any_element()
     }
 }

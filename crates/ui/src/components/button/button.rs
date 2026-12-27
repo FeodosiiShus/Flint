@@ -91,7 +91,6 @@ pub struct Button {
     truncate: bool,
     natural_width: bool,
     loading: bool,
-    spread_content: bool,
     leading: Option<AnyElement>,
     icon_gap: Option<Pixels>,
 }
@@ -126,7 +125,6 @@ impl Button {
             truncate: false,
             natural_width: false,
             loading: false,
-            spread_content: false,
             leading: None,
             icon_gap: None,
         }
@@ -270,16 +268,6 @@ impl Button {
 
     pub(crate) fn leading(mut self, element: Option<AnyElement>) -> Self {
         self.leading = element;
-        self
-    }
-
-    pub(crate) fn spread_content(mut self, spread: bool) -> Self {
-        self.spread_content = spread;
-        self
-    }
-
-    pub(crate) fn horizontal_padding(mut self, left: Pixels, right: Pixels) -> Self {
-        self.base = self.base.horizontal_padding(left, right);
         self
     }
 
@@ -552,7 +540,6 @@ impl RenderOnce for Button {
             h_flex()
                 .when(self.truncate, |this| this.min_w_0().overflow_hidden())
                 .gap(icon_gap)
-                .when(self.spread_content, |this| this.w_full().justify_between())
                 .map(|this| match spinner_as_icon {
                     Some((width, spinner)) => this.child(
                         h_flex()

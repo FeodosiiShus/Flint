@@ -8,6 +8,8 @@ const MENU_ROW_INSET_Y: f32 = 1.;
 
 pub const POPOVER_Y_PADDING: Pixels = px(MENU_VERTICAL_PADDING * 2.);
 pub const POPOVER_VERTICAL_PADDING: Pixels = px(MENU_VERTICAL_PADDING);
+/// With the border of 1 px, the content of a popover starts 12 px from its edges.
+pub const POPOVER_CONTENT_PADDING: Pixels = px(11.);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PopupSurfaceMetrics {
