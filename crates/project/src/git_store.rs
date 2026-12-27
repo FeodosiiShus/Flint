@@ -9,7 +9,6 @@ pub mod git_traversal;
 pub mod job_debug_queue;
 pub mod pending_op;
 mod remote_reset;
-
 use remote_reset::{ensure_head_is_still_confirmed, send_remote_reset};
 
 use crate::{
