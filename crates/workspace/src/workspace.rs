@@ -1,7 +1,7 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 20908 lines")
+    expect(file_too_long, reason = "at most 20904 lines")
 )]
 mod agent_activity;
 mod autosave;
@@ -5054,7 +5054,8 @@ impl Workspace {
             match url.scheme() {
                 "http" | "https" => cx.open_url(url_or_path),
                 "file" => self.open_abs_path_or_url(
-                    PathBuf::from(url.path()),
+                    url.to_file_path()
+                        .unwrap_or_else(|()| PathBuf::from(url.path())),
                     url_or_path.to_owned(),
                     window,
                     cx,
@@ -5119,7 +5120,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let task = self.open_abs_path(
-            abs_path,
+            abs_path.clone(),
             OpenOptions {
                 visible: Some(OpenVisible::None),
                 ..Default::default()
@@ -5130,7 +5131,7 @@ impl Workspace {
         (**cx)
             .spawn(async move |cx| {
                 if task.await.is_err() {
-                    cx.update(|cx| cx.open_url(&url_or_path));
+                    cx.update(|cx| system_open::open_unshown(&url_or_path, &abs_path, cx));
                 }
             })
             .detach();

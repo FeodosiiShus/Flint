@@ -1196,7 +1196,7 @@ max_lines = 2049
 
 [[rules]]
 path = "crates/terminal/src/terminal.rs"
-max_lines = 8175
+max_lines = 8174
 
 [[rules]]
 path = "crates/terminal_view/src/terminal_element.rs"
@@ -1340,7 +1340,7 @@ max_lines = 1312
 
 [[rules]]
 path = "crates/workspace/src/workspace.rs"
-max_lines = 20908
+max_lines = 20904
 
 [[rules]]
 path = "crates/worktree/src/worktree.rs"

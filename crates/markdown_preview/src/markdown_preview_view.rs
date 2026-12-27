@@ -655,7 +655,7 @@ fn open_preview_url(
 ) {
     let decoded_path = urlencoding::decode(&url).unwrap_or_else(|_| Cow::Borrowed(&url));
     let Some(workspace) = workspace else {
-        cx.open_url(url.as_ref());
+        workspace::system_open::open_link(&url, cx);
         return;
     };
 

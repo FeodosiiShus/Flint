@@ -29,7 +29,7 @@ pub(super) enum LinkTarget {
 /// Follows a link the agent wrote, whose relative paths start in the session's folder.
 pub(super) fn open(link: &str, directory: &Path, window: &mut Window, cx: &mut App) {
     match link_target(link, directory) {
-        Some(LinkTarget::Web(url)) => cx.open_url(&url),
+        Some(LinkTarget::Web(url)) => workspace::system_open::open_link(&url, cx),
         Some(LinkTarget::File(file)) => open_file(file, window, cx),
         None => log::warn!("the link {link:?} leads nowhere"),
     }
