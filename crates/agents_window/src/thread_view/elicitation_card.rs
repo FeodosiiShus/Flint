@@ -45,8 +45,8 @@ const DENY_OPTION: &str = "Deny";
 mod approval;
 pub(crate) mod attachments;
 
-use approval::approval_kind;
 pub(in crate::thread_view) use approval::Approval;
+use approval::approval_kind;
 #[cfg(test)]
 pub(in crate::thread_view) use approval::{ApprovalDetails, ArgumentValue};
 
