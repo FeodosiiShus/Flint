@@ -8,11 +8,11 @@
     expect(file_too_long, reason = "at most 8363 lines")
 )]
 pub mod html;
+pub mod link_opener;
 pub mod parser;
 mod path_range;
 mod selection;
 mod streaming;
-
 use base64::Engine as _;
 use gpui::EdgesRefinement;
 use gpui::HitboxBehavior;
@@ -1720,7 +1720,7 @@ impl MarkdownElement {
                         if let Some(ref on_url_click) = url_click {
                             on_url_click(click_url.clone(), window, cx);
                         } else {
-                            cx.open_url(&click_url);
+                            link_opener::follow(&click_url, window, cx);
                         }
                     })
                     .capture_any_mouse_down(move |event, _window, cx| {
@@ -2247,7 +2247,7 @@ impl MarkdownElement {
                         if let Some(open_url) = on_open_url.as_ref() {
                             open_url(pressed_link.destination_url, window, cx);
                         } else {
-                            cx.open_url(&pressed_link.destination_url);
+                            link_opener::follow(&pressed_link.destination_url, window, cx);
                         }
                     }
                 } else if markdown.selection.pending {
@@ -3148,7 +3148,7 @@ fn image_fallback_element(
         ))
         .when(open_image_url_on_click, |this| {
             this.cursor_pointer()
-                .on_click(move |_, _, cx| cx.open_url(&dest_url))
+                .on_click(move |_, window, cx| link_opener::follow(&dest_url, window, cx))
         })
         .into_any_element()
 }
