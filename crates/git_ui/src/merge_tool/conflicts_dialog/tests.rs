@@ -1039,6 +1039,19 @@ async fn merge_tool_resolve_all_leaves_partially_merged_files_with_their_conflic
     assert!(has_partially_resolved_files(&open));
     open.dialog.dispatch(menu::Cancel);
 
+    assert_eq!(
+        shown_confirmation(&open),
+        confirmation(
+            "Discard Changes?",
+            "Closing the dialog will discard your changes in partially resolved files",
+            "Discard Changes",
+            "Continue Merge",
+        )
+    );
+    assert!(is_dialog_open(&open));
+
+    open.dialog.dispatch(menu::Confirm);
+
     assert!(!is_dialog_open(&open));
     assert_eq!(
         read_file(&open.harness.fs, path!("/project/p.txt")),

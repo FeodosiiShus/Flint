@@ -27,7 +27,10 @@ async fn partly_resolved_merge(
     dialog.click_resolve_all();
     fixture
         .wait_for("the partial result", |_| {
-            dialog.is_idle() && !read_file(root.join("file.txt")).contains("<<<<<<<")
+            dialog.is_idle()
+                && dialog
+                    .auto_resolve_status()
+                    .is_some_and(|status| status.contains("still require"))
         })
         .await;
     (fixture, root, dialog, conflicted)
