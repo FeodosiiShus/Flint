@@ -8,6 +8,7 @@ mod forced_checkout;
 pub mod git_traversal;
 pub mod job_debug_queue;
 pub mod pending_op;
+mod recent_edits;
 mod remote_reset;
 use remote_reset::{ensure_head_is_still_confirmed, send_remote_reset};
 
@@ -8013,6 +8014,7 @@ impl Repository {
     }
 
     pub fn rescan(&mut self, cx: &mut Context<Self>) {
+        self.forget_recent_edits(cx);
         let scan_updates_tx =
             self.git_store()
                 .and_then(|git_store| match &git_store.read(cx).state {

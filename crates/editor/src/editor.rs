@@ -44,6 +44,7 @@ mod lsp_ext;
 mod mouse_context_menu;
 pub mod movement;
 mod persistence;
+mod replaced_edits;
 mod rust_analyzer_ext;
 pub mod scroll;
 mod selections_collection;
@@ -55,10 +56,17 @@ mod text_editor_with_preview;
 #[cfg(test)]
 mod actions_unit_tests;
 mod bookmarks;
+mod clipboard;
+mod code_actions;
 #[cfg(test)]
 mod code_completion_tests;
+mod columnar_selection;
+mod completions;
 #[cfg(test)]
 mod completions_unit_tests;
+mod config;
+mod cursor_animation;
+mod diagnostics;
 #[cfg(test)]
 mod display_points_unit_tests;
 #[cfg(test)]
@@ -71,45 +79,53 @@ mod flicker_tests;
 mod gutter_unit_tests;
 #[cfg(test)]
 mod inlay_unit_tests;
+mod input;
 #[cfg(test)]
 mod invisibles_unit_tests;
+mod markdown_actions;
+mod navigation;
+mod rewrap;
 #[cfg(test)]
 mod scroll_unit_tests;
+mod selection;
 mod signature_help;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
 
-mod clipboard;
-mod code_actions;
-mod columnar_selection;
-mod completions;
-mod config;
-mod cursor_animation;
-mod diagnostics;
-mod input;
-mod markdown_actions;
-mod navigation;
-mod rewrap;
-mod selection;
-
+use ::git::{Blame, status::FileStatus};
 pub(crate) use actions::*;
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, BuildError};
+use anyhow::{Context as _, Result, anyhow, bail};
+use blink_manager::BlinkManager;
 pub use clipboard::ClipboardSelection;
+use clock::ReplicaId;
 pub use code_actions::CodeActionProvider;
+use code_context_menus::{
+    AvailableCodeAction, CodeActionsMenu, CodeContextMenu, CompletionsMenu, ContextMenuOrigin,
+};
+use code_lens::CodeLensState;
 use collections::TypeIdHashMap;
+use collections::{BTreeMap, HashMap, HashSet, VecDeque};
 pub use completions::CompletionProvider;
 #[cfg(test)]
 pub(crate) use completions::snippet_candidate_suffixes;
 pub(crate) use completions::split_words;
+use convert_case::{Case, Casing};
+use cursor_animation::CursorAnimationStates;
 use diagnostics::{
     ActiveDiagnostic, DiagnosticCountsCache, GlobalDiagnosticRenderer, InlineDiagnostic,
 };
 pub use diagnostics::{
     DiagnosticCounts, DiagnosticRenderer, HighlightLevel, set_diagnostic_renderer,
 };
+use display_map::*;
 pub use display_map::{
     ChunkRenderer, ChunkRendererContext, DisplayPoint, FoldPlaceholder, HighlightKey,
     NavigationOverlayKey, SemanticTokenHighlight,
 };
+use document_colors::LspColorData;
+use document_links::LspDocumentLinks;
+use editor_settings::GoToDefinitionFallback;
 pub use editor_settings::{
     CompletionDetailAlignment, CompletionMenuItemKind, CurrentLineHighlight, DiffViewStyle,
     DocumentColorsRenderMode, EditorSettings, EditorSettingsScrollbarProxy, OpenResultsIn,
@@ -119,54 +135,20 @@ pub use element::{
     CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine, PointForPosition,
     file_status_label_color, render_breadcrumb_text,
 };
-pub(crate) use git::DisplayDiffHunk;
-use git::InlineBlamePopover;
-pub use git::blame::{BlameRenderer, GitBlame};
-pub use git::{
-    DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,
-    HiddenUnstagedDiffHunkRenderer, render_diff_hunk_controls, set_blame_renderer,
-};
-pub use hover_popover::hover_markdown_style;
-pub use inlays::Inlay;
-pub use inline_input::InlineInputState;
-pub(crate) use inline_input::{InlineInputHistoryDirection, InlineInputPreview};
-pub use items::MAX_TAB_TITLE_LEN;
-pub use linked_editing_ranges::LinkedEdits;
-pub use lsp::CompletionContext;
-pub use multi_buffer::{
-    Anchor, AnchorRangeExt, BufferOffset, ExcerptRange, MBTextSummary, MultiBuffer,
-    MultiBufferOffset, MultiBufferOffsetUtf16, MultiBufferSnapshot, PathKey, RowInfo, ToOffset,
-    ToPoint,
-};
-pub use split::{DiffStyleControls, SplittableEditor, ToggleSplitDiff};
-pub use split_editor_view::SplitEditorView;
-pub use text::Bias;
-pub use text_editor_with_preview::{EditorPreview, PreviewLayout};
-pub use workspace::searchable::Direction;
-
-use ::git::{Blame, status::FileStatus};
-use aho_corasick::{AhoCorasick, AhoCorasickBuilder, BuildError};
-use anyhow::{Context as _, Result, anyhow, bail};
-use blink_manager::BlinkManager;
-use clock::ReplicaId;
-use code_context_menus::{
-    AvailableCodeAction, CodeActionsMenu, CodeContextMenu, CompletionsMenu, ContextMenuOrigin,
-};
-use code_lens::CodeLensState;
-use collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use convert_case::{Case, Casing};
-use cursor_animation::CursorAnimationStates;
-use display_map::*;
-use document_colors::LspColorData;
-use document_links::LspDocumentLinks;
-use editor_settings::GoToDefinitionFallback;
 use element::{LineWithInvisibles, PositionMap};
 use futures::{
     FutureExt,
     future::{self, Shared},
 };
 use fuzzy::{StringMatch, StringMatchCandidate};
+pub(crate) use git::DisplayDiffHunk;
+use git::InlineBlamePopover;
 use git::blame::GlobalBlameRenderer;
+pub use git::blame::{BlameRenderer, GitBlame};
+pub use git::{
+    DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,
+    HiddenUnstagedDiffHunkRenderer, render_diff_hunk_controls, set_blame_renderer,
+};
 use gpui::{
     Action, AnyElement, App, AppContext, AsyncWindowContext, Background, Bounds, ClickEvent,
     ClipboardEntry, ClipboardItem, Context, DispatchPhase, Entity, EntityId, EntityInputHandler,
@@ -178,9 +160,14 @@ use gpui::{
     div, point, prelude::*, px, relative, size,
 };
 use hover_links::{HoverLink, HoveredLinkState, find_file};
+pub use hover_popover::hover_markdown_style;
 use hover_popover::{HoverState, hide_hover};
 use indent_guides::ActiveIndentGuidesState;
+pub use inlays::Inlay;
 use inlays::{InlaySplice, inlay_hints::InlayHintRefreshReason};
+pub use inline_input::InlineInputState;
+pub(crate) use inline_input::{InlineInputHistoryDirection, InlineInputPreview};
+pub use items::MAX_TAB_TITLE_LEN;
 use itertools::{Either, Itertools};
 use language::{
     AutoindentMode, BlockCommentConfig, BracketMatch, BracketPair, Buffer, BufferRow,
@@ -196,7 +183,9 @@ use language::{
     point_to_lsp, text_diff_with_options,
 };
 use language_detection::detect_language;
+pub use linked_editing_ranges::LinkedEdits;
 use linked_editing_ranges::refresh_linked_ranges;
+pub use lsp::CompletionContext;
 use lsp::{
     CodeActionKind, CompletionItemKind, CompletionTriggerKind, InsertTextFormat, InsertTextMode,
     LanguageServerId,
@@ -204,6 +193,11 @@ use lsp::{
 use markdown::Markdown;
 use mouse_context_menu::MouseContextMenu;
 use movement::TextLayoutDetails;
+pub use multi_buffer::{
+    Anchor, AnchorRangeExt, BufferOffset, ExcerptRange, MBTextSummary, MultiBuffer,
+    MultiBufferOffset, MultiBufferOffsetUtf16, MultiBufferSnapshot, PathKey, RowInfo, ToOffset,
+    ToPoint,
+};
 use multi_buffer::{
     ExcerptBoundaryInfo, ExpandExcerptDirection, MultiBufferDiffHunk, MultiBufferPoint,
     MultiBufferRow,
@@ -242,6 +236,8 @@ use settings::{
 };
 use smallvec::{SmallVec, smallvec};
 use snippet::Snippet;
+pub use split::{DiffStyleControls, SplittableEditor, ToggleSplitDiff};
+pub use split_editor_view::SplitEditorView;
 use std::{
     any::{Any, TypeId},
     borrow::Cow,
@@ -257,7 +253,9 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+pub use text::Bias;
 use text::{BufferId, FromAnchor, OffsetUtf16, Rope, ToOffset as _, ToPoint as _};
+pub use text_editor_with_preview::{EditorPreview, PreviewLayout};
 use theme::{
     AccentColors, ActiveTheme, GlobalTheme, PlayerColor, StatusColors, SyntaxTheme, Theme,
 };
@@ -268,6 +266,7 @@ use ui::{
 };
 use ui_input::ErasedEditor;
 use util::{RangeExt, ResultExt, TryFutureExt, maybe, post_inc};
+pub use workspace::searchable::Direction;
 use workspace::{
     CollaboratorId, Item as WorkspaceItem, ItemId, ItemNavHistory, NavigationEntry, OpenInTerminal,
     OpenTerminal, Pane, RestoreOnStartupBehavior, SERIALIZATION_THROTTLE_TIME, SplitDirection,
@@ -342,6 +341,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(GlobalBlameRenderer(Arc::new(())));
     cx.set_global(breadcrumbs::RenderBreadcrumbText(render_breadcrumb_text));
 
+    replaced_edits::init(cx);
     workspace::register_project_item::<Editor>(cx);
     workspace::FollowableViewRegistry::register::<Editor>(cx);
     workspace::register_serializable_item::<Editor>(cx);
