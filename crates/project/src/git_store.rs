@@ -8025,8 +8025,6 @@ impl Repository {
                 });
         if let Some(updates_tx) = scan_updates_tx {
             self.schedule_scan(updates_tx, cx);
-            // The diff bases follow HEAD and the index, whose file events can get lost too.
-            self.reload_buffer_diff_bases(cx);
         }
     }
 
@@ -15471,6 +15469,8 @@ async fn compute_snapshot(
 
         if head_changed {
             cx.emit(RepositoryEvent::HeadChanged);
+            // File events that would move the diff bases can arrive late or not at all.
+            this.reload_buffer_diff_bases(cx);
         }
 
         if branch_list_changed || branch_list_error_changed || tags_changed {

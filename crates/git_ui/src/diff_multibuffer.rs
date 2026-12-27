@@ -65,6 +65,8 @@ pub struct DiffMultibuffer {
     empty_label: SharedString,
     /// Changed files that couldn't be opened as text.
     not_shown: Vec<RepoPath>,
+    /// The task of the last refresh is still running when it asks for the last redraw.
+    loaded: bool,
     _task: Task<Result<()>>,
     _subscription: Subscription,
 }
@@ -165,6 +167,7 @@ impl DiffMultibuffer {
             pending_scroll: None,
             empty_label: empty_label.into(),
             not_shown: Vec::new(),
+            loaded: false,
             _task: task,
             _subscription: Subscription::join(branch_diff_subscription, editor_subscription),
         }
@@ -623,6 +626,7 @@ impl DiffMultibuffer {
     #[instrument(skip(this, cx))]
     pub(crate) async fn refresh(this: WeakEntity<Self>, cx: &mut AsyncWindowContext) -> Result<()> {
         let entries = this.update(cx, |this, cx| {
+            this.loaded = false;
             let (repo, buffers_to_load) = this.branch_diff.update(cx, |branch_diff, cx| {
                 let load_buffers = branch_diff.load_buffers(cx);
                 (branch_diff.repo().cloned(), load_buffers)
@@ -731,6 +735,7 @@ impl DiffMultibuffer {
             }
             this.pending_scroll.take();
             this.not_shown = not_shown;
+            this.loaded = true;
             cx.notify();
         })?;
 
@@ -906,7 +911,8 @@ impl Focusable for DiffMultibuffer {
 impl Render for DiffMultibuffer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_empty = self.multibuffer.read(cx).is_empty();
-        let is_loading = self.branch_diff.read(cx).is_tree_base_loading() || !self._task.is_ready();
+        let is_loading = self.branch_diff.read(cx).is_tree_base_loading()
+            || (!self.loaded && !self._task.is_ready());
         let empty_label = if self.branch_diff.read(cx).tree_diff_error().is_some() {
             SharedString::from("Could not load diff")
         } else {
