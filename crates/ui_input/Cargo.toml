@@ -18,5 +18,12 @@ component.workspace = true
 gpui.workspace = true
 ui.workspace = true
 
+[dev-dependencies]
+editor.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
+theme.workspace = true
+theme_settings.workspace = true
+
 [features]
 default = []
