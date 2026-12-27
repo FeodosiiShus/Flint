@@ -18,7 +18,7 @@ use settings::SettingsStore;
 use theme::ActiveTheme as _;
 use ui::{
     Checkbox, ChoiceCard, OPEN_FILL_OPACITY, PRESSED_FILL_OPACITY, Radio, Switch, ToggleState,
-    light_fill, prelude::*, raised_fill, separator_color,
+    light_fill, prelude::*, raised_fill,
 };
 
 type Build = fn(bool, &mut Context<Probe>) -> AnyElement;
@@ -199,7 +199,7 @@ fn an_empty_checkbox_is_a_light_box_with_an_outline(cx: &mut TestAppContext) {
         color(cx, raised_fill),
         "lighter than its surface"
     );
-    assert_eq!(mark.outline, color(cx, separator_color));
+    assert_eq!(mark.outline, color(cx, |cx| light_fill(0.5, cx)));
 }
 
 #[gpui::test]
@@ -318,6 +318,7 @@ fn a_disabled_control_ignores_the_mouse(cx: &mut TestAppContext) {
         let (probe, cx) = open(cx, false, build);
         let rest = shape_of(cx, width, 16.);
         assert!(rest.fill.is_some(), "it keeps its shape");
+        assert_eq!(rest.outline, None);
         point_at(cx, rest.bounds);
         assert_eq!(shape_of(cx, width, 16.), rest);
         cx.simulate_click(rest.bounds.center(), Modifiers::none());

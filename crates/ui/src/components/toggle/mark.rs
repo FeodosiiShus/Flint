@@ -4,8 +4,7 @@ use std::rc::Rc;
 use crate::components::button::{DISABLED_FILL_OPACITY, focus_ring_color};
 use crate::{
     ButtonStyle, OPEN_FILL_OPACITY, PRESSED_FILL_OPACITY, TOGGLE_MARK_SIDE, TOGGLE_MARK_SLOT,
-    danger_color, keyboard_focus_ring, light_fill, prelude::*, raised_fill, separator_color,
-    toggle_motion,
+    danger_color, keyboard_focus_ring, light_fill, prelude::*, raised_fill, toggle_motion,
 };
 
 /// The group of a control and its label: pointing at the label lights the control too.
@@ -108,9 +107,9 @@ impl ToggleMark {
         let outline = if self.invalid {
             danger_color(cx)
         } else if self.disabled {
-            cx.theme().colors().border_disabled
+            transparent_black()
         } else {
-            empty_outline(cx)
+            light_fill(EMPTY_OUTLINE_OPACITY, cx)
         };
         let (off, on, on_outline) = if self.disabled {
             let fills = ToggleFills::disabled(cx);
@@ -188,16 +187,8 @@ impl ToggleMark {
     }
 }
 
-/// Strong enough to be seen without the fill, which light surfaces almost swallow.
-const EMPTY_OUTLINE_OPACITY_LIGHT: f32 = 0.5;
-
-fn empty_outline(cx: &App) -> Hsla {
-    if cx.theme().appearance().is_light() {
-        gpui::black().opacity(EMPTY_OUTLINE_OPACITY_LIGHT)
-    } else {
-        separator_color(cx)
-    }
-}
+/// Strong enough to be seen without the fill, which the surfaces almost swallow.
+const EMPTY_OUTLINE_OPACITY: f32 = 0.5;
 
 /// Blue on blue would not show.
 pub(super) fn toggle_focus_color(on: bool, cx: &App) -> Hsla {
@@ -237,14 +228,25 @@ mod tests {
     use super::*;
     use crate::utils::calculate_contrast_ratio;
 
-    #[test]
-    fn the_outline_of_an_empty_mark_stands_out_on_every_light_surface() {
-        let outline = gpui::black().opacity(EMPTY_OUTLINE_OPACITY_LIGHT);
-        let frame: Hsla = gpui::rgb(0xdcdcdc).into();
-        let hovered_card = frame.blend(gpui::black().opacity(OPEN_FILL_OPACITY));
-        for surface in [gpui::white(), frame, hovered_card] {
-            let ratio = calculate_contrast_ratio(surface.blend(outline), surface);
-            assert!(ratio >= 3., "{ratio} on {surface:?}");
+    fn assert_stands_out(fill: Hsla, surfaces: [u32; 3]) {
+        for surface in surfaces {
+            let surface: Hsla = gpui::rgb(surface).into();
+            let hovered_card = surface.blend(fill.opacity(OPEN_FILL_OPACITY));
+            for behind in [surface, hovered_card] {
+                let outline = behind.blend(fill.opacity(EMPTY_OUTLINE_OPACITY));
+                let ratio = calculate_contrast_ratio(outline, behind);
+                assert!(ratio >= 3., "{ratio} on {behind:?}");
+            }
         }
+    }
+
+    #[test]
+    fn the_outline_of_an_empty_mark_stands_out_in_light_themes() {
+        assert_stands_out(gpui::black(), [0xffffff, 0xfafafa, 0xdcdcdc]);
+    }
+
+    #[test]
+    fn the_outline_of_an_empty_mark_stands_out_in_dark_themes() {
+        assert_stands_out(gpui::white(), [0x1b1c1e, 0x27282c, 0x3b414d]);
     }
 }
