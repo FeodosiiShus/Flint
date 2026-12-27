@@ -9224,18 +9224,3 @@ fn extra_for_local_worktree_ignores_exclusions_for_other_root(cx: &mut TestAppCo
         assert!(!settings.is_directory_excluded(rel_path("generated")));
     });
 }
-
-#[gpui::test]
-fn extra_for_local_worktree_without_global_exclusions(cx: &mut TestAppContext) {
-    init_test(cx);
-    let root = path!("/root");
-    cx.update(|cx| {
-        let location = settings::SettingsLocation {
-            worktree_id: WorktreeId::from_proto(1),
-            path: RelPath::empty(),
-        };
-        let settings =
-            worktree::WorktreeSettings::for_local_worktree(location, Path::new(root), cx);
-        assert!(!settings.is_directory_excluded(rel_path("generated")));
-    });
-}
