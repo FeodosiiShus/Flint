@@ -25,6 +25,7 @@ struct FolderWatch {
     folders: HashSet<PathBuf>,
     wanted: Sender<HashSet<PathBuf>>,
     _task: Task<()>,
+    _new_editors: Subscription,
 }
 
 impl DiskSync {
@@ -97,6 +98,7 @@ impl Inspector {
                 folders,
                 self.disk_sync.changes.clone(),
             )),
+            _new_editors: self.follow_new_editors(cx),
         });
         self.sync_disk_watch(cx);
     }

@@ -3,7 +3,7 @@
 use gpui::{EntityId, WeakEntity};
 use language::{BufferEvent, Rope};
 use project::{Project, buffer_store::BufferStoreEvent};
-use workspace::AppState;
+use workspace::{AppState, Workspace};
 
 use super::*;
 
@@ -45,6 +45,15 @@ pub(super) fn unsaved_text(path: &Path, cx: &App) -> Option<Rope> {
 }
 
 impl Inspector {
+    /// An editor window can open while the panel is on screen, and its files count as well.
+    pub(super) fn follow_new_editors(&self, cx: &mut Context<Self>) -> Subscription {
+        let changes = self.disk_sync.changes.clone();
+        // It is among the editors only once it is made, which is when the change is taken.
+        cx.observe_new(move |_: &mut Workspace, _, _| {
+            changes.add(|changes| changes.editor_files = true)
+        })
+    }
+
     pub(super) fn sync_editor_files(&mut self, cx: &mut Context<Self>) {
         if !self.disk_sync.is_watching() {
             return;
