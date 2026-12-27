@@ -11,8 +11,8 @@ What to use for what. The pictures are in [`elements/dark`](elements/dark) and [
 | Content of a window | `island`; `outlined_island` below a title row | radius 10, 6 px between islands; the second has its 1 px edge in `separator_color` | done |
 | Card the user acts on | `raised_card` | white 6 % (light: black 4 %), 1 px outline, radius 8 to 16 | done |
 | Code and output | `flat_card` | darker than its background, radius 8, no outline | done |
-| Menu, popover, picker | `popup_surface` | dark: solid `elevated_surface`; light: glass, blur 20 with half of it. 1 px outline, radius 12, shadow | done |
-| Dialog | `dialog_surface` | the same surface, radius 16, 480, 540 or 720 px wide, 32 px to the window's edges | done |
+| Menu, popover, picker | `popup_surface` | dark: `elevated_surface`, solid (macOS: 94 % over a blur); light: glass, blur 20 with half of it. 1 px outline, radius 12, shadow | done |
+| Dialog | `dialog_surface` | the same surface, in a dark theme filled with `background`, radius 16, 480, 540 or 720 px wide, 32 px to the window's edges | done |
 | Notification | `balloon_surface` | the same surface, radius 12, 360 px wide | done |
 | Tooltip | `tooltip_surface` | opaque, radius 8 | 4 |
 | Header over scrolling content | `bar_surface` | glass without outline and shadow | done |

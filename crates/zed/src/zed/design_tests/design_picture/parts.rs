@@ -100,12 +100,20 @@ fn corner(agents: &mut VisualTestContext, selector: &'static str, margin: f32) -
 fn draws_the_windows_of_the_design_pictures_with_parts() {
     run_design_test_with_renderer(gpui_platform::current_headless_renderer, async |cx| {
         let (mut project, _fs) = open_web_app(cx).await;
+        apply(
+            &mut project,
+            Configuration {
+                window: WINDOW,
+                scale: SCALE,
+                ..DEFAULT_CONFIGURATION
+            },
+        );
 
         let mut agents = open_parts(&mut project, steps_and_questions(), false);
         click(&mut agents, "thread-steps-1");
         click(&mut agents, "thread-tool-header-2");
         let steps = corner(&mut agents, "thread-steps-1", 8.);
-        let question = corner(&mut agents, "permission-card-0", 4.);
+        let question = corner(&mut agents, "thread-tool-5", 4.);
         let plan = corner(&mut agents, "thread-activity", 4.);
         let picture = save(&mut agents, "agents-steps");
         compare_parts(

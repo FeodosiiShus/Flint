@@ -57,8 +57,8 @@ fn surface_fills(cx: &App) -> Arc<[Hsla]> {
 /// The glass every glass surface shares: [`glass_material`] with the shadows of the surface and
 /// the specular rim along the top edge of Liquid Glass.
 ///
-/// On a dark theme the surface is solid: text behind it showed through the tint. It keeps the blur,
-/// which is what shows while the surface fades in.
+/// On a dark theme the surface is [`DARK_SURFACE_TINT`] dense, so that text behind it can't be
+/// read. It keeps the blur, which is what shows while the surface fades in.
 ///
 /// Everything painted inside leaves the theme's surface colours transparent
 /// ([`Styled::glass_fills`]), so no panel, placeholder or editor has to know it lies on glass; a
@@ -68,10 +68,24 @@ fn glass_surface<E: Styled>(this: E, fill: Hsla, mut shadows: Vec<BoxShadow>, cx
     let this = if cx.theme().appearance().is_light() {
         glass_material(this, fill)
     } else {
-        tinted_material(this, fill)
+        tinted_material(this, fill.opacity(DARK_SURFACE_TINT))
     };
     this.shadow(shadows).glass_fills(surface_fills(cx))
 }
+
+/// The fill of a window with buttons, which on a dark theme is a shade darker than a menu.
+pub fn dialog_fill(cx: &App) -> Hsla {
+    let colors = cx.theme().colors();
+    if cx.theme().appearance().is_light() {
+        colors.elevated_surface_background
+    } else {
+        colors.background
+    }
+}
+
+/// How much of a floating surface of a dark theme is its own colour. The rest is the blurred
+/// backdrop, on the one platform that draws it in a window.
+pub const DARK_SURFACE_TINT: f32 = if cfg!(target_os = "macos") { 0.94 } else { 1. };
 
 /// On a dark theme the outline is lighter than the surface itself: the theme's
 /// `border_variant` hardly shows around it.
@@ -96,16 +110,16 @@ fn surface<E: Styled + InteractiveElement>(this: E, kind: SurfaceKind, cx: &App)
         .rounded(standard.corner_radius)
         .border(standard.border_width)
         .border_color(surface_border(cx));
+    let fill = match kind {
+        SurfaceKind::Dialog => dialog_fill(cx),
+        SurfaceKind::Popup | SurfaceKind::Balloon | SurfaceKind::Tooltip => {
+            colors.elevated_surface_background
+        }
+    };
     if surface_is_glass(kind, cx) {
-        glass_surface(
-            this,
-            colors.elevated_surface_background,
-            standard.elevation.shadow(cx),
-            cx,
-        )
+        glass_surface(this, fill, standard.elevation.shadow(cx), cx)
     } else {
-        this.bg(colors.elevated_surface_background)
-            .shadow(standard.elevation.shadow(cx))
+        this.bg(fill).shadow(standard.elevation.shadow(cx))
     }
 }
 

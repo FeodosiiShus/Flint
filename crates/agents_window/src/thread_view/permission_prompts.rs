@@ -497,7 +497,7 @@ pub(super) fn question_header(title: SharedString, trailing: Option<AnyElement>,
                 .debug_selector(|| "question-title".into())
                 .child(
                     Label::new(title)
-                        .size(LabelSize::Custom(rems_from_px(15.)))
+                        .size(LabelSize::Custom(rems_from_px(15_f32)))
                         .truncate(),
                 ),
         )

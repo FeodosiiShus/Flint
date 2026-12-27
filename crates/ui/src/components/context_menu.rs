@@ -2867,12 +2867,12 @@ mod tests {
             .expect("the second entry is painted");
         assert_eq!(
             second.top() - first.top(),
-            px(26.),
-            "rows are List.rowHeight 24 plus the 1 px PopupMenu.Selection.outerInsets above and below"
+            px(28.),
+            "rows are a pill of 26 px with 1 px above and below it"
         );
 
         let row = PopupRowMetrics::for_style(PopupRowStyle::Menu);
-        assert_eq!(row.pill_height, px(24.));
+        assert_eq!(row.pill_height, px(26.));
         assert_eq!(
             POPUP_MENU_METRICS.vertical_padding,
             px(6.),

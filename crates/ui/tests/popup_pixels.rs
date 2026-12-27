@@ -224,10 +224,15 @@ fn pixels_an_opaque_surface_stays_opaque_when_the_theme_override_is_translucent(
 #[test]
 fn pixels_context_menu_rows_and_separators_follow_the_intellij_popup_metrics() {
     let mut cx = headless_app_with_popup_overrides();
-    // On a dark theme the menu is solid: nothing of the red backdrop shows through it.
+    // On a dark theme the menu is solid, or on macOS nearly so: the blurred backdrop barely
+    // shows through it.
     let (surface, selection, separator) = cx.update(|cx| {
         let colors = cx.theme().colors();
-        let surface = rgb_channels(colors.elevated_surface_background);
+        let own = rgb_channels(colors.elevated_surface_background);
+        let backdrop = rgb_channels(gpui::rgb(BACKDROP).into());
+        let surface: [f32; 3] = std::array::from_fn(|index| {
+            own[index] * ui::DARK_SURFACE_TINT + backdrop[index] * (1. - ui::DARK_SURFACE_TINT)
+        });
         let fill = ui::window_fills(cx).open;
         let fill_channels = rgb_channels(fill);
         (
@@ -289,10 +294,13 @@ fn pixels_context_menu_rows_and_separators_follow_the_intellij_popup_metrics() {
     );
 
     let pill_middle_row = pill_top + scale.pixel(row.pill_height) / 2;
-    let pill_left = (0..image.width())
+    // The outline is nearly as light as the fill of the pill, so the search starts inside it.
+    let inside = scale.pixel(menu_left + border)..scale.pixel(menu_right - border);
+    let pill_left = inside
+        .clone()
         .find(|&column| is_selection(column, pill_middle_row))
         .expect("the pill has a left edge");
-    let pill_right = (0..image.width())
+    let pill_right = inside
         .rev()
         .find(|&column| is_selection(column, pill_middle_row))
         .expect("the pill has a right edge");
