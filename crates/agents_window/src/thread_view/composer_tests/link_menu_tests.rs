@@ -175,3 +175,11 @@ async fn a_link_in_a_subagents_conversation_asks_too(cx: &mut TestAppContext) {
     click_at(cx, "MENU_ITEM-Open in Browser");
     assert_eq!(cx.opened_url().as_deref(), Some(DOCS));
 }
+
+#[gpui::test]
+async fn a_link_that_is_no_web_page_or_file_is_not_opened(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_view, cx) = start("[the app](x-app://run)", &app_state, cx);
+    click_link(cx);
+    assert_eq!(cx.opened_url(), None);
+}

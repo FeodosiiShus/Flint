@@ -4,11 +4,11 @@
     expect(file_too_long, reason = "at most 8175 lines")
 )]
 mod mappings;
-
 mod alacritty;
+#[cfg(test)]
+mod file_links;
 mod pty_info;
 pub mod terminal_settings;
-
 #[cfg(not(windows))]
 use anyhow::Context as _;
 use anyhow::{Result, bail};
