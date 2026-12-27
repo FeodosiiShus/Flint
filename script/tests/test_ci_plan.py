@@ -477,6 +477,22 @@ class ShardTest(PlanTest):
                 )
                 self.assertTrue(all(not shard.partition for shard in shards))
 
+    def test_checks_still_split_a_package_that_risks_the_job_timeout(self):
+        costs = [
+            ci_plan.PackageCost("slow", 60, 3_000),
+            ci_plan.PackageCost("ordinary", 60, 300),
+        ]
+
+        shards = ci_plan.build_shards(costs, 3, split_packages=False)
+
+        self.assertEqual(
+            sorted(shard.partition for shard in shards if shard.packages == ["slow"]),
+            ["slice:1/2", "slice:2/2"],
+        )
+        self.assertEqual(
+            [shard.packages for shard in shards if not shard.partition], [["ordinary"]]
+        )
+
     def test_short_tests_share_one_machine(self):
         budget = ci_plan.MINIMUM_SHARD_BUDGET_SECONDS
         shards = self.shards(engine=budget / 3, panel=budget / 3, ui=0, zed=0)
