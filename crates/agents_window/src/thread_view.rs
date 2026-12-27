@@ -2,15 +2,17 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1168 lines")
 )]
+mod islands;
+pub(crate) use islands::{needs_ticks, present_island};
 use std::{cell::Cell, rc::Rc};
 
 use agent_client_protocol_schema::v1::PermissionOptionKind;
 use editor::Editor;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Context, DismissEvent, Element, ElementId, Entity,
-    FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement, KeyDownEvent,
-    LayoutId, Pixels, SharedString, Style, StyleRefinement, Subscription, Task, WeakEntity, Window,
-    actions, point, px, relative, size,
+    ExternalPaths, FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement,
+    KeyDownEvent, LayoutId, Pixels, SharedString, Style, StyleRefinement, Subscription, Task,
+    WeakEntity, Window, actions, point, px, relative, size,
 };
 use settings::{Settings as _, SettingsStore};
 use theme_settings::ThemeSettings;
@@ -31,6 +33,7 @@ mod child_session_view;
 mod code_blocks;
 pub(crate) mod composer;
 mod elicitation_card;
+pub(crate) use elicitation_card::attachments::delete_answer_pictures;
 mod file_cards;
 mod find;
 mod format;
@@ -161,22 +164,6 @@ pub(crate) fn named(selector: impl Into<String>, element: impl IntoElement) -> D
         .flex_none()
         .debug_selector(move || selector)
         .child(element)
-}
-
-/// A side panel whose island has its place from the first frame on, and whose content comes in on
-/// it. An island that faded in would leave a hole in the window until it is there.
-pub(crate) fn present_island(
-    presence: &SurfacePresence,
-    id: &'static str,
-    edge: PanelEdge,
-    content: impl IntoElement,
-    cx: &App,
-) -> AnyElement {
-    if presence.is_shown() {
-        outlined_island(presence.present_side_panel(id, edge, content, cx), cx).into_any_element()
-    } else {
-        presence.present_side_panel(id, edge, outlined_island(content, cx), cx)
-    }
 }
 
 /// The chat for one agent: what it did, what it asks, and the box to answer. It only places its
@@ -415,6 +402,18 @@ impl ThreadView {
         self.composer
             .update(cx, |editor, cx| editor.handle_input(typed, window, cx));
         cx.stop_propagation();
+    }
+
+    /// A drop on the conversation is a drop on the message field.
+    fn attach_dropped(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let incoming = attachments::Incoming::Files(paths.paths().to_vec());
+        self.composer_area
+            .update(cx, |composer, cx| composer.attach(incoming, window, cx));
     }
 
     fn transcript_paste(
@@ -815,7 +814,7 @@ impl Render for ThreadView {
             .child(self.measure_room(cx))
             .on_drag_move(cx.listener(Self::drag_review_edge))
             .when(!covered, |this| {
-                this.child(
+                this.child(attachments::accept_file_drops(
                     self.with_scroll_actions(div())
                         .on_action(|_: &menu::SelectNext, window, cx| window.focus_next(cx))
                         .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
@@ -832,7 +831,8 @@ impl Render for ThreadView {
                         .min_h_0()
                         .h_full()
                         .child(outlined_island(conversation, cx)),
-                )
+                    cx.listener(Self::attach_dropped),
+                ))
             })
             .children(review)
     }
@@ -1081,17 +1081,6 @@ impl Element for Conversation {
             find.paint(window, cx);
         }
     }
-}
-
-/// Whether a clock in this thread needs a new frame.
-pub(crate) fn needs_ticks(thread: &AgentThread) -> bool {
-    matches!(thread.status, ThreadStatus::Working { .. })
-        || thread.children.any_running()
-        || thread.has_background_work()
-        || thread
-            .entries
-            .iter()
-            .any(|entry| matches!(entry, ThreadEntry::Thought { duration: None, .. }))
 }
 
 #[cfg(test)]

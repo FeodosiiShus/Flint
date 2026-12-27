@@ -408,7 +408,9 @@ impl Render for VideoView {
                             .child(
                                 Button::new("video-open-with-system", "Open in Default App")
                                     .style(ButtonStyle::Outlined)
-                                    .on_click(move |_, _, cx| cx.open_with_system(&path)),
+                                    .on_click(move |_, _, cx| {
+                                        workspace::system_open::open_with_system(&path, cx)
+                                    }),
                             ),
                     )
                 })

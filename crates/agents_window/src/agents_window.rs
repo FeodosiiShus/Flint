@@ -6003,7 +6003,7 @@ impl AgentsWindow {
         let composer_area = session.view.read(cx).composer_area.clone();
         let draft = composer_area.read(cx).draft(cx);
         composer_area.update(cx, |composer_area, cx| {
-            composer_area.suspend_queued_edit(cx)
+            composer_area.suspend_queued_edit(window, cx)
         });
         let queue = session
             .thread

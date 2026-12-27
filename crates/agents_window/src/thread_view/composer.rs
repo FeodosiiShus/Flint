@@ -6,6 +6,10 @@
     expect(file_too_long, reason = "at most 2505 lines")
 )]
 
+mod keyword_paint;
+#[cfg(test)]
+use keyword_paint::keyword_highlight_key;
+pub(crate) use keyword_paint::paint_keywords;
 mod usage_table;
 use std::{
     cell::{Cell, RefCell},
@@ -674,6 +678,9 @@ impl ComposerArea {
             self.press_enter_on_card(window, cx);
             return;
         }
+        if self.holds_refused_pictures(cx) {
+            return;
+        }
         if self.run_chooser_command(&text, window, cx) {
             self.finish_send(window, cx);
             return;
@@ -692,14 +699,18 @@ impl ComposerArea {
             if let Some((request_id, answer)) = answer {
                 match answer {
                     Ok(content) => {
+                        match self.answer_with_pictures(&request_id, &text, cx) {
+                            Some(false) => return,
+                            Some(true) => {}
+                            None => self.thread.update(cx, |thread, cx| {
+                                thread.answer_elicitation(
+                                    &request_id,
+                                    ElicitationResponse::Accept(content),
+                                    cx,
+                                )
+                            }),
+                        }
                         self.pasted_images.clear();
-                        self.thread.update(cx, |thread, cx| {
-                            thread.answer_elicitation(
-                                &request_id,
-                                ElicitationResponse::Accept(content),
-                                cx,
-                            )
-                        });
                         self.finish_send(window, cx);
                         cx.emit(ComposerEvent::Sent);
                     }
@@ -939,7 +950,12 @@ impl ComposerArea {
         self.elicitation_subscriptions = self
             .elicitation_cards
             .iter()
-            .map(|card| cx.observe(card, |_, _, cx| cx.notify()))
+            .map(|card| {
+                cx.observe_in(card, window, |this, card, window, cx| {
+                    this.take_back_answer(&card, window, cx);
+                    cx.notify();
+                })
+            })
             .collect();
         // The answered card takes its focused field with it.
         if previous
@@ -1301,6 +1317,7 @@ impl ComposerArea {
                 attached_images_strip(&self.pasted_images, &self.composer, cx)
                     .map(|strip| strip.pt(px(12.)).px(px(12.))),
             )
+            .children(self.refused_pictures_note(cx))
             .child(
                 div()
                     .pt(px(12.))
@@ -2400,55 +2417,6 @@ impl Render for UsageCard {
             container.child(usage_details_table(&self.rows))
         })
     }
-}
-
-/// Paints the words `harness` acts on in `editor`, the way its terminal does, and returns the
-/// colour layers now in use so the next call can clear the ones a change left unused.
-pub(crate) fn paint_keywords(
-    editor: &Entity<Editor>,
-    harness: Harness,
-    previous_stops: Vec<usize>,
-    cx: &mut App,
-) -> Vec<usize> {
-    let mut painted_stops = Vec::new();
-    editor.update(cx, |editor, cx| {
-        let text = editor.text(cx);
-        let letters = keywords::keyword_letters(harness, &text);
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let mut by_stop: Vec<(usize, gpui::Hsla, Vec<Range<editor::Anchor>>)> = Vec::new();
-        for letter in letters {
-            let range = snapshot.anchor_after(MultiBufferOffset(letter.range.start))
-                ..snapshot.anchor_before(MultiBufferOffset(letter.range.end));
-            match by_stop.iter_mut().find(|(stop, _, _)| *stop == letter.stop) {
-                Some((_, _, ranges)) => ranges.push(range),
-                None => by_stop.push((letter.stop, letter.color, vec![range])),
-            }
-        }
-        for (stop, color, ranges) in by_stop {
-            editor.highlight_text(
-                keyword_highlight_key(stop),
-                ranges,
-                HighlightStyle {
-                    color: Some(color),
-                    ..HighlightStyle::default()
-                },
-                cx,
-            );
-            painted_stops.push(stop);
-        }
-        for stop in previous_stops {
-            if !painted_stops.contains(&stop) {
-                editor.clear_highlights(keyword_highlight_key(stop), cx);
-            }
-        }
-    });
-    painted_stops
-}
-
-/// The composer never shows a console, so the console's numbered highlight
-/// layers give each keyword colour a layer of its own.
-fn keyword_highlight_key(stop: usize) -> HighlightKey {
-    HighlightKey::ConsoleAnsiHighlight(stop)
 }
 
 #[cfg(test)]

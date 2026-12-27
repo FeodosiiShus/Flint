@@ -15130,7 +15130,7 @@ dependencies = [
 
 [[package]]
 name = "zed"
-version = "1.40.0"
+version = "1.40.1"
 dependencies = [
  "agents_window",
  "anyhow",
