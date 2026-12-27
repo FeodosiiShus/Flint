@@ -85,6 +85,23 @@ fn the_blue_part_is_as_long_as_what_is_done(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_bar_over_its_limit_is_red_and_full(cx: &mut TestAppContext) {
+    let cx = draw(|cx| ProgressBar::new("bar", 120., 100., cx), cx);
+    assert_eq!(blue_part(cx), None);
+    let bar = bounds(cx);
+    let has_red_part = cx.update(|window, cx| {
+        let bounds = bar.scale(window.scale_factor());
+        window.painted_quads().into_iter().any(|quad| {
+            quad.bounds == bounds && quad.background.as_solid() == Some(crate::danger_color(cx))
+        })
+    });
+    assert!(
+        has_red_part,
+        "the whole bar has the red of a dangerous button"
+    );
+}
+
+#[gpui::test]
 fn without_an_end_a_piece_runs_through_the_bar(cx: &mut TestAppContext) {
     let cx = draw(|cx| ProgressBar::indeterminate("bar", cx), cx);
     let mut starts = Vec::new();

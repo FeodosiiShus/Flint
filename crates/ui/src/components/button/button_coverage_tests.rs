@@ -415,8 +415,15 @@ fn a_button_without_an_icon_shows_the_spinner_in_the_middle(cx: &mut TestAppCont
 fn a_button_that_waits_keeps_its_name(cx: &mut TestAppContext) {
     init(cx);
     let cx = cx.add_empty_window();
-    let name = cx.update(|window, cx| button().loading(true).render(window, cx).aria_label);
-    assert_eq!(name, Some("Save".into()));
+    // As the worktree picker shows it while a worktree is deleted: only the ring can be seen.
+    let name = cx.update(|window, cx| {
+        Button::new("delete-worktree", "Deleting…")
+            .loading(true)
+            .disabled(true)
+            .render(window, cx)
+            .aria_label
+    });
+    assert_eq!(name, Some("Deleting…".into()));
 }
 
 #[test]
