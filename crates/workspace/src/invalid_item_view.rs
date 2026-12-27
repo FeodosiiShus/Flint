@@ -104,7 +104,7 @@ impl Render for InvalidItemView {
                                     .child(
                                         Button::new("open-with-system", "Open in Default App")
                                             .on_click(move |_, _, cx| {
-                                                cx.open_with_system(&abs_path);
+                                                crate::system_open::open_with_system(&abs_path, cx);
                                             })
                                             .style(ButtonStyle::Outlined)
                                             .key_binding(KeyBinding::for_action(
