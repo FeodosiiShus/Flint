@@ -146,3 +146,23 @@ mod tests {
         }
     }
 }
+
+impl AgentThread {
+    /// Markdown of something the agent wrote, with its code highlighted.
+    pub(crate) fn reply_markdown(
+        source: gpui::SharedString,
+        thread: Option<&Entity<Self>>,
+        cx: &mut App,
+    ) -> Entity<Markdown> {
+        let registry = thread.and_then(|thread| thread.read(cx).language_registry.clone());
+        gpui::AppContext::new(cx, |cx| Markdown::new(source, registry, None, cx))
+    }
+
+    pub(crate) fn asked_markdown(
+        question: gpui::SharedString,
+        thread: &gpui::WeakEntity<Self>,
+        cx: &mut App,
+    ) -> Entity<Markdown> {
+        Self::reply_markdown(question, thread.upgrade().as_ref(), cx)
+    }
+}
