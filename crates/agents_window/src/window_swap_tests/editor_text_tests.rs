@@ -16,14 +16,11 @@ struct BothWindows {
     agents: WindowHandle<AgentsWindow>,
 }
 
-/// The editor with `FILE` open, and the agents window with the same file in its side panel.
-async fn file_in_both_windows(cx: &mut TestAppContext) -> BothWindows {
-    let Setup { app_state, editor } = setup(cx).await;
-    editor
-        .update(cx, |_, window, _| window.remove_window())
-        .expect("the editor is open");
-    cx.run_until_parked();
-    // The app opens files like this, so that its other windows know of them.
+/// Opens `FILE` in an editor as the app does, so that its other windows know of it.
+async fn open_editor_of_file(
+    app_state: &Arc<AppState>,
+    cx: &mut TestAppContext,
+) -> AnyWindowHandle {
     let editor: AnyWindowHandle = cx
         .update(|cx| {
             workspace::open_paths(
@@ -39,6 +36,21 @@ async fn file_in_both_windows(cx: &mut TestAppContext) -> BothWindows {
         .into();
     cx.run_until_parked();
     assert_eq!(open_file(editor, cx), Some(PathBuf::from(FILE)));
+    editor
+}
+
+fn close(window: AnyWindowHandle, cx: &mut TestAppContext) {
+    window
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("the window is open");
+    cx.run_until_parked();
+}
+
+/// The editor with `FILE` open, and the agents window with the same file in its side panel.
+async fn file_in_both_windows(cx: &mut TestAppContext) -> BothWindows {
+    let Setup { app_state, editor } = setup(cx).await;
+    close(editor, cx);
+    let editor = open_editor_of_file(&app_state, cx).await;
     press(editor, "cmd-i", cx);
     let agents = agents_window(cx);
     start_session(agents, "/code/app", "hello", cx);
@@ -141,4 +153,58 @@ async fn an_agents_write_does_not_hide_the_unsaved_text(cx: &mut TestAppContext)
     wait(cx);
     assert_eq!(text_in_panel(agents, cx).as_deref(), Some("typed a\n"));
     assert_eq!(text_on_disk(&app_state).await, "written\n");
+}
+
+#[gpui::test]
+async fn an_editor_opened_after_the_panel_is_followed(cx: &mut TestAppContext) {
+    let Setup { app_state, editor } = setup(cx).await;
+    press(editor, "cmd-i", cx);
+    let agents = agents_window(cx);
+    start_session(agents, "/code/app", "hello", cx);
+    close(editor, cx);
+    inspect_file(agents, FILE, cx);
+    turn_autosave_off(cx);
+    wait(cx);
+
+    let editor = open_editor_of_file(&app_state, cx).await;
+    type_in_editor(editor, "typed ", cx);
+    wait(cx);
+    assert_eq!(text_on_disk(&app_state).await, "a\n");
+    assert_eq!(text_in_panel(agents, cx).as_deref(), Some("typed a\n"));
+
+    close(editor, cx);
+    wait(cx);
+    assert_eq!(
+        text_in_panel(agents, cx).as_deref(),
+        Some("a\n"),
+        "the unsaved text is gone with its editor"
+    );
+    let editor = open_editor_of_file(&app_state, cx).await;
+    type_in_editor(editor, "again ", cx);
+    wait(cx);
+    assert_eq!(text_on_disk(&app_state).await, "a\n");
+    assert_eq!(text_in_panel(agents, cx).as_deref(), Some("again a\n"));
+}
+
+#[gpui::test]
+async fn a_file_opened_in_the_editor_after_the_panel_is_followed(cx: &mut TestAppContext) {
+    let BothWindows {
+        app_state,
+        editor,
+        agents,
+    } = file_in_both_windows(cx).await;
+    turn_autosave_off(cx);
+    choose_in_menu(editor, workspace::CloseActiveItem::default(), cx);
+    press(editor, "cmd-i", cx);
+    wait(cx);
+
+    let editor = open_editor_of_file(&app_state, cx).await;
+    agents
+        .update(cx, |_, window, _| window.activate_window())
+        .expect("the agents window is open");
+    cx.run_until_parked();
+    type_in_editor(editor, "typed ", cx);
+    wait(cx);
+    assert_eq!(text_on_disk(&app_state).await, "a\n");
+    assert_eq!(text_in_panel(agents, cx).as_deref(), Some("typed a\n"));
 }
