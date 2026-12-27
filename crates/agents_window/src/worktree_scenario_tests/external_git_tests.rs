@@ -210,3 +210,80 @@ async fn checkout_in_a_terminal_shows_for_a_subfolder_behind_a_symlink(cx: &mut 
     std::os::unix::fs::symlink(fixture.app.join("packages/web"), &link).expect("the link is made");
     checkouts_show_in_the_window(&link, cx).await;
 }
+
+/// Temporary: reports what one change of the index costs, and fails to show it in the CI log.
+#[gpui::test]
+#[allow(clippy::disallowed_methods)]
+async fn measure_reads_per_index_change(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut test = session_with_changes_shown(&fixture.app, cx).await;
+    let mut report = Vec::new();
+    for count in [1, 5, 20] {
+        while test.view.read_with(&test.cx, |this, _| this.sessions.len()) < count {
+            test.view.update_in(&mut test.cx, |this, window, cx| {
+                let source = this.active_session.expect("a session is active");
+                this.spawn_session(source, "more work".to_string(), None, window, cx);
+            });
+            test.cx.run_until_parked();
+        }
+        for run in 0..3 {
+            test.settle_reads().await;
+            let reads = |test: &AgentsTest| {
+                test.view.read_with(&test.cx, |this, _| {
+                    this.sessions
+                        .iter()
+                        .map(|session| {
+                            let visible = this.active_session == Some(session.id);
+                            (session.id, visible, session.checkout_reads)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            };
+            let before = reads(&test);
+            std::fs::write(fixture.app.join(format!("measure-{count}-{run}")), "one\n")
+                .expect("the file is written");
+            let started = std::time::Instant::now();
+            git(&fixture.app, &["add", "-A"]);
+            let mut after = reads(&test);
+            while after.iter().zip(&before).any(|(new, old)| new.2 == old.2)
+                && started.elapsed() < Duration::from_secs(20)
+            {
+                test.cx.run_until_parked();
+                test.cx.executor().advance_clock(Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(2));
+                after = reads(&test);
+            }
+            let (done, finished) = std::sync::mpsc::channel();
+            test.view.update(&mut test.cx, |this, cx| {
+                for (id, _, _) in &after {
+                    let done = done.clone();
+                    this.queue_git_work(*id, cx, async move |_, _| {
+                        done.send(()).ok();
+                    });
+                }
+            });
+            for _ in &after {
+                while finished.try_recv().is_err() && started.elapsed() < Duration::from_secs(40) {
+                    test.cx.run_until_parked();
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+            let elapsed = started.elapsed().as_millis();
+            let count_of = |visible: bool| {
+                after
+                    .iter()
+                    .zip(&before)
+                    .filter(|(new, _)| new.1 == visible)
+                    .map(|(new, old)| new.2 - old.2)
+                    .sum::<usize>()
+            };
+            report.push(format!(
+                "sessions={} run={run} reads_visible={} reads_hidden={} all_read_ms={elapsed}",
+                after.len(),
+                count_of(true),
+                count_of(false),
+            ));
+        }
+    }
+    panic!("MEASURE\n{}", report.join("\n"));
+}
