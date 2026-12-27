@@ -26,6 +26,8 @@ use crate::{
     multibuffer_context_lines, scroll::Autoscroll,
 };
 
+mod labels;
+
 pub(crate) enum BookmarkRowHighlights {}
 
 #[derive(Clone, Debug)]

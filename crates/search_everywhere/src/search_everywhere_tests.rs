@@ -1201,3 +1201,34 @@ async fn a_click_on_include_non_project_items_switches_it(cx: &mut TestAppContex
     cx.run_until_parked();
     assert!(picker.read_with(cx, |picker, _| picker.delegate.include_non_project_items));
 }
+
+#[gpui::test]
+async fn test_text_results_show_where_same_named_files_are(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            path!("/dir"),
+            json!({
+                "first": { "sample.txt": "qzneedle\n" },
+                "second": { "sample.txt": "qzneedle\n" },
+            }),
+        )
+        .await;
+    let project = Project::test(app_state.fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let (workspace, cx) = build_workspace(project, cx);
+
+    open_search_everywhere(Some(Tab::Text), &workspace, cx);
+    type_query(cx, "qzneedle");
+
+    assert!(
+        cx.debug_bounds("text-location:first/sample.txt:1")
+            .is_some(),
+        "the row names the folder of its file"
+    );
+    assert!(
+        cx.debug_bounds("text-location:second/sample.txt:1")
+            .is_some()
+    );
+}
