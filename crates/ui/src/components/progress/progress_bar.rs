@@ -1,90 +1,103 @@
 use documented::Documented;
-use gpui::Hsla;
+use gpui::{Animation, AnimationExt as _, Hsla};
 
-use crate::components::Label;
-use crate::prelude::*;
+use crate::{
+    INDETERMINATE_CYCLE, INDETERMINATE_SEGMENT, PROGRESS_BAR_HEIGHT, SPINNER_MAX_FPS,
+    STILL_BAR_OPACITY, danger_color, prelude::*,
+};
 
-/// A progress bar is a horizontal bar that communicates the status of a process.
-///
-/// A progress bar should not be used to represent indeterminate progress.
+/// So that the first bit of work can be seen.
+const SHORTEST_PIECE: f32 = 0.02;
+
+/// How much of some work is done. Without a known end a piece runs through the bar.
 #[derive(IntoElement, RegisterComponent, Documented)]
 pub struct ProgressBar {
     id: ElementId,
-    value: f32,
-    max_value: f32,
-    bg_color: Hsla,
+    progress: Progress,
+    track_color: Hsla,
+    done_color: Hsla,
     over_color: Hsla,
-    fg_color: Hsla,
+}
+
+enum Progress {
+    Known { value: f32, max_value: f32 },
+    Indeterminate,
 }
 
 impl ProgressBar {
     pub fn new(id: impl Into<ElementId>, value: f32, max_value: f32, cx: &App) -> Self {
+        Self::with_progress(id, Progress::Known { value, max_value }, cx)
+    }
+
+    /// A bar for work that is under way with no end in sight.
+    pub fn indeterminate(id: impl Into<ElementId>, cx: &App) -> Self {
+        Self::with_progress(id, Progress::Indeterminate, cx)
+    }
+
+    fn with_progress(id: impl Into<ElementId>, progress: Progress, cx: &App) -> Self {
         Self {
             id: id.into(),
-            value,
-            max_value,
-            bg_color: cx.theme().colors().background,
-            over_color: cx.theme().status().error,
-            fg_color: cx.theme().status().info,
+            progress,
+            track_color: cx.theme().colors().border,
+            done_color: cx.theme().colors().text_accent,
+            over_color: danger_color(cx),
         }
-    }
-
-    /// Sets the current value of the progress bar.
-    pub fn value(mut self, value: f32) -> Self {
-        self.value = value;
-        self
-    }
-
-    /// Sets the maximum value of the progress bar.
-    pub fn max_value(mut self, max_value: f32) -> Self {
-        self.max_value = max_value;
-        self
-    }
-
-    /// Sets the background color of the progress bar.
-    pub fn bg_color(mut self, color: Hsla) -> Self {
-        self.bg_color = color;
-        self
-    }
-
-    /// Sets the foreground color of the progress bar.
-    pub fn fg_color(mut self, color: Hsla) -> Self {
-        self.fg_color = color;
-        self
-    }
-
-    /// Sets the over limit color of the progress bar.
-    pub fn over_color(mut self, color: Hsla) -> Self {
-        self.over_color = color;
-        self
     }
 }
 
 impl RenderOnce for ProgressBar {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let fill_width = (self.value / self.max_value).clamp(0.02, 1.0);
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let piece = || div().h_full().rounded_full();
+        let piece = match self.progress {
+            Progress::Known { value, .. } if value <= 0. => None,
+            Progress::Known { value, max_value } => Some(
+                piece()
+                    .w(relative((value / max_value).clamp(SHORTEST_PIECE, 1.0)))
+                    .bg(if value > max_value {
+                        self.over_color
+                    } else {
+                        self.done_color
+                    })
+                    .into_any_element(),
+            ),
+            Progress::Indeterminate if cx.reduce_motion() => Some(
+                piece()
+                    .w_full()
+                    .bg(self.done_color.opacity(STILL_BAR_OPACITY))
+                    .into_any_element(),
+            ),
+            Progress::Indeterminate => Some(
+                piece()
+                    .absolute()
+                    .top_0()
+                    .w(relative(INDETERMINATE_SEGMENT))
+                    .bg(self.done_color)
+                    .with_animation(
+                        "piece",
+                        Animation::new(INDETERMINATE_CYCLE)
+                            .repeat_synced()
+                            .with_max_fps(SPINNER_MAX_FPS),
+                        |piece, delta| piece.left(relative(indeterminate_start(delta))),
+                    )
+                    .into_any_element(),
+            ),
+        };
 
         div()
-            .id(self.id.clone())
+            .id(self.id)
+            .relative()
             .w_full()
-            .h_2()
-            .p_0p5()
+            .h(PROGRESS_BAR_HEIGHT)
             .rounded_full()
-            .bg(self.bg_color)
-            .shadow(vec![gpui::BoxShadow::new(
-                px(0.),
-                px(1.),
-                gpui::black().opacity(0.08),
-            )])
-            .child(
-                div()
-                    .h_full()
-                    .rounded_full()
-                    .when(self.value > self.max_value, |div| div.bg(self.over_color))
-                    .when(self.value <= self.max_value, |div| div.bg(self.fg_color))
-                    .w(relative(fill_width)),
-            )
+            .overflow_hidden()
+            .bg(self.track_color)
+            .children(piece)
     }
+}
+
+/// Where the piece starts, so that it comes in at the left edge and leaves at the right one.
+fn indeterminate_start(delta: f32) -> f32 {
+    delta * (1. + INDETERMINATE_SEGMENT) - INDETERMINATE_SEGMENT
 }
 
 impl Component for ProgressBar {
@@ -97,46 +110,35 @@ impl Component for ProgressBar {
     }
 
     fn preview(_window: &mut Window, cx: &mut App) -> AnyElement {
-        let max_value = 180.0;
-        let container = || v_flex().w_full().gap_1();
-
-        example_group(vec![single_example(
-            "Examples",
-            v_flex()
-                .w_full()
-                .gap_2()
-                .child(
-                    container()
-                        .child(
-                            h_flex()
-                                .justify_between()
-                                .child(Label::new("0%"))
-                                .child(Label::new("Empty")),
-                        )
-                        .child(ProgressBar::new("empty", 0.0, max_value, cx)),
+        let example = |name: &'static str, bar: ProgressBar| {
+            single_example(name, bar.into_any_element()).width(px(200.))
+        };
+        v_flex()
+            .child(example_group_with_title(
+                "The end is known",
+                vec![
+                    example("Nothing yet", ProgressBar::new("nothing", 0., 100., cx)),
+                    example("A part", ProgressBar::new("part", 35., 100., cx)),
+                    example("All", ProgressBar::new("all", 100., 100., cx)),
+                    example("Over its limit", ProgressBar::new("over", 120., 100., cx)),
+                ],
+            ))
+            .child(
+                example_group_with_title(
+                    "No end in sight",
+                    vec![example(
+                        "Works",
+                        ProgressBar::indeterminate("indeterminate", cx),
+                    )],
                 )
-                .child(
-                    container()
-                        .child(
-                            h_flex()
-                                .justify_between()
-                                .child(Label::new("38%"))
-                                .child(Label::new("Partial")),
-                        )
-                        .child(ProgressBar::new("partial", max_value * 0.35, max_value, cx)),
-                )
-                .child(
-                    container()
-                        .child(
-                            h_flex()
-                                .justify_between()
-                                .child(Label::new("100%"))
-                                .child(Label::new("Complete")),
-                        )
-                        .child(ProgressBar::new("filled", max_value, max_value, cx)),
-                )
-                .into_any_element(),
-        )])
-        .into_any_element()
+                .description(
+                    "The piece runs from left to right. With Reduce Motion the whole bar is muted.",
+                ),
+            )
+            .into_any_element()
     }
 }
+
+#[cfg(test)]
+#[path = "progress_bar_tests.rs"]
+mod tests;

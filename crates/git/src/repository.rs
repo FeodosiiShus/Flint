@@ -49,6 +49,7 @@ use uuid::Uuid;
 mod fast_forward;
 mod forced_checkout;
 mod line_stats;
+mod main_worktree;
 pub use askpass::{AskPassDelegate, AskPassResult, AskPassSession};
 pub use forced_checkout::{DiscardedChanges, ForcedCheckout};
 
@@ -2271,24 +2272,6 @@ impl Worktree {
 
         dir_name.to_string()
     }
-}
-
-fn canonical_or_original(path: PathBuf) -> PathBuf {
-    std::fs::canonicalize(&path).unwrap_or(path)
-}
-
-async fn configured_work_tree(git: &GitBinary, common_dir: &Path) -> Option<PathBuf> {
-    let config_path = common_dir.join("config");
-    let work_tree = git
-        .run(&[
-            OsStr::new("config"),
-            OsStr::new("--file"),
-            config_path.as_os_str(),
-            OsStr::new("core.worktree"),
-        ])
-        .await
-        .ok()?;
-    Some(common_dir.join(work_tree))
 }
 
 fn parse_worktrees(output: &[u8], main_worktree_path: Option<&Path>) -> Vec<Worktree> {
@@ -4755,28 +4738,14 @@ impl GitRepository for RealGitRepository {
                     let stderr = String::from_utf8_lossy(&output.stderr);
                     anyhow::bail!("git worktree list failed: {stderr}");
                 }
-                if let Some(main_worktree_path) = original_repo_path_from_common_dir(&common_dir) {
-                    let main_worktree_path = canonical_or_original(main_worktree_path);
-                    return Ok(parse_worktrees(&output.stdout, Some(&main_worktree_path)));
-                }
-
-                let mut worktrees = parse_worktrees(&output.stdout, None);
-                let main_directory = if git_dir == common_dir {
-                    working_directory
-                } else {
-                    configured_work_tree(&git, &common_dir).await
-                };
-                if let Some(main_directory) = main_directory {
-                    let common_dir = canonical_or_original(common_dir);
-                    if let Some(main_worktree) = worktrees
-                        .iter_mut()
-                        .find(|worktree| worktree.path == common_dir)
-                    {
-                        main_worktree.path = canonical_or_original(main_directory);
-                        main_worktree.is_main = true;
-                    }
-                }
-                Ok(worktrees)
+                Ok(main_worktree::worktrees_with_main(
+                    &output.stdout,
+                    &git,
+                    &git_dir,
+                    &common_dir,
+                    working_directory,
+                )
+                .await)
             })
             .boxed()
     }

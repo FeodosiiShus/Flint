@@ -47,7 +47,7 @@ enum LoadingPhase {
 /// h_flex()
 ///     .child(content)
 ///     .when(self.gate.indicator_visible(), |this| {
-///         this.child(ActivityIndicator::new(ActivityIndicatorKind::Running))
+///         this.child(Spinner::new("loading"))
 ///     })
 /// ```
 pub struct LoadingGate {

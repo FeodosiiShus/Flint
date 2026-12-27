@@ -2,7 +2,7 @@ use documented::Documented;
 use gpui::{Hsla, PathBuilder, canvas, point};
 use std::f32::consts::PI;
 
-use crate::prelude::*;
+use crate::{PROGRESS_RING_STROKE, prelude::*};
 
 /// A circular progress indicator that displays progress as an arc growing clockwise from the top.
 #[derive(IntoElement, RegisterComponent, Documented)]
@@ -22,10 +22,10 @@ impl CircularProgress {
             value,
             max_value,
             size,
-            stroke_width: px(4.0),
+            stroke_width: PROGRESS_RING_STROKE,
             radius: None,
-            bg_color: cx.theme().colors().border_variant,
-            progress_color: cx.theme().status().info,
+            bg_color: cx.theme().colors().border,
+            progress_color: cx.theme().colors().text_accent,
         }
     }
 
@@ -192,40 +192,37 @@ impl Component for CircularProgress {
     }
 
     fn preview(_window: &mut Window, cx: &mut App) -> AnyElement {
-        let max_value = 100.0;
-        let container = || v_flex().items_center().gap_1();
-
-        example_group(vec![single_example(
-            "Examples",
-            h_flex()
-                .gap_6()
-                .child(
-                    container()
-                        .child(CircularProgress::new(0.0, max_value, px(48.0), cx))
-                        .child(Label::new("0%").size(LabelSize::Small)),
+        let example = |name: &'static str, percent: f32| {
+            single_example(
+                name,
+                CircularProgress::new(percent, 100., px(16.), cx).into_any_element(),
+            )
+        };
+        v_flex()
+            .child(
+                example_group_with_title(
+                    "How much is done",
+                    vec![
+                        example("Nothing yet", 0.),
+                        example("A quarter", 25.),
+                        example("Half", 50.),
+                        example("Three quarters", 75.),
+                        example("All", 100.),
+                    ],
                 )
-                .child(
-                    container()
-                        .child(CircularProgress::new(25.0, max_value, px(48.0), cx))
-                        .child(Label::new("25%").size(LabelSize::Small)),
-                )
-                .child(
-                    container()
-                        .child(CircularProgress::new(50.0, max_value, px(48.0), cx))
-                        .child(Label::new("50%").size(LabelSize::Small)),
-                )
-                .child(
-                    container()
-                        .child(CircularProgress::new(75.0, max_value, px(48.0), cx))
-                        .child(Label::new("75%").size(LabelSize::Small)),
-                )
-                .child(
-                    container()
-                        .child(CircularProgress::new(100.0, max_value, px(48.0), cx))
-                        .child(Label::new("100%").size(LabelSize::Small)),
-                )
-                .into_any_element(),
-        )])
-        .into_any_element()
+                .description("For a row, where a bar has no room."),
+            )
+            .child(example_group_with_title(
+                "In a row",
+                vec![single_example(
+                    "Before its text",
+                    h_flex()
+                        .gap_1p5()
+                        .child(CircularProgress::new(40., 100., px(16.), cx))
+                        .child(Label::new("Downloading rust-analyzer"))
+                        .into_any_element(),
+                )],
+            ))
+            .into_any_element()
     }
 }
