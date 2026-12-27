@@ -140,15 +140,15 @@ max_lines = 5787
 
 [[rules]]
 path = "crates/agents_window/src/thread_view.rs"
-max_lines = 1098
+max_lines = 1087
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/activity_bar.rs"
-max_lines = 1131
+max_lines = 1119
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/attachments.rs"
-max_lines = 1025
+max_lines = 1012
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/child_session_view.rs"
@@ -156,11 +156,11 @@ max_lines = 1773
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/composer.rs"
-max_lines = 2474
+max_lines = 2442
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/composer_tests.rs"
-max_lines = 3408
+max_lines = 3403
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/composer_tests/controls_tests.rs"
@@ -172,7 +172,7 @@ max_lines = 2277
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/elicitation_card.rs"
-max_lines = 1366
+max_lines = 1205
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/kiro_panel.rs"
@@ -1344,11 +1344,11 @@ max_lines = 20903
 
 [[rules]]
 path = "crates/worktree/src/worktree.rs"
-max_lines = 8019
+max_lines = 7978
 
 [[rules]]
 path = "crates/worktree/tests/integration/worktree_tests.rs"
-max_lines = 9240
+max_lines = 9226
 
 [[rules]]
 path = "crates/zed/src/main.rs"

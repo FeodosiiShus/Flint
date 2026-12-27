@@ -1,5 +1,6 @@
 //! Where a link in an answer leads: web pages go to the browser, files to Flint's editor.
 
+use crate::thread::FileKind;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -15,7 +16,7 @@ use gpui::{
 use ui::{ContextMenu, prelude::*};
 use url::Url;
 use util::{ResultExt as _, paths::PathWithPosition};
-use workspace::AppState;
+use workspace::{AppState, system_open};
 
 use super::timeline::Timeline;
 use crate::open_in_editor;
@@ -241,6 +242,21 @@ fn line_of_fragment(fragment: &str) -> Option<u32> {
     digits.get(..end)?.parse().ok()
 }
 
+/// Documents, archives and sounds, which the editor can't show. Installers and disk images are
+/// not among them, so that a click on what an agent sent never starts one.
+const SYSTEM_APP_EXTENSIONS: &[&str] = &[
+    "7z", "doc", "docx", "epub", "gz", "key", "numbers", "pages", "pdf", "ppt", "pptx", "tar",
+    "tgz", "xls", "xlsx", "zip",
+];
+
+fn opens_in_system_app(path: &Path) -> bool {
+    FileKind::of(path) == FileKind::Audio
+        || path.extension().is_some_and(|extension| {
+            let extension = extension.to_string_lossy().to_lowercase();
+            SYSTEM_APP_EXTENSIONS.contains(&extension.as_str())
+        })
+}
+
 /// Opens a file the user clicked in the editor window, at the line it names.
 pub(super) fn open_file(file: PathWithPosition, window: &mut Window, cx: &mut App) {
     let Some(app_state) = AppState::try_global(cx) else {
@@ -257,6 +273,18 @@ pub(super) fn open_file(file: PathWithPosition, window: &mut Window, cx: &mut Ap
             );
             if !is_on_disk.await {
                 return anyhow::Ok(());
+            }
+            if opens_in_system_app(&file.path) {
+                // A link can carry the name of a document and lead to something else.
+                let real = app_state.fs.canonicalize(&file.path).await?;
+                cx.update(|_, cx| {
+                    if opens_in_system_app(&real) {
+                        system_open::open_with_system(&real, cx);
+                    } else {
+                        cx.reveal_path(&real);
+                    }
+                })?;
+                return Ok(());
             }
             let opened = cx
                 .update(|_, cx| open_in_editor::open_paths(vec![file.path.clone()], true, cx))?

@@ -3002,9 +3002,7 @@ async fn model_picker_filtering_restores_every_model_when_cleared(cx: &mut TestA
 }
 
 #[gpui::test]
-async fn image_paste_without_image_capability_leaves_composer_without_marker(
-    cx: &mut TestAppContext,
-) {
+async fn image_paste_without_image_capability_holds_the_message_back(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = Arc::new(FakeLauncher::new(|message, agent| {
         let id = &message["id"];
@@ -3023,14 +3021,11 @@ async fn image_paste_without_image_capability_leaves_composer_without_marker(
     cx.write_to_clipboard(image);
     cx.simulate_keystrokes("cmd-v");
     cx.run_until_parked();
-    assert!(!composer_text(&view, cx).contains("[Image"));
     cx.simulate_input("just text");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    assert_eq!(
-        prompts(&launcher),
-        [json!([{"type": "text", "text": "just text"}])]
-    );
+    assert_eq!(composer_text(&view, cx), "[Image #1] just text");
+    assert!(prompts(&launcher).is_empty());
 }
 
 #[gpui::test]
