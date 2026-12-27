@@ -2,8 +2,12 @@ use documented::Documented;
 use gpui::{Animation, AnimationExt as _, Hsla};
 
 use crate::{
-    INDETERMINATE_CYCLE, INDETERMINATE_SEGMENT, PROGRESS_BAR_HEIGHT, SPINNER_MAX_FPS, prelude::*,
+    INDETERMINATE_CYCLE, INDETERMINATE_SEGMENT, PROGRESS_BAR_HEIGHT, SPINNER_MAX_FPS,
+    STILL_BAR_OPACITY, danger_color, prelude::*,
 };
+
+/// So that the first bit of work can be seen.
+const SHORTEST_PIECE: f32 = 0.02;
 
 /// How much of some work is done. Without a known end a piece runs through the bar.
 #[derive(IntoElement, RegisterComponent, Documented)]
@@ -36,47 +40,47 @@ impl ProgressBar {
             progress,
             track_color: cx.theme().colors().border,
             done_color: cx.theme().colors().text_accent,
-            over_color: cx.theme().status().error,
+            over_color: danger_color(cx),
         }
     }
 }
 
 impl RenderOnce for ProgressBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let piece = div().h_full().rounded_full();
+        let piece = || div().h_full().rounded_full();
         let piece = match self.progress {
-            Progress::Known { value, max_value } => piece
-                .w(relative((value / max_value).clamp(0.02, 1.0)))
-                .bg(if value > max_value {
-                    self.over_color
-                } else {
-                    self.done_color
-                })
-                .into_any_element(),
-            Progress::Indeterminate => {
-                let piece = piece
+            Progress::Known { value, .. } if value <= 0. => None,
+            Progress::Known { value, max_value } => Some(
+                piece()
+                    .w(relative((value / max_value).clamp(SHORTEST_PIECE, 1.0)))
+                    .bg(if value > max_value {
+                        self.over_color
+                    } else {
+                        self.done_color
+                    })
+                    .into_any_element(),
+            ),
+            Progress::Indeterminate if cx.reduce_motion() => Some(
+                piece()
+                    .w_full()
+                    .bg(self.done_color.opacity(STILL_BAR_OPACITY))
+                    .into_any_element(),
+            ),
+            Progress::Indeterminate => Some(
+                piece()
                     .absolute()
                     .top_0()
                     .w(relative(INDETERMINATE_SEGMENT))
-                    .bg(self.done_color);
-                if cx.reduce_motion() {
-                    // A repeating animation would stand at its start, where the piece is still
-                    // outside the bar.
-                    piece
-                        .left(relative((1. - INDETERMINATE_SEGMENT) / 2.))
-                        .into_any_element()
-                } else {
-                    piece
-                        .with_animation(
-                            "piece",
-                            Animation::new(INDETERMINATE_CYCLE)
-                                .repeat_synced()
-                                .with_max_fps(SPINNER_MAX_FPS),
-                            |piece, delta| piece.left(relative(indeterminate_start(delta))),
-                        )
-                        .into_any_element()
-                }
-            }
+                    .bg(self.done_color)
+                    .with_animation(
+                        "piece",
+                        Animation::new(INDETERMINATE_CYCLE)
+                            .repeat_synced()
+                            .with_max_fps(SPINNER_MAX_FPS),
+                        |piece, delta| piece.left(relative(indeterminate_start(delta))),
+                    )
+                    .into_any_element(),
+            ),
         };
 
         div()
@@ -87,7 +91,7 @@ impl RenderOnce for ProgressBar {
             .rounded_full()
             .overflow_hidden()
             .bg(self.track_color)
-            .child(piece)
+            .children(piece)
     }
 }
 
@@ -128,7 +132,7 @@ impl Component for ProgressBar {
                     )],
                 )
                 .description(
-                    "The piece runs from left to right. With Reduce Motion it stands in the middle.",
+                    "The piece runs from left to right. With Reduce Motion the whole bar is muted.",
                 ),
             )
             .into_any_element()
