@@ -6,6 +6,7 @@
     clippy::unwrap_used
 )]
 mod markdown_preview_view;
+mod reading_page;
 
 use editor::{Editor, EditorEvent, EditorPreview};
 use gpui::{App, Context, Focusable as _, Window, actions};

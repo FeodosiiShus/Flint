@@ -131,6 +131,9 @@ A Markdown file opens with its preview beside the text. Three buttons at the rig
 
 The preview follows the editor as you type and scroll. Links, images and task list checkboxes work in it. Scrolling the preview doesn't move the editor.
 
+The preview reads like a page: the text stays in a column of limited width in the middle of a wide
+tab, on a surface of its own, so that a background picture shows beside it and not behind the text.
+
 ## Links
 
 What a link does, whether in a Markdown preview, the terminal, an agent's answer, a commit
