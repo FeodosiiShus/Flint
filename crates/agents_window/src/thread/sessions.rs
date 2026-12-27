@@ -1134,7 +1134,7 @@ impl AgentThread {
                 }
             });
             set_up.detach();
-            let timer = cx.background_executor().timer(SET_UP_TIME);
+            let timer = Box::pin(acp::expiry(cx.background_executor(), SET_UP_TIME));
             let ended = futures::future::select(finished, timer).await;
             if matches!(ended, Either::Right(_)) {
                 this.update(cx, |this, cx| {
