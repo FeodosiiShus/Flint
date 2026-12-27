@@ -4,7 +4,7 @@ use gpui::{AnyElement, Bounds, Hsla, ScrollHandle, canvas, point, size};
 use smallvec::SmallVec;
 
 use crate::prelude::*;
-use crate::{PILL_TAB_GAP, SIDEBAR_INSET, TAB_ROW_HEIGHT, Tab, island_tab_metrics};
+use crate::{PILL_TAB_GAP, PillTab, SIDEBAR_INSET, TAB_ROW_HEIGHT, tab_row_button};
 
 const CUT_TAB_FADE_WIDTH: Pixels = px(24.);
 const CUT_TAB_FADE_STEP: Pixels = px(1.);
@@ -28,7 +28,6 @@ pub struct TabBar {
     end_children: SmallVec<[AnyElement; 2]>,
     scroll_handle: Option<ScrollHandle>,
     scrolled_tabs: SmallVec<[ScrolledTabs; 2]>,
-    islands: bool,
     in_header: bool,
 }
 
@@ -41,7 +40,6 @@ impl TabBar {
             end_children: SmallVec::new(),
             scroll_handle: None,
             scrolled_tabs: SmallVec::new(),
-            islands: false,
             in_header: false,
         }
     }
@@ -59,23 +57,14 @@ impl TabBar {
         self
     }
 
-    pub fn islands(mut self, islands: bool) -> Self {
-        self.islands = islands;
-        self
-    }
-
-    /// Lays the tab bar out inside a tool window header, which draws the strip's background and
-    /// bottom line itself.
+    /// Lays the tab bar out inside a tool window header, which draws the background itself.
     pub fn in_header(mut self, in_header: bool) -> Self {
         self.in_header = in_header;
         self
     }
 
-    /// The height of the strip. `islands` is the row of file tabs in the editor's island.
-    pub fn strip_height(islands: bool, cx: &App) -> Pixels {
-        if !islands {
-            return Tab::container_height(cx);
-        }
+    /// 40 px, unless the settings ask for another height.
+    pub fn strip_height(cx: &App) -> Pixels {
         let region = crate::ChromeRegion::TabBar;
         match crate::chrome_height(region, cx) {
             Some(height) => height.max(crate::chrome_fit_height(region, ButtonSize::Default, cx)),
@@ -202,11 +191,7 @@ fn render_cut_tab_fade(fade: &CutTabFade, background: Hsla) -> impl IntoElement 
         }))
 }
 
-fn cut_tab_fade_layer(
-    scrolled_tabs: ScrolledTabs,
-    background: Hsla,
-    bottom_border_width: Pixels,
-) -> impl IntoElement {
+fn cut_tab_fade_layer(scrolled_tabs: ScrolledTabs, background: Hsla) -> impl IntoElement {
     canvas(
         move |_, window, cx| {
             if window.on_glass_surface() || !background.is_opaque() {
@@ -217,7 +202,7 @@ fn cut_tab_fade_layer(
                 tab_count,
             } = scrolled_tabs;
             let viewport = scroll_handle.bounds();
-            let height = viewport.size.height - bottom_border_width;
+            let height = viewport.size.height;
             cut_tab_fades(
                 viewport,
                 scroll_handle.offset().x,
@@ -248,22 +233,12 @@ fn cut_tab_fade_layer(
 
 impl RenderOnce for TabBar {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let islands = self.islands;
         let in_header = self.in_header;
-        let classic_borders = !islands && !in_header;
         let background = if in_header {
             cx.theme().colors().panel_background
-        } else if islands {
+        } else {
             cx.theme().colors().editor_background
-        } else {
-            cx.theme().colors().tab_bar_background
         };
-        let bottom_border_width = if islands {
-            Pixels::ZERO
-        } else {
-            island_tab_metrics(cx).bottom_border_width
-        };
-        let inset_row = islands && !in_header;
         div()
             .id(self.id)
             .group("tab_bar")
@@ -274,15 +249,15 @@ impl RenderOnce for TabBar {
                 if in_header {
                     this.h_full()
                 } else {
-                    this.h(Self::strip_height(islands, cx))
-                        .bg(background)
-                        .child(crate::background_image_layer(
+                    this.h(Self::strip_height(cx)).bg(background).child(
+                        crate::background_image_layer(
                             crate::BackgroundImageTarget::EditorAndTools,
                             crate::BackgroundImageArea::Window,
                             background,
                             true,
                             gpui::Corners::default(),
-                        ))
+                        ),
+                    )
                 }
             })
             .when(!self.start_children.is_empty(), |this| {
@@ -291,11 +266,6 @@ impl RenderOnce for TabBar {
                         .flex_none()
                         .gap(DynamicSpacing::Base04.rems(cx))
                         .px(DynamicSpacing::Base06.rems(cx))
-                        .when(classic_borders, |this| {
-                            this.border_b_1()
-                                .border_r_1()
-                                .border_color(cx.theme().colors().border)
-                        })
                         .children(self.start_children),
                 )
             })
@@ -305,50 +275,34 @@ impl RenderOnce for TabBar {
                     .flex_1()
                     .h_full()
                     .overflow_x_hidden()
-                    .when(inset_row, |this| this.px(SIDEBAR_INSET))
+                    .when(!in_header, |this| this.px(SIDEBAR_INSET))
                     // Tabs keep the height of a tab strip, which a header may not have.
                     .when(in_header, |this| this.flex().items_center())
-                    .when(classic_borders, |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .border_b_1()
-                                .border_color(cx.theme().colors().border),
-                        )
-                    })
                     .child(
                         h_flex()
                             .id("tabs")
                             .flex_grow_1()
                             .overflow_x_scroll()
-                            .when(inset_row, |this| this.h_full())
-                            .when(islands, |this| this.gap(PILL_TAB_GAP))
+                            .when(!in_header, |this| this.h_full())
+                            .gap(PILL_TAB_GAP)
                             .when_some(self.scroll_handle, |cx, scroll_handle| {
                                 cx.track_scroll(&scroll_handle)
                             })
                             .children(self.children),
                     )
-                    .children(self.scrolled_tabs.into_iter().map(|scrolled_tabs| {
-                        cut_tab_fade_layer(scrolled_tabs, background, bottom_border_width)
-                    })),
+                    .children(
+                        self.scrolled_tabs
+                            .into_iter()
+                            .map(|scrolled_tabs| cut_tab_fade_layer(scrolled_tabs, background)),
+                    ),
             )
             .when(!self.end_children.is_empty(), |this| {
                 this.child(
                     h_flex()
                         .flex_none()
-                        .when(islands, |this| {
-                            this.items_center().gap(PILL_TAB_GAP).pr(SIDEBAR_INSET)
-                        })
-                        .when(classic_borders, |this| {
-                            this.gap(DynamicSpacing::Base04.rems(cx))
-                                .px(DynamicSpacing::Base06.rems(cx))
-                                .border_color(cx.theme().colors().border)
-                                .border_b_1()
-                                .border_l_1()
-                        })
+                        .items_center()
+                        .gap(PILL_TAB_GAP)
+                        .pr(SIDEBAR_INSET)
                         .children(self.end_children),
                 )
             })
@@ -369,41 +323,28 @@ impl Component for TabBar {
         or sections."
     }
 
-    fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
-        v_flex()
-            .gap_6()
-            .children(vec![
-                example_group_with_title(
-                    "Basic Usage",
-                    vec![
-                        single_example(
-                            "Empty TabBar",
-                            TabBar::new("empty_tab_bar").into_any_element(),
-                        ),
-                        single_example(
-                            "With Tabs",
-                            TabBar::new("tab_bar_with_tabs")
-                                .child(Tab::new("tab1"))
-                                .child(Tab::new("tab2"))
-                                .child(Tab::new("tab3"))
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-                example_group_with_title(
-                    "With Start and End Children",
-                    vec![single_example(
-                        "Full TabBar",
-                        TabBar::new("full_tab_bar")
-                            .start_child(Button::new("start_button", "Start"))
-                            .child(Tab::new("tab1"))
-                            .child(Tab::new("tab2"))
-                            .child(Tab::new("tab3"))
-                            .end_child(Button::new("end_button", "End"))
-                            .into_any_element(),
-                    )],
-                ),
-            ])
-            .into_any_element()
+    fn preview(_window: &mut Window, cx: &mut App) -> AnyElement {
+        let tab = |id: &'static str| PillTab::new(id).child(Label::new(id));
+        let bar = |id: &'static str| {
+            TabBar::new(id)
+                .child(tab("button.rs").toggle_state(true))
+                .child(tab("checkbox.rs"))
+                .child(tab("switch.rs"))
+        };
+        let button = |id: &'static str, icon| tab_row_button(IconButton::new(id, icon), cx);
+        let example = |name: &'static str, bar: TabBar| {
+            single_example(name, bar.into_any_element()).width(px(420.))
+        };
+        example_group(vec![
+            example("Tabs of a pane", bar("tabs")),
+            example(
+                "With buttons",
+                bar("buttons")
+                    .start_child(button("back", IconName::ArrowLeft))
+                    .end_child(button("new", IconName::Plus)),
+            ),
+        ])
+        .vertical()
+        .into_any_element()
     }
 }

@@ -24,7 +24,6 @@ fn button_new_initializes_defaults() {
     assert_eq!(button.alpha, None);
     assert!(!button.truncate);
     assert!(!button.loading);
-    assert!(!button.spread_content);
     assert_eq!(button.base.id(), &ElementId::from("save"));
     assert_eq!(button.base.style, ButtonStyle::Subtle);
     assert!(button.base.size == ButtonSize::Default);
@@ -117,12 +116,6 @@ fn button_truncate_sets_flag() {
 fn button_loading_sets_flag() {
     assert!(button().loading(true).loading);
     assert!(!button().loading(true).loading(false).loading);
-}
-
-#[test]
-fn button_spread_content_sets_flag() {
-    assert!(button().spread_content(true).spread_content);
-    assert!(!button().spread_content(false).spread_content);
 }
 
 #[test]

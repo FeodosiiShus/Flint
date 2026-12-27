@@ -105,7 +105,6 @@ impl Operation {
                 let action = RebaseAction::Start {
                     upstream: "feature".into(),
                     branch: (self == Self::RebaseOtherBranch).then(|| "side".into()),
-                    fork_point: false,
                 };
                 match repository.rebase(action, env).await? {
                     RebaseOutcome::Completed { .. } => Ok(()),
@@ -471,7 +470,6 @@ async fn a_rebase_with_nothing_to_do_ignores_local_files(cx: &mut TestAppContext
     let action = RebaseAction::Start {
         upstream: "base".into(),
         branch: None,
-        fork_point: false,
     };
     open(&main, cx).rebase(action, environment()).await.unwrap();
 
@@ -856,38 +854,6 @@ async fn a_rebase_that_is_still_running_is_never_reported_as_completed(cx: &mut 
     assert!(
         matches!(outcome, RebaseOutcome::Completed { .. }),
         "{outcome:?}"
-    );
-}
-
-#[gpui::test]
-async fn a_rebase_with_fork_point_does_not_bring_back_commits_dropped_upstream(
-    cx: &mut TestAppContext,
-) {
-    let sandbox = Sandbox::new(cx);
-    let remotes = sandbox.remotes();
-    commit_file(&remotes.teammate, "secret.txt", "secret\n", "add secret");
-    git(&remotes.teammate, &["push", "origin", "main"]);
-    git(&remotes.local, &["pull", "--no-rebase", "origin", "main"]);
-    git(&remotes.local, &["fetch", "origin"]);
-    commit_file(&remotes.local, "work.txt", "work\n", "my work");
-    git(&remotes.teammate, &["reset", "--hard", "HEAD^"]);
-    commit_file(&remotes.teammate, "clean.txt", "clean\n", "clean");
-    git(&remotes.teammate, &["push", "--force", "origin", "main"]);
-    git(&remotes.local, &["fetch", "origin"]);
-
-    let action = RebaseAction::Start {
-        upstream: "refs/remotes/origin/main".into(),
-        branch: None,
-        fork_point: true,
-    };
-    open(&remotes.local, cx)
-        .rebase(action, environment())
-        .await
-        .unwrap();
-
-    assert_eq!(
-        git(&remotes.local, &["log", "--format=%s"]),
-        "my work\nclean\nbase"
     );
 }
 

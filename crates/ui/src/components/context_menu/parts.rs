@@ -1,33 +1,32 @@
-use gpui::{AnyView, AppContext as _, EmptyView, StyledText};
+use gpui::{AppContext as _, InteractiveText, StyledText};
 
 use crate::{LabelLike, ListItem, POPUP_MENU_METRICS, PopupRowStyle, Tooltip, prelude::*};
 
-/// The text of an entry, which ends with an ellipsis where the menu is too narrow for it, and
-/// the tooltip for its row, which then has the whole text and otherwise shows nothing. Whether
-/// the text is cut off is asked only when the mouse rests on the row, so that drawing a menu
-/// measures nothing.
+/// The text of an entry, which ends with an ellipsis where the menu is too narrow for it. With
+/// `show_whole_text` a tooltip has the rest. Whether it is needed is asked only when the mouse
+/// rests on the text, so that drawing a menu measures nothing.
 pub(super) fn entry_label(
+    index: usize,
     text: SharedString,
     color: Color,
-) -> (
-    AnyElement,
-    impl Fn(&mut Window, &mut App) -> AnyView + 'static,
-) {
+    show_whole_text: bool,
+) -> AnyElement {
+    if !show_whole_text {
+        return Label::new(text).color(color).truncate().into_any_element();
+    }
     let styled_text = StyledText::new(text.clone());
     let layout = styled_text.layout().clone();
-    let label = LabelLike::new()
+    LabelLike::new()
         .color(color)
         .truncate()
-        .child(styled_text)
-        .into_any_element();
-    let whole_text = move |_: &mut Window, cx: &mut App| {
-        if layout.text() == *text {
-            cx.new(|_| EmptyView).into()
-        } else {
-            Tooltip::simple(text.clone(), cx)
-        }
-    };
-    (label, whole_text)
+        .child(
+            InteractiveText::new(("menu-entry-text", index), styled_text).tooltip(
+                move |_, _, cx| {
+                    (layout.text() != *text).then(|| cx.new(|_| Tooltip::new(text.clone())).into())
+                },
+            ),
+        )
+        .into_any_element()
 }
 
 pub(super) fn empty_menu_row() -> ListItem {

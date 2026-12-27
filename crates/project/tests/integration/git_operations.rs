@@ -1500,7 +1500,6 @@ async fn rebasing_replays_the_branch_on_the_new_base(cx: &mut TestAppContext) {
         RebaseAction::Start {
             upstream: "topic".into(),
             branch: None,
-            fork_point: false,
         },
         cx,
     )
@@ -1526,7 +1525,6 @@ async fn aborting_a_conflicted_rebase_restores_head(cx: &mut TestAppContext) {
         RebaseAction::Start {
             upstream: "topic".into(),
             branch: None,
-            fork_point: false,
         },
         cx,
     )

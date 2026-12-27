@@ -4,7 +4,10 @@ use gpui::{App, FocusHandle, Focusable, Hsla, Length};
 use std::sync::Arc;
 
 use ui::prelude::*;
-use ui::{SurfaceMotion, Tooltip, component_corner_radii, field_focus_ring};
+use ui::{
+    CloseButton, CloseButtonSize, SurfaceMotion, Tooltip, component_corner_radii, field,
+    field_focus_ring, keyboard_focus_ring,
+};
 
 use crate::ErasedEditor;
 
@@ -44,6 +47,7 @@ pub struct InputField {
     /// An optional validation error. When set, the field's border turns red
     /// and the message is shown as hint subtext below the field.
     error: Option<SharedString>,
+    search: bool,
 }
 
 impl Focusable for InputField {
@@ -71,11 +75,19 @@ impl InputField {
             tab_stop: true,
             masked: None,
             error: None,
+            search: false,
         }
     }
 
     pub fn start_icon(mut self, icon: IconName) -> Self {
         self.start_icon = Some(icon);
+        self
+    }
+
+    /// A field to search or filter with: a magnifier, and a cross once there is text.
+    pub fn search(mut self) -> Self {
+        self.search = true;
+        self.start_icon = Some(IconName::MagnifyingGlass);
         self
     }
 
@@ -143,6 +155,51 @@ impl InputField {
     }
 }
 
+impl InputField {
+    fn render_search_line(
+        &self,
+        focus_handle: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let focused = self.editor.focus_handle(cx).contains_focused(window, cx);
+        let focus_color = cx.theme().colors().border_focused;
+        let error_border = cx.theme().status().error_border;
+
+        field(cx)
+            .debug_selector(|| "SEARCH_FIELD".into())
+            .track_focus(focus_handle)
+            .w_full()
+            .min_w(self.min_width)
+            .when(self.error.is_some(), |this| this.border_color(error_border))
+            .when(focused, |this| {
+                this.shadow(vec![keyboard_focus_ring(focus_color)])
+            })
+            .children(
+                self.start_icon
+                    .map(|icon| Icon::new(icon).size(IconSize::Small).color(Color::Muted)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.editor.render(window, cx)),
+            )
+            .when(self.editor.has_text(cx), |this| {
+                this.child(
+                    CloseButton::new("clear-search", CloseButtonSize::Inline)
+                        .aria_label("Clear")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.editor.clear(window, cx);
+                            window.focus(&this.editor.focus_handle(cx), cx);
+                            cx.notify();
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+}
+
 impl Render for InputField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editor = self.editor.clone();
@@ -180,64 +237,70 @@ impl Render for InputField {
             .when_some(self.label.clone(), |this, label| {
                 this.child(Label::new(label).size(self.label_size))
             })
-            .child(
-                h_flex()
-                    .track_focus(&configured_handle)
-                    .min_w(self.min_width)
-                    .min_h_8()
-                    .w_full()
-                    .px_2()
-                    .py_1p5()
-                    .flex_grow_1()
-                    .text_color(style.text_color)
-                    .rounded(corner_radius)
-                    .bg(style.background_color)
-                    .border_1()
-                    .border_color(style.border_color)
-                    .relative()
-                    .when(has_error, |this| this.border_color(error_border))
-                    .when_some(self.start_icon, |this, icon| {
-                        this.gap_1()
-                            .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
-                    })
-                    .child(self.editor.render(window, cx))
-                    .when_some(self.masked, |this, is_masked| {
-                        this.child(
-                            IconButton::new(
-                                "toggle-masked",
-                                if is_masked {
-                                    IconName::Eye
-                                } else {
-                                    IconName::EyeOff
-                                },
+            .map(|this| {
+                if self.search {
+                    return this.child(self.render_search_line(&configured_handle, window, cx));
+                }
+                this.child(
+                    h_flex()
+                        .track_focus(&configured_handle)
+                        .min_w(self.min_width)
+                        .min_h_8()
+                        .w_full()
+                        .px_2()
+                        .py_1p5()
+                        .flex_grow_1()
+                        .text_color(style.text_color)
+                        .rounded(corner_radius)
+                        .bg(style.background_color)
+                        .border_1()
+                        .border_color(style.border_color)
+                        .relative()
+                        .when(has_error, |this| this.border_color(error_border))
+                        .when_some(self.start_icon, |this, icon| {
+                            this.gap_1()
+                                .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+                        })
+                        .child(self.editor.render(window, cx))
+                        .when_some(self.masked, |this, is_masked| {
+                            this.child(
+                                IconButton::new(
+                                    "toggle-masked",
+                                    if is_masked {
+                                        IconName::Eye
+                                    } else {
+                                        IconName::EyeOff
+                                    },
+                                )
+                                .icon_size(IconSize::Small)
+                                .icon_color(Color::Muted)
+                                .tooltip(Tooltip::text(if is_masked { "Show" } else { "Hide" }))
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        if let Some(ref mut masked) = this.masked {
+                                            *masked = !*masked;
+                                            this.editor.set_masked(*masked, window, cx);
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
                             )
-                            .icon_size(IconSize::Small)
-                            .icon_color(Color::Muted)
-                            .tooltip(Tooltip::text(if is_masked { "Show" } else { "Hide" }))
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    if let Some(ref mut masked) = this.masked {
-                                        *masked = !*masked;
-                                        this.editor.set_masked(*masked, window, cx);
-                                        cx.notify();
-                                    }
-                                },
-                            )),
-                        )
-                    })
-                    .when(
-                        !has_error && editor.focus_handle(cx).contains_focused(window, cx),
-                        |this| {
-                            this.border_color(gpui::transparent_black())
-                                .child(field_focus_ring(
-                                    ("input-focus", cx.entity_id()),
-                                    corner_radius,
-                                    style.border_color,
-                                    cx,
-                                ))
-                        },
-                    ),
-            )
+                        })
+                        .when(
+                            !has_error && editor.focus_handle(cx).contains_focused(window, cx),
+                            |this| {
+                                this.border_color(gpui::transparent_black()).child(
+                                    field_focus_ring(
+                                        ("input-focus", cx.entity_id()),
+                                        corner_radius,
+                                        style.border_color,
+                                        cx,
+                                    ),
+                                )
+                            },
+                        ),
+                )
+            })
             .when_some(self.error.clone(), |this, error| {
                 this.child(SurfaceMotion::ROW.present(
                     ("input-error", cx.entity_id()),
@@ -269,8 +332,19 @@ impl Component for InputField {
                 .label_size(LabelSize::Default)
         });
 
+        let search = cx.new(|cx| InputField::new(window, cx, "Search…").search());
+        let filled = cx.new(|cx| {
+            let field = InputField::new(window, cx, "Search…").search();
+            field.set_text("pascal", window, cx);
+            field
+        });
+
         v_flex()
             .gap_6()
+            .child(example_group(vec![
+                single_example("Search", div().child(search).into_any_element()),
+                single_example("Search with Text", div().child(filled).into_any_element()),
+            ]))
             .children(vec![example_group(vec![
                 single_example(
                     "Small Label (Default)",

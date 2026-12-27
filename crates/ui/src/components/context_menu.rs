@@ -1592,7 +1592,6 @@ impl ContextMenu {
                 SubmenuState::Open(open_submenu) if open_submenu.item_index == ix
             );
 
-        let (label_text, whole_text) = entry_label(label.clone(), Color::Default);
         div()
             .id(("context-menu-submenu-trigger", ix))
             .debug_selector(|| format!("MENU_ITEM-{}", label))
@@ -1618,13 +1617,12 @@ impl ContextMenu {
             }))
             .child(
                 ListItem::new(ix)
-                    .tooltip(whole_text)
                     .inset(true)
                     .popup_row_style(PopupRowStyle::Menu)
                     .spacing(self.spacing)
                     .aria_role(Role::MenuItem)
                     .when(is_active_descendant, |item| item.aria_active_descendant())
-                    .aria_label(label)
+                    .aria_label(label.clone())
                     .toggle_state(toggle_state)
                     .child(
                         canvas(
@@ -1726,7 +1724,7 @@ impl ContextMenu {
                                 .min_w_0()
                                 .gap_2()
                                 .justify_between()
-                                .child(label_text)
+                                .child(entry_label(ix, label, Color::Default, true))
                                 .child(
                                     Icon::new(IconName::ChevronRight)
                                         .size(IconSize::Small)
@@ -1896,7 +1894,12 @@ impl ContextMenu {
             None
         };
 
-        let (label_text, whole_text) = entry_label(label.clone(), label_color);
+        let label_text = entry_label(
+            ix,
+            label.clone(),
+            label_color,
+            documentation_aside.is_none(),
+        );
         let label_element = match end_icon {
             Some(end_icon) => h_flex()
                 .min_w_0()
@@ -1942,9 +1945,6 @@ impl ContextMenu {
             .child(
                 ListItem::new(ix)
                     .group_name("label_container")
-                    .when(documentation_aside.is_none(), |item| {
-                        item.tooltip(whole_text)
-                    })
                     .inset(true)
                     .popup_row_style(PopupRowStyle::Menu)
                     .spacing(self.spacing)
@@ -2070,9 +2070,7 @@ impl ContextMenu {
                                     div()
                                         .flex_none()
                                         .ml_4()
-                                        .child(
-                                            binding.color(Color::Placeholder).disabled(*disabled),
-                                        )
+                                        .child(binding.disabled(*disabled))
                                         .when(
                                             *disabled && documentation_aside.is_some(),
                                             |parent| parent.invisible(),
@@ -2880,7 +2878,6 @@ mod tests {
             "the first pill still starts 7 px below the border"
         );
     }
-
     #[test]
     fn icon_column_is_reserved_only_when_an_entry_or_submenu_has_a_start_icon() {
         let plain = || ContextMenuItem::Entry(ContextMenuEntry::new("Plain"));

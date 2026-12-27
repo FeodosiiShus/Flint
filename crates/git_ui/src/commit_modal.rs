@@ -508,9 +508,8 @@ impl CommitModal {
 
         let focus_handle = self.commit_editor.focus_handle(cx);
 
-        let close_kb_hint = ui::KeyBinding::for_action(&menu::Cancel, cx).map(|close_kb| {
-            KeybindingHint::new(close_kb, cx.theme().colors().editor_background).suffix("Cancel")
-        });
+        let close_kb_hint = ui::KeyBinding::for_action(&menu::Cancel, cx)
+            .map(|close_kb| KeybindingHint::new(close_kb).suffix("Cancel"));
 
         h_flex()
             .group("commit_editor_footer")

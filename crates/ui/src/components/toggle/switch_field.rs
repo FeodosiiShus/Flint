@@ -109,6 +109,7 @@ impl RenderOnce for SwitchField {
 
         h_flex()
             .id((self.id.clone(), "container"))
+            .group(super::TOGGLE_GROUP)
             .when(!self.disabled, |this| {
                 this.hover(|this| this.cursor_pointer())
             })
@@ -140,6 +141,7 @@ impl RenderOnce for SwitchField {
             })
             .child(
                 Switch::new((self.id.clone(), "switch"), self.toggle_state)
+                    .without_group()
                     .disabled(self.disabled)
                     .when_some(
                         self.tab_index.filter(|_| !self.disabled),

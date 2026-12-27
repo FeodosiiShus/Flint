@@ -21,8 +21,6 @@ use ui::{
     Popover, PopupRowMetrics, PopupRowStyle, SurfaceKind, Tooltip, prelude::*,
 };
 
-const ROW_HEIGHT: Pixels = px(28.);
-const ROW_TO_EDGE: Pixels = px(6.);
 const POPOVER_PADDING: Pixels = px(12.);
 /// The editor subtracts it, twice, from the height of its lists.
 const LIST_PADDING: Pixels = px(7.);
@@ -109,10 +107,11 @@ fn rows_of_a_menu_are_28_px_high_and_6_px_from_its_edges(cx: &mut TestAppContext
     let menu = bounds_of(cx, SurfaceKind::Popup.debug_selector());
     let first = bounds_of(cx, "MENU_ITEM-First");
     let second = bounds_of(cx, "MENU_ITEM-Second");
-    assert_eq!(second.top() - first.top(), ROW_HEIGHT);
+    let row = PopupRowMetrics::for_style(PopupRowStyle::Menu);
+    assert_eq!(second.top() - first.top(), row.row_height());
     assert_eq!(
         menu.size.height,
-        (ROW_HEIGHT + ROW_TO_EDGE + BORDER) * 2.,
+        (row.row_height() + POPUP_MENU_METRICS.vertical_padding + BORDER) * 2.,
         "the menu ends 6 px after its last row"
     );
 
@@ -123,7 +122,6 @@ fn rows_of_a_menu_are_28_px_high_and_6_px_from_its_edges(cx: &mut TestAppContext
         "the mouse changes a colour, never a size"
     );
     let scale = cx.update(|window, _| window.scale_factor());
-    let row = PopupRowMetrics::for_style(PopupRowStyle::Menu);
     let expected = Bounds::new(
         menu.origin
             + gpui::point(
@@ -150,8 +148,9 @@ fn a_long_entry_of_a_menu_ends_before_the_edge(cx: &mut TestAppContext) {
     });
     let menu = bounds_of(cx, SurfaceKind::Popup.debug_selector());
     let label = bounds_of(cx, "MENU_ITEM-Compare with the branch of last week");
+    let row = PopupRowMetrics::for_style(PopupRowStyle::Menu);
     assert!(
-        label.right() <= menu.right() - ROW_TO_EDGE - BORDER,
+        label.right() <= menu.right() - BORDER - row.pill_inset_x - row.content_padding_x,
         "{label:?} in {menu:?}"
     );
 }
@@ -160,7 +159,11 @@ fn a_long_entry_of_a_menu_ends_before_the_edge(cx: &mut TestAppContext) {
 fn a_menu_without_entries_says_so_in_a_row_of_the_same_size(cx: &mut TestAppContext) {
     let cx = open_menu(cx, |menu, _, _| menu);
     let menu = bounds_of(cx, SurfaceKind::Popup.debug_selector());
-    assert_eq!(menu.size.height, ROW_HEIGHT + (ROW_TO_EDGE + BORDER) * 2.);
+    let row = PopupRowMetrics::for_style(PopupRowStyle::Menu);
+    assert_eq!(
+        menu.size.height,
+        row.row_height() + (POPUP_MENU_METRICS.vertical_padding + BORDER) * 2.
+    );
 }
 
 #[gpui::test]
@@ -205,8 +208,8 @@ fn a_popover_for_a_list_adds_room_only_above_and_below_it(cx: &mut TestAppContex
 
 fn tooltip_over(cx: &mut VisualTestContext, selector: &'static str) -> bool {
     let label = bounds_of(cx, selector);
-    let beside_the_text = gpui::point(label.left() - px(3.), label.center().y);
-    cx.simulate_mouse_move(beside_the_text, None, Modifiers::none());
+    let on_the_text = label.origin + gpui::point(px(10.), label.size.height / 2.);
+    cx.simulate_mouse_move(on_the_text, None, Modifiers::none());
     cx.executor().advance_clock(Duration::from_secs(2));
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();

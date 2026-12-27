@@ -158,6 +158,7 @@ pub struct PopoverMenu<M: ManagedView> {
     trigger_handle: Option<PopoverMenuHandle<M>>,
     on_open: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     full_width: bool,
+    fits_trigger: bool,
 }
 
 impl<M: ManagedView> PopoverMenu<M> {
@@ -174,11 +175,17 @@ impl<M: ManagedView> PopoverMenu<M> {
             trigger_handle: None,
             on_open: None,
             full_width: false,
+            fits_trigger: false,
         }
     }
 
     pub fn full_width(mut self, full_width: bool) -> Self {
         self.full_width = full_width;
+        self
+    }
+
+    pub fn fits_trigger(mut self) -> Self {
+        self.fits_trigger = true;
         self
     }
 
@@ -512,6 +519,10 @@ impl<M: ManagedView> Element for PopoverMenu<M> {
                 element_state.owner.set(Some(window.current_view()));
                 let mut menu_layout_id = None;
 
+                let trigger_width = element_state
+                    .child_bounds
+                    .map(|bounds| bounds.size.width)
+                    .unwrap_or(px(0.));
                 let menu_element = element_state.menu.borrow().as_ref().map(|open_menu| {
                     let offset = self.resolved_offset(window);
                     let mut anchored = anchored()
@@ -524,7 +535,13 @@ impl<M: ManagedView> Element for PopoverMenu<M> {
                     if let Some(attach_point) = attach_point {
                         anchored = anchored.position(attach_point + offset);
                     }
-                    let anchored = anchored.child(div().occlude().child(open_menu.menu.clone()));
+                    let menu_container = div()
+                        .occlude()
+                        .when(self.fits_trigger, |this| {
+                            this.min_w(trigger_width.max(px(200.)))
+                        })
+                        .child(open_menu.menu.clone());
+                    let anchored = anchored.child(menu_container);
                     let positioned = match self.left_side_distance.zip(attach_point) {
                         Some((left_side_distance, attach_point)) => CrampedSideMenu {
                             anchored,

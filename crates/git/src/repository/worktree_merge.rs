@@ -42,5 +42,38 @@ pub(super) async fn merge_in_worktree(
             });
         }
     }
-    Err(git_failure_from_output(&output))
+    let mut error = git_failure_from_output(&output);
+    if let Some(GitFailure {
+        kind: GitFailureKind::LocalChangesWouldBeOverwritten { files },
+        ..
+    }) = error.downcast_mut::<GitFailure>()
+        && files.is_empty()
+    {
+        *files = staged_files(&git, &env).await?;
+    }
+    Err(error)
+}
+
+/// Git refuses a merge because of any staged file, but puts all their names on one line, where a
+/// name with a space can't be told from two names.
+async fn staged_files(git: &GitBinary, env: &HashMap<String, String>) -> Result<Vec<String>> {
+    let output = ensure_git_success(
+        git.build_stable_command_with_env(
+            &[
+                "diff",
+                "--cached",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                "HEAD",
+            ],
+            env,
+        )
+        .output()
+        .await?,
+    )?;
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .split_terminator('\0')
+        .map(str::to_owned)
+        .collect())
 }

@@ -8,7 +8,8 @@ use smallvec::SmallVec;
 
 use crate::{
     ButtonMetrics, DynamicSpacing, ElevationIndex, HOVER_FILL_OPACITY, OPEN_FILL_OPACITY,
-    PRESSED_FILL_OPACITY, danger_color, keyboard_focus_ring, light_fill, prelude::*, ui_density,
+    PRESSED_FILL_OPACITY, danger_color, keyboard_focus_ring, light_fill, prelude::*, raised_fill,
+    ui_density,
 };
 
 const TINT_FILL_OPACITY: f32 = 0.14;
@@ -130,6 +131,7 @@ pub enum ButtonStyle {
     /// Looks like [`Self::Ghost`].
     #[default]
     Subtle,
+    Field,
     /// Text or an icon that never gets a fill.
     Transparent,
 }
@@ -214,6 +216,12 @@ impl ButtonStyle {
                 ButtonFills::tinted(danger, Some(danger))
             }
             ButtonStyle::Tinted(tint) => ButtonFills::tinted(Color::from(tint).color(cx), None),
+            ButtonStyle::Field => ButtonFills {
+                rest: raised_fill(cx),
+                hover: light_fill(OPEN_FILL_OPACITY, cx),
+                pressed: light_fill(PRESSED_FILL_OPACITY, cx),
+                text: None,
+            },
             ButtonStyle::Ghost | ButtonStyle::Subtle | ButtonStyle::OutlinedCustom(_) => {
                 ButtonFills {
                     rest: transparent_black(),
@@ -244,6 +252,7 @@ impl ButtonStyle {
             | ButtonStyle::Danger
             | ButtonStyle::Filled
             | ButtonStyle::Tinted(_)
+            | ButtonStyle::Field
             | ButtonStyle::Outlined
             | ButtonStyle::OutlinedGhost => true,
             ButtonStyle::Ghost

@@ -42,6 +42,7 @@ pub struct Switch {
     label_size: LabelSize,
     label_color: Color,
     full_width: bool,
+    grouped: bool,
     key_binding: Option<KeyBinding>,
     tab_index: Option<isize>,
     aria_label: Option<SharedString>,
@@ -61,6 +62,7 @@ impl Switch {
             label_size: LabelSize::Default,
             label_color: Color::Default,
             full_width: false,
+            grouped: true,
             key_binding: None,
             tab_index: None,
             aria_label: None,
@@ -109,6 +111,11 @@ impl Switch {
 
     pub fn full_width(mut self, full_width: bool) -> Self {
         self.full_width = full_width;
+        self
+    }
+
+    pub(crate) fn without_group(mut self) -> Self {
+        self.grouped = false;
         self
     }
 
@@ -282,7 +289,7 @@ impl RenderOnce for Switch {
 
         h_flex()
             .id(self.id)
-            .group(TOGGLE_GROUP)
+            .when(self.grouped, |this| this.group(TOGGLE_GROUP))
             .map(|this| {
                 if disabled {
                     this.cursor_not_allowed()
