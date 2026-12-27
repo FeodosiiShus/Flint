@@ -197,7 +197,8 @@ async fn a_slash_lists_the_commands_the_agent_last_announced_for_the_folder(
 async fn the_start_page_branch_follows_a_checkout_made_elsewhere(cx: &mut TestAppContext) {
     let app_state = folders(cx).await;
     let fs = app_state.fs.as_fake();
-    fs.insert_tree("/code/repository", json!({".git": {}})).await;
+    fs.insert_tree("/code/repository", json!({".git": {}}))
+        .await;
     let dot_git = std::path::Path::new("/code/repository/.git");
     fs.set_branch_name(dot_git, Some("main"));
     let (view, mut cx) = open(
@@ -219,7 +220,8 @@ async fn the_start_page_branch_follows_a_checkout_made_elsewhere(cx: &mut TestAp
             format!("ref: refs/heads/{branch}").into_bytes(),
         )
         .await;
-        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
         assert_eq!(shown(&view, &mut cx).as_deref(), Some(branch));
     }

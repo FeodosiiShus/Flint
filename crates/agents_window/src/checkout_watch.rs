@@ -3,10 +3,12 @@
 use std::{ffi::OsStr, path::PathBuf, time::Duration};
 
 use futures::StreamExt as _;
-use gpui::{AppContext as _, Context, Task};
+use gpui::{AppContext as _, AsyncApp, Context, Task, WeakEntity};
 use util::ResultExt as _;
 
-use crate::{AgentsWindow, CHECKOUT_MAX_AGE, thread_store::ThreadId, worktree};
+use crate::{
+    AgentsWindow, CHECKOUT_MAX_AGE, CheckoutMode, FolderCheckouts, thread_store::ThreadId, worktree,
+};
 
 const WATCH_LATENCY: Duration = Duration::from_millis(100);
 
@@ -69,5 +71,129 @@ impl AgentsWindow {
                 }
             }
         })
+    }
+
+    /// Reads which worktrees the folder's repository has, for the start page, and reads them
+    /// again when its `HEAD` changes.
+    pub(crate) fn read_checkouts(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        let fs = self.app_state.fs.clone();
+        let git_binary = self.services.git_binary.clone();
+        self._refresh_checkouts = cx.spawn(async move |this, cx| {
+            let repository = cx
+                .background_spawn({
+                    let (fs, folder) = (fs.clone(), folder.clone());
+                    async move {
+                        worktree::repository_for_folder(fs.as_ref(), &folder, git_binary.as_deref())
+                            .await
+                            .log_err()
+                            .flatten()
+                    }
+                })
+                .await;
+            // Watched before the first reading, so that no checkout falls between the two.
+            let mut watch = None;
+            if let Some(found) = &repository {
+                let git_directory = found.repository.path();
+                let git_directory = fs
+                    .canonicalize(&git_directory)
+                    .await
+                    .log_err()
+                    .unwrap_or(git_directory);
+                let (events, watcher) = fs.watch(&git_directory, WATCH_LATENCY).await;
+                watch = Some((git_directory, events, watcher));
+            }
+            loop {
+                let checkouts = cx
+                    .background_spawn({
+                        let fs = fs.clone();
+                        let repository = repository
+                            .as_ref()
+                            .map(|found| (found.repository.clone(), found.work_directory.clone()));
+                        async move {
+                            let Some((repository, work_directory)) = repository else {
+                                return FolderCheckouts::default();
+                            };
+                            FolderCheckouts {
+                                is_repository: true,
+                                worktrees: worktree::list_present_worktrees(
+                                    fs.as_ref(),
+                                    repository.as_ref(),
+                                )
+                                .await
+                                .log_err()
+                                .unwrap_or_default(),
+                                work_directory: Some(work_directory),
+                            }
+                        }
+                    })
+                    .await;
+                Self::show_checkouts(&this, &folder, checkouts, cx);
+                let Some((git_directory, events, _watcher)) = &mut watch else {
+                    break;
+                };
+                loop {
+                    let Some(events) = events.next().await else {
+                        return;
+                    };
+                    if events.iter().any(|event| {
+                        event.path.parent() == Some(git_directory.as_path())
+                            && event.path.file_name() == Some(OsStr::new("HEAD"))
+                    }) {
+                        break;
+                    }
+                }
+            }
+        });
+        cx.notify();
+    }
+
+    fn show_checkouts(
+        this: &WeakEntity<Self>,
+        folder: &PathBuf,
+        checkouts: FolderCheckouts,
+        cx: &mut AsyncApp,
+    ) {
+        let window_handle = this
+            .update(cx, |this, cx| {
+                if this.selected_folder.as_ref() != Some(folder) {
+                    return None;
+                }
+                let worktrees_changed = this.checkouts_folder.as_ref() == Some(folder)
+                    && this.checkouts.worktrees != checkouts.worktrees;
+                if !checkouts.is_repository {
+                    this.checkout_mode = CheckoutMode::Local;
+                }
+                if this.selected_worktree.as_ref().is_some_and(|selected| {
+                    !checkouts
+                        .worktrees
+                        .iter()
+                        .any(|worktree| &worktree.path == selected)
+                }) {
+                    this.selected_worktree = None;
+                }
+                this.checkouts = checkouts;
+                this.checkouts_folder = Some(folder.clone());
+                cx.notify();
+                Some((this.window_handle, worktrees_changed))
+            })
+            .ok()
+            .flatten();
+        let Some((window_handle, worktrees_changed)) = window_handle else {
+            return;
+        };
+        cx.update_window(window_handle, |_, window, cx| {
+            this.update(cx, |this, cx| {
+                this.sync_worktree_form(window, cx);
+                // The form says which worktree holds a branch or a folder.
+                if worktrees_changed && let Some(form) = this.worktree_form.clone() {
+                    form.update(cx, |form, cx| {
+                        if let Some(repository) = form.repository().cloned() {
+                            form.select_repository(repository, window, cx);
+                        }
+                    });
+                }
+            })
+        })
+        .log_err();
     }
 }

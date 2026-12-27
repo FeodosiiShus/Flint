@@ -20,7 +20,7 @@ max_lines = 1500
 
 [[rules]]
 path = "crates/agents_window/src/agents_window.rs"
-max_lines = 7712
+max_lines = 7633
 
 [[rules]]
 path = "crates/agents_window/src/flicker_tests.rs"
