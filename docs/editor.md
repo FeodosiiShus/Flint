@@ -45,7 +45,7 @@ Flint keeps a copy of each file you save, as it was before your edit and after i
 
 Copies are kept for 5 days, up to 200 MB in all. The oldest go first, and copies that another program wrote over go after the others. The newest copy of every file is never removed, also after 5 days, so the folder can grow past 200 MB.
 
-Files that match `private_files` are never copied. In the Settings window this is **Editor → Auto Save → Keep File History**. To keep no copies at all, which also removes the existing ones:
+Files that match `private_files` are never copied; copies made before a file matched stay until they expire, and the newest one stays. In the Settings window this is **Editor → Auto Save → Keep File History**. To keep no copies at all, which also removes the existing ones:
 
 ```json [settings]
 {
