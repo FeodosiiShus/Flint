@@ -109,8 +109,8 @@ The preview follows the editor as you type and scroll. Links, images and task li
 
 ## Links
 
-A click on a link in a Markdown preview, in the terminal or in an agent's answer depends on the
-kind of address:
+What a link does, whether in a Markdown preview, the terminal, an agent's answer, a commit
+message, a diagnostic or a file you edit, depends on the kind of address:
 
 | Address | What happens |
 | --- | --- |

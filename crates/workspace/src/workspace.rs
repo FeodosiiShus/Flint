@@ -55,7 +55,7 @@ pub use multi_workspace::{
     SidebarSide, ToggleWorkspaceSidebar,
 };
 pub use path_list::{PathList, SerializedPathList};
-pub use system_open::open_link;
+pub use system_open::{follow_link, open_link};
 pub use toast_layer::{ToastAction, ToastLayer, ToastView};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -987,7 +987,7 @@ pub fn init(app_state: Arc<AppState>, cx: &mut App) {
     toast_layer::init(cx);
     welcome::init(cx);
     history_manager::init(app_state.fs.clone(), cx);
-
+    cx.set_global(markdown::link_opener::LinkOpener(follow_link));
     cx.on_app_quit(flush_windows_serialization_on_quit).detach();
 
     cx.on_action(|_: &CloseWindow, cx| Workspace::close_global(cx))

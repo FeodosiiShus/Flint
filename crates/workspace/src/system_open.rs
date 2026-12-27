@@ -13,8 +13,11 @@ use gpui::{
 };
 use url::Url;
 
-use crate::notifications::{
-    NotificationId, show_app_notification, simple_message_notification::MessageNotification,
+use crate::{
+    Workspace,
+    notifications::{
+        NotificationId, show_app_notification, simple_message_notification::MessageNotification,
+    },
 };
 
 const PROGRAM_EXTENSIONS: &[&str] = &[
@@ -227,6 +230,18 @@ pub fn open_link(link: &str, window: &mut Window, cx: &mut App) {
         cx.open_url(&address);
     } else {
         ask_about(address, !is_only_copied(&scheme), window, cx);
+    }
+}
+
+/// Follows a link that a file, a language server or a document holds: a file opens in the
+/// editor, and anything else goes where [`open_link`] sends it.
+pub fn follow_link(link: &str, window: &mut Window, cx: &mut App) {
+    if let Some(workspace) = Workspace::for_window(window, cx) {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_url_or_file(link, None, window, cx)
+        });
+    } else {
+        open_link(link, window, cx);
     }
 }
 
