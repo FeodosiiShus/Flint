@@ -211,6 +211,25 @@ async fn checkout_in_a_terminal_shows_for_a_subfolder_behind_a_symlink(cx: &mut 
     checkouts_show_in_the_window(&link, cx).await;
 }
 
+#[gpui::test]
+async fn checkout_in_a_terminal_shows_for_a_submodule(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (_, submodule) = fixture.submodule();
+    git(&submodule, &["checkout", "-B", "main"]);
+    checkouts_show_in_the_window(&submodule, cx).await;
+}
+
+#[gpui::test]
+async fn checkout_in_a_terminal_shows_for_a_folder_whose_git_directory_is_a_symlink(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let store = fixture.root.join("store");
+    std::fs::rename(fixture.app.join(".git"), &store).expect("the Git directory moves");
+    std::os::unix::fs::symlink(&store, fixture.app.join(".git")).expect("the link is made");
+    checkouts_show_in_the_window(&fixture.app, cx).await;
+}
+
 /// Temporary: reports what one change of the index costs, and fails to show it in the CI log.
 #[gpui::test]
 #[allow(clippy::disallowed_methods)]
