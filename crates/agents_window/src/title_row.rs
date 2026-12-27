@@ -1,13 +1,10 @@
 use super::*;
 use ui::{ActionGroup, ActionGroupButton, RowTitle, SIDEBAR_INSET, TITLE_ROW_MIN_GAP};
 
-/// What the panel beside the conversation of `view` shows: whether it is open, and whether its
-/// file tree is.
+/// What the panel beside the conversation of `view` shows: whether it is open, and whether the
+/// folder's files are in it.
 pub(super) fn open_panels(view: &ThreadView, window: &Window, cx: &App) -> (bool, bool) {
-    let tree_shown = view
-        .review_panel()
-        .is_some_and(|inspector| inspector.read(cx).shows_tree(window));
-    (view.review_open, tree_shown)
+    (view.review_open, view.shows_files_now(window, cx))
 }
 
 /// The title and the actions take their presses, so that these neither move the window nor
@@ -45,7 +42,7 @@ impl AgentsWindow {
                     .flex_none()
                     .h_full()
                     .items_center()
-                    .pl(window_controls_inset(window))
+                    .pl(design::window_controls_inset(window))
                     .gap_1()
                     .when_some(sidebar_width, |this, width| this.w(width))
                     .child(self.render_toggle_sidebar_button(cx))
@@ -118,9 +115,9 @@ impl AgentsWindow {
             .map(|session| session.view.downgrade());
         let changed_files =
             session.map_or(0, |session| session.thread.read(cx).changed_file_count());
-        let (review_open, tree_shown) = session.map_or((false, false), |session| {
-            open_panels(session.view.read(cx), window, cx)
-        });
+        let review_open = session.is_some_and(|session| session.view.read(cx).review_open);
+        let room = self.content_width(window, cx);
+        let files_shown = session.is_some_and(|it| it.view.read(cx).shows_files(room, window, cx));
         let button = |name: &'static str, icon, label: &'static str| {
             ActionGroupButton::new(name, icon, label).disabled(disabled)
         };
@@ -137,7 +134,7 @@ impl AgentsWindow {
                 }
             });
         let browse = button("browse-session-files", IconName::FolderOpen, "Browse Files")
-            .toggle_state(tree_shown && review_open)
+            .toggle_state(files_shown)
             .tooltip(Tooltip::text("Browse Files"))
             .on_click(move |_, window, cx| {
                 let Some(view) = &view else { return };

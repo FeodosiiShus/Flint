@@ -22,6 +22,8 @@ mod no_commit_merge_tests;
 #[cfg(test)]
 pub(crate) mod operation_tests;
 #[cfg(test)]
+mod restore_missing_tests;
+#[cfg(test)]
 mod restore_notice_tests;
 #[cfg(test)]
 mod scenario_tests;

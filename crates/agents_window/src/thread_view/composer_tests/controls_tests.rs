@@ -4,6 +4,7 @@
     expect(file_too_long, reason = "at most 6375 lines")
 )]
 
+mod review_focus;
 use std::collections::HashMap;
 
 use agent_client_protocol_schema::v1::PermissionOptionId;
@@ -2232,6 +2233,13 @@ async fn a_long_notice_wraps_inside_its_row(cx: &mut TestAppContext) {
     assert!(long.size.height > short.size.height * 1.5, "{long:?}");
 }
 
+/// A click on a web link asks first.
+fn open_from_menu(cx: &mut VisualTestContext) {
+    draw(cx);
+    assert_eq!(cx.opened_url(), None);
+    click_at(cx, "MENU_ITEM-Open in Browser");
+}
+
 #[gpui::test]
 async fn a_plan_in_a_tool_card_is_read_as_markdown(cx: &mut TestAppContext) {
     let app_state = init(cx);
@@ -2249,6 +2257,7 @@ async fn a_plan_in_a_tool_card_is_read_as_markdown(cx: &mut TestAppContext) {
     push_entries(&view, cx, vec![ThreadEntry::Tool(plan)]);
     click_at(cx, "thread-tool-header-0");
     click_first_line(cx, "thread-plan-0");
+    open_from_menu(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/plan"));
     assert!(!has_bounds(cx, "thread-output"));
 }
@@ -2278,6 +2287,7 @@ async fn a_refused_plan_stays_in_its_card(cx: &mut TestAppContext) {
         click_at(cx, "thread-tool-header-0");
     }
     click_first_line(cx, "thread-plan-0");
+    open_from_menu(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/plan"));
 }
 
@@ -2309,6 +2319,7 @@ async fn an_opened_subagent_shows_its_task_once_and_its_reply(cx: &mut TestAppCo
     assert!(!has_bounds(cx, "thread-tool-0"), "the view took its place");
     assert_bounds(cx, "thread-child-task-Reader");
     click_first_line(cx, "thread-child-report-text-Reader");
+    open_from_menu(cx);
     assert_eq!(
         cx.opened_url().as_deref(),
         Some("https://example.com/report")
@@ -2343,6 +2354,7 @@ async fn a_child_sessions_messages_and_thoughts_are_markdown(cx: &mut TestAppCon
     draw(cx);
     assert_bounds(cx, "thread-child-said-child-1-Thought(0)");
     click_first_line(cx, "thread-child-said-child-1-Message(1)");
+    open_from_menu(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/spec"));
 }
 
@@ -3196,6 +3208,7 @@ async fn a_child_sessions_reply_is_markdown(cx: &mut TestAppContext) {
     cx.run_until_parked();
     click_at(cx, "thread-child-0-child-1");
     click_first_line(cx, "thread-child-report-text-child-1");
+    open_from_menu(cx);
     assert_eq!(
         cx.opened_url().as_deref(),
         Some("https://example.com/hello")
@@ -3282,6 +3295,7 @@ async fn a_child_sessions_task_is_markdown(cx: &mut TestAppContext) {
     cx.run_until_parked();
     click_at(cx, "thread-child-0-child-1");
     click_first_line(cx, "thread-child-task-text-child-1");
+    open_from_menu(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/task"));
 }
 
@@ -6079,6 +6093,9 @@ async fn the_sources_of_a_web_search_open_in_the_browser(cx: &mut TestAppContext
         .map(|(name, _)| name)
         .expect("the source is listed");
     click_at(cx, &source);
+    draw(cx);
+    assert_eq!(cx.opened_url(), None);
+    click_at(cx, "MENU_ITEM-Open in Browser");
     assert_eq!(cx.opened_url().as_deref(), Some("https://gpui.rs"));
 }
 
@@ -6329,42 +6346,6 @@ async fn closing_a_file_keeps_the_keyboard_in_the_review_panel(cx: &mut TestAppC
     assert!(
         !has_bounds(cx, "inspector-tree-a.rs"),
         "the filter still has the keyboard"
-    );
-}
-
-#[gpui::test]
-async fn hiding_the_file_tree_keeps_the_keyboard_in_the_review_panel(cx: &mut TestAppContext) {
-    let (view, cx) = open_review(1000., cx).await;
-    assert!(!has_bounds(cx, "inspector-filter"));
-    click_at(cx, "inspector-find-file");
-    draw(cx);
-    assert_bounds(cx, "inspector-filter");
-    view.update_in(cx, |view, window, cx| view.browse_files(window, cx));
-    draw(cx);
-    assert!(!has_bounds(cx, "inspector-filter"));
-    cx.simulate_keystrokes("cmd-shift-r");
-    assert!(
-        view.read_with(cx, |view, _| view.review_panel().is_none()),
-        "the keys of the window still work"
-    );
-}
-
-#[gpui::test]
-async fn a_wide_panels_file_tree_hides_and_shows_again(cx: &mut TestAppContext) {
-    let (view, cx) = open_review(1600., cx).await;
-    assert_bounds(cx, "inspector-tree-a.rs");
-    click_at(cx, "inspector-find-file");
-    view.update_in(cx, |view, window, cx| view.browse_files(window, cx));
-    draw(cx);
-    assert!(!has_bounds(cx, "inspector-filter"));
-    assert!(!has_bounds(cx, "inspector-tree-a.rs"));
-    view.update_in(cx, |view, window, cx| view.browse_files(window, cx));
-    draw(cx);
-    assert_bounds(cx, "inspector-tree-a.rs");
-    cx.simulate_keystrokes("cmd-shift-r");
-    assert!(
-        view.read_with(cx, |view, _| view.review_panel().is_none()),
-        "the keys of the window still work"
     );
 }
 

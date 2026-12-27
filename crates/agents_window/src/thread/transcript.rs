@@ -17,6 +17,8 @@ use gpui::{Image, SharedString};
 
 use super::{AgentFile, AgentImage, ThreadEntry, ThreadEvent, ToolEntry};
 
+mod marks;
+
 pub(super) const MIN_GENERATING: Duration = Duration::from_millis(250);
 pub(super) const MIN_ESTIMATED_TOKENS: f64 = 8.;
 
@@ -369,6 +371,9 @@ fn without_entry<Value>(beside: HashMap<usize, Value>, removed: usize) -> HashMa
         .map(|(entry, value)| (if entry > removed { entry - 1 } else { entry }, value))
         .collect()
 }
+
+#[cfg(test)]
+mod reopen_tests;
 
 #[cfg(test)]
 mod tests {

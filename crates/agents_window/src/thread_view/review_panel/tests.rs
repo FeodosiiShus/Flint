@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use db::kvp::KeyValueStore;
 use gpui::{
     Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, TestAppContext, point, px, size,
 };
@@ -132,4 +133,28 @@ async fn hiding_the_sidebar_widens_the_changes(cx: &mut TestAppContext) {
     settle(&mut window);
     let after = panel_width(&mut window);
     assert!(after > before, "{before:?} became {after:?}");
+}
+
+/// As after a restart: nothing of the choice is in memory, only in the store.
+#[gpui::test]
+async fn a_width_stored_before_the_restart_is_used(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    let app_state = window.app_state.clone();
+    window
+        .cx
+        .update(|_, cx| AppState::set_global(app_state, cx));
+    let store = window.cx.update(|_, cx| KeyValueStore::global(cx));
+    futures::executor::block_on(store.write_kvp(SHARE_KEY.to_string(), "0.6".to_string()))
+        .expect("the width is written");
+    window.cx.simulate_resize(size(px(1900.), px(900.)));
+    let session = window.add("/code/app", "one");
+    window.click(&format!("agent-session-row-{session}"));
+    window.click("toggle-review");
+
+    let width = panel_width(&mut window);
+    let gap = window
+        .cx
+        .update(|_, cx| IslandMetrics::current(cx).column_gap);
+    let room = width + gap + window.expect_bounds("thread-island").size.width;
+    assert!((width - room * 0.6).abs() < px(1.), "{width:?} of {room:?}");
 }

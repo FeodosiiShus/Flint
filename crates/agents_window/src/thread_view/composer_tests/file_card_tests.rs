@@ -329,42 +329,6 @@ async fn a_closed_panel_stops_its_video(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_picture_written_again_is_read_again(cx: &mut TestAppContext) {
-    let app_state = init(cx);
-    let folder = tempfile::tempdir().expect("a temporary folder");
-    let path = folder.path().join("shot.png");
-    std::fs::write(&path, png()).expect("the picture is written");
-    write(&app_state, &path, &png()).await;
-    let launcher = agent(json!([]), json!([]));
-    let (_view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
-    send(&launcher, says(link(&path)), cx);
-    click_at(cx, "answer-0-file-0");
-    draw(cx);
-    let resource = gpui::Resource::from(path.clone());
-    let width = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
-        let picture = cx.update(|_, cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource));
-        cx.run_until_parked();
-        let picture = picture
-            .or_else(|| cx.update(|_, cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource)));
-        picture
-            .and_then(Result::ok)
-            .map(|picture| picture.size(0).width.0)
-    };
-    assert_eq!(width(cx), Some(20));
-
-    let mut wider = std::io::Cursor::new(Vec::new());
-    image::RgbaImage::new(30, 10)
-        .write_to(&mut wider, image::ImageFormat::Png)
-        .expect("a png can be written");
-    std::fs::write(&path, wider.get_ref()).expect("the picture is written again");
-    write(&app_state, &path, wider.get_ref()).await;
-    click_at(cx, "answer-0-file-0");
-    draw(cx);
-    assert_eq!(width(cx), Some(30));
-}
-
-#[gpui::test]
 async fn a_hidden_window_stops_its_video(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (_folder, path) = clip(&app_state).await;
@@ -528,7 +492,7 @@ fn entry_top(view: &Entity<ThreadView>, ix: usize, cx: &mut VisualTestContext) -
 }
 
 #[gpui::test]
-async fn a_picture_above_the_screen_is_not_read_and_moves_nothing(cx: &mut TestAppContext) {
+async fn a_picture_never_shown_has_its_place_when_it_is_jumped_to(cx: &mut TestAppContext) {
     let app_state = init(cx);
     write(&app_state, Path::new("/code/app/tall.png"), &tall_png()).await;
     let launcher = agent(json!([]), json!([]));
@@ -543,34 +507,26 @@ async fn a_picture_above_the_screen_is_not_read_and_moves_nothing(cx: &mut TestA
     );
     launcher.agent().update("session-1", long_text());
     cx.run_until_parked();
+    // Read ahead, though its step was never drawn.
+    assert!(is_read(Path::new("/code/app/tall.png"), cx));
 
     scroll_to_entry(&view, 1, cx);
-    // Drawn without letting the background read the file yet.
+    draw(cx);
+    let top = entry_top(&view, 1, cx);
+    scroll_to_entry(&view, 0, cx);
     cx.update(|window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);
     });
-    let read = scroll_top(&view, cx);
-    assert_eq!(read.0, 1);
-    let top = entry_top(&view, 1, cx);
+    let place = assert_bounds(cx, "tool-first-file-0");
+    assert_eq!(place.size, gpui::size(px(100.), px(300.)));
+    let below = entry_top(&view, 1, cx);
     cx.run_until_parked();
     draw(cx);
-    assert_eq!(scroll_top(&view, cx), read);
-    assert_eq!(entry_top(&view, 1, cx), top);
-    assert!(!is_read(Path::new("/code/app/tall.png"), cx));
-
-    // Once read, the picture is there at once when its step comes back into sight.
-    scroll_to_entry(&view, 0, cx);
-    draw(cx);
+    assert_eq!(entry_top(&view, 1, cx), below);
     scroll_to_entry(&view, 1, cx);
     draw(cx);
-    draw(cx);
-    scroll_to_entry(&view, 0, cx);
-    cx.update(|window, cx| {
-        window.refresh();
-        window.draw(cx).clear(cx);
-    });
-    assert_bounds(cx, "tool-first-file-0-thumbnail-ready");
+    assert_eq!(entry_top(&view, 1, cx), top);
 }
 
 #[gpui::test]
@@ -642,4 +598,24 @@ async fn a_picture_whose_frame_was_let_go_keeps_its_place(cx: &mut TestAppContex
     draw(cx);
     assert_bounds(cx, "tool-shot0-file-0-thumbnail-ready");
     assert_eq!(assert_bounds(cx, "tool-shot0-file-0").size, place);
+}
+
+#[gpui::test]
+async fn a_picture_an_answer_only_names_has_its_place_when_it_is_jumped_to(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    write(&app_state, Path::new("/code/app/tall.png"), &tall_png()).await;
+    let launcher = agent(json!([]), json!([]));
+    let (_view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    launcher.agent().update(
+        "session-1",
+        says(json!({"type": "text", "text": "![tall](tall.png)\n\n"})),
+    );
+    launcher
+        .agent()
+        .update("session-1", finished_tool("next", json!({})));
+    launcher.agent().update("session-1", long_text());
+    cx.run_until_parked();
+    assert!(is_read(Path::new("/code/app/tall.png"), cx));
 }

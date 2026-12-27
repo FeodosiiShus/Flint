@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1193 lines")
+    expect(file_too_long, reason = "at most 1168 lines")
 )]
 use std::{cell::Cell, rc::Rc};
 
@@ -42,15 +42,17 @@ pub(crate) mod model_picker;
 mod omp_panel;
 mod omp_tools;
 mod permission_prompts;
+pub(crate) mod picture_viewer;
 mod pictures;
 mod prompt_history;
 mod pulse;
 mod review_panel;
 #[cfg(test)]
 use review_panel::PanelPlacement;
-use review_panel::PlacedReview;
+use review_panel::{PlacedReview, load_review_share};
 mod row_menu;
 mod session_controls;
+mod side_panel;
 mod steps;
 mod suggestions;
 pub(crate) use suggestions::{Completes, Completion, EarlyKey};
@@ -223,6 +225,7 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        load_review_share(cx);
         let layout = Rc::new(ConversationLayout::default());
         let pulses = Pulses::default();
         let permission_prompts = cx.new(|_| PermissionPrompts::new(thread.clone()));
@@ -656,29 +659,10 @@ impl ThreadView {
         self.open_review(window, cx);
     }
 
-    fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !std::mem::replace(&mut self.review_open, true) {
-            self.read_review_again(window, cx);
-        }
-        cx.notify();
-    }
-
     /// Files may have changed while the side panel was out of sight.
     pub(crate) fn read_review_again(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(inspector) = self.review_panel() {
             inspector.update(cx, |inspector, cx| inspector.read_disk_again(window, cx));
-        }
-    }
-
-    /// Shows the side panel with the folder's files beside what it shows, or hides the files
-    /// again.
-    pub fn browse_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(inspector) = self.inspector(window, cx) {
-            let hide = self.review_open && inspector.read(cx).shows_tree(window);
-            inspector.update(cx, |inspector, cx| {
-                inspector.request_tree(!hide, window, cx)
-            });
-            self.open_review(window, cx);
         }
     }
 

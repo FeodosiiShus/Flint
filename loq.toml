@@ -20,7 +20,7 @@ max_lines = 1500
 
 [[rules]]
 path = "crates/agents_window/src/agents_window.rs"
-max_lines = 7712
+max_lines = 7534
 
 [[rules]]
 path = "crates/agents_window/src/flicker_tests.rs"
@@ -28,7 +28,7 @@ max_lines = 1868
 
 [[rules]]
 path = "crates/agents_window/src/inspector.rs"
-max_lines = 2146
+max_lines = 2137
 
 [[rules]]
 path = "crates/agents_window/src/inspector/tests.rs"
@@ -52,7 +52,7 @@ max_lines = 8345
 
 [[rules]]
 path = "crates/agents_window/src/thread.rs"
-max_lines = 6328
+max_lines = 6313
 
 [[rules]]
 path = "crates/agents_window/src/thread/activity.rs"
@@ -76,7 +76,7 @@ max_lines = 1160
 
 [[rules]]
 path = "crates/agents_window/src/thread/elicitation.rs"
-max_lines = 2849
+max_lines = 2826
 
 [[rules]]
 path = "crates/agents_window/src/thread/keywords.rs"
@@ -140,7 +140,7 @@ max_lines = 5787
 
 [[rules]]
 path = "crates/agents_window/src/thread_view.rs"
-max_lines = 1114
+max_lines = 1098
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/activity_bar.rs"
@@ -148,7 +148,7 @@ max_lines = 1131
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/attachments.rs"
-max_lines = 1052
+max_lines = 1025
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/child_session_view.rs"
@@ -192,7 +192,7 @@ max_lines = 1021
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/timeline.rs"
-max_lines = 2419
+max_lines = 2387
 
 [[rules]]
 path = "crates/agents_window/src/usage.rs"
@@ -368,7 +368,7 @@ max_lines = 3137
 
 [[rules]]
 path = "crates/editor/src/items.rs"
-max_lines = 4008
+max_lines = 3984
 
 [[rules]]
 path = "crates/editor/src/movement.rs"
@@ -480,7 +480,7 @@ max_lines = 1449
 
 [[rules]]
 path = "crates/git_ui/src/branch_operations/operation_tests.rs"
-max_lines = 2574
+max_lines = 2556
 
 [[rules]]
 path = "crates/git_ui/src/branch_operations/push_dialog.rs"
@@ -1244,7 +1244,7 @@ max_lines = 1185
 
 [[rules]]
 path = "crates/title_bar/src/title_bar.rs"
-max_lines = 4078
+max_lines = 4038
 
 [[rules]]
 path = "crates/ui/src/components/ai/thread_item.rs"

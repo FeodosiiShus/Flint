@@ -22,7 +22,7 @@ pub(crate) enum PanelPlacement {
     OverConversation,
 }
 
-fn panel_placement(room: Pixels, preferred: Pixels, gap: Pixels) -> PanelPlacement {
+pub(super) fn panel_placement(room: Pixels, preferred: Pixels, gap: Pixels) -> PanelPlacement {
     if room <= px(0.) {
         return PanelPlacement::Beside(preferred);
     }
@@ -36,7 +36,7 @@ fn panel_placement(room: Pixels, preferred: Pixels, gap: Pixels) -> PanelPlaceme
 
 /// The width the panel asks for. A chosen one is a share of the room, so that the panel grows
 /// with it, for example when the sidebar is hidden.
-fn preferred_width(room: Pixels, viewport_width: Pixels, share: Option<f32>) -> Pixels {
+pub(super) fn preferred_width(room: Pixels, viewport_width: Pixels, share: Option<f32>) -> Pixels {
     let default = inspector::panel_width(viewport_width);
     if room <= px(0.) {
         return default;
@@ -55,20 +55,26 @@ struct ReviewShare {
 
 impl Global for ReviewShare {}
 
-fn chosen_share(cx: &mut App) -> Option<f32> {
-    if !cx.has_global::<ReviewShare>() {
-        let share = KeyValueStore::global(cx)
-            .read_kvp(SHARE_KEY)
-            .log_err()
-            .flatten()
-            .and_then(|share| share.parse::<f32>().log_err())
-            .filter(|share| share.is_finite());
-        cx.set_global(ReviewShare {
-            share,
-            _save: Task::ready(()),
-        });
+/// Reads the stored width once, so that drawing never waits for the store.
+pub(super) fn load_review_share(cx: &mut App) {
+    if cx.has_global::<ReviewShare>() {
+        return;
     }
-    cx.global::<ReviewShare>().share
+    let share = KeyValueStore::global(cx)
+        .read_kvp(SHARE_KEY)
+        .log_err()
+        .flatten()
+        .and_then(|share| share.parse::<f32>().log_err())
+        .filter(|share| share.is_finite());
+    cx.set_global(ReviewShare {
+        share,
+        _save: Task::ready(()),
+    });
+}
+
+pub(super) fn chosen_share(cx: &App) -> Option<f32> {
+    cx.try_global::<ReviewShare>()
+        .and_then(|chosen| chosen.share)
 }
 
 fn choose_share(share: Option<f32>, cx: &mut App) {
@@ -113,16 +119,9 @@ pub(super) struct PlacedReview {
 impl ThreadView {
     /// Works out where the panel goes and tells it its width.
     pub(super) fn place_review(&mut self, window: &Window, cx: &mut Context<Self>) -> PlacedReview {
-        let gap = IslandMetrics::current(cx).column_gap;
         let room = self.room.get();
-        let preferred = preferred_width(room, window.viewport_size().width, chosen_share(cx));
-        let fitted = panel_placement(room, preferred, gap);
-        let expanded = self.review_expanded && room > px(0.);
-        let placement = if expanded {
-            PanelPlacement::OverConversation
-        } else {
-            fitted
-        };
+        let fitted = self.fitted_placement(room, window, cx);
+        let placement = self.placement(room, window, cx);
         #[cfg(test)]
         if self.review_open {
             self.placements.push(placement);
@@ -131,13 +130,10 @@ impl ThreadView {
         let thread = self.thread.read(cx);
         let awaits_answer = !thread.permissions.is_empty() || !thread.elicitations.is_empty();
         let review_open = self.review_panel().is_some() && !(covers && awaits_answer);
-        let width = match placement {
-            PanelPlacement::Beside(width) => width,
-            PanelPlacement::OverConversation => room,
-        };
+        let width = placement.width(room);
         let layout = review_open.then(|| match fitted {
             PanelPlacement::OverConversation => PanelLayout::Covering,
-            PanelPlacement::Beside(_) if expanded => PanelLayout::Expanded,
+            PanelPlacement::Beside(_) if self.review_expanded => PanelLayout::Expanded,
             PanelPlacement::Beside(_) => PanelLayout::Beside,
         });
         if let Some((inspector, layout)) = self.review_panel().cloned().zip(layout) {
