@@ -882,7 +882,7 @@ async fn merge_with_smart_stash(
     };
     let choice = cx
         .update(|window, app| {
-            confirm_smart_operation(context, SmartOperation::Merge, files, window, app)
+            confirm_smart_operation(context, SmartOperation::Merge, files, false, window, app)
         })?
         .await;
     if !matches!(choice, SmartChoice::Smart) {

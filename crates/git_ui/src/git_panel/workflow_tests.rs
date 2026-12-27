@@ -1,8 +1,10 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2188 lines")
+    expect(file_too_long, reason = "at most 2158 lines")
 )]
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use editor::SelectionEffects;
@@ -24,6 +26,10 @@ use crate::commit_view::{ApplyCurrentStash, CommitView, DropCurrentStash};
 use crate::project_diff::DeployBranchDiff;
 use crate::stash_picker::{DropStashItem, ShowStashItem, StashList};
 
+mod changes_panel;
+mod clone;
+mod commit_dialog;
+mod commit_view;
 mod partial_staging;
 
 const TICK: Duration = Duration::from_millis(20);
@@ -221,6 +227,31 @@ impl Harness {
     }
 
     async fn open_roots(cx: &mut TestAppContext, directory: TempTree, roots: &[&str]) -> Self {
+        let mut harness = Self::start(cx, directory, roots, |_, _, _| {}).await;
+        harness.wait_for_commit_buffer().await;
+        harness
+    }
+
+    /// Opens the commit dialog in the same turn that creates the panel, as a user who presses
+    /// the shortcut right after opening a project does.
+    async fn open_with_commit_modal_at_startup(
+        cx: &mut TestAppContext,
+        directory: TempTree,
+    ) -> Self {
+        Self::start(cx, directory, &["project"], |workspace, window, cx| {
+            let focus_handle = workspace.focus_handle(cx);
+            window.focus(&focus_handle, cx);
+            window.dispatch_action(Box::new(git::Commit), cx);
+        })
+        .await
+    }
+
+    async fn start(
+        cx: &mut TestAppContext,
+        directory: TempTree,
+        roots: &[&str],
+        after_panel: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
+    ) -> Self {
         cx.update(|cx| {
             let settings_store = SettingsStore::test(cx);
             cx.set_global(settings_store);
@@ -276,21 +307,43 @@ impl Harness {
         let panel = workspace.update_in(&mut visual_cx, |workspace, window, cx| {
             let panel = GitPanel::new_test(workspace, window, cx);
             workspace.add_panel(panel.clone(), window, cx);
+            after_panel(workspace, window, cx);
             panel
         });
-        let mut harness = Self {
+        Self {
             directory,
             project,
             workspace,
             panel,
             cx: visual_cx,
-        };
-        harness
-            .wait_for("the commit message buffer", |harness| {
-                harness.commit_buffer_is_loaded()
-            })
-            .await;
-        harness
+        }
+    }
+
+    async fn wait_for_commit_buffer(&mut self) {
+        self.wait_for("the commit message buffer", |harness| {
+            harness.commit_buffer_is_loaded()
+        })
+        .await;
+    }
+
+    fn repository_at(&mut self, name: &str) -> Entity<Repository> {
+        let root = self.path(name);
+        self.project.read_with(&self.cx, |project, cx| {
+            project
+                .repositories(cx)
+                .values()
+                .find(|repository| repository.read(cx).work_directory_abs_path.as_ref() == root)
+                .cloned()
+                .expect("the repository is open")
+        })
+    }
+
+    fn activate_repository(&mut self, name: &str) {
+        let repository = self.repository_at(name);
+        repository.update(&mut self.cx, |repository, cx| {
+            repository.set_as_active_repository(cx)
+        });
+        self.cx.run_until_parked();
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -2057,97 +2110,4 @@ async fn restoring_a_hunk_in_the_uncommitted_diff_leaves_the_other_hunk(cx: &mut
     saved.await.expect("the file is saved");
 
     assert_eq!(read(&root, "file.txt"), expected);
-}
-
-async fn view_commit(harness: &mut Harness, sha: String, files: &[&str]) {
-    let repository = harness.repository();
-    harness
-        .workspace
-        .update_in(&mut harness.cx, |workspace, window, cx| {
-            CommitView::open(
-                sha,
-                repository.downgrade(),
-                workspace.weak_handle(),
-                None,
-                None,
-                window,
-                cx,
-            );
-        });
-    harness.wait_for_files(files).await;
-}
-
-#[gpui::test]
-async fn the_commit_view_of_a_rename_shows_both_names(cx: &mut TestAppContext) {
-    let (directory, root) = new_repository(cx);
-    commit_file(&root, "old.txt", "a file that is renamed\n", "base");
-    git(&root, &["mv", "old.txt", "new.txt"]);
-    commit_all(&root, "rename");
-    let sha = head(&root);
-    let mut harness = Harness::open(cx, directory).await;
-
-    view_commit(&mut harness, sha, &["new.txt", "old.txt"]).await;
-}
-
-#[gpui::test]
-async fn the_commit_view_of_a_merge_shows_what_the_merge_brought_in(cx: &mut TestAppContext) {
-    let (directory, root) = new_repository(cx);
-    commit_file(&root, "base.txt", "base\n", "base");
-    git(&root, &["switch", "-q", "-c", "side"]);
-    commit_file(&root, "side.txt", "side\n", "side");
-    git(&root, &["switch", "-q", "main"]);
-    commit_file(&root, "main.txt", "main\n", "main");
-    git(
-        &root,
-        &["merge", "-q", "--no-ff", "-m", "merge side", "side"],
-    );
-    let sha = head(&root);
-    let mut harness = Harness::open(cx, directory).await;
-
-    view_commit(&mut harness, sha, &["side.txt"]).await;
-}
-
-#[gpui::test]
-async fn the_commit_view_of_the_first_commit_lists_its_files(cx: &mut TestAppContext) {
-    let (directory, root) = new_repository(cx);
-    write(&root, "a.txt", "a\n");
-    write(&root, "dir/b.txt", "b\n");
-    commit_all(&root, "first");
-    let sha = head(&root);
-    let mut harness = Harness::open(cx, directory).await;
-
-    view_commit(&mut harness, sha, &["a.txt", "dir/b.txt"]).await;
-}
-
-#[gpui::test]
-async fn cloning_a_url_with_a_trailing_slash_opens_the_cloned_folder(cx: &mut TestAppContext) {
-    let (directory, root) = new_repository(cx);
-    commit_file(&root, "a.txt", "one\n", "one");
-    let remote = publish(&root);
-    let destination = directory.path().join("destination");
-    std::fs::create_dir_all(&destination).expect("the destination is created");
-    let url = format!("{}/", remote.to_str().expect("the path is valid"));
-    let mut harness = Harness::open(cx, directory).await;
-
-    harness.run(git::Clone);
-    harness.cx.simulate_input(&url);
-    harness.cx.dispatch_action(menu::Confirm);
-    harness.cx.run_until_parked();
-    let chosen = destination.clone();
-    harness
-        .cx
-        .simulate_path_prompt_response(move |_| Some(vec![chosen]));
-    harness.answer_prompt("Add repo to project").await;
-
-    let cloned = destination.join("remote");
-    harness
-        .wait_for("the cloned worktree", |harness| {
-            harness.project.read_with(&harness.cx, |project, cx| {
-                project
-                    .visible_worktrees(cx)
-                    .any(|worktree| worktree.read(cx).abs_path().as_ref() == cloned)
-            })
-        })
-        .await;
-    assert_eq!(read(&cloned, "a.txt"), "one\n");
 }
