@@ -44,7 +44,7 @@ mod lsp_ext;
 mod mouse_context_menu;
 pub mod movement;
 mod persistence;
-mod replaced_edits;
+pub mod replaced_edits;
 mod rust_analyzer_ext;
 pub mod scroll;
 mod selections_collection;

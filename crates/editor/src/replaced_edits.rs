@@ -18,13 +18,16 @@ struct ReplacedEditsToast;
 struct OverlapToast;
 static OFFERS: AtomicU64 = AtomicU64::new(1);
 
+/// The editor of the app, which keeps a history of what is saved. Tests and measurements
+/// use `init`: they choose their data directory later, or need no history.
+pub fn init_for_app(cx: &mut App) {
+    crate::init(cx);
+    let directory = paths::data_dir().join("edit-history");
+    let history = History::new(directory, edit_history::SIZE_LIMIT);
+    language::set_edit_history(Arc::new(history), cx);
+}
+
 pub(crate) fn init(cx: &mut App) {
-    // Tests choose their own directory.
-    if cfg!(not(any(test, feature = "test-support"))) {
-        let directory = paths::data_dir().join("edit-history");
-        let history = History::new(directory, edit_history::SIZE_LIMIT);
-        language::set_edit_history(Arc::new(history), cx);
-    }
     cx.observe_global::<settings::SettingsStore>(follow_settings)
         .detach();
     cx.observe_global::<language::HistoryStarted>(follow_settings)
