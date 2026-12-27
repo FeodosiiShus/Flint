@@ -44,8 +44,8 @@ use project::{
 };
 use project_panel_settings::ProjectPanelSettings;
 use rayon::slice::ParallelSliceMut;
-use schemars::JsonSchema;
 use row::git_status_indicator;
+use schemars::JsonSchema;
 use serde::Deserialize;
 use settings::{
     DockSide, ProjectPanelEntrySpacing, Settings, SettingsStore, ShowDiagnostics, ShowIndentGuides,

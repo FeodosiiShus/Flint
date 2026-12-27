@@ -1052,7 +1052,7 @@ max_lines = 24382
 
 [[rules]]
 path = "crates/project_panel/src/project_panel.rs"
-max_lines = 8666
+max_lines = 8667
 
 [[rules]]
 path = "crates/project_panel/src/project_panel_extra_tests.rs"
