@@ -460,6 +460,23 @@ class ShardTest(PlanTest):
                 parts, [f"slice:{index}/{len(parts)}" for index in range(1, len(parts) + 1)]
             )
 
+    def test_checks_build_each_package_once_even_when_its_tests_are_slow(self):
+        costs = [
+            ci_plan.PackageCost("editor", 540, 300),
+            ci_plan.PackageCost("agents_window", 720, 100),
+            ci_plan.PackageCost("zed", 800, 120),
+        ]
+
+        for maximum in (1, 2, ci_plan.MAXIMUM_SHARDS_WHEN_BUSY, ci_plan.MAXIMUM_SHARDS):
+            with self.subTest(maximum=maximum):
+                shards = ci_plan.build_shards(costs, maximum, split_packages=False)
+                self.assertLessEqual(len(shards), maximum)
+                self.assertCountEqual(
+                    [name for shard in shards for name in shard.packages],
+                    [cost.name for cost in costs],
+                )
+                self.assertTrue(all(not shard.partition for shard in shards))
+
     def test_short_tests_share_one_machine(self):
         budget = ci_plan.MINIMUM_SHARD_BUDGET_SECONDS
         shards = self.shards(engine=budget / 3, panel=budget / 3, ui=0, zed=0)
