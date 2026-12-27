@@ -3,6 +3,8 @@
 use super::*;
 use std::sync::Arc;
 
+mod disk_banner_tests;
+
 const PATH: &str = path!("/dir/file.txt");
 
 async fn agent_writes(fs: &FakeFs, content: &str) {
@@ -45,7 +47,7 @@ async fn an_agent_write_of_an_older_version_does_not_drop_the_edit_silently(
 
     let shown = editor.read_with(cx, |editor, cx| editor.text(cx));
     assert!(
-        shown.contains("mine") || cx.debug_bounds("BALLOON_ACTION_0").is_some(),
+        shown.contains("mine") || cx.debug_bounds("disk-restore").is_some(),
         "the edit is gone without a word: {shown:?}"
     );
 }
@@ -87,7 +89,7 @@ async fn an_agent_write_that_keeps_the_edit_says_nothing(cx: &mut gpui::TestAppC
     editor.read_with(cx, |editor, cx| {
         assert_eq!(editor.text(cx), "mine original\nagent\n");
     });
-    assert_eq!(cx.debug_bounds("BALLOON_ACTION_0"), None);
+    assert_eq!(cx.debug_bounds("disk-restore"), None);
 }
 
 #[gpui::test]
@@ -100,7 +102,7 @@ async fn a_write_long_after_the_edit_says_nothing(cx: &mut gpui::TestAppContext)
     agent_writes(&fs, "original\n").await;
     cx.run_until_parked();
 
-    assert_eq!(cx.debug_bounds("BALLOON_ACTION_0"), None);
+    assert_eq!(cx.debug_bounds("disk-restore"), None);
 }
 
 #[gpui::test]
@@ -140,13 +142,13 @@ async fn an_overlapping_restore_leaves_the_file_and_opens_the_users_version(
 /// Clicks the offer, and says whether it is still shown.
 fn restore_edits(cx: &mut VisualTestContext) -> bool {
     let restore = cx
-        .debug_bounds("BALLOON_ACTION_0")
+        .debug_bounds("disk-restore")
         .expect("the lost edit is offered back");
     cx.simulate_click(restore.center(), gpui::Modifiers::none());
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
-    cx.debug_bounds("BALLOON_ACTION_0").is_some()
+    cx.debug_bounds("disk-restore").is_some()
 }
 
 #[gpui::test]
@@ -161,7 +163,7 @@ async fn the_offer_stays_until_it_is_used_and_leaves_typing_alone(cx: &mut gpui:
     cx.simulate_input("!");
 
     editor.read_with(cx, |editor, cx| assert!(editor.text(cx).contains('!')));
-    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+    assert!(cx.debug_bounds("disk-restore").is_some());
 }
 
 #[gpui::test]
@@ -173,7 +175,7 @@ async fn a_reformat_of_the_edit_says_nothing(cx: &mut gpui::TestAppContext) {
     agent_writes(&fs, "mine    original\n\n").await;
     cx.run_until_parked();
 
-    assert_eq!(cx.debug_bounds("BALLOON_ACTION_0"), None);
+    assert_eq!(cx.debug_bounds("disk-restore"), None);
 }
 
 /// `file.txt` of a repository, open in an editor, with "mine " typed and saved.
@@ -241,7 +243,7 @@ async fn discarding_the_edit_in_flint_says_nothing(cx: &mut gpui::TestAppContext
         .expect("the file is restored");
     cx.run_until_parked();
 
-    assert_eq!(cx.debug_bounds("BALLOON_ACTION_0"), None);
+    assert_eq!(cx.debug_bounds("disk-restore"), None);
 }
 
 #[gpui::test]
@@ -256,7 +258,7 @@ async fn a_write_that_removes_a_committed_edit_says_nothing(cx: &mut gpui::TestA
     agent_writes_the_repository_file(&fs, "original\n").await;
     cx.run_until_parked();
 
-    assert_eq!(cx.debug_bounds("BALLOON_ACTION_0"), None);
+    assert_eq!(cx.debug_bounds("disk-restore"), None);
 }
 
 #[gpui::test]
@@ -274,7 +276,7 @@ async fn a_commit_without_the_edit_does_not_settle_it(cx: &mut gpui::TestAppCont
     agent_writes_the_repository_file(&fs, "original\nagent\n").await;
     cx.run_until_parked();
 
-    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+    assert!(cx.debug_bounds("disk-restore").is_some());
 }
 
 #[gpui::test]
@@ -296,7 +298,7 @@ async fn a_file_in_two_panes_gets_one_offer_that_restores_once(cx: &mut gpui::Te
     agent_writes(&fs, "original\n\nend\nagent\n").await;
     cx.run_until_parked();
     let shown = workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
-    assert_eq!(shown, 1);
+    assert_eq!(shown, 0, "the strip says it, and nothing else");
     assert!(!restore_edits(cx));
 
     editor.read_with(cx, |editor, cx| {
@@ -344,7 +346,7 @@ async fn an_older_write_after_one_that_kept_the_edit_is_still_offered_back(
     agent_writes(&fs, "original\nagent\n").await;
     cx.run_until_parked();
 
-    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+    assert!(cx.debug_bounds("disk-restore").is_some());
 }
 
 /// An editor on a file with an empty line between its first and its last, so that changes of
@@ -384,11 +386,6 @@ async fn a_second_loss_leaves_the_first_one_on_offer(cx: &mut gpui::TestAppConte
     agent_writes(&fs, "original\n\nend\n").await;
     cx.run_until_parked();
 
-    let workspace = editor
-        .read_with(cx, |editor, _| editor.workspace())
-        .expect("the editor is in a workspace");
-    let shown = workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
-    assert_eq!(shown, 2);
     assert!(restore_edits(cx), "the other offer stays");
     restore_edits(cx);
 
@@ -434,7 +431,7 @@ async fn a_restore_that_the_user_asked_for_says_nothing(cx: &mut gpui::TestAppCo
     agent_writes(&fs, "original\n").await;
     cx.run_until_parked();
 
-    assert_eq!(cx.debug_bounds("BALLOON_ACTION_0"), None);
+    assert_eq!(cx.debug_bounds("disk-restore"), None);
 }
 
 #[gpui::test]
@@ -569,9 +566,10 @@ async fn an_offer_whose_tab_cannot_open_stays_and_says_why(cx: &mut gpui::TestAp
         .update(cx, |buffer, _| buffer.take_replaced_edits())
         .expect("the edit was replaced");
 
-    let offer = cx.update(|_, cx| crate::replaced_edits::Offer::new(&buffer, replaced, cx));
+    let offer =
+        cx.update(|_, cx| crate::disk_banner::replaced_edits::Offer::new(&buffer, replaced, cx));
     workspace.update_in(cx, |workspace, window, cx| {
-        crate::replaced_edits::show_draft(
+        crate::disk_banner::replaced_edits::show_draft(
             workspace,
             Err(anyhow::anyhow!("no new buffer")),
             std::sync::Arc::new(offer),
@@ -602,7 +600,12 @@ async fn restoring_after_the_tab_was_closed_opens_the_users_version(cx: &mut gpu
     cx.dispatch_action(workspace::CloseActiveItem::default());
     cx.run_until_parked();
 
-    restore_edits(cx);
+    assert_eq!(cx.debug_bounds("disk-banner"), None);
+    let restore = cx
+        .debug_bounds("BALLOON_ACTION_0")
+        .expect("the offer outlives the tab");
+    cx.simulate_click(restore.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
 
     let draft = workspace
         .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))

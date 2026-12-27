@@ -2,11 +2,12 @@ use std::sync::Arc;
 
 use crate::Editor;
 use collections::HashSet;
-use gpui::{App, Entity};
+use gpui::{App, Context, Entity, Window};
 use language::Buffer;
 use language::Language;
 use lsp::LanguageServerId;
 use lsp::LanguageServerName;
+use workspace::Workspace;
 
 pub(crate) fn find_specific_language_server_in_selection<F>(
     editor: &Editor,
@@ -148,4 +149,22 @@ mod tests {
             );
         });
     }
+}
+
+/// Opens what a language server asks to show.
+pub(crate) fn follow_show_document_requests(
+    workspace: &Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    cx.subscribe_in(
+        workspace.project(),
+        window,
+        |workspace, _, event, window, cx| {
+            if let project::Event::LanguageServerShowDocument(request) = event {
+                crate::items::handle_lsp_show_document(workspace, request, window, cx).detach();
+            }
+        },
+    )
+    .detach();
 }

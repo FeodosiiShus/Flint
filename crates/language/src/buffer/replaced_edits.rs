@@ -77,6 +77,25 @@ pub fn note_user_restore(folder: PathBuf, cx: &mut App) {
 }
 
 impl ReplacedEdits {
+    /// All that `buffer` has and the file, as it was read last, does not.
+    pub fn unsaved(buffer: &Buffer, now: Instant) -> Self {
+        let before_edits = buffer
+            .own_edits
+            .loaded
+            .as_ref()
+            .unwrap_or_else(|| buffer.text.base_text())
+            .clone();
+        Self {
+            saved: vec![Saved {
+                before_edits,
+                text: buffer.as_rope().clone(),
+                at: now,
+            }],
+            theirs: Rope::new(),
+            line_ending: buffer.line_ending(),
+        }
+    }
+
     /// `current` with the edits that it lost. Changes of the same or of neighbouring lines
     /// overlap: then the user's version of the whole file is the `Err`, and nothing is mixed.
     pub fn restored_into(&self, current: &str) -> Result<String, String> {
@@ -326,6 +345,27 @@ impl Buffer {
     /// For a change of the file that the user asked for, such as a checkout.
     pub fn forget_recent_edits(&mut self) {
         self.own_edits.saved.clear();
+    }
+
+    pub fn accept_unchanged_text(&mut self, digest: ContentDigest, cx: &mut Context<Self>) {
+        let was_dirty = self.is_dirty();
+        let mtime = self
+            .file
+            .as_ref()
+            .and_then(|file| file.disk_state().mtime());
+        self.has_conflict = false;
+        let version = self.version();
+        self.saved_version = version;
+        self.has_unsaved_edits
+            .set((self.saved_version.clone(), false));
+        self.saved_digest = Some(digest);
+        self.saved_mtime = mtime;
+        self.was_changed();
+        self.non_text_state_update_count += 1;
+        if was_dirty != self.is_dirty() {
+            cx.emit(BufferEvent::DirtyChanged);
+        }
+        cx.notify();
     }
 
     pub(super) fn note_save(&mut self, cx: &mut App) {

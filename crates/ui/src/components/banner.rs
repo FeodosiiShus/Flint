@@ -94,6 +94,9 @@ impl RenderOnce for Banner {
                     .items_start()
                     .min_w_0()
                     .flex_1()
+                    .when(self.wrap_content, |this| {
+                        this.flex_basis(gpui::Length::Auto)
+                    })
                     .gap_1p5()
                     .child(
                         h_flex()
@@ -101,7 +104,15 @@ impl RenderOnce for Banner {
                             .flex_shrink_0()
                             .child(Icon::new(icon).color(Color::Custom(color))),
                     )
-                    .child(div().min_w_0().flex_1().children(self.children)),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .when(self.wrap_content, |this| {
+                                this.flex_basis(gpui::Length::Auto)
+                            })
+                            .children(self.children),
+                    ),
             )
             .children(self.action_slot)
     }

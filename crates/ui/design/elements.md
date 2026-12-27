@@ -111,7 +111,7 @@ The picture is `RowTitle.webp`. From the left: the room for the window buttons o
 | Content isn't there yet | `LoadingGate` | nothing for a moment, then `Spinner` | done |
 | Nothing to show | `EmptyState` | icon of 24 px, a sentence, a second one in muted text, one action, centred | done |
 | Failed to load | `EmptyState` with `error()` | the same with the warning icon and "Try again" | done |
-| Note on top of content | `Banner` | radius 8, fill of 10 % in the colour of its severity, icon, text, actions at the right as buttons of 28 px; 12 px at both sides | done |
+| Note on top of content | `Banner` | radius 8, fill of 10 % in the colour of its severity, icon, text, actions at the right as buttons of 28 px, on a second line if there is no room; 12 px at both sides | done |
 | Small fact beside a name | `Chip` | 18 px, radius 4, 12 px text, light fill, no outline; `monospace()` for a hash or code; only a branch in the Git graph has one, in its colour | done |
 | Number beside a name | `Label` of 12 px, for errors in red | no fill; `SideTab` and `SidebarButton` draw it themselves | done |
 | Added and removed lines | `DiffStat` | `+12 −3`, 12 px, green and red | done |

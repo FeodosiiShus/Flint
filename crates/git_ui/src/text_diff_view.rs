@@ -28,6 +28,7 @@ use util::paths::PathExt;
 use workspace::{
     Item, ItemNavHistory, Workspace,
     item::{ItemEvent, SaveOptions},
+    notifications::NotifyTaskExt as _,
     searchable::SearchableItemHandle,
 };
 
@@ -40,6 +41,33 @@ pub struct TextDiffView {
 }
 
 const RECALCULATE_DIFF_DEBOUNCE: Duration = Duration::from_millis(250);
+
+pub(crate) fn register(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, action: &DiffClipboardWithSelectionData, window, cx| {
+            if let Some(task) = TextDiffView::open(action, workspace, window, cx) {
+                task.detach();
+            };
+        },
+    );
+    workspace.register_action(show_difference_with_disk);
+}
+
+fn show_difference_with_disk(
+    workspace: &mut Workspace,
+    _: &editor::disk_banner::ShowDifferenceWithDisk,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(buffer) = workspace
+        .active_item_as::<Editor>(cx)
+        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+    else {
+        return;
+    };
+    git_ui_core::file_diff_view::open_difference_with_disk(buffer, workspace, window, cx)
+        .detach_and_notify_err(workspace.weak_handle(), window, cx);
+}
 
 impl TextDiffView {
     pub fn open(
