@@ -119,3 +119,94 @@ async fn stash_in_a_terminal_updates_changes_of_a_linked_worktree(cx: &mut TestA
     let worktree = fixture.linked_worktree("linked");
     stash_and_pop_show_in_changes(&worktree, cx).await;
 }
+
+/// Checks a branch out in a terminal, first on the start page and then in a running session.
+async fn checkouts_show_in_the_window(folder: &Path, cx: &mut TestAppContext) {
+    let mut test = AgentsTest::open(folder, cx).await;
+    let before = git(folder, &["branch", "--show-current"]);
+    assert_eq!(test.start_page_branch(), Some(before));
+
+    git(folder, &["checkout", "-b", "chosen-before"]);
+    test.wait_for_branch(
+        "the start page",
+        "chosen-before",
+        AgentsTest::start_page_branch,
+    )
+    .await;
+
+    test.write_task("fix the build");
+    test.start().await;
+    test.wait_for_branch("the session", "chosen-before", AgentsTest::session_branch)
+        .await;
+    git(folder, &["checkout", "-b", "test/agents-local"]);
+    test.wait_for_branch(
+        "the session",
+        "test/agents-local",
+        AgentsTest::session_branch,
+    )
+    .await;
+}
+
+impl AgentsTest {
+    fn start_page_branch(&mut self) -> Option<String> {
+        self.view.read_with(&self.cx, |this, _| {
+            this.checkouts
+                .current_branch()
+                .map(|branch| branch.to_string())
+        })
+    }
+
+    fn session_branch(&mut self) -> Option<String> {
+        self.session().branch
+    }
+
+    async fn wait_for_branch(
+        &mut self,
+        place: &str,
+        expected: &str,
+        shown: fn(&mut Self) -> Option<String>,
+    ) {
+        for _ in 0..500 {
+            if shown(self).as_deref() == Some(expected) {
+                return;
+            }
+            self.let_time_pass().await;
+        }
+        panic!("git is on {expected}, but {place} shows {:?}", shown(self));
+    }
+}
+
+#[gpui::test]
+async fn checkout_in_a_terminal_shows_for_a_folder(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    checkouts_show_in_the_window(&fixture.app, cx).await;
+}
+
+#[gpui::test]
+async fn checkout_in_a_terminal_shows_for_a_subfolder(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    checkouts_show_in_the_window(&fixture.app.join("packages/web"), cx).await;
+}
+
+#[gpui::test]
+async fn checkout_in_a_terminal_shows_for_a_linked_worktree(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let worktree = fixture.linked_worktree("linked");
+    checkouts_show_in_the_window(&worktree, cx).await;
+}
+
+#[gpui::test]
+async fn checkout_in_a_terminal_shows_for_a_folder_behind_a_symlink(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let link = fixture.root.join("link");
+    std::os::unix::fs::symlink(&fixture.app, &link).expect("the link is made");
+    checkouts_show_in_the_window(&link, cx).await;
+}
+
+#[gpui::test]
+async fn checkout_in_a_terminal_shows_for_a_subfolder_behind_a_symlink(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let link = fixture.root.join("web");
+    std::os::unix::fs::symlink(fixture.app.join("packages/web"), &link).expect("the link is made");
+    checkouts_show_in_the_window(&link, cx).await;
+}
