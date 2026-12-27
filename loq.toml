@@ -528,7 +528,7 @@ max_lines = 1068
 
 [[rules]]
 path = "crates/git_ui/src/git_graph.rs"
-max_lines = 7852
+max_lines = 7851
 
 [[rules]]
 path = "crates/git_ui/src/git_log/branches_pane.rs"
@@ -1256,7 +1256,7 @@ max_lines = 3009
 
 [[rules]]
 path = "crates/ui/src/components/data_table.rs"
-max_lines = 1490
+max_lines = 1359
 
 [[rules]]
 path = "crates/ui/src/components/scrollbar.rs"
@@ -1315,12 +1315,8 @@ path = "crates/workspace/src/multi_workspace_tests.rs"
 max_lines = 3371
 
 [[rules]]
-path = "crates/workspace/src/notifications.rs"
-max_lines = 1765
-
-[[rules]]
 path = "crates/workspace/src/pane.rs"
-max_lines = 11693
+max_lines = 11691
 
 [[rules]]
 path = "crates/workspace/src/pane_group.rs"

@@ -58,15 +58,15 @@ A button that waits for its own action shows `Spinner` in place of its icon and 
 | Tab of a project, a file or a terminal | `PillTab` | 28 px, radius 8, light fill when open. The close cross always has its room, so a long name ends before it | done |
 | What a window shows, in its title row | `RowTitle` | 32 px, 13 px in the strong text colour, icon 16 px (light themes: 15 px semibold, icon 18 px); gets as narrow as its icon | done |
 | The actions of a window or a panel, in its title row | `ActionGroup` with `ActionGroupButton` | plain icons 4 px apart, without a frame; each action 28 × 28 px with an icon of 16 px; what is open has a fill (light themes keep one framed group) | done |
-| Row that holds the tabs of a pane | `TabBar` | 40 px, no line under it | 3 |
+| Row that holds the tabs of a pane | `TabBar` | 40 px, no line under it | done |
 | Tab of a side or a dialog | `SideTab` | bare word, 14 px apart, strong when open | done |
 | Row of a list | `ListItem` | 28 px, or dense, 24 px; radius 6, 8 px to the edges; with `tab_index` the keyboard reaches it | done |
 | Row of a tree | `ListItem` with `indent_level` and `toggle` | 16 px per level; `leaf()` keeps the room of the chevron | done |
-| Heading of a part of a list | `ListSubHeader` | 12 px, muted, no line | done |
+| Heading of a part of a list, of a whole list | `ListSubHeader`, `ListHeader` | 12 px, muted, no line | done |
 | Fold | `Disclosure` | chevron of 16 px that turns | done |
-| Table | `Table` | rows of 28 px, muted heading of 12 px, lines only under the heading | 3 |
+| Table | `Table` | rows of 28 px, muted heading of 12 px, lines only under the heading | done |
 | Edge the user drags | `ResizeHandle` | 6 px to grab, a blue line of 2 px under the mouse and while dragged; at rest nothing, or a line of 1 px where nothing else separates the parts | done |
-| Scrollbar | `Scrollbars` | 6 px, shows while scrolling as the system does | 3 |
+| Scrollbar | `Scrollbars` | 6 px, shows while scrolling as the system does | done |
 | Line between parts | `Divider` | 1 px `separator_color`, which also shows on the frame of a light theme | done |
 
 ### The height of a row
