@@ -213,3 +213,28 @@ async fn a_deleted_session_takes_the_pictures_of_its_answers_along(cx: &mut Test
     cx.run_until_parked();
     assert!(!app_state.fs.is_file(&path).await);
 }
+
+#[gpui::test]
+async fn a_picture_pasted_into_the_message_field_answers_the_question_as_a_file(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let (launcher, cx) = asked(json!({"note": {"type": "string"}}), &app_state, cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+        gpui::ImageFormat::Png,
+        png(),
+    )));
+    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_input("see");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    let answers = answers(&launcher);
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    let note = answers[0]["note"].as_str().expect("a text answer");
+    let path = note
+        .strip_suffix(" see")
+        .unwrap_or_else(|| panic!("the picture stands before the text: {note}"));
+    let saved = app_state.fs.load_bytes(&saved_path(path)).await;
+    assert_eq!(saved.expect("the picture was written"), png());
+}
