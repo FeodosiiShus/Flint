@@ -1,7 +1,10 @@
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use askpass::AskPassDelegate;
-use git::repository::CommitOptions;
+use git::{repository::CommitOptions, status::StageStatus};
 
 use super::*;
 
@@ -36,6 +39,24 @@ async fn remote_project_with_identity(cx: &mut TestAppContext) -> RemoteProject 
     remote
 }
 
+/// Waits until the client shows the host's change, as it does when a person commits.
+async fn wait_for_status(remote: &RemoteProject, staging: StageStatus, cx: &mut TestAppContext) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        cx.executor().run_until_parked();
+        let shown = remote.repository.read_with(cx, |repository, _| {
+            repository
+                .cached_status()
+                .any(|entry| entry.status.staging() == staging)
+        });
+        if shown {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the client never saw the change");
+        cx.executor().timer(Duration::from_millis(20)).await;
+    }
+}
+
 fn write(directory: &Path, contents: &str) {
     std::fs::write(directory.join("a.txt"), contents).expect("file should be written");
 }
@@ -47,6 +68,7 @@ async fn a_remote_commit_keeps_the_hosts_staged_change_apart(cx: &mut TestAppCon
     write(&directory, "staged");
     git(&directory, &["add", "a.txt"]);
     write(&directory, "unstaged");
+    wait_for_status(&remote, StageStatus::PartiallyStaged, cx).await;
 
     commit_tracked(&remote, cx)
         .await
@@ -62,6 +84,7 @@ async fn a_remote_commit_with_an_empty_index_takes_every_tracked_change(cx: &mut
     let directory = &remote.work_directory;
     write(directory, "unstaged");
     std::fs::write(directory.join("new.txt"), "new").expect("file should be written");
+    wait_for_status(&remote, StageStatus::Unstaged, cx).await;
 
     commit_tracked(&remote, cx)
         .await
