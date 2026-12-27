@@ -895,6 +895,7 @@ impl ComposerArea {
                         &sections,
                         &thread.directory,
                         None,
+                        None,
                         window,
                         cx,
                     )
