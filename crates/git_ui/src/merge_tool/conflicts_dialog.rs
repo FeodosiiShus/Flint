@@ -470,7 +470,8 @@ impl DialogWindowContent for ConflictsDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> CloseDecision {
-        self.silent_close_requested(window, cx)
+        self.close_button_pressed(window, cx);
+        CloseDecision::Keep
     }
 }
 

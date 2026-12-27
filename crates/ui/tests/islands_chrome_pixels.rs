@@ -29,7 +29,7 @@ struct FileTabStrip;
 impl Render for FileTabStrip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full().child(
-            TabBar::new("tab_bar").islands(true).child(
+            TabBar::new("tab_bar").child(
                 PillTab::new("selected_tab")
                     .toggle_state(true)
                     .child(div().w(px(TAB_LABEL_WIDTH))),
@@ -55,7 +55,6 @@ impl Render for ScrolledTabStrip {
         };
         div().size_full().child(
             TabBar::new("tab_bar")
-                .islands(true)
                 .child(
                     div()
                         .id("scrolled_tabs")
@@ -183,7 +182,7 @@ fn find_pill(image: &RgbaImage, bar: [u8; 3]) -> PillBounds {
 #[test]
 fn pixels_the_open_file_tab_is_a_filled_pill_without_an_outline_or_a_line_below() {
     let mut cx = headless_app();
-    let strip_height = cx.update(|cx| TabBar::strip_height(true, cx));
+    let strip_height = cx.update(|cx| TabBar::strip_height(cx));
     let image = render_view(
         &mut cx,
         size(px(TAB_STRIP_WIDTH), strip_height),

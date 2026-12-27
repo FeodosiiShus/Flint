@@ -58,15 +58,15 @@ A button that waits for its own action shows `Spinner` in place of its icon and 
 | Tab of a project, a file or a terminal | `PillTab` | 28 px, radius 8, light fill when open. The close cross always has its room, so a long name ends before it | done |
 | What a window shows, in its title row | `RowTitle` | 32 px, 13 px in the strong text colour, icon 16 px (light themes: 15 px semibold, icon 18 px); gets as narrow as its icon | done |
 | The actions of a window or a panel, in its title row | `ActionGroup` with `ActionGroupButton` | plain icons 4 px apart, without a frame; each action 28 × 28 px with an icon of 16 px; what is open has a fill (light themes keep one framed group) | done |
-| Row that holds the tabs of a pane | `TabBar` | 40 px, no line under it | 3 |
+| Row that holds the tabs of a pane | `TabBar` | 40 px, no line under it | done |
 | Tab of a side or a dialog | `SideTab` | bare word, 14 px apart, strong when open | done |
 | Row of a list | `ListItem` | 28 px, or dense, 24 px; radius 6, 8 px to the edges; with `tab_index` the keyboard reaches it | done |
 | Row of a tree | `ListItem` with `indent_level` and `toggle` | 16 px per level; `leaf()` keeps the room of the chevron | done |
-| Heading of a part of a list | `ListSubHeader` | 12 px, muted, no line | done |
+| Heading of a part of a list, of a whole list | `ListSubHeader`, `ListHeader` | 12 px, muted, no line | done |
 | Fold | `Disclosure` | chevron of 16 px that turns | done |
-| Table | `Table` | rows of 28 px, muted heading of 12 px, lines only under the heading | 3 |
+| Table | `Table` | rows of 28 px, muted heading of 12 px, lines only under the heading | done |
 | Edge the user drags | `ResizeHandle` | 6 px to grab, a blue line of 2 px under the mouse and while dragged; at rest nothing, or a line of 1 px where nothing else separates the parts | done |
-| Scrollbar | `Scrollbars` | 6 px, shows while scrolling as the system does | 3 |
+| Scrollbar | `Scrollbars` | 6 px, shows while scrolling as the system does | done |
 | Line between parts | `Divider` | 1 px `separator_color`, which also shows on the frame of a light theme | done |
 
 ### The height of a row
@@ -109,14 +109,14 @@ The picture is `RowTitle.webp`. From the left: the room for the window buttons o
 | Works, end known | `ProgressBar`, in a row `CircularProgress` | 4 px, blue, empty while nothing is done, red over its limit; the ring has a line of 2 px | done |
 | Works, in place of a bar | `ProgressBar::indeterminate` | the same bar, a blue piece runs through it from left to right; with Reduce Motion the whole bar is a muted blue | done |
 | Content isn't there yet | `LoadingGate` | nothing for a moment, then `Spinner` | done |
-| Nothing to show | `EmptyState` | icon of 24 px, a sentence, a second one in muted text, one action, centred | 5 |
-| Failed to load | `EmptyState` with `error()` | the same with the warning icon and "Try again" | 5 |
-| Note on top of content | `Banner` | radius 8, fill of 10 % in the colour of its severity, icon, text, actions at the right | 5 |
-| Small fact beside a name | `Chip` | 18 px, radius 4, 12 px text, light fill | 5 |
+| Nothing to show | `EmptyState` | icon of 24 px, a sentence, a second one in muted text, one action, centred | done |
+| Failed to load | `EmptyState` with `error()` | the same with the warning icon and "Try again" | done |
+| Note on top of content | `Banner` | radius 8, fill of 10 % in the colour of its severity, icon, text, actions at the right as buttons of 28 px; 12 px at both sides | done |
+| Small fact beside a name | `Chip` | 18 px, radius 4, 12 px text, light fill, no outline; `monospace()` for a hash or code; only a branch in the Git graph has one, in its colour | done |
 | Number beside a name | `Label` of 12 px, for errors in red | no fill; `SideTab` and `SidebarButton` draw it themselves | done |
-| Added and removed lines | `DiffStat` | `+12 −3`, 12 px, green and red | 5 |
-| Dot | `Indicator` | 6 px | 5 |
-| Keys | `KeyBinding`, with words `KeybindingHint` | 12 px, placeholder colour, no boxes | 5 |
+| Added and removed lines | `DiffStat` | `+12 −3`, 12 px, green and red | done |
+| Dot | `Indicator` | 6 px | done |
+| Keys | `KeyBinding`, with words `KeybindingHint` | 12 px, placeholder colour, no boxes; on a selected row the muted text colour in light themes and the text colour in dark themes, with Reduce Transparency the text colour; `ListItem` sees to it, and `row_content` in a row drawn by hand | done |
 
 ## Going away
 

@@ -26,7 +26,7 @@ use super::ordering::sorted_files;
 use super::overlay::{CloseRequest, ProgressOverlay};
 use super::pane_titles::{TitleContext, merge_pane_titles};
 use super::state::{ModelSummary, TreeStateStrategy};
-use crate::merge_tool::dialog_window::{CloseDecision, DialogOwner, close_dialog_window};
+use crate::merge_tool::dialog_window::{DialogOwner, close_dialog_window};
 use crate::merge_tool::merge_model::{MergeConflictModel, MergeModelError};
 use crate::merge_tool::merge_window::{MergeRequest, MergeResult, open_merge_window};
 
@@ -1115,12 +1115,7 @@ impl ConflictsDialog {
                         let then_close = dialog.finish_check(cx);
                         dialog.apply_finished_merge(file, result, remaining, window, cx);
                         match then_close {
-                            Some(CloseRequest::CloseButton) => {
-                                dialog.close_button_pressed(window, cx)
-                            }
-                            Some(CloseRequest::Silent) => {
-                                dialog.silent_close_requested(window, cx);
-                            }
+                            Some(CloseRequest::Close) => dialog.close_button_pressed(window, cx),
                             Some(CloseRequest::AcceptAndFinish) => {
                                 dialog.accept_and_finish(window, cx)
                             }
@@ -1274,10 +1269,7 @@ impl ConflictsDialog {
     }
 
     pub(super) fn close_button_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.table_enabled()
-            || self.closing
-            || self.postpones_closing(CloseRequest::CloseButton)
-        {
+        if !self.table_enabled() || self.closing || self.postpones_closing(CloseRequest::Close) {
             return;
         }
         if !self.state.has_partially_resolved_files() {
@@ -1310,18 +1302,6 @@ impl ConflictsDialog {
             .log_err();
         })
         .detach();
-    }
-
-    pub(super) fn silent_close_requested(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> CloseDecision {
-        if self.closing || self.postpones_closing(CloseRequest::Silent) {
-            return CloseDecision::Keep;
-        }
-        self.do_cancel_action(window, cx);
-        CloseDecision::Keep
     }
 
     pub(super) fn accept_and_finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {

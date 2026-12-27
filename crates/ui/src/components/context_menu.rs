@@ -2070,9 +2070,7 @@ impl ContextMenu {
                                     div()
                                         .flex_none()
                                         .ml_4()
-                                        .child(
-                                            binding.color(Color::Placeholder).disabled(*disabled),
-                                        )
+                                        .child(binding.disabled(*disabled))
                                         .when(
                                             *disabled && documentation_aside.is_some(),
                                             |parent| parent.invisible(),
