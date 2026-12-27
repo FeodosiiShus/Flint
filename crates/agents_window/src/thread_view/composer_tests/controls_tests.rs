@@ -5,6 +5,7 @@
 )]
 
 mod review_focus;
+use review_focus::send_now;
 use std::collections::HashMap;
 
 use agent_client_protocol_schema::v1::PermissionOptionId;

@@ -21,7 +21,7 @@ async fn a_wide_panels_file_tree_hides_and_shows_again(cx: &mut TestAppContext) 
     );
 }
 
-fn send_now(cx: &mut VisualTestContext, row: &str) {
+pub(super) fn send_now(cx: &mut VisualTestContext, row: &str) {
     draw(cx);
     right_click(cx, row);
     click_at(cx, "MENU_ITEM-Send Now");
