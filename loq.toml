@@ -452,7 +452,7 @@ max_lines = 3479
 
 [[rules]]
 path = "crates/git/src/repository.rs"
-max_lines = 16386
+max_lines = 16355
 
 [[rules]]
 path = "crates/git/src/repository/extra_tests.rs"
