@@ -6,9 +6,7 @@ mod bracket_ranges;
 mod decode;
 mod language_choice;
 mod replaced_edits;
-#[cfg(any(test, feature = "test-support"))]
-pub use replaced_edits::noted_user_restores;
-pub use replaced_edits::{ReplacedEdits, edit_history, note_user_restore, set_edit_history};
+pub use replaced_edits::*;
 pub mod row_chunk;
 
 pub use bracket_ranges::BracketMatch;

@@ -9,7 +9,7 @@ use std::{
 };
 
 use edit_history::History;
-use gpui::{App, AppContext as _, Context, Entity, TaskExt as _, WeakEntity, Window};
+use gpui::{App, AppContext as _, Context, Entity, Task, TaskExt as _, WeakEntity, Window};
 use language::{Buffer, Language};
 use util::ResultExt as _;
 use workspace::{Toast, Workspace, notifications::NotificationId};
@@ -27,38 +27,104 @@ pub(crate) fn init(cx: &mut App) {
         let history = History::new(directory, edit_history::SIZE_LIMIT);
         language::set_edit_history(Arc::new(history), cx);
     }
-    cx.observe_new(|workspace: &mut Workspace, _, cx| recall(workspace, cx))
+    cx.observe_new(|workspace: &mut Workspace, _, cx| {
+        cx.observe_global::<language::EditHistoryFailure>(report_failure)
+            .detach();
+        let project = workspace.project().clone();
+        cx.subscribe(&project, |workspace, _, event, cx| {
+            if let project::Event::WorktreeUpdatedEntries(worktree_id, entries) = event {
+                recall_changed(workspace, *worktree_id, entries, cx);
+            }
+        })
         .detach();
+        if let Some(history) = language::edit_history(cx) {
+            let project = project.read(cx);
+            if project.is_local() {
+                let roots = project
+                    .visible_worktrees(cx)
+                    .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+                    .collect::<Vec<_>>();
+                let listed = cx.background_spawn(async move {
+                    let mut paths = history.paths().log_err().unwrap_or_default();
+                    paths.retain(|path| roots.iter().any(|root| path.starts_with(root)));
+                    paths
+                });
+                recall(workspace, listed, cx);
+            }
+        }
+    })
+    .detach();
 }
 
-/// Offers back what was written over while no buffer of the file was there to notice, as when
-/// Flint was closed.
-fn recall(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+struct HistoryFailureToast;
+
+fn report_failure(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    let Some(failure) = cx.try_global::<language::EditHistoryFailure>() else {
+        return;
+    };
+    let message = format!(
+        "The file is saved, but its edit history is not: {}",
+        failure.0
+    );
+    let toast = Toast::new(NotificationId::unique::<HistoryFailureToast>(), message);
+    workspace.show_toast(toast, cx);
+}
+
+/// A file without a buffer changes unnoticed otherwise.
+fn recall_changed(
+    workspace: &mut Workspace,
+    worktree_id: project::WorktreeId,
+    entries: &project::UpdatedEntriesSet,
+    cx: &mut Context<Workspace>,
+) {
+    if language::edit_history(cx).is_none() {
+        return;
+    }
+    let project = workspace.project().read(cx);
+    let Some(worktree) = project.worktree_for_id(worktree_id, cx) else {
+        return;
+    };
+    let worktree = worktree.read(cx);
+    if !worktree.is_local() {
+        return;
+    }
+    let paths = entries
+        .iter()
+        .filter(|(path, _, _)| {
+            let project_path = project::ProjectPath {
+                worktree_id,
+                path: path.clone(),
+            };
+            project.get_open_buffer(&project_path, cx).is_none()
+        })
+        .map(|(path, _, _)| worktree.absolutize(path))
+        .collect::<Vec<_>>();
+    if !paths.is_empty() {
+        recall(workspace, Task::ready(paths), cx);
+    }
+}
+
+/// Offers back what the history has of these files and they no longer have.
+fn recall(workspace: &Workspace, paths: Task<Vec<PathBuf>>, cx: &mut Context<Workspace>) {
     let Some(history) = language::edit_history(cx) else {
         return;
     };
-    let project = workspace.project().read(cx);
-    if !project.is_local() {
-        return;
-    }
-    let roots = project
-        .visible_worktrees(cx)
-        .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
-        .collect::<Vec<_>>();
-    let fs = project.fs().clone();
-    cx.spawn(async move |workspace, cx| {
+    let fs = workspace.project().read(cx).fs().clone();
+    let workspace = cx.weak_entity();
+    cx.spawn(async move |_, cx| {
+        let paths = paths.await;
         let lost = cx
             .background_spawn(async move {
                 let mut lost = Vec::new();
-                for path in history.paths().log_err().unwrap_or_default() {
-                    if !roots.iter().any(|root| path.starts_with(root)) {
+                for path in paths {
+                    let versions = history.versions(&path).log_err().unwrap_or_default();
+                    if versions.is_empty() {
                         continue;
                     }
                     // A file that was deleted or renamed has nothing to compare with.
                     let Ok(current) = fs.load(&path).await else {
                         continue;
                     };
-                    let versions = history.versions(&path).log_err().unwrap_or_default();
                     let texts = versions
                         .iter()
                         .filter_map(|version| version.texts().log_err())
@@ -167,8 +233,14 @@ fn show_offer(offer: Arc<Offer>, workspace: WeakEntity<Workspace>, cx: &mut App)
     let Some(shown_in) = workspace.upgrade() else {
         return;
     };
-    let number = OFFERS.fetch_add(1, Ordering::Relaxed);
-    let id = NotificationId::composite::<ReplacedEditsToast>(("offer", number));
+    // One for each loss that a buffer noticed, and one for each file that the history knows of.
+    let id = match &offer.path {
+        Some(path) => NotificationId::named(format!("replaced-edits-{}", path.display()).into()),
+        None => {
+            let number = OFFERS.fetch_add(1, Ordering::Relaxed);
+            NotificationId::composite::<ReplacedEditsToast>(("offer", number))
+        }
+    };
     let message = format!("Another program removed your edits to {}", offer.name);
     let toast = Toast::new(id, message).on_click("Restore my edits", move |window, cx| {
         if let Some(workspace) = workspace.upgrade() {

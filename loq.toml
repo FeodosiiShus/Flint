@@ -820,7 +820,7 @@ max_lines = 1186
 
 [[rules]]
 path = "crates/language/src/buffer.rs"
-max_lines = 6699
+max_lines = 6697
 
 [[rules]]
 path = "crates/language/src/buffer_tests.rs"

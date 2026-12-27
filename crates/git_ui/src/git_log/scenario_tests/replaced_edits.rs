@@ -220,3 +220,36 @@ async fn the_discard_of_a_forced_checkout_offers_nothing(cx: &mut TestAppContext
 
     scenario.expect_reload_without_an_offer(&editor).await;
 }
+
+#[gpui::test]
+async fn what_a_discard_in_flint_removed_is_not_kept_for_the_next_start(cx: &mut TestAppContext) {
+    let history_directory = tempfile::tempdir().expect("a directory");
+    let history = std::sync::Arc::new(edit_history::History::new(
+        history_directory.path().join("history"),
+        edit_history::SIZE_LIMIT,
+    ));
+    cx.update(|cx| language::set_edit_history(history.clone(), cx));
+    let (mut scenario, repository, editor) = edited_file(cx).await;
+    let has_history = history.clone();
+    scenario
+        .wait_for("the history", |_| {
+            !has_history.paths().expect("the paths").is_empty()
+        })
+        .await;
+
+    let restored =
+        scenario
+            .repository_at(&repository)
+            .update(&mut scenario.cx, |repository, cx| {
+                let path = git::repository::repo_path("file.txt");
+                repository.checkout_files("HEAD", vec![path], cx)
+            });
+    restored.await.expect("the file is restored");
+    scenario.expect_reload_without_an_offer(&editor).await;
+
+    scenario
+        .wait_for("the history to forget", |_| {
+            history.paths().expect("the paths").is_empty()
+        })
+        .await;
+}

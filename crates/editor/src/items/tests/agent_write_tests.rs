@@ -1,6 +1,7 @@
 //! An agent writes a file that it read before the user's last edit, straight to the disk.
 
 use super::*;
+use std::sync::Arc;
 
 const PATH: &str = path!("/dir/file.txt");
 
@@ -730,4 +731,114 @@ async fn an_edit_of_a_large_file_is_offered_back(cx: &mut gpui::TestAppContext) 
 
     // Too large to merge: the file stays, and the user's version opens beside it.
     assert_eq!(fs.load(PATH.as_ref()).await.unwrap(), large);
+}
+
+/// Real files for the history, in a directory of its own.
+fn keep_history(cx: &mut VisualTestContext) -> (tempfile::TempDir, Arc<edit_history::History>) {
+    cx.executor().allow_parking();
+    let directory = tempfile::tempdir().expect("a directory");
+    let history = Arc::new(edit_history::History::new(
+        directory.path().join("history"),
+        edit_history::SIZE_LIMIT,
+    ));
+    cx.update(|_, cx| language::set_edit_history(history.clone(), cx));
+    (directory, history)
+}
+
+async fn open_project_again(
+    fs: &Arc<FakeFs>,
+    cx: &mut VisualTestContext,
+) -> &'static mut VisualTestContext {
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    cx.run_until_parked();
+    VisualTestContext::from_window(*window, cx).into_mut()
+}
+
+#[gpui::test]
+async fn an_edit_is_offered_back_after_flint_was_killed_right_after_the_write(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let _history = keep_history(cx);
+    fs.pause_events();
+    type_and_save(&fs, cx).await;
+    agent_writes(&fs, "original\n").await;
+
+    // Nothing is closed or noticed: another start finds the edit.
+    let cx = open_project_again(&fs, cx).await;
+
+    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+}
+
+#[gpui::test]
+async fn a_write_of_a_file_that_was_never_opened_again_is_offered_back(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let _history = keep_history(cx);
+    fs.unpause_events_and_flush();
+    type_and_save(&fs, cx).await;
+    drop(editor);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    let cx = open_project_again(&fs, cx).await;
+    assert_eq!(cx.debug_bounds("BALLOON_ACTION_0"), None);
+
+    agent_writes(&fs, "original\n").await;
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+}
+
+#[gpui::test]
+async fn a_private_file_is_not_written_to_the_history(cx: &mut gpui::TestAppContext) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (_directory, history) = keep_history(cx);
+    fs.insert_file(path!("/dir/.env"), b"KEY=1\n".to_vec())
+        .await;
+    fs.unpause_events_and_flush();
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/dir/.env"), cx)
+        })
+        .await
+        .expect("the file opens");
+
+    buffer.update(cx, |buffer, cx| {
+        buffer.edit([(0..0, "SECRET=2\n")], None, cx)
+    });
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .expect("the file is saved");
+    cx.run_until_parked();
+
+    assert!(history.paths().expect("the paths").is_empty());
+}
+
+#[gpui::test]
+async fn a_history_that_cannot_be_written_is_reported_and_the_file_is_saved(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (directory, _history) = keep_history(cx);
+    std::fs::write(directory.path().join("history"), "a file").expect("written");
+    fs.unpause_events_and_flush();
+
+    type_and_save(&fs, cx).await;
+    cx.run_until_parked();
+
+    let workspace = cx
+        .update(|window, _| window.root::<MultiWorkspace>().flatten())
+        .expect("the window has a workspace");
+    let shown = workspace.read_with(cx, |multi_workspace, cx| {
+        multi_workspace
+            .workspace()
+            .read(cx)
+            .notification_ids()
+            .len()
+    });
+    assert_eq!(shown, 1);
 }

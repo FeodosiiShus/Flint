@@ -3,8 +3,7 @@
 
 use super::*;
 use edit_history::History;
-use std::{sync::Arc, time::SystemTime};
-use util::ResultExt as _;
+use std::{path::Path, sync::Arc, time::SystemTime};
 
 /// Merging runs on the main thread.
 const LARGEST_MERGE: usize = 1024 * 1024;
@@ -161,6 +160,35 @@ pub fn edit_history(cx: &App) -> Option<Arc<History>> {
         .map(|recorded| recorded.0.clone())
 }
 
+/// Why the last save could not be written to the history.
+pub struct EditHistoryFailure(pub String);
+
+impl gpui::Global for EditHistoryFailure {}
+
+/// After a command of Flint's own that writes files: what it took out of a file under `folder`
+/// is not offered back, also after a restart. Blocks.
+pub fn forget_removed_versions(history: &History, folder: &Path) -> Result<()> {
+    for path in history.paths()? {
+        if !path.starts_with(folder) {
+            continue;
+        }
+        let Ok(current) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let versions = history.versions(&path)?;
+        let texts = versions
+            .iter()
+            .map(|version| version.texts())
+            .collect::<Result<Vec<_>>>()?;
+        if ReplacedEdits::from_versions(&texts, &current).is_some() {
+            for version in versions {
+                version.remove()?;
+            }
+        }
+    }
+    Ok(())
+}
+
 impl ReplacedEdits {
     /// What `current`, the file as it is on disk, lost of the versions that were saved.
     pub fn from_versions(versions: &[edit_history::Texts], current: &str) -> Option<Self> {
@@ -200,17 +228,23 @@ impl Buffer {
             return;
         }
         let path = file.abs_path(cx);
-        cx.background_executor()
-            .spawn(async move {
-                let texts = edit_history::Texts {
-                    before: saved.before_edits.to_string(),
-                    saved: saved.text.to_string(),
-                };
-                if texts.before != texts.saved {
-                    history.record(&path, &texts, SystemTime::now()).log_err();
-                }
-            })
-            .detach();
+        let written = cx.background_executor().spawn(async move {
+            let texts = edit_history::Texts {
+                before: saved.before_edits.to_string(),
+                saved: saved.text.to_string(),
+            };
+            if texts.before == texts.saved {
+                return Ok(());
+            }
+            history.record(&path, &texts, SystemTime::now())
+        });
+        cx.spawn(async move |cx| {
+            if let Err(error) = written.await {
+                log::error!("writing the edit history: {error:#}");
+                cx.update(|cx| cx.set_global(EditHistoryFailure(format!("{error:#}"))));
+            }
+        })
+        .detach();
     }
 
     pub fn take_replaced_edits(&mut self) -> Option<ReplacedEdits> {
