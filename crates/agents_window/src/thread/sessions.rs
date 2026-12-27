@@ -26,6 +26,8 @@ use gpui::{App, AsyncApp, Context, SharedString, Subscription, Task, TaskExt as 
 use serde_json::{Value, json};
 use util::ResultExt as _;
 
+mod set_up_wait;
+
 use super::{
     AgentThread, OptionCategory, OptionSource, SessionChange, SlashCommand, ThreadEntry,
     ThreadEvent, ThreadOption, ThreadStatus, TitleSource, UNTITLED, UserMessage, YOLO,
