@@ -394,6 +394,12 @@ impl ButtonLike {
         self
     }
 
+    /// Makes the button as large as its content, for content that is the whole button, such as a
+    /// picture: no padding and no height of its own.
+    pub fn hug_content(self) -> Self {
+        self.height(relative(1.)).horizontal_padding(px(0.), px(0.))
+    }
+
     pub fn chrome_region(mut self, region: crate::ChromeRegion) -> Self {
         self.chrome_region = Some(region);
         self

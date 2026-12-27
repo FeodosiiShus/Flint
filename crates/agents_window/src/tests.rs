@@ -4216,7 +4216,7 @@ pub(crate) mod window {
             cx.run_until_parked();
             draw_agents_window(&mut cx);
             assert_eq!(cx.debug_bounds("inspector-tree").is_some(), shown);
-            assert!(cx.debug_bounds("inspector-changes").is_some());
+            assert_eq!(cx.debug_bounds("inspector-changes").is_some(), shown);
         }
         let tree = cx
             .debug_bounds("inspector-tree")
@@ -6411,9 +6411,9 @@ mod keyboard {
                     .view
                     .clone();
                 view.update(cx, |view, cx| {
-                    view.browse_files(window, cx);
+                    view.show_panel(window, cx);
                     view.review_panel()
-                        .expect("browsing files opens the inspector")
+                        .expect("the panel is open")
                         .clone()
                         .update(cx, |inspector, cx| {
                             inspector.open_file(PathBuf::from(path), window, cx)
