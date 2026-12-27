@@ -1,7 +1,8 @@
 //! What opens and closes the side panel, and where it goes.
 
-use ui::{IslandMetrics, Tooltip};
+use ui::IslandMetrics;
 
+use super::review_panel::{PanelPlacement, chosen_share, panel_placement, preferred_width};
 use super::*;
 
 impl PanelPlacement {
@@ -15,12 +16,32 @@ impl PanelPlacement {
 }
 
 impl ThreadView {
-    pub(super) fn placement(&self, room: Pixels, window: &Window, cx: &App) -> PanelPlacement {
+    /// Where the panel would go if the user had not expanded it.
+    pub(super) fn fitted_placement(
+        &self,
+        room: Pixels,
+        window: &Window,
+        cx: &App,
+    ) -> PanelPlacement {
+        let viewport_width = window.viewport_size().width;
         panel_placement(
             room,
-            inspector::panel_width(window.viewport_size().width),
+            preferred_width(room, viewport_width, chosen_share(cx)),
             IslandMetrics::current(cx).column_gap,
         )
+    }
+
+    pub(super) fn placement(&self, room: Pixels, window: &Window, cx: &App) -> PanelPlacement {
+        if self.review_expanded && room > px(0.) {
+            PanelPlacement::OverConversation
+        } else {
+            self.fitted_placement(room, window, cx)
+        }
+    }
+
+    /// [`Self::shows_files`] in the view as it was drawn last.
+    pub(crate) fn shows_files_now(&self, window: &Window, cx: &App) -> bool {
+        self.shows_files(self.room.get(), window, cx)
     }
 
     /// Whether the side panel is open with the folder's files in it, in a view of `room`.
@@ -32,7 +53,7 @@ impl ThreadView {
 
     /// Shows the side panel with the folder's files, or closes it when they are in it already.
     pub fn browse_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shows_files(self.room.get(), window, cx) {
+        if self.shows_files_now(window, cx) {
             self.toggle_review(&ToggleReview, window, cx);
         } else if let Some(inspector) = self.inspector(window, cx) {
             self.open_review(window, cx);
@@ -50,26 +71,6 @@ impl ThreadView {
         }
         cx.notify();
     }
-}
-
-/// The header's button for [`ThreadView::browse_files`].
-pub(crate) fn browse_files_button(
-    view: Option<WeakEntity<ThreadView>>,
-    files_shown: bool,
-) -> impl IntoElement {
-    div()
-        .debug_selector(|| "browse-session-files".into())
-        .child(
-            IconButton::new("browse-session-files", IconName::FolderOpen)
-                .icon_size(IconSize::Small)
-                .toggle_state(files_shown)
-                .tooltip(Tooltip::text("Browse Files"))
-                .on_click(move |_, window, cx| {
-                    let Some(view) = &view else { return };
-                    view.update(cx, |view, cx| view.browse_files(window, cx))
-                        .ok();
-                }),
-        )
 }
 
 #[cfg(test)]

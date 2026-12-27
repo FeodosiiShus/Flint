@@ -10,16 +10,16 @@ use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Context, DismissEvent, Element, ElementId, Entity,
     FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement, KeyDownEvent,
     LayoutId, Pixels, SharedString, Style, StyleRefinement, Subscription, Task, WeakEntity, Window,
-    actions, canvas, point, px, relative, size,
+    actions, point, px, relative, size,
 };
 use settings::{Settings as _, SettingsStore};
 use theme_settings::ThemeSettings;
-use ui::{IslandMetrics, PanelEdge, SurfaceMotion, SurfacePresence, prelude::*};
+use ui::{IslandMetrics, PanelEdge, SurfacePresence, outlined_island, prelude::*};
 use workspace::AppState;
 
 use crate::{
     StopTurn, ToggleReview, floating_card,
-    inspector::{self, Folder, Inspector, InspectorEvent},
+    inspector::{Folder, Inspector, InspectorEvent},
     open_in_editor,
     thread::{AgentThread, ThreadEntry, ThreadStatus},
     usage::UsageMonitor,
@@ -46,10 +46,13 @@ pub(crate) mod picture_viewer;
 mod pictures;
 mod prompt_history;
 mod pulse;
+mod review_panel;
+#[cfg(test)]
+use review_panel::PanelPlacement;
+use review_panel::{PlacedReview, load_review_share};
 mod row_menu;
 mod session_controls;
 mod side_panel;
-pub(crate) use side_panel::browse_files_button;
 mod steps;
 mod suggestions;
 pub(crate) use suggestions::{Completes, Completion, EarlyKey};
@@ -127,7 +130,6 @@ const SCROLLED_LINES: f32 = 3.;
 
 const JUMP_TO_LATEST_HEIGHT: f32 = 30.;
 const JUMP_TO_LATEST_GAP: Pixels = px(8.);
-const MIN_CONVERSATION_WIDTH: Pixels = px(360.);
 /// How much of the conversation's height the composer and the cards above it may take, so that
 /// some of the transcript always stays readable.
 const COMPOSER_MAX_FRACTION: f32 = 0.7;
@@ -161,24 +163,6 @@ pub(crate) fn named(selector: impl Into<String>, element: impl IntoElement) -> D
         .child(element)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum PanelPlacement {
-    Beside(Pixels),
-    OverConversation,
-}
-
-fn panel_placement(room: Pixels, preferred: Pixels, gap: Pixels) -> PanelPlacement {
-    if room <= px(0.) {
-        return PanelPlacement::Beside(preferred);
-    }
-    let beside = room - gap - MIN_CONVERSATION_WIDTH;
-    if beside >= px(inspector::INSPECTOR_MIN_WIDTH) {
-        PanelPlacement::Beside(preferred.min(beside))
-    } else {
-        PanelPlacement::OverConversation
-    }
-}
-
 /// A side panel whose island has its place from the first frame on, and whose content comes in on
 /// it. An island that faded in would leave a hole in the window until it is there.
 pub(crate) fn present_island(
@@ -189,9 +173,9 @@ pub(crate) fn present_island(
     cx: &App,
 ) -> AnyElement {
     if presence.is_shown() {
-        ui::island(presence.present_side_panel(id, edge, content, cx), cx).into_any_element()
+        outlined_island(presence.present_side_panel(id, edge, content, cx), cx).into_any_element()
     } else {
-        presence.present_side_panel(id, edge, ui::island(content, cx), cx)
+        presence.present_side_panel(id, edge, outlined_island(content, cx), cx)
     }
 }
 
@@ -214,6 +198,8 @@ pub struct ThreadView {
     _inspector_events: Option<Subscription>,
     pub(crate) review_open: bool,
     review_presence: SurfacePresence,
+    /// Whether the user gave the changes the place of the conversation.
+    review_expanded: bool,
     room: Rc<Cell<Pixels>>,
     conversation_covered: bool,
     focus_handle: FocusHandle,
@@ -239,6 +225,7 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        load_review_share(cx);
         let layout = Rc::new(ConversationLayout::default());
         let pulses = Pulses::default();
         let permission_prompts = cx.new(|_| PermissionPrompts::new(thread.clone()));
@@ -365,6 +352,7 @@ impl ThreadView {
             _inspector_events: None,
             review_open: false,
             review_presence: SurfacePresence::new(),
+            review_expanded: false,
             room: Rc::default(),
             conversation_covered: false,
             focus_handle: cx.focus_handle(),
@@ -518,6 +506,7 @@ impl ThreadView {
     pub fn toggle_review(&mut self, _: &ToggleReview, window: &mut Window, cx: &mut Context<Self>) {
         if self.review_open {
             self.review_open = false;
+            self.review_expanded = false;
             self.pause_media(cx);
             let was_covered = std::mem::take(&mut self.conversation_covered);
             // The panel takes what it has focused with it.
@@ -652,6 +641,7 @@ impl ThreadView {
                     open_in_editor::show_file_in_editor(path.clone(), window, cx);
                 }
                 InspectorEvent::Close => this.toggle_review(&ToggleReview, window, cx),
+                InspectorEvent::ToggleExpanded => this.toggle_review_expanded(cx),
             },
         ));
         if let Some(folder) = self.folder.take() {
@@ -706,28 +696,6 @@ impl ThreadView {
         self.room.set(room);
     }
 
-    fn measure_room(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let room = self.room.clone();
-        let view = cx.weak_entity();
-        let review_open = self.review_open;
-        canvas(
-            move |bounds, window, cx| {
-                let has_changed = (room.get() - bounds.size.width).abs() >= px(1.);
-                if has_changed {
-                    room.set(bounds.size.width);
-                }
-                if has_changed && review_open {
-                    window.defer(cx, move |_, cx| {
-                        view.update(cx, |_, cx| cx.notify()).ok();
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full()
-    }
-
     pub fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(inspector) = self.inspector(window, cx) {
             inspector.read(cx).open_terminal(cx);
@@ -745,7 +713,6 @@ impl Focusable for ThreadView {
 }
 
 impl Render for ThreadView {
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         {
@@ -761,52 +728,13 @@ impl Render for ThreadView {
             find: self.find.clone(),
         };
         let column_gap = IslandMetrics::current(cx).column_gap;
-        let room = self.room.get();
-        let placement = self.placement(room, window, cx);
-        #[cfg(test)]
-        if self.review_open {
-            self.placements.push(placement);
-        }
-        let covers = placement == PanelPlacement::OverConversation;
-        let thread = self.thread.read(cx);
-        let awaits_answer = !thread.permissions.is_empty() || !thread.elicitations.is_empty();
-        let review_open = self.review_panel().is_some() && !(covers && awaits_answer);
-        let covered = review_open && covers;
+        let PlacedReview {
+            covered,
+            width: panel_width,
+            layout,
+        } = self.place_review(window, cx);
         self.cover_conversation(covered, window, cx);
-        let panel_width = placement.width(room);
-        if let Some(inspector) = self.review_panel().filter(|_| review_open).cloned() {
-            inspector.update(cx, |inspector, cx| {
-                inspector.place(panel_width, covered, cx)
-            });
-        }
-        self.review_presence
-            .sync(review_open, SurfaceMotion::side_panel(PanelEdge::Right), cx);
-        let review = self
-            .inspector
-            .as_ref()
-            .filter(|_| self.review_presence.is_mounted())
-            .map(|inspector| {
-                div()
-                    .h_full()
-                    .map(|slot| {
-                        if review_open {
-                            slot.flex_none()
-                                .w(panel_width)
-                                .debug_selector(|| "review-slot".into())
-                        } else {
-                            slot.absolute().top_0().right_0()
-                        }
-                    })
-                    .child(present_island(
-                        &self.review_presence,
-                        "review-panel",
-                        PanelEdge::Right,
-                        inspector
-                            .clone()
-                            .cached(StyleRefinement::default().size_full()),
-                        cx,
-                    ))
-            });
+        let review = self.review_slot(panel_width, layout, cx);
         h_flex()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::stop))
@@ -885,6 +813,7 @@ impl Render for ThreadView {
             .overflow_hidden()
             .gap(column_gap)
             .child(self.measure_room(cx))
+            .on_drag_move(cx.listener(Self::drag_review_edge))
             .when(!covered, |this| {
                 this.child(
                     self.with_scroll_actions(div())
@@ -902,7 +831,7 @@ impl Render for ThreadView {
                         .min_w_0()
                         .min_h_0()
                         .h_full()
-                        .child(ui::island(conversation, cx)),
+                        .child(outlined_island(conversation, cx)),
                 )
             })
             .children(review)

@@ -923,7 +923,7 @@ fn what_is_under_the_mouse_is_marked_in_one_step() {
             "toggle-review",
             "browse-session-files",
             "open-session-folder",
-            "CLOSE_BUTTON-close-session",
+            "close-session",
             "inspector-changes-tab",
             "inspector-change-0",
             "inspector-change-name-0",
@@ -1110,7 +1110,7 @@ fn the_buttons_of_a_session_stay_while_a_stored_one_opens() {
             "toggle-review",
             "browse-session-files",
             "open-session-folder",
-            "CLOSE_BUTTON-close-session",
+            "close-session",
         ] {
             let is_shown = recording
                 .0
