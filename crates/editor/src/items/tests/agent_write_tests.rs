@@ -536,6 +536,58 @@ async fn the_draft_keeps_windows_line_breaks_and_survives_a_restart(cx: &mut gpu
 }
 
 #[gpui::test]
+async fn an_offer_whose_tab_cannot_open_stays_and_says_why(cx: &mut gpui::TestAppContext) {
+    let (_, editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let workspace = editor
+        .read_with(cx, |editor, _| editor.workspace())
+        .expect("the editor is in a workspace");
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/other"), json!({ "file.txt": "original\n" }))
+        .await;
+    let project = Project::test(fs.clone(), [path!("/other").as_ref()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/other/file.txt"), cx)
+        })
+        .await
+        .expect("the file opens");
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "mine ")], None, cx));
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .expect("the file is saved");
+    fs.save(
+        path!("/other/file.txt").as_ref(),
+        &"agent original\n".into(),
+        language::LineEnding::Unix,
+    )
+    .await
+    .expect("the agent writes");
+    cx.run_until_parked();
+    let replaced = buffer
+        .update(cx, |buffer, _| buffer.take_replaced_edits())
+        .expect("the edit was replaced");
+
+    let offer = cx.update(|_, cx| crate::replaced_edits::Offer::new(&buffer, replaced, cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        crate::replaced_edits::show_draft(
+            workspace,
+            Err(anyhow::anyhow!("no new buffer")),
+            std::sync::Arc::new(offer),
+            "mine original\n".to_string(),
+            "unused".to_string(),
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    let shown = workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
+    assert_eq!(shown, 2, "the error and the offer");
+    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+}
+
+#[gpui::test]
 async fn restoring_after_the_tab_was_closed_opens_the_users_version(cx: &mut gpui::TestAppContext) {
     let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
     fs.unpause_events_and_flush();
