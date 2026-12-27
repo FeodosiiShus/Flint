@@ -1,7 +1,7 @@
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::{AnyElement, Context, SharedString, Window};
 use theme::ActiveTheme as _;
-use ui::{GLASS_RADIUS_SMALL, Tooltip, prelude::*};
+use ui::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, Tooltip, prelude::*};
 use util::paths::PathWithPosition;
 
 use super::{
@@ -88,6 +88,14 @@ impl Timeline {
                 .w_full()
                 .min_w_0()
                 .gap_2()
+                // The command of a question is opaque, so that the warmth of its card stays out.
+                .when(
+                    needs_answer && !cx.theme().appearance().is_light(),
+                    |this| {
+                        this.rounded(GLASS_RADIUS_MEDIUM)
+                            .bg(colors.editor_background)
+                    },
+                )
                 .when(!needs_answer, |this| {
                     this.ml(px(7.))
                         .my_1()

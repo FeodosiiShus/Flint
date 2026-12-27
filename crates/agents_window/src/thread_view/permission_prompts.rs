@@ -411,6 +411,9 @@ pub(super) fn answer_button(
             .size(ButtonSize::Medium)
             .corner_radius(GLASS_RADIUS_MEDIUM)
             .truncate(true)
+            .when(weight == AnswerWeight::Refusing, |button| {
+                button.natural_width()
+            })
             .when(
                 tooltip_action.is_some() || description.is_some(),
                 |button| match tooltip_action {
