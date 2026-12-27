@@ -2,6 +2,8 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1168 lines")
 )]
+mod islands;
+pub(crate) use islands::{needs_ticks, present_island};
 use std::{cell::Cell, rc::Rc};
 
 use agent_client_protocol_schema::v1::PermissionOptionKind;
@@ -10,7 +12,7 @@ use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Context, DismissEvent, Element, ElementId, Entity,
     ExternalPaths, FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement,
     KeyDownEvent, LayoutId, Pixels, SharedString, Style, StyleRefinement, Subscription, Task,
-    WeakEntity, Window, actions, canvas, point, px, relative, size,
+    WeakEntity, Window, actions, point, px, relative, size,
 };
 use settings::{Settings as _, SettingsStore};
 use theme_settings::ThemeSettings;
@@ -162,22 +164,6 @@ pub(crate) fn named(selector: impl Into<String>, element: impl IntoElement) -> D
         .flex_none()
         .debug_selector(move || selector)
         .child(element)
-}
-
-/// A side panel whose island has its place from the first frame on, and whose content comes in on
-/// it. An island that faded in would leave a hole in the window until it is there.
-pub(crate) fn present_island(
-    presence: &SurfacePresence,
-    id: &'static str,
-    edge: PanelEdge,
-    content: impl IntoElement,
-    cx: &App,
-) -> AnyElement {
-    if presence.is_shown() {
-        outlined_island(presence.present_side_panel(id, edge, content, cx), cx).into_any_element()
-    } else {
-        presence.present_side_panel(id, edge, outlined_island(content, cx), cx)
-    }
 }
 
 /// The chat for one agent: what it did, what it asks, and the box to answer. It only places its
@@ -1095,17 +1081,6 @@ impl Element for Conversation {
             find.paint(window, cx);
         }
     }
-}
-
-/// Whether a clock in this thread needs a new frame.
-pub(crate) fn needs_ticks(thread: &AgentThread) -> bool {
-    matches!(thread.status, ThreadStatus::Working { .. })
-        || thread.children.any_running()
-        || thread.has_background_work()
-        || thread
-            .entries
-            .iter()
-            .any(|entry| matches!(entry, ThreadEntry::Thought { duration: None, .. }))
 }
 
 #[cfg(test)]
