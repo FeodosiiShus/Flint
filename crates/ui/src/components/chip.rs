@@ -20,6 +20,7 @@ pub struct Chip {
     bg_color: Option<Hsla>,
     border_color: Option<Hsla>,
     truncate: bool,
+    monospace: bool,
     tooltip: Option<Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>>,
 }
 
@@ -35,6 +36,7 @@ impl Chip {
             bg_color: None,
             border_color: None,
             truncate: false,
+            monospace: false,
             tooltip: None,
         }
     }
@@ -81,6 +83,12 @@ impl Chip {
         self
     }
 
+    /// Draws the text in the font of the editor, for a hash or a piece of code.
+    pub fn monospace(mut self) -> Self {
+        self.monospace = true;
+        self
+    }
+
     pub fn tooltip(mut self, tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
         self.tooltip = Some(Box::new(tooltip));
         self
@@ -116,7 +124,7 @@ impl RenderOnce for Chip {
                 Label::new(self.label.clone())
                     .size(self.label_size)
                     .color(self.label_color)
-                    .buffer_font(cx)
+                    .when(self.monospace, |label| label.buffer_font(cx))
                     .truncate(),
             )
             .id(self.label.clone())
@@ -142,6 +150,10 @@ impl Component for Chip {
                     single_example(
                         "With an icon",
                         Chip::new("main").icon(IconName::Check).into_any_element(),
+                    ),
+                    single_example(
+                        "A hash or code",
+                        Chip::new("7df1ac1").monospace().into_any_element(),
                     ),
                     single_example(
                         "Muted",
