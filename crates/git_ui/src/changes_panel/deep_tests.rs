@@ -421,3 +421,143 @@ async fn a_binary_file_alone_does_not_make_the_diff_say_that_nothing_changed(
     assert!(cx.debug_bounds("diff_changes_not_shown").is_some());
     assert_eq!(cx.debug_bounds("diff_no_changes"), None);
 }
+
+const CHANGED_FILE: &str = "file-0000.txt";
+
+/// The Changes panel over one modified file, in a project that gets no more file events, as
+/// when the system drops those of the git directory.
+async fn open_one_change_without_file_events(
+    cx: &mut TestAppContext,
+) -> (Entity<project::Project>, &mut VisualTestContext) {
+    let (workspace, cx) = open_changes_panel(&numbered_file_names(1), cx).await;
+    click_row(CHANGED_FILE, cx);
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    project
+        .read_with(cx, |project, _| project.fs().as_fake())
+        .pause_events();
+    (project, cx)
+}
+
+fn repository_of(
+    project: &Entity<project::Project>,
+    cx: &mut VisualTestContext,
+) -> Entity<project::git_store::Repository> {
+    project
+        .read_with(cx, |project, cx| project.active_repository(cx))
+        .expect("the project has a repository")
+}
+
+fn staging_of_changed_file(
+    project: &Entity<project::Project>,
+    cx: &mut VisualTestContext,
+) -> Option<git::status::StageStatus> {
+    repository_of(project, cx).read_with(cx, |repository, _| {
+        let path = git::repository::repo_path(CHANGED_FILE);
+        repository
+            .status_for_path(&path)
+            .map(|entry| entry.status.staging())
+    })
+}
+
+async fn committed_side_of_changed_file(
+    project: &Entity<project::Project>,
+    cx: &mut VisualTestContext,
+) -> Entity<buffer_diff::BufferDiff> {
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/project/file-0000.txt"), cx)
+        })
+        .await
+        .expect("the file opens");
+    project
+        .update(cx, |project, cx| project.open_uncommitted_diff(buffer, cx))
+        .await
+        .expect("the diff opens")
+}
+
+async fn stage_and_commit(project: &Entity<project::Project>, cx: &mut VisualTestContext) {
+    let repository = repository_of(project, cx);
+    repository
+        .update(cx, |repository, cx| {
+            let path = git::repository::repo_path(CHANGED_FILE);
+            repository.stage_entries(vec![path], cx)
+        })
+        .await
+        .expect("the file is staged");
+    repository
+        .update(cx, |repository, cx| {
+            repository.commit(
+                "change".into(),
+                None,
+                Default::default(),
+                askpass::AskPassDelegate::new(&mut cx.to_async(), |_, _, _| {}),
+                cx,
+            )
+        })
+        .await
+        .expect("the commit job runs")
+        .expect("the file is committed");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn staging_a_hunk_in_the_diff_updates_the_list_without_file_events(cx: &mut TestAppContext) {
+    let (project, cx) = open_one_change_without_file_events(cx).await;
+
+    cx.dispatch_action(git::StageAndNext);
+    cx.run_until_parked();
+
+    assert_eq!(
+        staging_of_changed_file(&project, cx),
+        Some(git::status::StageStatus::Staged)
+    );
+}
+
+#[gpui::test]
+async fn staging_a_file_updates_the_list_without_file_events(cx: &mut TestAppContext) {
+    let (project, cx) = open_one_change_without_file_events(cx).await;
+
+    repository_of(&project, cx)
+        .update(cx, |repository, cx| {
+            let path = git::repository::repo_path(CHANGED_FILE);
+            repository.stage_entries(vec![path], cx)
+        })
+        .await
+        .expect("the file is staged");
+    cx.run_until_parked();
+
+    assert_eq!(
+        staging_of_changed_file(&project, cx),
+        Some(git::status::StageStatus::Staged)
+    );
+}
+
+#[gpui::test]
+async fn a_commit_moves_the_diff_base_without_file_events(cx: &mut TestAppContext) {
+    let (project, cx) = open_one_change_without_file_events(cx).await;
+    let diff = committed_side_of_changed_file(&project, cx).await;
+
+    stage_and_commit(&project, cx).await;
+
+    let base = diff.read_with(cx, |diff, cx| diff.base_text_string(cx));
+    assert_eq!(base.as_deref(), Some("after\n"));
+}
+
+#[gpui::test]
+async fn a_reset_moves_the_diff_base_back_without_file_events(cx: &mut TestAppContext) {
+    let (project, cx) = open_one_change_without_file_events(cx).await;
+    let diff = committed_side_of_changed_file(&project, cx).await;
+    stage_and_commit(&project, cx).await;
+
+    repository_of(&project, cx)
+        .update(cx, |repository, cx| {
+            repository.reset("HEAD~1".into(), git::repository::ResetMode::Soft, cx)
+        })
+        .await
+        .expect("the reset job runs")
+        .expect("the commit is undone");
+    cx.run_until_parked();
+
+    let base = diff.read_with(cx, |diff, cx| diff.base_text_string(cx));
+    assert_eq!(base.as_deref(), Some("before\n"));
+}
