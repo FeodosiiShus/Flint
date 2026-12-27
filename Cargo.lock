@@ -3724,7 +3724,6 @@ dependencies = [
  "editor",
  "extension",
  "extension_host",
- "fs",
  "futures",
  "fuzzy",
  "git",
