@@ -1319,10 +1319,6 @@ path = "crates/workspace/src/multi_workspace_tests.rs"
 max_lines = 3371
 
 [[rules]]
-path = "crates/workspace/src/notifications.rs"
-max_lines = 1765
-
-[[rules]]
 path = "crates/workspace/src/pane.rs"
 max_lines = 11691
 
