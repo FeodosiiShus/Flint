@@ -277,42 +277,109 @@ async fn a_text_file_of_the_answer_opens(cx: &mut TestAppContext) {
     assert_eq!(clicked_open("notes.txt", b"notes", cx).await, Ok(()));
 }
 
-/// Clicks the card of a file that the editor cannot show, and says what the system was asked
-/// to open.
-async fn opened_by_the_system(name: &str, cx: &mut TestAppContext) -> Vec<PathBuf> {
-    let app_state = init(cx);
-    let path = Path::new("/code/app").join(name);
-    write(&app_state, &path, BINARY).await;
-    let launcher = agent(json!([]), json!([]));
-    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-    send(&launcher, says(link(&path)), cx);
-    click_at(cx, "answer-0-file-0");
-    cx.run_until_parked();
-    cx.opened_with_system()
+/// A folder on the real disk, which the check of a file's type reads, and in the fake one.
+struct Files {
+    folder: tempfile::TempDir,
+    app_state: Arc<AppState>,
+}
+
+impl Files {
+    fn new(cx: &mut TestAppContext) -> Self {
+        let app_state = init(cx);
+        cx.update(|cx| {
+            cx.set_global(db::AppDatabase::test_new());
+            release_channel::init(semver::Version::new(0, 0, 0), cx);
+            workspace::init(app_state.clone(), cx);
+        });
+        cx.executor().allow_parking();
+        Self {
+            folder: tempfile::tempdir().expect("a temporary folder"),
+            app_state,
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        let folder = std::fs::canonicalize(self.folder.path()).expect("the folder is there");
+        folder.join(name)
+    }
+
+    async fn add(&self, name: &str) -> PathBuf {
+        let path = self.path(name);
+        std::fs::write(&path, BINARY).expect("the file is written");
+        write(&self.app_state, &path, BINARY).await;
+        path
+    }
+
+    async fn link(&self, name: &str, target: &str) -> PathBuf {
+        let (path, target) = (self.path(name), self.add(target).await);
+        std::os::unix::fs::symlink(&target, &path).expect("the link is made");
+        let fs = self.app_state.fs.as_fake();
+        fs.create_symlink(&path, target)
+            .await
+            .expect("the link is made");
+        path
+    }
+
+    /// Clicks the card of `path` in an answer, and says what the system was asked to open.
+    async fn click(&self, path: &Path, cx: &mut TestAppContext) -> Vec<PathBuf> {
+        let launcher = agent(json!([]), json!([]));
+        let (_view, cx) = open(Harness::ClaudeCode, &launcher, &self.app_state, cx);
+        send(&launcher, says(link(path)), cx);
+        click_at(cx, "answer-0-file-0");
+        cx.run_until_parked();
+        cx.opened_with_system()
+    }
 }
 
 #[gpui::test]
 async fn a_pdf_of_the_answer_opens(cx: &mut TestAppContext) {
-    assert_eq!(
-        opened_by_the_system("report.pdf", cx).await,
-        [PathBuf::from("/code/app/report.pdf")]
-    );
+    let files = Files::new(cx);
+    let path = files.add("report.pdf").await;
+    assert_eq!(files.click(&path, cx).await, [path]);
 }
 
 #[gpui::test]
 async fn an_archive_of_the_answer_opens(cx: &mut TestAppContext) {
-    assert_eq!(
-        opened_by_the_system("build.zip", cx).await,
-        [PathBuf::from("/code/app/build.zip")]
-    );
+    let files = Files::new(cx);
+    let path = files.add("build.zip").await;
+    assert_eq!(files.click(&path, cx).await, [path]);
 }
 
 #[gpui::test]
 async fn a_sound_of_the_answer_opens(cx: &mut TestAppContext) {
-    assert_eq!(
-        opened_by_the_system("sound.wav", cx).await,
-        [PathBuf::from("/code/app/sound.wav")]
-    );
+    let files = Files::new(cx);
+    let path = files.add("sound.wav").await;
+    assert_eq!(files.click(&path, cx).await, [path]);
+}
+
+#[gpui::test]
+async fn a_document_name_that_leads_to_a_program_does_not_open_it(cx: &mut TestAppContext) {
+    let files = Files::new(cx);
+    let path = files.link("report.pdf", "run.command").await;
+    assert_eq!(files.click(&path, cx).await, Vec::<PathBuf>::new());
+    assert_eq!(cx.revealed_paths(), [files.path("run.command")]);
+}
+
+#[gpui::test]
+async fn a_document_name_that_leads_to_another_type_only_shows_it(cx: &mut TestAppContext) {
+    let files = Files::new(cx);
+    let path = files.link("report.pdf", "page.html").await;
+    assert_eq!(files.click(&path, cx).await, Vec::<PathBuf>::new());
+    assert_eq!(cx.revealed_paths(), [files.path("page.html")]);
+}
+
+#[gpui::test]
+async fn a_program_of_the_answer_is_not_opened(cx: &mut TestAppContext) {
+    let files = Files::new(cx);
+    let path = files.add("run.command").await;
+    assert_eq!(files.click(&path, cx).await, Vec::<PathBuf>::new());
+}
+
+#[gpui::test]
+async fn an_application_of_the_answer_is_not_opened(cx: &mut TestAppContext) {
+    let files = Files::new(cx);
+    let path = files.add("Tool.app").await;
+    assert_eq!(files.click(&path, cx).await, Vec::<PathBuf>::new());
 }
 
 #[gpui::test]
