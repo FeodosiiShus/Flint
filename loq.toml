@@ -1252,15 +1252,11 @@ max_lines = 1454
 
 [[rules]]
 path = "crates/ui/src/components/context_menu.rs"
-max_lines = 3011
+max_lines = 3009
 
 [[rules]]
 path = "crates/ui/src/components/data_table.rs"
 max_lines = 1359
-
-[[rules]]
-path = "crates/ui/src/components/keybinding.rs"
-max_lines = 1058
 
 [[rules]]
 path = "crates/ui/src/components/scrollbar.rs"
