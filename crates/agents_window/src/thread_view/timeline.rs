@@ -55,6 +55,7 @@ use crate::{
 };
 
 mod attached;
+mod sizes;
 
 /// How far past the screen the timeline lays out rows, so scrolling a little
 /// shows rows that are ready.
@@ -208,7 +209,10 @@ impl Timeline {
         let named_files = cx.new(|_| NamedFiles::default());
         let existing_waited_tools = waited_tools(thread.read(cx));
         let subscriptions = vec![
-            cx.subscribe(&thread, |this, _, event, cx| this.follow_thread(event, cx)),
+            cx.subscribe(&thread, |this, _, event, cx| {
+                this.follow_thread(event, cx);
+                this.read_picture_sizes(event, cx);
+            }),
             cx.observe(&thread, |this, thread, cx| {
                 this.sync_streamed_answer(cx);
                 let (waited, changed, status, retry) = {
