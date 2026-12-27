@@ -12,11 +12,11 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, IntoElement, Modifiers, ParentElement, Pixels, Quad,
-    Render, Styled, TestAppContext, VisualTestContext, Window, div, point, px,
+    AnyElement, App, Bounds, Context, Div, IntoElement, Modifiers, MouseButton, ParentElement,
+    Pixels, Quad, Render, Styled, TestAppContext, VisualTestContext, Window, div, point, px,
 };
 use settings::SettingsStore;
-use ui::{Divider, ListItem, ListItemSpacing, ListSubHeader, prelude::*};
+use ui::{Divider, ListItem, ListItemSpacing, ListSubHeader, PopupRowStyle, prelude::*};
 
 const LIST_WIDTH: Pixels = px(300.);
 const SCALE: f32 = 2.;
@@ -283,4 +283,44 @@ fn a_line_between_parts_shows_on_every_surface(cx: &mut TestAppContext) {
     assert_eq!(painted.len(), 1, "{painted:?}");
     assert_eq!(painted[0].background, expected.into());
     assert_eq!(line.size.height, px(1.));
+}
+
+#[gpui::test]
+fn the_fills_of_a_row_are_light_in_lists_and_in_menus(cx: &mut TestAppContext) {
+    let cx = open_list(cx, |_, _| {
+        let row = |id, style| ListItem::new(id).inset(true).popup_row_style(style);
+        v_flex()
+            .child(tagged("LIST", row("list", PopupRowStyle::List)))
+            .child(tagged(
+                "LIST_SELECTED",
+                row("list-selected", PopupRowStyle::List).toggle_state(true),
+            ))
+            .child(tagged("MENU", row("menu", PopupRowStyle::Menu)))
+            .child(tagged(
+                "MENU_SELECTED",
+                row("menu-selected", PopupRowStyle::Menu).toggle_state(true),
+            ))
+            .into_any_element()
+    });
+    let assert_fill = |cx: &mut VisualTestContext, selector, opacity: f32| {
+        redraw(cx);
+        let color = cx.update(|_, cx| ui::light_fill(opacity, cx));
+        let row = bounds_of(cx, selector);
+        let painted = fills_in(cx, row);
+        assert_eq!(painted.len(), 1, "{selector}: {painted:?}");
+        assert_eq!(painted[0].background, color.into(), "{selector}, {opacity}");
+    };
+    for (at_rest, selected) in [("LIST", "LIST_SELECTED"), ("MENU", "MENU_SELECTED")] {
+        let center = bounds_of(cx, at_rest).center();
+        cx.simulate_mouse_move(center, None, Modifiers::none());
+        assert_fill(cx, at_rest, 0.06);
+        assert_fill(cx, selected, 0.09);
+        cx.simulate_mouse_down(center, MouseButton::Left, Modifiers::none());
+        assert_fill(cx, at_rest, 0.14);
+        cx.simulate_mouse_up(center, MouseButton::Left, Modifiers::none());
+
+        let center = bounds_of(cx, selected).center();
+        cx.simulate_mouse_move(center, None, Modifiers::none());
+        assert_fill(cx, selected, 0.09);
+    }
 }
