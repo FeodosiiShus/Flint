@@ -4227,7 +4227,7 @@ impl ProjectPanel {
     fn open_system(&mut self, _: &OpenWithSystem, _: &mut Window, cx: &mut Context<Self>) {
         if let Some((worktree, entry)) = self.selected_entry(cx) {
             let abs_path = worktree.absolutize(&entry.path);
-            cx.open_with_system(&abs_path);
+            workspace::system_open::open_with_system(&abs_path, cx);
         }
     }
 

@@ -198,3 +198,62 @@ async fn a_small_picture_keeps_its_size_and_a_click_beside_a_picture_closes(
     cx.simulate_input("c");
     assert_eq!(window::prompt_text(&view, cx), format!("{text}abc"));
 }
+
+/// Sends a message, has the agent answer with `content` and clicks the card it got.
+fn answer_and_click(
+    content: serde_json::Value,
+    app_state: Arc<AppState>,
+    suffix: &str,
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| AppState::set_global(app_state.clone(), cx));
+    let launcher = seeing_agent();
+    let (view, mut cx) = window::open(app_state, Vec::new(), launcher.clone(), cx);
+    let cx = &mut cx;
+    let session = add_session(&view, Harness::ClaudeCode, "first", cx);
+    view.update_in(cx, |this, window, cx| {
+        this.activate_session(Some(session), window, cx)
+    });
+    draw(cx);
+    cx.simulate_input("show");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "agent_message_chunk", "content": content}),
+    );
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+
+    let cards = cx.debug_bounds_with_prefix("answer-");
+    let card = cards
+        .iter()
+        .find(|(name, _)| name.ends_with(suffix))
+        .map(|(_, bounds)| *bounds)
+        .unwrap_or_else(|| panic!("no {suffix} among {cards:?}"));
+    click(cx, card.center());
+    assert!(painted(cx, "picture-viewer"));
+}
+
+#[gpui::test]
+async fn a_picture_of_an_answer_opens_large(cx: &mut TestAppContext) {
+    use base64::{Engine as _, prelude::BASE64_STANDARD};
+    let app_state = window::init(cx);
+    let content = json!({"type": "image", "mimeType": "image/png",
+        "data": BASE64_STANDARD.encode(png(40, 20))});
+    answer_and_click(content, app_state, "-picture-0", cx);
+}
+
+#[gpui::test]
+async fn a_picture_file_of_an_answer_opens_large(cx: &mut TestAppContext) {
+    let app_state = window::init(cx);
+    let fs = app_state.fs.as_fake();
+    fs.create_dir("/shots".as_ref())
+        .await
+        .expect("the folder is made");
+    fs.insert_file("/shots/shot.png", png(40, 20)).await;
+    let content = json!({"type": "resource_link", "name": "shot.png",
+        "uri": "file:///shots/shot.png"});
+    answer_and_click(content, app_state, "-file-0", cx);
+}

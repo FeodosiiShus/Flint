@@ -27,6 +27,7 @@ mod persistence;
 mod restored_window;
 pub mod searchable;
 pub mod security_modal;
+pub mod system_open;
 mod tab_context_menu;
 mod theme_preview;
 mod toast_layer;
@@ -36,7 +37,6 @@ mod toolbar;
 pub mod welcome;
 pub mod workspace_error;
 mod workspace_settings;
-
 pub use agent_activity::*;
 use autosave::IdleAutosave;
 pub use autosave::{AutosaveTrigger, shows_as_unsaved};
