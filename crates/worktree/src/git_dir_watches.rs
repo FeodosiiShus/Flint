@@ -2,16 +2,20 @@
 
 use super::*;
 
+/// Where git keeps the `HEAD` of each linked worktree.
+const WORKTREES_DIR: &str = "worktrees";
+
 /// Watches the directories inside a git directory that git writes ref updates to.
 ///
 /// On Linux and FreeBSD the native file watcher is non-recursive, so a watch on the git
 /// directory itself does not report changes to files nested below it, such as the loose
 /// refs that git updates on commit, fetch, and branch operations. Watch the `refs` tree
 /// (its directories are watched individually because branch names may contain slashes)
-/// and, for repositories using the reftable backend, the `reftable` directory. On
+/// and, for repositories using the reftable backend, the `reftable` directory. The
+/// `worktrees` tree tells which other worktrees there are and what they have checked out. On
 /// platforms with recursive watchers these calls are deduplicated against the existing
 /// recursive registration, making them effectively free.
-pub(super) async fn watch_git_dir_subdirectories(
+pub async fn watch_git_dir_subdirectories(
     git_dir_abs_path: &Path,
     fs: &dyn Fs,
     watcher: &dyn Watcher,
@@ -24,14 +28,25 @@ pub(super) async fn watch_git_dir_subdirectories(
             .log_err();
     }
 
-    watch_dir_tree(git_dir_abs_path.join(REFS_DIR), fs, watcher).await;
+    for tree in [REFS_DIR, WORKTREES_DIR] {
+        watch_dir_tree(git_dir_abs_path.join(tree), fs, watcher).await;
+    }
+}
+
+/// Whether directories that appear at this path of a git directory need watches of their own.
+pub fn is_in_watched_tree(path_in_git_dir: &Path) -> bool {
+    path_in_git_dir.components().any(|component| {
+        [REFS_DIR, WORKTREES_DIR]
+            .into_iter()
+            .any(|tree| component.as_os_str() == OsStr::new(tree))
+    })
 }
 
 /// Watches a directory and all of its descendant directories.
 ///
 /// Each directory is watched before its children are enumerated, so that a child
 /// created concurrently is either seen by the enumeration or reported by the watch.
-pub(super) async fn watch_dir_tree(root_abs_path: PathBuf, fs: &dyn Fs, watcher: &dyn Watcher) {
+pub async fn watch_dir_tree(root_abs_path: PathBuf, fs: &dyn Fs, watcher: &dyn Watcher) {
     let mut dirs_to_watch = vec![root_abs_path];
     while let Some(dir_abs_path) = dirs_to_watch.pop() {
         if !fs.is_dir(&dir_abs_path).await {

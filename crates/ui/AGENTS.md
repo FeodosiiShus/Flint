@@ -41,7 +41,7 @@ What only one screen has, such as the graph of the Git log or the text of the ed
 
 ## Speed
 
-- Hover changes a colour, never a size, a border width or a neighbour. What shows on hover has its room from the start, with a gap to the text before it, which is cut off with an ellipsis if it is too long. It never covers text.
+- Hover changes a colour, never a size, a border width or a neighbour. What shows on hover has its room from the start, with a gap to the text before it, which is cut off with an ellipsis if it is too long. It never covers text. The one exception is the close cross of a tab that isn't open, which lies over the end of the name (`TabCloseSlot`).
 - Don't measure text, allocate or read settings per frame beyond what the element did before, and add no layer or blur. Floating surfaces are the only ones that blur.
 - `Performance` must stay within 3 % of `main`.
 

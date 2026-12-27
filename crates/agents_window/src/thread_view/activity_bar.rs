@@ -508,7 +508,7 @@ impl ComposerArea {
                 .pl(px(15.))
                 .pr(px(8.))
                 .border_b_1()
-                .border_color(cx.theme().colors().border_variant)
+                .border_color(crate::design::strip_border(cx))
                 .children(status)
                 .children(background)
                 .children(edits)

@@ -288,6 +288,28 @@ fn design_conversation() -> Vec<Value> {
     ]
 }
 
+impl AgentsWindow {
+    /// The design pictures show every agent as installed, so none of them is faded.
+    fn find_every_harness(&mut self, cx: &mut Context<Self>) {
+        // A search still running would replace what is set here.
+        self._detect_harnesses = Task::ready(());
+        self.installed = Harness::ALL
+            .iter()
+            .map(|harness| {
+                let command = AgentCommand {
+                    program: PathBuf::from(harness.program()),
+                    arguments: Vec::new(),
+                    environment: Vec::new(),
+                };
+                (*harness, Some(command))
+            })
+            .collect();
+        self.harnesses_detected = true;
+        self.harnesses_searched_at = Some(cx.background_executor().now());
+        cx.notify();
+    }
+}
+
 /// Opens the Agents window with the sessions and the conversation of its design pictures
 /// (`design/conversation.webp`), with made-up data.
 pub fn open_design_conversation(
@@ -296,6 +318,7 @@ pub fn open_design_conversation(
 ) -> anyhow::Result<AnyWindowHandle> {
     open_agents_window(Vec::new(), Some(code_window), cx);
     let agents_window = agents_window_handle(cx).context("the agents window did not open")?;
+    agents_window.update(cx, |this, _, cx| this.find_every_harness(cx))?;
     let prompt = "See what else in the repo we can prepare and update\n\
         https://github.com/example/project/pull/40";
     let sessions = [

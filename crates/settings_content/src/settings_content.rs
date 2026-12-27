@@ -190,6 +190,12 @@ pub struct SettingsContent {
     #[serde(flatten)]
     pub editor: EditorSettingsContent,
 
+    /// Keep copies of what you save for a few days, in Flint's data folder. Switching it
+    /// off removes the copies.
+    ///
+    /// Default: true
+    pub keep_file_history: Option<bool>,
+
     /// Settings related to the command palette.
     pub command_palette: Option<CommandPaletteSettingsContent>,
 
@@ -305,7 +311,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
         global_lsp_settings, markdown_preview, helix_mode, hide_mouse,
         log, project_panel,
         node, proxy, reduce_motion, session, terminal,
-        title_bar, vim_mode, which_key, modeline_lines, feature_flags,
+        title_bar, vim_mode, which_key, modeline_lines, feature_flags, keep_file_history,
     },
     defaults: {},
 });

@@ -93,9 +93,17 @@ pub struct Button {
     loading: bool,
     spread_content: bool,
     leading: Option<AnyElement>,
+    icon_gap: Option<Pixels>,
 }
 
 impl Button {
+    /// Between the label and the icons beside it, where the design leaves more room than the
+    /// size of the button gives.
+    pub fn icon_gap(mut self, gap: Pixels) -> Self {
+        self.icon_gap = Some(gap);
+        self
+    }
+
     /// Creates a new [`Button`] with a specified identifier and label.
     ///
     /// This is the primary constructor for a [`Button`] component. It initializes
@@ -120,6 +128,7 @@ impl Button {
             loading: false,
             spread_content: false,
             leading: None,
+            icon_gap: None,
         }
     }
 
@@ -516,7 +525,7 @@ impl RenderOnce for Button {
         let replaced_icon_width = self.start_icon.as_ref().map(Icon::size_rems);
 
         let metrics = ButtonMetrics::for_size(self.base.size, ui_density(cx));
-        let icon_gap = match metrics.icon_gap {
+        let icon_gap = match self.icon_gap.or(metrics.icon_gap) {
             Some(gap) => DefiniteLength::from(gap),
             None => DefiniteLength::from(DynamicSpacing::Base04.rems(cx)),
         };

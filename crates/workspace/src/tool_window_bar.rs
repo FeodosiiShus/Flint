@@ -369,6 +369,7 @@ pub(crate) fn bottom_side_button(open: bool, errors: usize, cx: &App) -> AnyElem
     let fills = window_fills(cx);
     let focus_color = cx.theme().colors().border_focused;
     let tooltip = Tooltip::for_action_title(BUTTON_TITLE, &crate::ToggleBottomDock);
+    let color = ui::sidebar_button_color(open, cx);
     div()
         .flex_none()
         .px(ui::SIDEBAR_INSET)
@@ -402,13 +403,13 @@ pub(crate) fn bottom_side_button(open: bool, errors: usize, cx: &App) -> AnyElem
                 .child(
                     Icon::new(IconName::ToolWindows)
                         .size(IconSize::Custom(rems(f32::from(BUTTON_ICON_SIZE) / 16.)))
-                        .color(Color::Muted),
+                        .color(color),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(Label::new(BUTTON_TITLE).color(Color::Muted).truncate()),
+                        .child(Label::new(BUTTON_TITLE).color(color).truncate()),
                 )
                 .when(errors > 0, |this| {
                     this.child(

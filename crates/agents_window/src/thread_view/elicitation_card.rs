@@ -302,7 +302,7 @@ impl ElicitationCard {
             Some(asked) => ElicitationSubject::Approval(Approval::new(asked)),
             None => {
                 let question = elicitation.question();
-                ElicitationSubject::Question(cx.new(|cx| Markdown::new(question, None, None, cx)))
+                ElicitationSubject::Question(AgentThread::asked_markdown(question, &thread, cx))
             }
         };
         let mut subscriptions = Vec::new();
