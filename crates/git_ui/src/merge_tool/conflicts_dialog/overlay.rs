@@ -33,8 +33,7 @@ pub(super) struct ProgressOverlay {
 /// How the user asked to close the dialog.
 #[derive(Clone, Copy)]
 pub(super) enum CloseRequest {
-    CloseButton,
-    Silent,
+    Close,
     AcceptAndFinish,
 }
 

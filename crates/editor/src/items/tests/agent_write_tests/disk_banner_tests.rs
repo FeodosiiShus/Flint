@@ -159,24 +159,33 @@ async fn a_conflict_and_a_lost_edit_share_one_strip(cx: &mut gpui::TestAppContex
 #[gpui::test]
 async fn the_strip_has_at_most_two_lines(cx: &mut gpui::TestAppContext) {
     let (_, _, cx) = write_over_unsaved_text("agent\n", cx).await;
-    let line = gpui::px(32.);
     let mut message_width = None;
-    for (width, lines) in [(1200., 1.), (420., 2.)] {
+    for (width, lines) in [(1200., 1), (420., 2)] {
         cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(600.)));
         cx.run_until_parked();
         let strip = cx.debug_bounds("disk-banner").expect("the strip is shown");
-        assert!(
-            strip.size.height <= line * lines,
-            "{width}: {:?}",
-            strip.size.height
-        );
         let message = cx.debug_bounds("disk-message").expect("the text is shown");
         let first_width = *message_width.get_or_insert(message.size.width.min(gpui::px(300.)));
         assert!(message.size.width >= first_width, "the text is not cut off");
+        let mut rows = vec![(message.top(), message.bottom())];
         for button in ["disk-keep-mine", "disk-load", "disk-show-difference"] {
             let button = cx.debug_bounds(button).expect("the button is shown");
-            assert!(strip.contains(&button.origin) && button.right() <= strip.right());
+            assert!(
+                strip.contains(&button.origin)
+                    && button.right() <= strip.right()
+                    && button.bottom() <= strip.bottom()
+            );
+            if let Some(row) = rows
+                .iter_mut()
+                .find(|(top, bottom)| button.top() < *bottom && button.bottom() > *top)
+            {
+                row.0 = row.0.min(button.top());
+                row.1 = row.1.max(button.bottom());
+            } else {
+                rows.push((button.top(), button.bottom()));
+            }
         }
+        assert!(rows.len() <= lines, "{width}: {:?}", rows);
     }
 }
 

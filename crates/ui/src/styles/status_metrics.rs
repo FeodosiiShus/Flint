@@ -1,9 +1,8 @@
 use std::time::Duration;
 
-use gpui::{App, Hsla, Pixels, px, rgb};
-use theme::ActiveTheme as _;
+use gpui::{Pixels, px};
 
-use crate::{Color, IconSize};
+use crate::IconSize;
 
 pub const SPINNER_SIZE: IconSize = IconSize::Small;
 pub const SPINNER_TURN_SECONDS: u64 = 1;
@@ -18,22 +17,11 @@ pub const STILL_BAR_OPACITY: f32 = 0.4;
 
 pub const PROGRESS_RING_STROKE: Pixels = px(2.);
 
-/// The fill, the outline and the icon of a warning. In a dark theme they are those of the question
-/// on the mock-up `crates/agents_window/design/steps.webp`: nearly black, with colour only in the
-/// thin outline and the icon.
-pub(crate) fn warning_colors(cx: &App) -> (Hsla, Hsla, Color) {
-    if cx.theme().appearance().is_light() {
-        let status = cx.theme().status();
-        (
-            status.warning_background.opacity(0.5),
-            status.warning_border.opacity(0.4),
-            Color::Warning,
-        )
-    } else {
-        (
-            rgb(0x231f1b).into(),
-            rgb(0x625437).into(),
-            Color::Custom(rgb(0xd99a3d).into()),
-        )
-    }
-}
+pub const BANNER_FILL_OPACITY: f32 = 0.1;
+pub const BANNER_PADDING_X: Pixels = px(12.);
+pub const BANNER_PADDING_Y: Pixels = px(8.);
+pub const BANNER_ACTION_GAP: Pixels = px(12.);
+
+pub const CHIP_HEIGHT: Pixels = px(18.);
+
+pub const INDICATOR_DOT_SIZE: Pixels = px(6.);

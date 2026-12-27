@@ -16,7 +16,9 @@ use gpui::{
     Pixels, Quad, Render, Styled, TestAppContext, VisualTestContext, Window, div, point, px,
 };
 use settings::SettingsStore;
-use ui::{Divider, ListItem, ListItemSpacing, ListSubHeader, PopupRowStyle, prelude::*};
+use ui::{
+    Divider, ListHeader, ListItem, ListItemSpacing, ListSubHeader, PopupRowStyle, prelude::*,
+};
 
 const LIST_WIDTH: Pixels = px(300.);
 const SCALE: f32 = 2.;
@@ -328,4 +330,30 @@ fn the_fills_of_a_row_are_light_in_lists_and_in_menus(cx: &mut TestAppContext) {
         cx.simulate_mouse_move(center, None, Modifiers::none());
         assert_fill(cx, selected, 0.09);
     }
+}
+
+#[gpui::test]
+fn the_header_of_a_list_is_inset_like_its_rows(cx: &mut TestAppContext) {
+    let cx = open_list(cx, |_, _| {
+        v_flex()
+            .w(LIST_WIDTH)
+            .child(
+                ListHeader::new("Projects")
+                    .inset(true)
+                    .start_slot(content("HEADER"))
+                    .end_slot(content("HEADER_END")),
+            )
+            .child(
+                ListItem::new("row")
+                    .inset(true)
+                    .start_slot(content("ROW"))
+                    .end_slot(content("ROW_END")),
+            )
+            .into_any_element()
+    });
+    assert_eq!(bounds_of(cx, "HEADER").left(), bounds_of(cx, "ROW").left());
+    assert_eq!(
+        bounds_of(cx, "HEADER_END").right(),
+        bounds_of(cx, "ROW_END").right()
+    );
 }

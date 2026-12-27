@@ -57,6 +57,20 @@ impl OpenConflictsDialog {
         self.cx.run_until_parked();
     }
 
+    pub(crate) fn escape(&mut self) {
+        self.dispatch(menu::Cancel);
+    }
+
+    pub(crate) fn confirm(&mut self) {
+        self.dispatch(menu::Confirm);
+    }
+
+    /// Closes the window as its title bar button does.
+    pub(crate) fn close_window(&mut self) {
+        self.cx.simulate_close();
+        self.cx.run_until_parked();
+    }
+
     pub(crate) fn accept(&mut self, side: Side) {
         self.update_in(|dialog, window, cx| dialog.accept_for_resolution(side, window, cx));
     }

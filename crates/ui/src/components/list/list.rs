@@ -1,4 +1,4 @@
-use component::{Component, ComponentScope, example_group_with_title, single_example};
+use component::{Component, ComponentScope, example_group, single_example};
 use gpui::AnyElement;
 use smallvec::SmallVec;
 
@@ -105,35 +105,27 @@ impl Component for List {
     }
 
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
-        v_flex()
-            .gap_6()
-            .children(vec![example_group_with_title(
-                "Basic Lists",
-                vec![
-                    single_example(
-                        "Simple List",
-                        List::new()
-                            .child(ListItem::new("item1").child(Label::new("Item 1")))
-                            .child(ListItem::new("item2").child(Label::new("Item 2")))
-                            .child(ListItem::new("item3").child(Label::new("Item 3")))
-                            .into_any_element(),
-                    ),
-                    single_example(
-                        "With Header",
-                        List::new()
-                            .header(ListHeader::new("Section Header"))
-                            .child(ListItem::new("item1").child(Label::new("Item 1")))
-                            .child(ListItem::new("item2").child(Label::new("Item 2")))
-                            .into_any_element(),
-                    ),
-                    single_example(
-                        "Empty List",
-                        List::new()
-                            .empty_message("No items to display")
-                            .into_any_element(),
-                    ),
-                ],
-            )])
-            .into_any_element()
+        let row = |name: &'static str| ListItem::new(name).inset(true).child(Label::new(name));
+        let example = |name: &'static str, list: List| {
+            single_example(name, list.into_any_element()).width(px(200.))
+        };
+        example_group(vec![
+            example(
+                "Simple List",
+                List::new().child(row("web-app")).child(row("docs")),
+            ),
+            example(
+                "With Header",
+                List::new()
+                    .header(ListHeader::new("Projects").inset(true))
+                    .child(row("web-app"))
+                    .child(row("docs")),
+            ),
+            example(
+                "Empty List",
+                List::new().empty_message("No items to display"),
+            ),
+        ])
+        .into_any_element()
     }
 }

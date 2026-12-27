@@ -1323,7 +1323,6 @@ async fn test_fake_rebase_replays_unique_commits_onto_upstream(executor: Backgro
             RebaseAction::Start {
                 upstream: "main".into(),
                 branch: Some("topic".into()),
-                fork_point: false,
             },
             no_env(),
         )
@@ -1350,7 +1349,6 @@ async fn test_fake_rebase_replays_unique_commits_onto_upstream(executor: Backgro
             RebaseAction::Start {
                 upstream: "main".into(),
                 branch: Some("topic".into()),
-                fork_point: false,
             },
             no_env(),
         )
@@ -1366,7 +1364,6 @@ async fn test_fake_rebase_replays_unique_commits_onto_upstream(executor: Backgro
             RebaseAction::Start {
                 upstream: "missing".into(),
                 branch: None,
-                fork_point: false,
             },
             no_env(),
         )
@@ -1404,7 +1401,6 @@ async fn test_fake_rebase_conflict_continue_requires_staged_resolution(
     let start = RebaseAction::Start {
         upstream: "main".into(),
         branch: Some("topic".into()),
-        fork_point: false,
     };
     let outcome = repository.rebase(start.clone(), no_env()).await.unwrap();
     assert!(
@@ -1471,7 +1467,6 @@ async fn test_fake_rebase_abort_and_skip_leave_no_operation_in_progress(
     let start = RebaseAction::Start {
         upstream: "main".into(),
         branch: Some("topic".into()),
-        fork_point: false,
     };
 
     repository.rebase(start.clone(), no_env()).await.unwrap();
@@ -1520,7 +1515,6 @@ async fn test_fake_rebase_abort_and_skip_leave_no_operation_in_progress(
             RebaseAction::Start {
                 upstream: "main".into(),
                 branch: None,
-                fork_point: false,
             },
             no_env(),
         )
@@ -2451,7 +2445,6 @@ async fn test_fake_rebase_revisions_exist_only_while_a_rebase_is_stopped(
             RebaseAction::Start {
                 upstream: "main".into(),
                 branch: Some("topic".into()),
-                fork_point: false,
             },
             no_env(),
         )

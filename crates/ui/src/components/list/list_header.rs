@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use crate::{Disclosure, DockSide, IconButtonShape, prelude::*};
+use crate::{
+    Disclosure, DockSide, IconButtonShape, PopupRowMetrics, PopupRowStyle, prelude::*, window_fills,
+};
 use component::{Component, ComponentScope, example_group_with_title, single_example};
 use gpui::{AnyElement, ClickEvent};
 use theme::UiDensity;
@@ -110,11 +112,13 @@ impl Toggleable for ListHeader {
 impl RenderOnce for ListHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let ui_density = theme::theme_settings(cx).ui_density(cx);
+        let row = PopupRowMetrics::for_style(PopupRowStyle::List);
 
         h_flex()
             .id(self.label.clone())
             .w_full()
             .relative()
+            .when(self.inset, |this| this.px(row.pill_inset_x))
             .group("list_header")
             .child(
                 div()
@@ -125,9 +129,12 @@ impl RenderOnce for ListHeader {
                             _ => this.h_7(),
                         },
                     })
-                    .when(self.inset, |this| this.px_2())
+                    .map(|this| match self.inset {
+                        true => this.px(row.content_padding_x),
+                        false => this.px(DynamicSpacing::Base06.rems(cx)),
+                    })
                     .when(self.selected, |this| {
-                        this.bg(cx.theme().colors().ghost_element_selected)
+                        this.rounded(row.pill_radius).bg(window_fills(cx).open)
                     })
                     .when_some(self.focused, |this, focused| {
                         this.border_1()
@@ -162,7 +169,11 @@ impl RenderOnce for ListHeader {
                                     .gap(DynamicSpacing::Base04.rems(cx))
                                     .items_center()
                                     .children(self.start_slot)
-                                    .child(Label::new(self.label.clone()).color(Color::Muted))
+                                    .child(
+                                        Label::new(self.label.clone())
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted),
+                                    )
                                     .when_some(self.on_toggle, |this, on_toggle| {
                                         this.on_click(move |event, window, cx| {
                                             on_toggle(event, window, cx)

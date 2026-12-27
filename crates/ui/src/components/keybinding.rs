@@ -1,12 +1,8 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1058 lines")
-)]
 use std::rc::Rc;
 
 use crate::PlatformStyle;
 use crate::utils::capitalize;
-use crate::{GLASS_RADIUS_XSMALL, Icon, IconName, IconSize, h_flex, prelude::*};
+use crate::{GLASS_RADIUS_XSMALL, Icon, IconName, IconSize, h_flex, keys_color, prelude::*};
 use gpui::{
     Action, AnyElement, App, FocusHandle, Global, IntoElement, KeybindingKeystroke, Keystroke,
     Modifiers, Window, relative,
@@ -64,7 +60,7 @@ pub struct KeyBinding {
 /// Controls how a [`KeyBinding`] is presented.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KeyBindingStyle {
-    /// Render each key using compact key dimensions and muted colors.
+    /// Keys beside text: 12 px, in the placeholder colour.
     #[default]
     Default,
     /// Render keys and modifier symbols using the same metrics and colors as a [`Label`].
@@ -270,13 +266,18 @@ impl RenderOnce for KeyBinding {
             return gpui::Empty.into_any_element();
         }
 
+        let size = self.size.or(match self.style {
+            KeyBindingStyle::Default => Some(TextSize::Small.pixels(cx).into()),
+            KeyBindingStyle::Label => None,
+        });
+
         let render_keybinding = |keystrokes: &[KeybindingKeystroke]| {
             let color = if self.disabled {
-                Some(Color::Disabled)
+                Color::Disabled
             } else {
-                self.color.or(match self.style {
-                    KeyBindingStyle::Default => None,
-                    KeyBindingStyle::Label => Some(Color::Default),
+                self.color.unwrap_or(match self.style {
+                    KeyBindingStyle::Default => keys_color(cx),
+                    KeyBindingStyle::Label => Color::Default,
                 })
             };
 
@@ -302,11 +303,11 @@ impl RenderOnce for KeyBinding {
                         .flex_none()
                         .when(self.style == KeyBindingStyle::Default, |this| this.py_0p5())
                         .rounded(GLASS_RADIUS_XSMALL)
-                        .text_color(color.unwrap_or(Color::Muted).color(cx))
+                        .text_color(color.color(cx))
                         .children(render_keybinding_keystroke_with_style(
                             keystroke,
-                            color,
-                            self.size,
+                            Some(color),
+                            size,
                             self.platform_style,
                             self.vim_mode,
                             self.style,
@@ -805,8 +806,7 @@ impl Component for KeyBinding {
     }
 
     fn description() -> &'static str {
-        "A component that displays a key binding, \
-        supporting different platform styles and vim mode."
+        "The keys of an action, beside its name. Quiet, so that the name comes first."
     }
 
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
@@ -823,6 +823,37 @@ impl Component for KeyBinding {
         v_flex()
             .gap_6()
             .children(vec![
+                example_group_with_title(
+                    "Beside a name",
+                    vec![
+                        single_example(
+                            "Rest",
+                            h_flex()
+                                .gap_4()
+                                .child(Label::new("Preview"))
+                                .child(keybinding("alt-cmd-p").platform_style(PlatformStyle::Mac))
+                                .into_any_element(),
+                        ),
+                        single_example(
+                            "Can't be used",
+                            h_flex()
+                                .gap_4()
+                                .child(Label::new("Preview").color(Color::Disabled))
+                                .child(
+                                    keybinding("alt-cmd-p")
+                                        .platform_style(PlatformStyle::Mac)
+                                        .disabled(true),
+                                )
+                                .into_any_element(),
+                        ),
+                        single_example(
+                            "One after the other",
+                            keybinding("cmd-k cmd-s")
+                                .platform_style(PlatformStyle::Mac)
+                                .into_any_element(),
+                        ),
+                    ],
+                ),
                 example_group_with_title(
                     "Platform Styles",
                     vec![
@@ -878,181 +909,5 @@ impl Component for KeyBinding {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_backspace_and_delete_have_distinct_icons() {
-        for platform_style in [
-            PlatformStyle::Mac,
-            PlatformStyle::Linux,
-            PlatformStyle::Windows,
-        ] {
-            let backspace = icon_for_key("backspace", platform_style);
-            let delete = icon_for_key("delete", platform_style);
-            assert!(backspace.is_some());
-            assert!(delete.is_some());
-            assert_ne!(backspace, delete);
-        }
-    }
-
-    #[test]
-    fn test_single_multibyte_key_renders_as_single_glyph() {
-        for key in ["C", "Ä", "Ї", "§", "⌘"] {
-            assert!(is_single_glyph(key), "{key}");
-        }
-        for key in ["", "F1", "Esc", "Ctrl"] {
-            assert!(!is_single_glyph(key), "{key}");
-        }
-    }
-
-    #[test]
-    fn test_text_for_keystroke() {
-        let keystroke = Keystroke::parse("cmd-c").unwrap();
-        assert_eq!(
-            keystroke_text(
-                &keystroke.modifiers,
-                &keystroke.key,
-                PlatformStyle::Mac,
-                false
-            ),
-            "Command-C".to_string()
-        );
-        assert_eq!(
-            keystroke_text(
-                &keystroke.modifiers,
-                &keystroke.key,
-                PlatformStyle::Linux,
-                false
-            ),
-            "Super-C".to_string()
-        );
-        assert_eq!(
-            keystroke_text(
-                &keystroke.modifiers,
-                &keystroke.key,
-                PlatformStyle::Windows,
-                false
-            ),
-            "Win-C".to_string()
-        );
-
-        let keystroke = Keystroke::parse("ctrl-alt-delete").unwrap();
-        assert_eq!(
-            keystroke_text(
-                &keystroke.modifiers,
-                &keystroke.key,
-                PlatformStyle::Mac,
-                false
-            ),
-            "Control-Option-Delete".to_string()
-        );
-        assert_eq!(
-            keystroke_text(
-                &keystroke.modifiers,
-                &keystroke.key,
-                PlatformStyle::Linux,
-                false
-            ),
-            "Ctrl-Alt-Delete".to_string()
-        );
-        assert_eq!(
-            keystroke_text(
-                &keystroke.modifiers,
-                &keystroke.key,
-                PlatformStyle::Windows,
-                false
-            ),
-            "Ctrl-Alt-Delete".to_string()
-        );
-
-        let keystroke = Keystroke::parse("shift-pageup").unwrap();
-        assert_eq!(
-            keystroke_text(
-                &keystroke.modifiers,
-                &keystroke.key,
-                PlatformStyle::Mac,
-                false
-            ),
-            "Shift-PageUp".to_string()
-        );
-        assert_eq!(
-            keystroke_text(
-                &keystroke.modifiers,
-                &keystroke.key,
-                PlatformStyle::Linux,
-                false,
-            ),
-            "Shift-PageUp".to_string()
-        );
-        assert_eq!(
-            keystroke_text(
-                &keystroke.modifiers,
-                &keystroke.key,
-                PlatformStyle::Windows,
-                false
-            ),
-            "Shift-PageUp".to_string()
-        );
-    }
-
-    #[test]
-    fn test_mac_modifier_glyphs_follow_apple_order() {
-        let all_modifiers = Modifiers {
-            function: true,
-            control: true,
-            alt: true,
-            platform: true,
-            shift: true,
-        };
-        assert_eq!(
-            enabled_modifier_keys(&all_modifiers, PlatformStyle::Mac),
-            vec![
-                ModifierKey::Function,
-                ModifierKey::Control,
-                ModifierKey::Alt,
-                ModifierKey::Shift,
-                ModifierKey::Platform,
-            ]
-        );
-        assert_eq!(
-            enabled_modifier_keys(&Modifiers::command_shift(), PlatformStyle::Mac),
-            vec![ModifierKey::Shift, ModifierKey::Platform]
-        );
-        let option_command = Modifiers {
-            alt: true,
-            platform: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            enabled_modifier_keys(&option_command, PlatformStyle::Mac),
-            vec![ModifierKey::Alt, ModifierKey::Platform]
-        );
-    }
-
-    #[test]
-    fn test_linux_and_windows_modifier_order_is_unchanged() {
-        for platform_style in [PlatformStyle::Linux, PlatformStyle::Windows] {
-            assert_eq!(
-                enabled_modifier_keys(&Modifiers::command_shift(), platform_style),
-                vec![ModifierKey::Platform, ModifierKey::Shift]
-            );
-        }
-    }
-
-    #[test]
-    fn test_mac_modifier_labels_render_apple_symbols() {
-        let labels = [
-            (ModifierKey::Control, "⌃"),
-            (ModifierKey::Alt, "⌥"),
-            (ModifierKey::Shift, "⇧"),
-            (ModifierKey::Platform, "⌘"),
-        ];
-        for (modifier, expected) in labels {
-            match modifier_key_or_icon(modifier, PlatformStyle::Mac, KeyBindingStyle::Label) {
-                KeyOrIcon::Key(label) => assert_eq!(label, expected),
-                KeyOrIcon::Plus | KeyOrIcon::Icon(_) => panic!("expected a text label"),
-            }
-        }
-    }
-}
+#[path = "keybinding_tests.rs"]
+mod tests;

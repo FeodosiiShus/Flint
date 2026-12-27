@@ -330,7 +330,7 @@ impl ConflictsDialog {
     pub(super) fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(overlay) = &self.overlay {
             if matches!(overlay, Overlay::Check { .. }) {
-                self.silent_close_requested(window, cx);
+                self.close_button_pressed(window, cx);
             } else if overlay.is_confirmation() {
                 self.answer_confirmation(false, window, cx);
             } else {

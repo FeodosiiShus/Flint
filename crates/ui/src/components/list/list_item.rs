@@ -13,7 +13,7 @@ use smallvec::SmallVec;
 use crate::{
     DENSE_ROW_HEIGHT, Disclosure, LIST_ROW_HEIGHT, PRESSED_FILL_OPACITY, PopupRowMetrics,
     PopupRowStyle, SELECTED_ROW_RADIUS, TREE_INDENT, keyboard_focus_ring, light_fill, prelude::*,
-    window_fills,
+    row_content, window_fills,
 };
 
 const CHEVRON_WIDTH: Pixels = px(16.);
@@ -566,10 +566,17 @@ impl RenderOnce for ListItem {
                         .gap(DynamicSpacing::Base06.rems(cx))
                         .when(!self.overflow_x, |this| this.overflow_hidden())
                         .children(self.start_slot)
-                        .children(self.children),
+                        .children(
+                            self.children
+                                .into_iter()
+                                .map(|child| row_content(self.selected, child)),
+                        ),
                 )
                 .when(self.end_slot.is_some(), |this| this.justify_between())
-                .children(render_end_slot(self.end_slot, self.end_slot_visibility)),
+                .children(render_end_slot(
+                    self.end_slot.map(|slot| row_content(self.selected, slot)),
+                    self.end_slot_visibility,
+                )),
         )
     }
 }
