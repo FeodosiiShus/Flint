@@ -87,3 +87,84 @@ async fn a_commit_keeps_a_staged_hunk_apart_before_the_panel_sees_it(cx: &mut Te
     assert_eq!(read(&root, "file.txt"), both);
     assert_eq!(status(&root), [" M file.txt"]);
 }
+
+#[gpui::test]
+async fn commit_tracked_with_an_empty_index_commits_every_tracked_change(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "first.txt", "base\n", "base");
+    commit_file(&root, "second.txt", "base\n", "second");
+    write(&root, "first.txt", "changed\n");
+    write(&root, "second.txt", "changed\n");
+    write(&root, "new.txt", "new\n");
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(3).await;
+    harness.set_message("Everything tracked");
+
+    harness.commit().await;
+
+    assert_eq!(
+        git(&root, &["show", "--name-only", "--format=%s", "HEAD"]),
+        "Everything tracked\n\nfirst.txt\nsecond.txt"
+    );
+    assert_eq!(status(&root), ["?? new.txt"]);
+}
+
+#[gpui::test]
+async fn the_commit_dialog_names_what_the_index_will_make_it_commit(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let settings_store = SettingsStore::test(cx);
+        cx.set_global(settings_store);
+        cx.set_global(db::AppDatabase::test_new());
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        editor::init(cx);
+        crate::init(cx);
+    });
+    let fs = fs::FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(
+        util::path!("/project"),
+        json!({ ".git": {}, "file.txt": "changed\n" }),
+    )
+    .await;
+    let dot_git = Path::new(util::path!("/project/.git"));
+    fs.set_head_and_index_for_repo(dot_git, &[("file.txt", "base\n".to_string())]);
+    let project = Project::test(fs.clone(), [Path::new(util::path!("/project"))], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .expect("the window is open");
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let panel = workspace.update_in(cx, |workspace, window, cx| {
+        let panel = GitPanel::new_test(workspace, window, cx);
+        workspace.add_panel(panel.clone(), window, cx);
+        panel
+    });
+    cx.executor().advance_clock(TIMEOUT);
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, _| {
+        assert_eq!(panel.commit_button_title(), "Commit Tracked");
+    });
+    // The index changes without the file watcher reporting it.
+    fs.pause_events();
+    fs.set_index_for_repo(dot_git, &[("file.txt", "changed\n".to_string())]);
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        let focus_handle = workspace.focus_handle(cx);
+        window.focus(&focus_handle, cx);
+    });
+    cx.run_until_parked();
+    cx.dispatch_action(git::Commit);
+    cx.run_until_parked();
+    cx.executor().advance_clock(TIMEOUT);
+    cx.run_until_parked();
+
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(
+            workspace
+                .active_modal::<crate::commit_modal::CommitModal>(cx)
+                .is_some()
+        );
+    });
+    panel.read_with(cx, |panel, _| {
+        assert_eq!(panel.commit_button_title(), "Commit");
+    });
+}
