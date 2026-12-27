@@ -1,3 +1,13 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::unwrap_used
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1245 lines")
+)]
 mod collect;
 mod find_usages_dialog;
 mod hint;
@@ -453,6 +463,7 @@ fn cancel_search(workspace_id: EntityId, cx: &mut App) {
         .remove(&workspace_id);
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn search(mut session: UsagesSession, cx: &mut AsyncWindowContext) {
     let mut popup: Option<WeakEntity<ShowUsagesPopup>> = None;
     let mut popup_timer = cx.background_executor().timer(POPUP_DELAY).fuse();
@@ -522,12 +533,17 @@ async fn search(mut session: UsagesSession, cx: &mut AsyncWindowContext) {
         return;
     }
 
-    let Ok(mut raw_usages) = cx.update(|_, cx| {
+    let Ok(raw_usages) = cx.update(|_, cx| {
         let context = usage_context(&session, cx);
         collect::raw_usages(locations, &context, session.project.read(cx), cx)
     }) else {
         return;
     };
+    let mut raw_usages =
+        wait_with_popup(raw_usages, &session, &mut popup_timer, &mut popup, cx).await;
+    if popup_dismissed(&session, popup.as_ref(), cx) {
+        return;
+    }
 
     let mut access = None;
     if session.kind == UsagesKind::References && !raw_usages.is_empty() {

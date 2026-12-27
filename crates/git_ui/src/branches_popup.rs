@@ -15,7 +15,7 @@ use gpui::{
 };
 use picker::{Picker, PickerDelegate};
 use project::git_store::Repository;
-use ui::{GatedSurface as _, ReadyGate, SurfaceKind, prelude::*};
+use ui::{GatedSurface as _, ReadyGate, SurfaceKind, SurfaceMotion, prelude::*};
 use workspace::{ModalView, Workspace};
 
 use self::delegate::{
@@ -94,18 +94,27 @@ pub(crate) fn packed_size(
     list_padding: Pixels,
 ) -> Size<Pixels> {
     let rows = visible_rows.min(MAX_VISIBLE_ROWS) as f32;
-    let chrome = px(HEADER_TOP_INSET_PX
-        + SEARCH_BOX_HEIGHT_PX
-        + HEADER_BOTTOM_GAP_PX
-        + SEARCH_SEPARATOR_PX
-        + 2. * BORDER_PX)
-        + list_padding * 2.;
+    let chrome = chrome_height(list_padding);
     size(
         (widest_row + px(2. * BORDER_PX))
             .max(px(MIN_WIDTH_PX))
             .min(MAX_WIDTH),
         (chrome + px(ROW_HEIGHT_PX) * rows).max(px(MIN_HEIGHT_PX)),
     )
+}
+
+/// Everything of the popup's height but its rows.
+fn chrome_height(list_padding: Pixels) -> Pixels {
+    px(HEADER_TOP_INSET_PX
+        + SEARCH_BOX_HEIGHT_PX
+        + HEADER_BOTTOM_GAP_PX
+        + SEARCH_SEPARATOR_PX
+        + 2. * BORDER_PX)
+        + list_padding * 2.
+}
+
+pub(crate) fn rows_that_fit(popup_height: Pixels, list_padding: Pixels) -> usize {
+    ((popup_height - chrome_height(list_padding)) / px(ROW_HEIGHT_PX)).max(0.) as usize
 }
 
 fn clamp_to_minimum(popup_size: Size<Pixels>) -> Size<Pixels> {
@@ -436,7 +445,7 @@ impl Render for BranchesPopup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let popup_size =
             SurfaceKind::Popup.fit_to_viewport(self.popup_size(cx), window.viewport_size());
-        v_flex()
+        let popup = v_flex()
             .debug_selector(|| DEBUG_SELECTOR.to_string())
             .occlude()
             .relative()
@@ -518,7 +527,18 @@ impl Render for BranchesPopup {
             .child(self.render_drag_area(cx))
             .child(self.render_resize_handle(ResizeEdge::Right, cx))
             .child(self.render_resize_handle(ResizeEdge::Bottom, cx))
-            .child(self.render_resize_handle(ResizeEdge::BottomRight, cx))
+            .child(self.render_resize_handle(ResizeEdge::BottomRight, cx));
+        // The modal layer brings in the dialog; the popover has no such host.
+        match self.style {
+            BranchesPopupStyle::Popover => SurfaceMotion::MENU.present_when_ready(
+                ("branches-popup", cx.entity_id()),
+                popup,
+                self.gate.is_revealed(),
+                None,
+                cx,
+            ),
+            BranchesPopupStyle::Modal => popup.into_any_element(),
+        }
     }
 }
 

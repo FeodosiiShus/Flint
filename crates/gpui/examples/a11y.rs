@@ -53,6 +53,7 @@ impl A11yDemo {
 }
 
 impl Render for A11yDemo {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("root")
@@ -220,6 +221,7 @@ impl Render for A11yDemo {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_example() {
     application().run(|cx: &mut App| {
         cx.bind_keys([

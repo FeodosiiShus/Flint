@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1371 lines")
+)]
 // Cursor animation physics adapted from vscode-neovide-cursor:
 // https://github.com/LengineerC/vscode-neovide-cursor
 //

@@ -1,3 +1,5 @@
+mod file_saving;
+
 use gpui::{Action, App};
 use itertools::Itertools as _;
 use settings::{LanguageSettingsContent, SemanticTokens, SettingsContent};
@@ -68,13 +70,39 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
     ]
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn general_page(cx: &App) -> SettingsPage {
+    fn agents_window_section() -> [SettingsPageItem; 2] {
+        [
+            SettingsPageItem::SectionHeader("Agents Window"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Notifications",
+                description: "Show a system notification when an agent you are not looking at finishes, fails or waits for an answer.",
+                field: Box::new(SettingField {
+                    json_path: Some("agents_window_notifications"),
+                    pick: |settings_content| {
+                        settings_content
+                            .workspace
+                            .agents_window_notifications
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.workspace.agents_window_notifications = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn general_settings_section(_cx: &App) -> Vec<SettingsPageItem> {
         vec![
             SettingsPageItem::SectionHeader("General Settings"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Accessible Mode",
-                description: "Optimize Zed's interface for assistive technology such as screen readers. When enabled, otherwise-collapsed controls stay expanded and keyboard-reachable.",
+                description: "Optimize Flint's interface for assistive technology such as screen readers. When enabled, otherwise-collapsed controls stay expanded and keyboard-reachable.",
                 field: Box::new(SettingField {
                     json_path: Some("accessible_mode"),
                     pick: |settings_content| settings_content.workspace.accessible_mode.as_ref(),
@@ -192,7 +220,7 @@ fn general_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "CLI Default Open Behavior",
-                description: "How `zed <path>` opens directories when no flag is specified.",
+                description: "How `flint <path>` opens directories when no flag is specified.",
                 field: Box::new(SettingField {
                     json_path: Some("cli_default_open_behavior"),
                     pick: |settings_content| {
@@ -213,7 +241,7 @@ fn general_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Reveal If Open",
-                description: "when enabled, zed will prefer already-open buffers.",
+                description: "When enabled, Flint will prefer already-open buffers.",
                 field: Box::new(SettingField {
                     json_path: Some("reveal_if_open"),
                     pick: |settings_content| settings_content.workspace.reveal_if_open.as_ref(),
@@ -249,7 +277,7 @@ fn general_page(cx: &App) -> SettingsPage {
             SettingsPageItem::SectionHeader("Security"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Trust All Projects By Default",
-                description: "When opening Zed, avoid Restricted Mode by auto-trusting all projects, enabling use of all features without having to give permission to each new project.",
+                description: "When opening Flint, avoid Restricted Mode by auto-trusting all projects, enabling use of all features without having to give permission to each new project.",
                 field: Box::new(SettingField {
                     json_path: Some("session.trust_all_worktrees"),
                     pick: |settings_content| {
@@ -297,7 +325,7 @@ fn general_page(cx: &App) -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Restore On Startup",
-                description: "What to restore from the previous session when opening Zed.",
+                description: "What to restore from the previous session when opening Flint.",
                 field: Box::new(SettingField {
                     json_path: Some("restore_on_startup"),
                     pick: |settings_content| settings_content.workspace.restore_on_startup.as_ref(),
@@ -317,7 +345,7 @@ fn general_page(cx: &App) -> SettingsPage {
             SettingsPageItem::SettingItem(SettingItem {
                 files: USER,
                 title: "Preview Channel",
-                description: "Which settings should be activated only in Preview build of Zed.",
+                description: "Which settings should be activated only in Preview build of Flint.",
                 field: Box::new(
                     SettingField {
                         json_path: Some("preview_channel_settings"),
@@ -336,6 +364,7 @@ fn general_page(cx: &App) -> SettingsPage {
         items: concat_sections!(
             @vec,
             general_settings_section(cx),
+            agents_window_section(),
             security_section(),
             workspace_restoration_section(),
             scoped_settings_section(),
@@ -344,7 +373,10 @@ fn general_page(cx: &App) -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
+#[cfg_attr(dylint_lib = "lints", expect(shared_string_from_str_literal))]
 fn appearance_page() -> SettingsPage {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn theme_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader("Theme"),
@@ -526,7 +558,7 @@ fn appearance_page() -> SettingsPage {
                 discriminant: SettingItem {
                     files: USER,
                     title: "Icon Theme",
-                    description: "The custom set of icons Zed will associate with files and directories.",
+                    description: "The custom set of icons Flint will associate with files and directories.",
                     field: Box::new(SettingField {
                         json_path: Some("icon_theme$"),
                         pick: |settings_content| {
@@ -701,6 +733,7 @@ fn appearance_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn buffer_font_section() -> [SettingsPageItem; 7] {
         [
             SettingsPageItem::SectionHeader("Buffer Font"),
@@ -1292,6 +1325,7 @@ fn appearance_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn background_image_section() -> [SettingsPageItem; 16] {
         [
             SettingsPageItem::SectionHeader("Background Image"),
@@ -1704,6 +1738,7 @@ fn appearance_page() -> SettingsPage {
     }
 }
 
+#[cfg_attr(dylint_lib = "lints", expect(shared_string_from_str_literal))]
 fn keymap_page() -> SettingsPage {
     fn keybindings_section() -> [SettingsPageItem; 2] {
         [
@@ -1792,152 +1827,8 @@ fn keymap_page() -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn editor_page() -> SettingsPage {
-    fn auto_save_section() -> [SettingsPageItem; 4] {
-        [
-            SettingsPageItem::SectionHeader("Auto Save"),
-            SettingsPageItem::DynamicItem(DynamicItem {
-                discriminant: SettingItem {
-                    files: USER,
-                    title: "Auto Save Mode",
-                    description: "When to auto save buffer changes.",
-                    field: Box::new(SettingField {
-                        json_path: Some("autosave$"),
-                        pick: |settings_content| {
-                            Some(
-                                &dynamic_variants::<settings::AutosaveSetting>()[settings_content
-                                    .workspace
-                                    .autosave
-                                    .as_ref()?
-                                    .discriminant()
-                                    as usize],
-                            )
-                        },
-                        write: |settings_content, value, _| {
-                            let Some(value) = value else {
-                                settings_content.workspace.autosave = None;
-                                return;
-                            };
-                            let settings_value = settings_content
-                                .workspace
-                                .autosave
-                                .get_or_insert_with(|| settings::AutosaveSetting::Off);
-                            *settings_value = match value {
-                                settings::AutosaveSettingDiscriminants::Off => {
-                                    settings::AutosaveSetting::Off
-                                }
-                                settings::AutosaveSettingDiscriminants::AfterDelay => {
-                                    let milliseconds = match settings_value {
-                                        settings::AutosaveSetting::AfterDelay { milliseconds } => {
-                                            *milliseconds
-                                        }
-                                        _ => settings::DelayMs(1000),
-                                    };
-                                    settings::AutosaveSetting::AfterDelay { milliseconds }
-                                }
-                                settings::AutosaveSettingDiscriminants::OnFocusChange => {
-                                    settings::AutosaveSetting::OnFocusChange
-                                }
-                                settings::AutosaveSettingDiscriminants::OnWindowChange => {
-                                    settings::AutosaveSetting::OnWindowChange
-                                }
-                            };
-                        },
-                    }),
-                    metadata: None,
-                },
-                pick_discriminant: |settings_content| {
-                    Some(settings_content.workspace.autosave.as_ref()?.discriminant() as usize)
-                },
-                fields: dynamic_variants::<settings::AutosaveSetting>()
-                    .into_iter()
-                    .map(|variant| match variant {
-                        settings::AutosaveSettingDiscriminants::Off => vec![],
-                        settings::AutosaveSettingDiscriminants::AfterDelay => vec![SettingItem {
-                            files: USER,
-                            title: "Delay (milliseconds)",
-                            description: "Save after inactivity period (in milliseconds).",
-                            field: Box::new(SettingField {
-                                json_path: Some("autosave.after_delay.milliseconds"),
-                                pick: |settings_content| match settings_content
-                                    .workspace
-                                    .autosave
-                                    .as_ref()
-                                {
-                                    Some(settings::AutosaveSetting::AfterDelay {
-                                        milliseconds,
-                                    }) => Some(milliseconds),
-                                    _ => None,
-                                },
-                                write: |settings_content, value, _| {
-                                    let Some(value) = value else {
-                                        settings_content.workspace.autosave = None;
-                                        return;
-                                    };
-                                    match settings_content.workspace.autosave.as_mut() {
-                                        Some(settings::AutosaveSetting::AfterDelay {
-                                            milliseconds,
-                                        }) => *milliseconds = value,
-                                        _ => return,
-                                    }
-                                },
-                            }),
-                            metadata: None,
-                        }],
-                        settings::AutosaveSettingDiscriminants::OnFocusChange => vec![],
-                        settings::AutosaveSettingDiscriminants::OnWindowChange => vec![],
-                    })
-                    .collect(),
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Save When Idle",
-                description: "Save edited buffers once nothing has been typed or clicked for the idle delay, whatever the auto save mode.",
-                field: Box::new(SettingField {
-                    json_path: Some("autosave_when_idle.enabled"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .autosave_when_idle
-                            .as_ref()
-                            .and_then(|idle| idle.enabled.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .autosave_when_idle
-                            .get_or_insert_default()
-                            .enabled = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Idle Delay (seconds)",
-                description: "How many seconds without input count as idle, from 1 to 300.",
-                field: Box::new(SettingField {
-                    json_path: Some("autosave_when_idle.seconds"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .autosave_when_idle
-                            .as_ref()
-                            .and_then(|idle| idle.seconds.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .autosave_when_idle
-                            .get_or_insert_default()
-                            .seconds = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-        ]
-    }
-
     fn which_key_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader("Which-key Menu"),
@@ -2347,6 +2238,7 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn gutter_section() -> [SettingsPageItem; 9] {
         [
             SettingsPageItem::SectionHeader("Gutter"),
@@ -2579,6 +2471,7 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn scrollbar_section() -> [SettingsPageItem; 12] {
         [
             SettingsPageItem::SectionHeader("Scrollbar"),
@@ -2838,6 +2731,7 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn toolbar_section() -> [SettingsPageItem; 9] {
         [
             SettingsPageItem::SectionHeader("Toolbar"),
@@ -3027,7 +2921,7 @@ fn editor_page() -> SettingsPage {
     }
 
     let items = concat_sections!(
-        auto_save_section(),
+        file_saving::auto_save_section(),
         which_key_section(),
         multibuffer_section(),
         scrolling_section(),
@@ -3046,6 +2940,7 @@ fn editor_page() -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn languages_and_tools_page(cx: &App) -> SettingsPage {
     fn file_types_section() -> [SettingsPageItem; 2] {
         [
@@ -3352,7 +3247,9 @@ fn languages_and_tools_page(cx: &App) -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn search_and_files_page() -> SettingsPage {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn search_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader("Search"),
@@ -3633,7 +3530,7 @@ fn search_and_files_page() -> SettingsPage {
             SettingsPageItem::SectionHeader("File Scan"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "File Scan Exclusions",
-                description: "Files or globs of files that will be excluded by Zed entirely. They will be skipped during file scans, file searches, and not be displayed in the project file tree. Takes precedence over \"File Scan Inclusions\"",
+                description: "Files or globs of files that will be excluded by Flint entirely. They will be skipped during file scans, file searches, and not be displayed in the project file tree. Takes precedence over \"File Scan Inclusions\"",
                 field: Box::new(
                     SettingField {
                         json_path: Some("file_scan_exclusions"),
@@ -3655,7 +3552,7 @@ fn search_and_files_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "File Scan Inclusions",
-                description: "Files or globs of files that will be included by Zed, even when ignored by git. This is useful for files that are not tracked by git, but are still important to your project. Note that globs that are overly broad can slow down Zed's file scanning. \"File Scan Exclusions\" takes precedence over these inclusions",
+                description: "Files or globs of files that will be included by Flint, even when ignored by git. This is useful for files that are not tracked by git, but are still important to your project. Note that globs that are overly broad can slow down Flint's file scanning. \"File Scan Exclusions\" takes precedence over these inclusions",
                 field: Box::new(
                     SettingField {
                         json_path: Some("file_scan_inclusions"),
@@ -3749,7 +3646,9 @@ fn search_and_files_page() -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn window_and_layout_page() -> SettingsPage {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn title_bar_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader("Title Bar"),
@@ -4024,6 +3923,7 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn tab_bar_section() -> [SettingsPageItem; 13] {
         [
             SettingsPageItem::SectionHeader("Tab Bar"),
@@ -4289,6 +4189,7 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn preview_tabs_section() -> [SettingsPageItem; 8] {
         [
             SettingsPageItem::SectionHeader("Preview Tabs"),
@@ -4558,42 +4459,12 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
-    fn tool_window_bars_section() -> [SettingsPageItem; 2] {
-        [
-            SettingsPageItem::SectionHeader("Tool Window Bars"),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Show Tool Window Names",
-                description: "Show the panel name under each tool window bar icon.",
-                field: Box::new(SettingField {
-                    json_path: Some("tool_window_bars.show_names"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .tool_window_bars
-                            .as_ref()?
-                            .show_names
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .tool_window_bars
-                            .get_or_insert_default()
-                            .show_names = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-        ]
-    }
-
     fn tool_window_headers_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader("Tool Window Headers"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Always Show Header Actions",
-                description: "Always show the tool window header actions. Otherwise they appear only while the tool window is hovered or focused.",
+                description: "Always show a tool window's actions beside the tabs of its sidebar. Otherwise they appear only while the mouse is over the sidebar.",
                 field: Box::new(SettingField {
                     json_path: Some("tool_window_headers.always_show_actions"),
                     pick: |settings_content| {
@@ -4689,7 +4560,7 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Window Decorations",
-                description: "(Linux only) whether Zed or your compositor should draw window decorations.",
+                description: "(Linux only) whether Flint or your compositor should draw window decorations.",
                 field: Box::new(SettingField {
                     json_path: Some("window_decorations"),
                     pick: |settings_content| settings_content.workspace.window_decorations.as_ref(),
@@ -4811,7 +4682,6 @@ fn window_and_layout_page() -> SettingsPage {
             tab_settings_section(),
             preview_tabs_section(),
             layout_section(),
-            tool_window_bars_section(),
             tool_window_headers_section(),
             window_section(),
             pane_modifiers_section(),
@@ -4820,8 +4690,10 @@ fn window_and_layout_page() -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn panels_page() -> SettingsPage {
-    fn project_panel_section() -> [SettingsPageItem; 31] {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    fn project_panel_section() -> [SettingsPageItem; 32] {
         [
             SettingsPageItem::SectionHeader("Project Panel"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -5285,6 +5157,28 @@ fn panels_page() -> SettingsPage {
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
+                title: "Folder Diagnostics",
+                description: "Mark folders with the errors and warnings of the files in them.",
+                field: Box::new(SettingField {
+                    json_path: Some("project_panel.folder_diagnostics"),
+                    pick: |settings_content| {
+                        settings_content
+                            .project_panel
+                            .as_ref()?
+                            .folder_diagnostics
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .project_panel
+                            .get_or_insert_default()
+                            .folder_diagnostics = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
                 title: "Git Status Indicator",
                 description: "Show a git status indicator next to file names in the project panel.",
                 field: Box::new(SettingField {
@@ -5636,6 +5530,7 @@ fn panels_page() -> SettingsPage {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn git_panel_section() -> [SettingsPageItem; 14] {
         [
             SettingsPageItem::SectionHeader("Git Panel"),
@@ -6200,7 +6095,7 @@ fn debugger_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Log DAP Communications",
-                description: "Whether to log messages between active debug adapters and Zed.",
+                description: "Whether to log messages between active debug adapters and Flint.",
                 field: Box::new(SettingField {
                     json_path: Some("debugger.log_dap_communications"),
                     pick: |settings_content| {
@@ -6229,7 +6124,9 @@ fn debugger_page() -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn terminal_page() -> SettingsPage {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn environment_section() -> [SettingsPageItem; 5] {
         [
                 SettingsPageItem::SectionHeader("Environment"),
@@ -7096,6 +6993,7 @@ fn terminal_page() -> SettingsPage {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn version_control_page() -> SettingsPage {
     fn git_integration_section() -> [SettingsPageItem; 2] {
         [
@@ -7104,7 +7002,7 @@ fn version_control_page() -> SettingsPage {
                 discriminant: SettingItem {
                     files: USER,
                     title: "Disable Git Integration",
-                    description: "Disable all Git integration features in Zed.",
+                    description: "Disable all Git integration features in Flint.",
                     field: Box::new(SettingField::<bool> {
                         json_path: Some("git.disable_git"),
                         pick: |settings_content| {
@@ -7643,6 +7541,7 @@ fn language_settings_field_mut<T>(
     write(language_content, value);
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn language_settings_data() -> Box<[SettingsPageItem]> {
     fn indentation_section() -> [SettingsPageItem; 5] {
         [
@@ -7974,6 +7873,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn formatting_section() -> [SettingsPageItem; 8] {
         [
             SettingsPageItem::SectionHeader("Formatting"),
@@ -8142,7 +8042,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
             SettingsPageItem::SectionHeader("Autoclose"),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Use Autoclose",
-                description: "Whether to automatically type closing characters for you. For example, when you type '(', Zed will automatically add a closing ')' at the correct position.",
+                description: "Whether to automatically type closing characters for you. For example, when you type '(', Flint will automatically add a closing ')' at the correct position.",
                 field: Box::new(SettingField {
                     json_path: Some("languages.$(language).use_autoclose"),
                     pick: |settings_content| {
@@ -8161,7 +8061,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Use Auto Surround",
-                description: "Whether to automatically surround text with characters for you. For example, when you select text and type '(', Zed will automatically surround text with ().",
+                description: "Whether to automatically surround text with characters for you. For example, when you select text and type '(', Flint will automatically surround text with ().",
                 field: Box::new(SettingField {
                     json_path: Some("languages.$(language).use_auto_surround"),
                     pick: |settings_content| {
@@ -8427,6 +8327,7 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn inlay_hints_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader("Inlay Hints"),
@@ -8842,7 +8743,9 @@ fn language_settings_data() -> Box<[SettingsPageItem]> {
 
 /// LanguageSettings items that should be included in the "Languages & Tools" page
 /// not the "Editor" page
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn non_editor_language_settings_data() -> Box<[SettingsPageItem]> {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn lsp_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader("LSP"),

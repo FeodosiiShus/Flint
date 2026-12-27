@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+export CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback
+export DYLINT_RUSTFLAGS="--deny warnings --allow unfulfilled_lint_expectations --allow entity_update_in_render"
+
+toolchain="$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)"
+host="$(rustc -vV | awk '/^host:/ {print $2}')"
+checked="target/dylint/target/${toolchain}-${host}"
+used_rules="${checked}/rules"
+
+rules="$(git ls-files -z tooling/lints script/lint-own-rules | xargs -0 git hash-object | git hash-object --stdin)"
+if [[ -d "${checked}" && "$(cat "${used_rules}" 2>/dev/null)" != "${rules}" ]]; then
+  echo "The lints changed, so every crate is checked again."
+  cargo "+${toolchain}" clean --workspace --target-dir "${checked}"
+fi
+mkdir -p "${checked}"
+echo "${rules}" >"${used_rules}"
+
+if [[ $# -eq 0 ]]; then
+  set -- --workspace --all-targets
+fi
+cargo dylint --all -- --locked --keep-going "$@"

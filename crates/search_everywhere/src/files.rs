@@ -39,11 +39,13 @@ pub(crate) fn search(
         .collect::<Vec<_>>();
         picker
             .update(cx, |picker, cx| {
-                picker
-                    .delegate
-                    .apply_results(search_id, Source::Files, cx, |results| {
-                        results.files = matches
-                    });
+                picker.delegate.apply_results(
+                    search_id,
+                    Source::Files,
+                    matches.is_empty(),
+                    cx,
+                    |results| results.files = matches,
+                );
             })
             .ok();
     })

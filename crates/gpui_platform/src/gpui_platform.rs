@@ -1,5 +1,13 @@
 //! Convenience crate that re-exports GPUI's platform traits and the
 //! `current_platform` constructor so consumers don't need `#[cfg]` gating.
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 
 pub use gpui::Platform;
 

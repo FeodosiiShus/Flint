@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1322 lines")
+)]
 use std::{path::Path, sync::Arc};
 
 use anyhow::Context;
@@ -244,7 +248,7 @@ pub struct WorktreeSettingsContent {
     /// }
     /// ```
     ///
-    /// Use `"..."` to add patterns without repeating Zed's defaults. In project
+    /// Use `"..."` to add patterns without repeating Flint's defaults. In project
     /// settings, it extends the user or parent configuration value. Omit
     /// `"..."` to replace the inherited list.
     ///
@@ -270,7 +274,7 @@ pub struct WorktreeSettingsContent {
     /// }
     /// ```
     ///
-    /// Use `"..."` to add patterns without repeating Zed's defaults. In project
+    /// Use `"..."` to add patterns without repeating Flint's defaults. In project
     /// settings, it extends the user or parent configuration value. Omit
     /// `"..."` to replace the inherited list.
     ///
@@ -335,7 +339,7 @@ pub struct WorktreeSettingsContent {
     /// }
     /// ```
     ///
-    /// Use `"..."` to add patterns without repeating Zed's defaults. In project
+    /// Use `"..."` to add patterns without repeating Flint's defaults. In project
     /// settings, it extends the user or parent configuration value. Omit
     /// `"..."` to replace the inherited list.
     ///
@@ -364,7 +368,7 @@ pub struct WorktreeSettingsContent {
     /// }
     /// ```
     ///
-    /// Use `"..."` to add patterns without repeating Zed's defaults. In project
+    /// Use `"..."` to add patterns without repeating Flint's defaults. In project
     /// settings, it extends the user or parent configuration value. Omit
     /// `"..."` to replace the inherited list.
     ///
@@ -435,6 +439,16 @@ pub struct GlobalLspSettingsContent {
     /// Default: `20000`
     #[schemars(range(min = 1))]
     pub max_buffer_line_length: Option<u32>,
+    /// How many minutes the language servers of a project keep running after its tab goes to the background.
+    /// They start again when the tab is shown. A value of `0` keeps them running.
+    ///
+    /// Default: `10`
+    pub stop_in_background_after_minutes: Option<u64>,
+    /// How many servers that take long to load a project (rust-analyzer, jdtls, Roslyn) may run in background projects at the same time.
+    /// Those of the projects that were not shown for longest are stopped first, but none before `stop_in_background_after_minutes`.
+    ///
+    /// Default: `2`
+    pub max_slow_servers_in_background: Option<u64>,
     /// Settings for language server notifications
     pub notifications: Option<LspNotificationSettingsContent>,
     /// Rules for rendering LSP semantic tokens.
@@ -862,7 +876,7 @@ pub struct DiagnosticsSettingsContent {
     /// Default: true
     pub include_warnings: Option<bool>,
 
-    /// Settings for using LSP pull diagnostics mechanism in Zed.
+    /// Settings for using LSP pull diagnostics mechanism in Flint.
     pub lsp_pull_diagnostics: Option<LspPullDiagnosticsSettingsContent>,
 
     /// Settings for showing inline diagnostics.
@@ -919,9 +933,9 @@ pub struct InlineDiagnosticsSettingsContent {
 pub struct NodeBinarySettings {
     /// The path to the Node binary.
     pub path: Option<String>,
-    /// The path to the npm binary Zed should use (defaults to `.path/../npm`).
+    /// The path to the npm binary Flint should use (defaults to `.path/../npm`).
     pub npm_path: Option<String>,
-    /// If enabled, Zed will download its own copy of Node.
+    /// If enabled, Flint will download its own copy of Node.
     pub ignore_system_version: Option<bool>,
 }
 

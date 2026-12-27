@@ -94,9 +94,23 @@ fn kiros_login_is_run_in_a_terminal_with_its_program() {
         Some("kiro-cli login")
     );
 
-    let mut none = AgentFeatures::default();
-    run_sign_in_in_terminal(&mut none, Path::new("kiro-cli"));
-    assert!(none.auth_methods.is_empty());
+    // Started with a login, Kiro names only sign-ins that renew it.
+    let mut signed_in = AgentFeatures::from_initialize(
+        &serde_json::from_value(fixture(fixtures::INITIALIZE)).unwrap(),
+    );
+    run_sign_in_in_terminal(&mut signed_in, Path::new("kiro-cli"));
+    assert_eq!(
+        signed_in
+            .auth_methods
+            .iter()
+            .map(|sign_in| (sign_in.id.as_ref(), sign_in.terminal_command.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("kiro-login", Some("kiro-cli login")),
+            ("aws-builder-id", None),
+            ("aws-iam-identity-center", None),
+        ]
+    );
 }
 
 #[test]

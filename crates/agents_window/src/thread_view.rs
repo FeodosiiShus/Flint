@@ -1,44 +1,66 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1168 lines")
+)]
+mod islands;
+pub(crate) use islands::{needs_ticks, present_island};
 use std::{cell::Cell, rc::Rc};
 
 use agent_client_protocol_schema::v1::PermissionOptionKind;
 use editor::Editor;
 use gpui::{
-    AnyElement, App, AvailableSpace, Bounds, Context, Element, ElementId, Entity, FocusHandle,
-    Focusable, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, SharedString,
-    Style, StyleRefinement, Subscription, Task, WeakEntity, Window, actions, canvas, point, px,
-    relative, size,
+    AnyElement, App, AvailableSpace, Bounds, Context, DismissEvent, Element, ElementId, Entity,
+    ExternalPaths, FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement,
+    KeyDownEvent, LayoutId, Pixels, SharedString, Style, StyleRefinement, Subscription, Task,
+    WeakEntity, Window, actions, point, px, relative, size,
 };
 use settings::{Settings as _, SettingsStore};
 use theme_settings::ThemeSettings;
-use ui::{IslandMetrics, PanelEdge, SurfaceMotion, SurfacePresence, prelude::*};
+use ui::{IslandMetrics, PanelEdge, SurfacePresence, outlined_island, prelude::*};
 use workspace::AppState;
 
 use crate::{
     StopTurn, ToggleReview, floating_card,
-    inspector::{self, Folder, Inspector, InspectorEvent},
+    inspector::{Folder, Inspector, InspectorEvent},
     open_in_editor,
     thread::{AgentThread, ThreadEntry, ThreadStatus},
     usage::UsageMonitor,
 };
 
 mod activity_bar;
+pub(crate) mod attachments;
 mod child_session_view;
 mod code_blocks;
 pub(crate) mod composer;
 mod elicitation_card;
+pub(crate) use elicitation_card::attachments::delete_answer_pictures;
+mod file_cards;
+mod find;
 mod format;
-pub(crate) mod image_paste;
 mod kiro_panel;
 mod kiro_tools;
 mod links;
+mod model_hub;
 pub(crate) mod model_picker;
 mod omp_panel;
 mod omp_tools;
 mod permission_prompts;
+pub(crate) mod picture_viewer;
+mod pictures;
+mod prompt_history;
 mod pulse;
+mod review_panel;
+#[cfg(test)]
+use review_panel::PanelPlacement;
+use review_panel::{PlacedReview, load_review_share};
 mod row_menu;
 mod session_controls;
+mod side_panel;
+mod steps;
 mod suggestions;
+pub(crate) use suggestions::{Completes, Completion, EarlyKey};
+#[cfg(test)]
+pub(crate) use suggestions::{MENTION_SEARCH_DELAY, Suggestion};
 mod timeline;
 mod tool_body;
 mod tool_card;
@@ -49,13 +71,15 @@ pub(crate) use composer::paint_keywords;
 #[cfg(test)]
 pub(crate) use format::tool_label;
 pub(crate) use format::{
-    KnownCounts, files_changed_label, line_counts, relative_path, sum_of_counts,
+    KnownCounts, change_name, files_changed_label, line_counts, relative_path, sum_of_counts,
 };
 
+use child_session_view::SubagentClocks;
 use composer::{ComposerArea, ComposerEvent};
+use find::FindBar;
 use permission_prompts::{AllowAlways, AllowOnce, PermissionPrompts, RejectOnce};
 use pulse::Pulses;
-use timeline::Timeline;
+use timeline::{Timeline, TimelineEvent};
 
 actions!(
     agents_window,
@@ -76,16 +100,39 @@ actions!(
         ScrollToPreviousPrompt,
         /// Scrolls to the next message you sent.
         ScrollToNextPrompt,
+        PickOption1,
+        PickOption2,
+        PickOption3,
+        PickOption4,
+        PickOption5,
+        PickOption6,
+        PickOption7,
+        PickOption8,
+        PickOption9,
+        AltPickOption1,
+        AltPickOption2,
+        AltPickOption3,
+        AltPickOption4,
+        AltPickOption5,
+        AltPickOption6,
+        AltPickOption7,
+        AltPickOption8,
+        AltPickOption9,
+        DismissElicitation,
+        /// Finds text in the conversation.
+        FindInConversation,
+        /// Goes to the next match in the conversation.
+        FindNextMatch,
+        /// Goes to the previous match in the conversation.
+        FindPreviousMatch,
     ]
 );
 
 /// How far a line key scrolls.
 const SCROLLED_LINES: f32 = 3.;
 
-const TIMELINE_WIDTH: f32 = 1240.;
 const JUMP_TO_LATEST_HEIGHT: f32 = 30.;
 const JUMP_TO_LATEST_GAP: Pixels = px(8.);
-const MIN_CONVERSATION_WIDTH: Pixels = px(360.);
 /// How much of the conversation's height the composer and the cards above it may take, so that
 /// some of the transcript always stays readable.
 const COMPOSER_MAX_FRACTION: f32 = 0.7;
@@ -119,40 +166,6 @@ pub(crate) fn named(selector: impl Into<String>, element: impl IntoElement) -> D
         .child(element)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum PanelPlacement {
-    Beside(Pixels),
-    OverConversation,
-}
-
-fn panel_placement(room: Pixels, preferred: Pixels, gap: Pixels) -> PanelPlacement {
-    if room <= px(0.) {
-        return PanelPlacement::Beside(preferred);
-    }
-    let beside = room - gap - MIN_CONVERSATION_WIDTH;
-    if beside >= px(inspector::INSPECTOR_MIN_WIDTH) {
-        PanelPlacement::Beside(preferred.min(beside))
-    } else {
-        PanelPlacement::OverConversation
-    }
-}
-
-/// A side panel whose island has its place from the first frame on, and whose content comes in on
-/// it. An island that faded in would leave a hole in the window until it is there.
-pub(crate) fn present_island(
-    presence: &SurfacePresence,
-    id: &'static str,
-    edge: PanelEdge,
-    content: impl IntoElement,
-    cx: &App,
-) -> AnyElement {
-    if presence.is_shown() {
-        ui::island(presence.present_side_panel(id, edge, content, cx), cx).into_any_element()
-    } else {
-        presence.present_side_panel(id, edge, ui::island(content, cx), cx)
-    }
-}
-
 /// The chat for one agent: what it did, what it asks, and the box to answer. It only places its
 /// parts, which are views of their own, so that each is drawn again only for its own changes.
 pub struct ThreadView {
@@ -172,11 +185,16 @@ pub struct ThreadView {
     _inspector_events: Option<Subscription>,
     pub(crate) review_open: bool,
     review_presence: SurfacePresence,
+    /// Whether the user gave the changes the place of the conversation.
+    review_expanded: bool,
     room: Rc<Cell<Pixels>>,
     conversation_covered: bool,
     focus_handle: FocusHandle,
     /// Takes the focus from the composer when the transcript is clicked, so that keys scroll it.
     transcript_focus: FocusHandle,
+    find: Option<Entity<FindBar>>,
+    find_return_focus: Option<FocusHandle>,
+    _find_subscription: Option<Subscription>,
     #[cfg(test)]
     renders: usize,
     /// Where the side panel was drawn, once for each time.
@@ -194,15 +212,18 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        load_review_share(cx);
         let layout = Rc::new(ConversationLayout::default());
         let pulses = Pulses::default();
         let permission_prompts = cx.new(|_| PermissionPrompts::new(thread.clone()));
+        let subagent_clocks = SubagentClocks::default();
         let timeline = cx.new(|cx| {
             Timeline::new(
                 thread.clone(),
                 layout.composer_height.clone(),
                 pulses.clone(),
                 permission_prompts.clone(),
+                subagent_clocks.clone(),
                 cx,
             )
         });
@@ -213,6 +234,7 @@ impl ThreadView {
                 is_linked_worktree,
                 usage,
                 permission_prompts.clone(),
+                subagent_clocks,
                 layout.composer_max_height.clone(),
                 layout.composer_width.clone(),
                 window,
@@ -224,7 +246,11 @@ impl ThreadView {
                 &composer_area,
                 window,
                 |this, _, event, window, cx| match event {
-                    ComposerEvent::Sent => this.jump_to_latest(cx),
+                    ComposerEvent::Sent => {
+                        this.timeline
+                            .update(cx, |timeline, cx| timeline.close_subagent(cx));
+                        this.jump_to_latest(cx)
+                    }
                     ComposerEvent::ShowChanges(file) => {
                         this.show_panel(window, cx);
                         if let Some((file, inspector)) = file.as_ref().zip(this.inspector.as_ref())
@@ -232,10 +258,49 @@ impl ThreadView {
                             inspector.update(cx, |inspector, cx| inspector.show_change(file, cx));
                         }
                     }
-                    ComposerEvent::ShowTool(id) => this
-                        .timeline
-                        .update(cx, |timeline, cx| timeline.scroll_to_tool(id, cx)),
+                    ComposerEvent::OpenFile(path) => {
+                        this.show_panel(window, cx);
+                        if let Some(inspector) = this.inspector.as_ref() {
+                            let path = path.clone();
+                            inspector.update(cx, move |inspector, cx| {
+                                inspector.open_file(path, window, cx)
+                            });
+                        }
+                    }
+                    ComposerEvent::OpenInFlint(path) => {
+                        open_in_editor::show_file_in_editor(path.clone(), window, cx);
+                    }
+                    ComposerEvent::ShowTool(id) => this.timeline.update(cx, |timeline, cx| {
+                        timeline.close_subagent(cx);
+                        timeline.scroll_to_tool(id, cx)
+                    }),
+                    ComposerEvent::ToggleSubagent(key) => {
+                        this.timeline.update(cx, |timeline, cx| {
+                            timeline.toggle_subagent(key.clone(), window, cx)
+                        })
+                    }
                     ComposerEvent::OpenTerminal => this.open_terminal(window, cx),
+                },
+            ),
+            cx.subscribe_in(
+                &timeline,
+                window,
+                |this, timeline, event, window, cx| match event {
+                    TimelineEvent::OpenedSubagent(key) => {
+                        this.composer_area.update(cx, |composer_area, cx| {
+                            composer_area.set_opened_subagent(key.clone(), cx)
+                        });
+                        let view_had_focus = key.is_none()
+                            && timeline
+                                .read(cx)
+                                .subagent_focus
+                                .contains_focused(window, cx);
+                        if view_had_focus {
+                            window.focus(&this.composer.focus_handle(cx), cx);
+                        }
+                    }
+                    TimelineEvent::TextsChanged => {}
+                    TimelineEvent::OpenFile(path) => this.open_in_panel(path.clone(), window, cx),
                 },
             ),
             cx.observe(&composer_area, |this, _, cx| {
@@ -246,6 +311,7 @@ impl ThreadView {
                 this.layout.measured_for.set(None);
                 cx.notify();
             }),
+            cx.observe_window_visibility(window, Self::window_visibility_changed),
         ];
         let directory = thread.read(cx).directory.clone();
         let fs = AppState::try_global(cx).map(|app_state| app_state.fs.clone());
@@ -273,10 +339,14 @@ impl ThreadView {
             _inspector_events: None,
             review_open: false,
             review_presence: SurfacePresence::new(),
+            review_expanded: false,
             room: Rc::default(),
             conversation_covered: false,
             focus_handle: cx.focus_handle(),
             transcript_focus: cx.focus_handle(),
+            find: None,
+            find_return_focus: None,
+            _find_subscription: None,
             #[cfg(test)]
             renders: 0,
             #[cfg(test)]
@@ -287,6 +357,123 @@ impl ThreadView {
 
     pub fn composer(&self) -> &Entity<Editor> {
         &self.composer
+    }
+
+    fn transcript_has_text_focus(&self, window: &Window, cx: &App) -> bool {
+        if self.conversation_covered {
+            return false;
+        }
+        if self.transcript_focus.is_focused(window)
+            || self.timeline.read(cx).subagent_focus.is_focused(window)
+        {
+            return true;
+        }
+        let stack = window.context_stack();
+        !stack.iter().any(|context| context.contains("Elicitation"))
+            && stack
+                .last()
+                .is_some_and(|context| context.contains("Markdown"))
+    }
+
+    fn focus_composer_for_transcript(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.composer.focus_handle(cx), cx);
+    }
+
+    fn transcript_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.transcript_has_text_focus(window, cx) {
+            return;
+        }
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.platform || modifiers.control || modifiers.function {
+            return;
+        }
+        let Some(typed) = event.keystroke.key_char.as_deref() else {
+            return;
+        };
+        if typed.is_empty() || typed.chars().any(char::is_control) {
+            return;
+        }
+        self.focus_composer_for_transcript(window, cx);
+        self.composer
+            .update(cx, |editor, cx| editor.handle_input(typed, window, cx));
+        cx.stop_propagation();
+    }
+
+    /// A drop on the conversation is a drop on the message field.
+    fn attach_dropped(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let incoming = attachments::Incoming::Files(paths.paths().to_vec());
+        self.composer_area
+            .update(cx, |composer, cx| composer.attach(incoming, window, cx));
+    }
+
+    fn transcript_paste(
+        &mut self,
+        _: &editor::actions::Paste,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.transcript_has_text_focus(window, cx) {
+            cx.propagate();
+            return;
+        }
+        self.focus_composer_for_transcript(window, cx);
+        window.dispatch_action(Box::new(editor::actions::Paste), cx);
+    }
+
+    fn find_in_conversation(
+        &mut self,
+        _: &FindInConversation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(find) = &self.find {
+            find.update(cx, |find, cx| find.focus_and_select(window, cx));
+            return;
+        }
+        let return_focus = window.focused(cx);
+        let timeline = self.timeline.clone();
+        let find = cx.new(|cx| FindBar::new(timeline, window, cx));
+        let subscription =
+            cx.subscribe_in(&find, window, |this, _, _: &DismissEvent, window, cx| {
+                this.close_find(window, cx)
+            });
+        self.find = Some(find);
+        self.find_return_focus = return_focus;
+        self._find_subscription = Some(subscription);
+        cx.notify();
+    }
+
+    fn find_next(&mut self, _: &FindNextMatch, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(find) = &self.find {
+            find.update(cx, |find, cx| find.next_match(cx));
+        }
+    }
+
+    fn find_previous(&mut self, _: &FindPreviousMatch, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(find) = &self.find {
+            find.update(cx, |find, cx| find.previous_match(cx));
+        }
+    }
+
+    fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.take();
+        self._find_subscription.take();
+        let focus = self
+            .find_return_focus
+            .take()
+            .unwrap_or_else(|| self.composer.focus_handle(cx));
+        window.focus(&focus, cx);
+        cx.notify();
     }
 
     pub fn is_linked_worktree(&self) -> bool {
@@ -318,6 +505,8 @@ impl ThreadView {
     pub fn toggle_review(&mut self, _: &ToggleReview, window: &mut Window, cx: &mut Context<Self>) {
         if self.review_open {
             self.review_open = false;
+            self.review_expanded = false;
+            self.sync_panel_on_screen(cx);
             let was_covered = std::mem::take(&mut self.conversation_covered);
             // The panel takes what it has focused with it.
             if was_covered
@@ -338,6 +527,43 @@ impl ThreadView {
             .permission_prompts
             .update(cx, |prompts, cx| prompts.answer_first(kind, cx));
         if !answered {
+            cx.propagate();
+        }
+    }
+
+    /// Whether a digit belongs to a text: a message or an answer that was begun, or any other
+    /// field.
+    fn is_digit_typed(&self, window: &Window, cx: &App) -> bool {
+        if !self.composer.read(cx).text(cx).trim().is_empty() {
+            return true;
+        }
+        if self.composer.focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        match self.composer_area.read(cx).focused_answer(window, cx) {
+            Some(answer) => !answer.trim().is_empty(),
+            None => window
+                .context_stack()
+                .last()
+                .is_some_and(|context| context.contains("Editor")),
+        }
+    }
+
+    fn pick_option_number(
+        &mut self,
+        digit: usize,
+        plain: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if plain && self.is_digit_typed(window, cx) {
+            cx.propagate();
+            return;
+        }
+        let picked = self
+            .composer_area
+            .update(cx, |area, cx| area.pick_option_number(digit, window, cx));
+        if !picked {
             cx.propagate();
         }
     }
@@ -411,9 +637,10 @@ impl ThreadView {
             window,
             |this, _, event: &InspectorEvent, window, cx| match event {
                 InspectorEvent::OpenInFlint(path) => {
-                    open_in_editor::show_in_editor(path.clone(), window, cx);
+                    open_in_editor::show_file_in_editor(path.clone(), window, cx);
                 }
                 InspectorEvent::Close => this.toggle_review(&ToggleReview, window, cx),
+                InspectorEvent::ToggleExpanded => this.toggle_review_expanded(cx),
             },
         ));
         if let Some(folder) = self.folder.take() {
@@ -428,20 +655,13 @@ impl ThreadView {
         if let Some(inspector) = self.inspector(window, cx) {
             inspector.update(cx, |inspector, cx| inspector.show_changes(cx));
         }
-        self.review_open = true;
-        cx.notify();
+        self.open_review(window, cx);
     }
 
-    /// Shows the side panel with the folder's files beside what it shows, or hides the files
-    /// again.
-    pub fn browse_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(inspector) = self.inspector(window, cx) {
-            let hide = self.review_open && inspector.read(cx).shows_tree(window);
-            inspector.update(cx, |inspector, cx| {
-                inspector.request_tree(!hide, window, cx)
-            });
-            self.review_open = true;
-            cx.notify();
+    /// Files may have changed while the side panel was out of sight.
+    pub(crate) fn read_review_again(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(inspector) = self.review_panel() {
+            inspector.update(cx, |inspector, cx| inspector.read_disk_again(window, cx));
         }
     }
 
@@ -475,28 +695,6 @@ impl ThreadView {
         self.room.set(room);
     }
 
-    fn measure_room(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let room = self.room.clone();
-        let view = cx.weak_entity();
-        let review_open = self.review_open;
-        canvas(
-            move |bounds, window, cx| {
-                let has_changed = (room.get() - bounds.size.width).abs() >= px(1.);
-                if has_changed {
-                    room.set(bounds.size.width);
-                }
-                if has_changed && review_open {
-                    window.defer(cx, move |_, cx| {
-                        view.update(cx, |_, cx| cx.notify()).ok();
-                    });
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full()
-    }
-
     pub fn open_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(inspector) = self.inspector(window, cx) {
             inspector.read(cx).open_terminal(cx);
@@ -526,61 +724,16 @@ impl Render for ThreadView {
             permission_prompts: self.permission_prompts.clone(),
             layout: self.layout.clone(),
             pulses: self.pulses.clone(),
+            find: self.find.clone(),
         };
         let column_gap = IslandMetrics::current(cx).column_gap;
-        let room = self.room.get();
-        let placement = panel_placement(
-            room,
-            inspector::panel_width(window.viewport_size().width),
-            column_gap,
-        );
-        #[cfg(test)]
-        if self.review_open {
-            self.placements.push(placement);
-        }
-        let covers = placement == PanelPlacement::OverConversation;
-        let thread = self.thread.read(cx);
-        let awaits_answer = !thread.permissions.is_empty() || !thread.elicitations.is_empty();
-        let review_open = self.review_panel().is_some() && !(covers && awaits_answer);
-        let covered = review_open && covers;
+        let PlacedReview {
+            covered,
+            width: panel_width,
+            layout,
+        } = self.place_review(window, cx);
         self.cover_conversation(covered, window, cx);
-        let panel_width = match placement {
-            PanelPlacement::Beside(width) => width,
-            PanelPlacement::OverConversation => room,
-        };
-        if let Some(inspector) = self.review_panel().filter(|_| review_open).cloned() {
-            inspector.update(cx, |inspector, cx| {
-                inspector.place(panel_width, covered, cx)
-            });
-        }
-        self.review_presence
-            .sync(review_open, SurfaceMotion::side_panel(PanelEdge::Right), cx);
-        let review = self
-            .inspector
-            .as_ref()
-            .filter(|_| self.review_presence.is_mounted())
-            .map(|inspector| {
-                div()
-                    .h_full()
-                    .map(|slot| {
-                        if review_open {
-                            slot.flex_none()
-                                .w(panel_width)
-                                .debug_selector(|| "review-slot".into())
-                        } else {
-                            slot.absolute().top_0().right_0()
-                        }
-                    })
-                    .child(present_island(
-                        &self.review_presence,
-                        "review-panel",
-                        PanelEdge::Right,
-                        inspector
-                            .clone()
-                            .cached(StyleRefinement::default().size_full()),
-                        cx,
-                    ))
-            });
+        let review = self.review_slot(panel_width, layout, cx);
         h_flex()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::stop))
@@ -594,6 +747,63 @@ impl Render for ThreadView {
             .on_action(cx.listener(|this, _: &RejectOnce, _, cx| {
                 this.answer_permission(PermissionOptionKind::RejectOnce, cx)
             }))
+            .on_action(cx.listener(|this, _: &DismissElicitation, window, cx| {
+                window.focus(&this.composer.focus_handle(cx), cx);
+            }))
+            .on_action(cx.listener(|this, _: &PickOption1, window, cx| {
+                this.pick_option_number(1, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PickOption2, window, cx| {
+                this.pick_option_number(2, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PickOption3, window, cx| {
+                this.pick_option_number(3, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PickOption4, window, cx| {
+                this.pick_option_number(4, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PickOption5, window, cx| {
+                this.pick_option_number(5, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PickOption6, window, cx| {
+                this.pick_option_number(6, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PickOption7, window, cx| {
+                this.pick_option_number(7, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PickOption8, window, cx| {
+                this.pick_option_number(8, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PickOption9, window, cx| {
+                this.pick_option_number(9, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AltPickOption1, window, cx| {
+                this.pick_option_number(1, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AltPickOption2, window, cx| {
+                this.pick_option_number(2, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AltPickOption3, window, cx| {
+                this.pick_option_number(3, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AltPickOption4, window, cx| {
+                this.pick_option_number(4, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AltPickOption5, window, cx| {
+                this.pick_option_number(5, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AltPickOption6, window, cx| {
+                this.pick_option_number(6, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AltPickOption7, window, cx| {
+                this.pick_option_number(7, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AltPickOption8, window, cx| {
+                this.pick_option_number(8, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AltPickOption9, window, cx| {
+                this.pick_option_number(9, false, window, cx)
+            }))
             .relative()
             .size_full()
             .min_w_0()
@@ -602,18 +812,27 @@ impl Render for ThreadView {
             .overflow_hidden()
             .gap(column_gap)
             .child(self.measure_room(cx))
+            .on_drag_move(cx.listener(Self::drag_review_edge))
             .when(!covered, |this| {
-                this.child(
+                this.child(attachments::accept_file_drops(
                     self.with_scroll_actions(div())
+                        .on_action(|_: &menu::SelectNext, window, cx| window.focus_next(cx))
+                        .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
                         .key_context("AgentThread")
                         .track_focus(&self.transcript_focus)
+                        .on_key_down(cx.listener(Self::transcript_key_down))
+                        .on_action(cx.listener(Self::transcript_paste))
+                        .on_action(cx.listener(Self::find_in_conversation))
+                        .on_action(cx.listener(Self::find_next))
+                        .on_action(cx.listener(Self::find_previous))
                         .debug_selector(|| "thread-island".into())
                         .flex_1()
                         .min_w_0()
                         .min_h_0()
                         .h_full()
-                        .child(ui::island(conversation, cx)),
-                )
+                        .child(outlined_island(conversation, cx)),
+                    cx.listener(Self::attach_dropped),
+                ))
             })
             .children(review)
     }
@@ -651,12 +870,14 @@ struct Conversation {
     permission_prompts: Entity<PermissionPrompts>,
     layout: Rc<ConversationLayout>,
     pulses: Pulses,
+    find: Option<Entity<FindBar>>,
 }
 
 struct PlacedConversation {
     timeline: AnyElement,
     composer_area: AnyElement,
     jump_to_latest: Option<AnyElement>,
+    find: Option<AnyElement>,
 }
 
 impl Conversation {
@@ -680,7 +901,8 @@ impl Conversation {
             buffer_font_size: settings.buffer_font_size(cx),
         };
         let previous_height = layout.composer_height.get();
-        if layout.measured_for.get() == Some(measured_for) {
+        // A window that draws everything again shows changes that the composer has not told of yet.
+        if layout.measured_for.get() == Some(measured_for) && !window.is_refreshing() {
             let mut composer_area = self
                 .composer_area
                 .clone()
@@ -812,10 +1034,28 @@ impl Element for Conversation {
             jump_to_latest
         });
         composer_area.prepaint_at(point(bounds.left(), composer_top), window, cx);
+        let find = self.find.as_ref().map(|find| {
+            let mut find = find.clone().into_any_element();
+            let size = find.layout_as_root(
+                size(
+                    AvailableSpace::Definite(px(380.)),
+                    AvailableSpace::MinContent,
+                ),
+                window,
+                cx,
+            );
+            find.prepaint_at(
+                point(bounds.right() - size.width - px(8.), bounds.top() + px(8.)),
+                window,
+                cx,
+            );
+            find
+        });
         PlacedConversation {
             timeline,
             composer_area,
             jump_to_latest,
+            find,
         }
     }
 
@@ -832,21 +1072,16 @@ impl Element for Conversation {
         placed.timeline.paint(window, cx);
         self.pulses.paint(self.view.entity_id(), window, cx);
         placed.composer_area.paint(window, cx);
+        let composer_pulses = self.composer_area.read(cx).pulses.clone();
+        composer_pulses.paint(self.view.entity_id(), window, cx);
         if let Some(jump_to_latest) = &mut placed.jump_to_latest {
             jump_to_latest.paint(window, cx);
+        }
+        if let Some(find) = &mut placed.find {
+            find.paint(window, cx);
         }
     }
 }
 
-/// Whether a clock in this thread needs a new frame.
-pub(crate) fn needs_ticks(thread: &AgentThread) -> bool {
-    matches!(thread.status, ThreadStatus::Working { .. })
-        || thread.children.any_running()
-        || thread
-            .entries
-            .iter()
-            .any(|entry| matches!(entry, ThreadEntry::Thought { duration: None, .. }))
-}
-
 #[cfg(test)]
-mod composer_tests;
+pub(crate) mod composer_tests;

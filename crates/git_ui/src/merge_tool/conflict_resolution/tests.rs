@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2943 lines")
+)]
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;

@@ -1,4 +1,8 @@
 //! This module contains all actions supported by [`Editor`].
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1017 lines")
+)]
 use super::*;
 use gpui::{Action, actions};
 use project::project_settings::GoToDiagnosticSeverityFilter;

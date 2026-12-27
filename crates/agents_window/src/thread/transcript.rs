@@ -6,21 +6,44 @@
 //! [`AgentThread::publish`] tells of all of them at once.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeSet, HashMap},
     ops::{Deref, Range},
     sync::Arc,
+    time::Duration,
 };
 
 use gpui::{Image, SharedString};
 
-use super::{ThreadEntry, ThreadEvent, ToolEntry};
+use super::{AgentFile, AgentImage, ThreadEntry, ThreadEvent, ToolEntry};
+
+mod marks;
+
+pub(super) const MIN_GENERATING: Duration = Duration::from_millis(250);
+pub(super) const MIN_ESTIMATED_TOKENS: f64 = 8.;
+
+/// The pictures and the files of the answers, by entry.
+pub(super) type AnswerAttachments = (
+    HashMap<usize, Vec<AgentImage>>,
+    HashMap<usize, Vec<AgentFile>>,
+);
+
+#[derive(Default)]
+struct SubagentRows {
+    known: BTreeSet<usize>,
+    unread: BTreeSet<usize>,
+}
 
 #[derive(Default)]
 pub struct Transcript {
     entries: Vec<ThreadEntry>,
     tools: HashMap<SharedString, usize>,
     subagents: HashMap<SharedString, usize>,
+    subagent_rows: RefCell<SubagentRows>,
     user_images: HashMap<usize, Vec<Arc<Image>>>,
+    user_image_numbers: HashMap<usize, Vec<usize>>,
+    answer_images: HashMap<usize, Vec<AgentImage>>,
+    answer_files: HashMap<usize, Vec<AgentFile>>,
     /// How many of the entries, from the first on, the listeners know.
     published: usize,
     updated: BTreeSet<usize>,
@@ -55,37 +78,118 @@ impl Extend<ThreadEntry> for Transcript {
 
 impl Transcript {
     pub fn push(&mut self, entry: ThreadEntry) {
-        if matches!(
-            entry,
-            ThreadEntry::Assistant { .. }
-                | ThreadEntry::Thought { .. }
-                | ThreadEntry::Tool(_)
-                | ThreadEntry::Subagent(_)
-                | ThreadEntry::TurnEnd(_)
-        ) {
-            self.user_images.clear();
-        }
         self.index(self.entries.len(), &entry);
         self.entries.push(entry);
     }
 
     pub fn set_user_images(&mut self, index: usize, images: Vec<Arc<Image>>) {
-        if images.is_empty() || !matches!(self.entries.get(index), Some(ThreadEntry::User { .. })) {
+        let Some(ThreadEntry::User { text }) = self.entries.get(index) else {
+            return;
+        };
+        if images.is_empty() {
             return;
         }
+        let numbers = text
+            .split("[Image #")
+            .skip(1)
+            .filter_map(|rest| rest.split_once(']')?.0.parse::<usize>().ok())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .take(images.len())
+            .collect::<Vec<_>>();
+        self.user_image_numbers.insert(index, numbers);
         self.user_images.insert(index, images);
+        self.note_update(index);
     }
 
     pub fn user_images(&self, index: usize) -> Option<&[Arc<Image>]> {
         self.user_images.get(&index).map(Vec::as_slice)
     }
 
+    pub fn user_image_numbers(&self, index: usize) -> Option<&[usize]> {
+        self.user_image_numbers.get(&index).map(Vec::as_slice)
+    }
+
     pub fn take_user_images(&mut self) -> HashMap<usize, Vec<Arc<Image>>> {
         std::mem::take(&mut self.user_images)
     }
 
+    pub fn take_user_image_numbers(&mut self) -> HashMap<usize, Vec<usize>> {
+        std::mem::take(&mut self.user_image_numbers)
+    }
+
     pub fn replace_user_images(&mut self, images: HashMap<usize, Vec<Arc<Image>>>) {
         self.user_images = images;
+    }
+
+    pub fn replace_user_image_numbers(&mut self, numbers: HashMap<usize, Vec<usize>>) {
+        self.user_image_numbers = numbers;
+    }
+
+    /// Adds a picture to the answer that is the last entry.
+    pub fn add_answer_image(&mut self, image: AgentImage) {
+        let Some(index) = self.entries.len().checked_sub(1) else {
+            return;
+        };
+        self.answer_images.entry(index).or_default().push(image);
+        self.note_update(index);
+    }
+
+    pub fn answer_images(&self, index: usize) -> &[AgentImage] {
+        self.answer_images
+            .get(&index)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// Adds a file to the answer that is the last entry.
+    pub fn add_answer_file(&mut self, file: AgentFile) {
+        let Some(index) = self.entries.len().checked_sub(1) else {
+            return;
+        };
+        self.answer_files.entry(index).or_default().push(file);
+        self.note_update(index);
+    }
+
+    pub fn answer_files(&self, index: usize) -> &[AgentFile] {
+        self.answer_files
+            .get(&index)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    /// Whether the last entry is an answer that ends in a picture or a file.
+    pub fn ends_with_attachment(&self) -> bool {
+        self.entries.len().checked_sub(1).is_some_and(|last| {
+            self.answer_images.contains_key(&last) || self.answer_files.contains_key(&last)
+        })
+    }
+
+    pub fn take_attachments(&mut self) -> AnswerAttachments {
+        let images = std::mem::take(&mut self.answer_images);
+        (images, std::mem::take(&mut self.answer_files))
+    }
+
+    pub fn replace_attachments(&mut self, (images, files): AnswerAttachments) {
+        self.answer_images = images;
+        self.answer_files = files;
+    }
+
+    pub fn rows_with_subagents(&self) -> Vec<usize> {
+        let mut rows = self.subagent_rows.borrow_mut();
+        let SubagentRows { known, unread } = &mut *rows;
+        for row in std::mem::take(unread) {
+            if self
+                .entries
+                .get(row)
+                .is_some_and(ThreadEntry::holds_subagents)
+            {
+                known.insert(row);
+            } else {
+                known.remove(&row);
+            }
+        }
+        known.iter().copied().collect()
     }
 
     fn index(&mut self, index: usize, entry: &ThreadEntry) {
@@ -99,11 +203,13 @@ impl Transcript {
             | ThreadEntry::TurnEnd(_) => return,
         };
         indices.entry(id.clone()).or_insert(index);
+        self.subagent_rows.get_mut().unread.insert(index);
     }
 
     fn index_all(&mut self) {
         self.tools.clear();
         self.subagents.clear();
+        self.subagent_rows.take();
         let entries = std::mem::take(&mut self.entries);
         for (index, entry) in entries.iter().enumerate() {
             self.index(index, entry);
@@ -164,6 +270,9 @@ impl Transcript {
     }
 
     fn note_update(&mut self, index: usize) {
+        if matches!(self.entries.get(index), Some(ThreadEntry::Tool(_))) {
+            self.subagent_rows.get_mut().unread.insert(index);
+        }
         // The listeners still have to read an entry they do not know yet.
         if index < self.published {
             self.updated.insert(index);
@@ -190,11 +299,11 @@ impl Transcript {
         }
         self.entries.remove(index);
         self.index_all();
-        self.user_images = std::mem::take(&mut self.user_images)
-            .into_iter()
-            .filter(|(entry, _)| *entry != index)
-            .map(|(entry, images)| (if entry > index { entry - 1 } else { entry }, images))
-            .collect();
+        self.user_images = without_entry(std::mem::take(&mut self.user_images), index);
+        self.user_image_numbers =
+            without_entry(std::mem::take(&mut self.user_image_numbers), index);
+        self.answer_images = without_entry(std::mem::take(&mut self.answer_images), index);
+        self.answer_files = without_entry(std::mem::take(&mut self.answer_files), index);
         if index < self.published {
             self.published -= 1;
             self.removed.push(index..index + 1);
@@ -212,6 +321,19 @@ impl Transcript {
         }
     }
 
+    /// Takes an entry and the pictures of its message behind all others.
+    pub fn move_to_end(&mut self, index: usize) {
+        let Some(entry) = self.entries.get(index).cloned() else {
+            return;
+        };
+        let images = self.user_images.remove(&index);
+        self.remove(index);
+        self.push(entry);
+        if let Some(images) = images {
+            self.set_user_images(self.entries.len() - 1, images);
+        }
+    }
+
     /// Empties the transcript, returning what it held.
     pub fn take(&mut self) -> Vec<ThreadEntry> {
         self.replace(Vec::new())
@@ -221,6 +343,9 @@ impl Transcript {
         let previous = std::mem::replace(&mut self.entries, entries);
         self.index_all();
         self.user_images.clear();
+        self.user_image_numbers.clear();
+        self.answer_images.clear();
+        self.answer_files.clear();
         self.was_replaced |= self.published > 0;
         self.published = 0;
         self.updated.clear();
@@ -247,13 +372,27 @@ impl Transcript {
         let updated = std::mem::take(&mut self.updated)
             .into_iter()
             .map(ThreadEvent::EntryUpdated);
-        let added = (known..self.entries.len()).map(|_| ThreadEvent::NewEntry);
+        let added = (known..self.entries.len()).map(ThreadEvent::NewEntry);
         removed.chain(updated).chain(added).collect()
     }
 }
 
+fn without_entry<Value>(beside: HashMap<usize, Value>, removed: usize) -> HashMap<usize, Value> {
+    beside
+        .into_iter()
+        .filter(|(entry, _)| *entry != removed)
+        .map(|(entry, value)| (if entry > removed { entry - 1 } else { entry }, value))
+        .collect()
+}
+
+#[cfg(test)]
+mod reopen_tests;
+
 #[cfg(test)]
 mod tests {
+    use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
+    use serde_json::json;
+
     use super::*;
 
     fn notice(text: &str) -> ThreadEntry {
@@ -261,6 +400,52 @@ mod tests {
             text: text.to_string().into(),
             is_error: false,
         }
+    }
+
+    fn tool(id: &'static str) -> ThreadEntry {
+        ThreadEntry::Tool(ToolEntry {
+            id: id.into(),
+            title: "Task".into(),
+            kind: ToolKind::Other,
+            status: ToolCallStatus::InProgress,
+            paths: Vec::new(),
+            diffs: Vec::new(),
+            output: None,
+            raw_output: None,
+            raw_input: None,
+            tool_name: Some("task".into()),
+            failure: None,
+            background: false,
+            line: None,
+            images: Vec::new(),
+            files: Vec::new(),
+            readings: Default::default(),
+        })
+    }
+
+    #[test]
+    fn the_rows_with_subagents_follow_every_change() {
+        let mut transcript = Transcript::default();
+        transcript.extend([
+            notice("a"),
+            tool("task"),
+            ThreadEntry::Subagent("child".into()),
+            tool("other"),
+        ]);
+        assert_eq!(transcript.rows_with_subagents(), [2]);
+
+        transcript.tool_mut("task").unwrap().raw_output = Some(json!({"details": {
+            "progress": [{"id": "Scout", "index": 0, "agent": "task", "status": "running"}]}}));
+        assert_eq!(transcript.rows_with_subagents(), [1, 2]);
+
+        transcript.remove(0);
+        assert_eq!(transcript.rows_with_subagents(), [0, 1]);
+
+        transcript.tool_mut("task").unwrap().raw_output = None;
+        assert_eq!(transcript.rows_with_subagents(), [1]);
+
+        transcript.take();
+        assert!(transcript.rows_with_subagents().is_empty());
     }
 
     fn described(transcript: &mut Transcript) -> Vec<String> {
@@ -277,7 +462,7 @@ mod tests {
         assert!(transcript.take_events().is_empty());
         transcript.extend([notice("a"), notice("b")]);
         transcript.last_mut().unwrap();
-        assert_eq!(described(&mut transcript), ["NewEntry", "NewEntry"]);
+        assert_eq!(described(&mut transcript), ["NewEntry(0)", "NewEntry(1)"]);
         transcript.last_mut().unwrap();
         transcript.last_mut().unwrap();
         assert_eq!(described(&mut transcript), ["EntryUpdated(1)"]);
@@ -294,7 +479,7 @@ mod tests {
         transcript.push(notice("d"));
         assert_eq!(
             described(&mut transcript),
-            ["EntriesRemoved(1..2)", "EntryUpdated(1)", "NewEntry"]
+            ["EntriesRemoved(1..2)", "EntryUpdated(1)", "NewEntry(2)"]
         );
     }
 
@@ -324,6 +509,6 @@ mod tests {
         transcript.push(notice("c"));
         assert_eq!(described(&mut transcript), ["EntriesReset"]);
         transcript.push(notice("d"));
-        assert_eq!(described(&mut transcript), ["NewEntry"]);
+        assert_eq!(described(&mut transcript), ["NewEntry(1)"]);
     }
 }

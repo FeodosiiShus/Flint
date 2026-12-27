@@ -100,15 +100,20 @@ pub(crate) fn search(
             }
         };
 
+        let found_nothing = classes.is_empty() && others.is_empty();
         picker
             .update(cx, |picker, cx| {
-                picker
-                    .delegate
-                    .apply_results(search_id, Source::Symbols, cx, |results| {
+                picker.delegate.apply_results(
+                    search_id,
+                    Source::Symbols,
+                    found_nothing,
+                    cx,
+                    |results| {
                         results.symbols = symbols;
                         results.classes = classes;
                         results.other_symbols = others;
-                    });
+                    },
+                );
             })
             .ok();
     })

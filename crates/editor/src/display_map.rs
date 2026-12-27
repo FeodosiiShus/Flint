@@ -65,6 +65,10 @@
 //! [`Edit<T>`]: text::Edit
 //! [`Edit<S>`]: text::Edit
 //! [`Chunk`]: language::Chunk
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4890 lines")
+)]
 
 #[macro_use]
 mod dimensions;
@@ -639,6 +643,10 @@ impl DisplayMap {
             .snapshot;
 
         if let Some((companion_dm, _)) = &self.companion {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = companion_dm.update(cx, |dm, _cx| {
                 if let Some((companion_snapshot, companion_edits)) = companion_wrap_data {
                     let their_companion_ref = dm.companion.as_ref().map(|(_, c)| c.read(_cx));
@@ -879,6 +887,11 @@ impl DisplayMap {
             .disable_header_for_buffer(buffer_id);
     }
 
+    #[cfg(test)]
+    pub(crate) fn placed_block_count(&self) -> usize {
+        self.block_map.placed_block_count.get()
+    }
+
     #[instrument(skip_all)]
     pub fn fold_buffers(
         &mut self,
@@ -912,6 +925,19 @@ impl DisplayMap {
         cx: &mut Context<Self>,
     ) {
         let buffer_ids: Vec<_> = buffer_ids.into_iter().collect();
+
+        // This is called for every edit, and unfolding places all blocks of a buffer again.
+        let has_folded_buffer = buffer_ids
+            .iter()
+            .any(|buffer_id| self.block_map.folded_buffers.contains(buffer_id));
+        let companion_has_folded_buffer = self
+            .companion
+            .as_ref()
+            .and_then(|(display_map, _)| display_map.upgrade())
+            .is_some_and(|display_map| !display_map.read(cx).block_map.folded_buffers.is_empty());
+        if !has_folded_buffer && !companion_has_folded_buffer {
+            return;
+        }
 
         let (self_wrap_snapshot, self_wrap_edits) = self.sync_through_wrap(cx);
 
@@ -1126,6 +1152,10 @@ impl DisplayMap {
         let block_row = block_map.row_for_block(block_id)?;
 
         if let Some((companion_dm, _)) = &self.companion {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = companion_dm.update(cx, |dm, cx| {
                 if let Some((companion_snapshot, companion_edits)) = companion_wrap_data {
                     let their_companion_ref = dm.companion.as_ref().map(|(_, c)| c.read(cx));
@@ -1368,6 +1398,10 @@ impl DisplayMap {
         }
 
         if let Some((companion_dm, _)) = &self.companion {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = companion_dm.update(cx, |dm, cx| {
                 if let Some((companion_snapshot, companion_edits)) = companion_wrap_data {
                     let their_companion_ref = dm.companion.as_ref().map(|(_, c)| c.read(cx));
@@ -2935,6 +2969,7 @@ pub mod tests {
     use util::test::{marked_text_ranges, sample_text};
 
     #[gpui::test(iterations = 100)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_random_display_map(cx: &mut gpui::TestAppContext, mut rng: StdRng) {
         cx.background_executor.set_block_on_ticks(0..=50);
         let operations = env::var("OPERATIONS")

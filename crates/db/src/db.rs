@@ -1,3 +1,10 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 pub mod kvp;
 pub mod query;
 
@@ -290,6 +297,7 @@ async fn open_fallback_db<M: Migrator>() -> ThreadSafeConnection {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub async fn open_test_db<M: Migrator>(db_name: &str) -> ThreadSafeConnection {
     use sqlez::thread_safe_connection::locking_queue;
 

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2585 lines")
+)]
 use crate::display_map::inlay_map::InlayChunk;
 
 use super::{
@@ -463,6 +467,8 @@ impl FoldMap {
     }
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn sync(
         &mut self,
         inlay_snapshot: InlaySnapshot,
@@ -2079,6 +2085,7 @@ mod tests {
     }
 
     #[gpui::test(iterations = 100)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_random_folds(cx: &mut gpui::App, mut rng: StdRng) {
         init_test(cx);
         let operations = env::var("OPERATIONS")

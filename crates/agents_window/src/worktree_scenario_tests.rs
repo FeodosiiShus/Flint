@@ -1,9 +1,16 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2386 lines")
+)]
 use super::*;
 use crate::acp::tests::{FakeAgentHandle, FakeLauncher, method};
 use git_ui_core::worktree_dialog::{BranchMode, WorktreeBranch};
 use git_ui_core::worktree_service::RemoteBranchName;
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
+
+mod external_git_tests;
+use external_git_tests::session_with_changes_shown;
 
 struct Fixture {
     _directory: tempfile::TempDir,
@@ -252,9 +259,10 @@ async fn resolve(
 ) -> anyhow::Result<ResolvedCheckout> {
     cx.executor().allow_parking();
     let fs = fs::RealFs::new(None, cx.executor());
+    let fs_handle: Arc<dyn fs::Fs> = fs;
     let git_binary = which::which("git").expect("git is installed");
     resolve_checkout(
-        fs.as_ref(),
+        &fs_handle,
         folder,
         checkout,
         Some(&git_binary),
@@ -490,6 +498,253 @@ impl AgentsTest {
         worktrees.sort();
         worktrees
     }
+
+    fn draw(&mut self) {
+        for _ in 0..2 {
+            self.cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            self.cx.run_until_parked();
+        }
+    }
+
+    fn bounds(&mut self, selector: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.draw();
+        self.cx
+            .debug_bounds_with_prefix(selector)
+            .into_iter()
+            .find(|(painted, _)| painted == selector)
+            .map(|(_, bounds)| bounds)
+    }
+
+    fn expect_bounds(&mut self, selector: &str) -> gpui::Bounds<gpui::Pixels> {
+        self.bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+    }
+
+    fn hover(&mut self, selector: &str) {
+        let position = self.expect_bounds(selector).center();
+        self.cx
+            .simulate_mouse_move(position, None, gpui::Modifiers::none());
+        self.draw();
+    }
+
+    fn click(&mut self, selector: &str) {
+        self.hover(selector);
+        let position = self.expect_bounds(selector).center();
+        self.cx.simulate_click(position, gpui::Modifiers::none());
+        self.draw();
+    }
+
+    fn write_task(&mut self, task: &str) {
+        self.view.update_in(&mut self.cx, |this, window, cx| {
+            this.prompt_editor
+                .update(cx, |editor, cx| editor.set_text(task, window, cx));
+        });
+    }
+
+    fn active_id(&mut self) -> ThreadId {
+        self.view
+            .read_with(&self.cx, |this, _| this.active_session)
+            .expect("a session is active")
+    }
+
+    fn stored(&mut self, id: ThreadId) -> Option<ThreadMetadata> {
+        self.view
+            .read_with(&self.cx, |this, cx| this.store.read(cx).entry(id).cloned())
+    }
+
+    async fn wait_for_prompt(&mut self) -> (String, String) {
+        for _ in 0..200 {
+            self.cx.run_until_parked();
+            if let Some((message, detail)) = self.cx.pending_prompt() {
+                return (message, detail);
+            }
+            self.cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for a prompt");
+    }
+
+    async fn expect_no_prompt(&mut self) {
+        self.cx.executor().timer(Duration::from_secs(1)).await;
+        self.cx.run_until_parked();
+        assert!(
+            !self.cx.has_pending_prompt(),
+            "unexpected prompt: {:?}",
+            self.cx.pending_prompt()
+        );
+    }
+
+    async fn wait_until(&mut self, expectation: &str, done: impl Fn(&Self) -> bool) {
+        for _ in 0..200 {
+            self.cx.run_until_parked();
+            if done(self) {
+                return;
+            }
+            self.cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting until {expectation}");
+    }
+
+    async fn wait_for_history_problem(&mut self) -> SharedString {
+        for _ in 0..200 {
+            self.cx.run_until_parked();
+            if let Some(problem) = self.view.read_with(&self.cx, |this, cx| {
+                this.sidebar.read(cx).reported_problem(cx)
+            }) {
+                return problem;
+            }
+            self.cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for the problem");
+    }
+
+    async fn confirm_delete_in_history(&mut self, id: ThreadId) {
+        self.click("toggle-agents-history");
+        self.hover(&format!("agents-history-row-{id}"));
+        self.click(&format!("agents-history-delete-{id}"));
+        let (message, detail) = self.wait_for_prompt().await;
+        assert_eq!(message, "Delete this session?");
+        assert!(detail.contains("deleted from the agent"), "{detail}");
+        self.cx.simulate_prompt_answer("Delete");
+        self.cx.run_until_parked();
+    }
+}
+
+impl AgentsTest {
+    async fn edit(&mut self, path: &Path, old_text: &str, new_text: &str) {
+        std::fs::write(path, new_text).expect("the file is written");
+        self.launcher.agent().update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call", "toolCallId": path, "title": "Edit",
+                "kind": "edit", "status": "completed", "content": [{"type": "diff",
+                    "path": path, "oldText": old_text, "newText": new_text}]}),
+        );
+        self.cx.run_until_parked();
+    }
+
+    fn report_command(&mut self, call: &str) {
+        let agent = self.launcher.agent();
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "git",
+                "kind": "execute", "status": "in_progress"}),
+        );
+        agent.update(
+            "session-1",
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": call,
+                "status": "completed"}),
+        );
+    }
+
+    /// Waits until both the list above the message field and the Changes tab have these files.
+    async fn expect_changes(&mut self, expected: &[&Path]) {
+        let mut expected = expected
+            .iter()
+            .map(|path| path.to_path_buf())
+            .collect::<Vec<_>>();
+        expected.sort();
+        let mut shown = Vec::new();
+        let mut rows = 0;
+        for _ in 0..1000 {
+            self.cx.run_until_parked();
+            shown = self.view.read_with(&self.cx, |this, cx| {
+                let session = this.active_session().expect("a session is active");
+                let files = session.thread.read(cx).changed_files();
+                files.into_iter().map(|file| file.path).collect::<Vec<_>>()
+            });
+            shown.sort();
+            rows = 0;
+            while self
+                .bounds(&format!("inspector-change-name-{rows}"))
+                .is_some()
+            {
+                rows += 1;
+            }
+            if shown == expected && rows == expected.len() {
+                return;
+            }
+            self.cx.executor().timer(Duration::from_millis(10)).await;
+        }
+        assert_eq!(shown, expected);
+        assert_eq!(rows, expected.len(), "the files in the Changes tab");
+    }
+}
+
+#[gpui::test]
+async fn files_of_another_worktree_leave_the_changes_once_committed_or_restored(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.app.join("restored.ts"), "old\n").expect("the file is written");
+    git(&fixture.app, &["add", "restored.ts"]);
+    commit(&fixture.app, "second");
+    let other = fixture.linked_worktree("app-other");
+    let committed = other.join("packages/web/index.ts");
+    let restored = other.join("restored.ts");
+    let created = other.join("created.ts");
+    let unversioned = fixture.root.join("notes.txt");
+    let mut test = session_with_changes_shown(&fixture.app, cx).await;
+    test.edit(&committed, "export {}\n", "export const a = 1\n")
+        .await;
+    test.edit(&restored, "old\n", "new\n").await;
+    test.edit(&created, "", "created\n").await;
+    test.edit(&unversioned, "", "notes\n").await;
+    test.expect_changes(&[&committed, &restored, &created, &unversioned])
+        .await;
+
+    git(&other, &["add", "packages/web/index.ts"]);
+    git(&other, &["commit", "-m", "third"]);
+    test.report_command("commit");
+    test.expect_changes(&[&restored, &created, &unversioned])
+        .await;
+
+    git(&other, &["checkout", "--", "restored.ts"]);
+    std::fs::remove_file(&created).expect("the file is removed");
+    test.report_command("restore");
+    test.expect_changes(&[&unversioned]).await;
+}
+
+#[gpui::test]
+async fn files_of_removed_worktrees_leave_the_changes(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.app.join(".git/info/exclude"), ".worktrees/\n")
+        .expect("the file is written");
+    let beside = fixture.linked_worktree("app-other");
+    let inside = fixture.app.join(".worktrees/inner");
+    git(
+        &fixture.app,
+        &["worktree", "add", "-b", "inner", text(&inside)],
+    );
+    let unversioned = fixture.root.join("notes.txt");
+    let edited = [&beside, &inside].map(|worktree| worktree.join("packages/web/index.ts"));
+    let created = [&beside, &inside].map(|worktree| worktree.join("created.ts"));
+    let mut test = session_with_changes_shown(&fixture.app, cx).await;
+    for path in &edited {
+        test.edit(path, "export {}\n", "export const a = 1\n").await;
+    }
+    for path in &created {
+        test.edit(path, "", "created\n").await;
+    }
+    test.edit(&unversioned, "", "notes\n").await;
+    test.expect_changes(&[
+        &edited[0],
+        &edited[1],
+        &created[0],
+        &created[1],
+        &unversioned,
+    ])
+    .await;
+
+    for worktree in [&beside, &inside] {
+        git(
+            &fixture.app,
+            &["worktree", "remove", "--force", text(worktree)],
+        );
+    }
+    test.report_command("remove");
+    test.expect_changes(&[&unversioned]).await;
 }
 
 async fn started_on_default_base(folder: &Path, cx: &mut TestAppContext) -> SessionSummary {
@@ -1636,4 +1891,477 @@ async fn a_spawned_session_stays_in_the_same_worktree_and_branch(cx: &mut TestAp
     assert_eq!(spawned.directory, original.directory);
     assert_eq!(spawned.branch.as_deref(), Some("agent"));
     assert!(spawned.is_linked_worktree);
+}
+
+async fn start_in_new_worktree(
+    folder: &Path,
+    task: &str,
+    cx: &mut TestAppContext,
+) -> (AgentsTest, ThreadId, PathBuf) {
+    let mut test = AgentsTest::open(folder, cx).await;
+    test.show_form().await;
+    test.name_branch("agent").await;
+    test.write_task(task);
+    test.start().await;
+    let directory = test.session().directory;
+    let id = test.active_id();
+    test.wait("the session is stored", |this, cx| {
+        this.store.read(cx).entry(id).is_some()
+    })
+    .await;
+    (test, id, directory)
+}
+
+async fn spawn_second_session(test: &mut AgentsTest, source: ThreadId) {
+    test.view.update_in(&mut test.cx, |this, window, cx| {
+        this.spawn_session(source, "more work".to_string(), None, window, cx);
+    });
+    test.cx.run_until_parked();
+    test.wait("both sessions are stored", |this, cx| {
+        this.store.read(cx).entries().count() == 2
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn deleting_the_last_session_of_a_worktree_offers_to_delete_the_worktree(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let (mut test, id, worktree) = start_in_new_worktree(&fixture.app, "fix the build", cx).await;
+
+    test.confirm_delete_in_history(id).await;
+
+    let (message, detail) = test.wait_for_prompt().await;
+    assert_eq!(message, "This session is the only one in this worktree");
+    assert!(
+        detail.contains(worktree.to_str().expect("the path is unicode")),
+        "{detail}"
+    );
+    assert!(detail.contains("branch stays"), "{detail}");
+    test.cx.simulate_prompt_answer("Delete Worktree");
+    test.cx.run_until_parked();
+
+    test.wait_until("the worktree is deleted", |_| !worktree.exists())
+        .await;
+    assert_eq!(test.stored(id), None);
+    assert!(!worktree.exists(), "the worktree folder is gone");
+    assert!(
+        local_branch_exists(&fixture.app, "agent"),
+        "the branch stays"
+    );
+    assert!(
+        !git(&fixture.app, &["worktree", "list"]).contains(text(&worktree)),
+        "the worktree is no longer listed"
+    );
+}
+
+#[gpui::test]
+async fn keeping_the_worktree_after_deleting_its_last_session_leaves_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, id, worktree) = start_in_new_worktree(&fixture.app, "fix the build", cx).await;
+
+    test.confirm_delete_in_history(id).await;
+
+    let (message, _) = test.wait_for_prompt().await;
+    assert_eq!(message, "This session is the only one in this worktree");
+    test.cx.simulate_prompt_answer("Keep");
+    test.cx.run_until_parked();
+    test.expect_no_prompt().await;
+
+    assert_eq!(test.stored(id), None, "the session is deleted");
+    assert!(worktree.exists(), "the worktree stays");
+    assert!(
+        local_branch_exists(&fixture.app, "agent"),
+        "the branch stays"
+    );
+}
+
+#[gpui::test]
+async fn a_worktree_with_changes_stays_when_deleting_it_and_says_why(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, id, worktree) = start_in_new_worktree(&fixture.app, "fix the build", cx).await;
+    let unfinished = worktree.join("unfinished.txt");
+    std::fs::write(&unfinished, "not committed yet\n").expect("the file is written");
+
+    test.confirm_delete_in_history(id).await;
+
+    let (message, _) = test.wait_for_prompt().await;
+    assert_eq!(message, "This session is the only one in this worktree");
+    test.cx.simulate_prompt_answer("Delete Worktree");
+    test.cx.run_until_parked();
+
+    let problem = test.wait_for_history_problem().await;
+    assert!(
+        problem.contains(worktree.to_str().expect("the path is unicode")),
+        "{problem}"
+    );
+    assert!(
+        problem.contains("modified") || problem.contains("untracked") || problem.contains("force"),
+        "{problem}"
+    );
+    assert!(
+        test.bounds("agents-history-problem").is_some(),
+        "the reason is shown in the history"
+    );
+    assert_eq!(test.stored(id), None, "the session is deleted anyway");
+    assert!(worktree.exists(), "the worktree stays");
+    assert_eq!(
+        std::fs::read_to_string(&unfinished).expect("the file is still there"),
+        "not committed yet\n"
+    );
+    assert!(
+        local_branch_exists(&fixture.app, "agent"),
+        "the branch stays"
+    );
+}
+
+#[gpui::test]
+async fn a_worktree_without_a_branch_is_not_offered_for_deletion(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, id, worktree) = start_in_new_worktree(&fixture.app, "fix the build", cx).await;
+    git(&worktree, &["checkout", "--detach"]);
+
+    test.confirm_delete_in_history(id).await;
+    test.expect_no_prompt().await;
+
+    assert_eq!(test.stored(id), None);
+    assert!(worktree.exists(), "the commits made there are kept");
+}
+
+#[gpui::test]
+async fn another_session_in_the_same_worktree_keeps_it_on_delete(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, id, worktree) = start_in_new_worktree(&fixture.app, "fix the build", cx).await;
+    spawn_second_session(&mut test, id).await;
+
+    test.confirm_delete_in_history(id).await;
+    test.expect_no_prompt().await;
+
+    assert_eq!(test.stored(id), None);
+    assert!(
+        worktree.exists(),
+        "the worktree stays for the other session"
+    );
+    assert!(
+        local_branch_exists(&fixture.app, "agent"),
+        "the branch stays"
+    );
+    assert_eq!(
+        test.view
+            .read_with(&test.cx, |this, cx| this.store.read(cx).entries().count()),
+        1
+    );
+}
+
+#[gpui::test]
+async fn another_session_in_a_folder_inside_the_worktree_keeps_it_on_delete(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let web = fixture.app.join("packages/web");
+    let (mut test, id, directory) = start_in_new_worktree(&web, "fix the build", cx).await;
+    let worktree = fixture.root.join("worktrees/app/agent");
+    assert_eq!(directory, worktree.join("packages/web"));
+    spawn_second_session(&mut test, id).await;
+
+    test.confirm_delete_in_history(id).await;
+    test.expect_no_prompt().await;
+
+    assert_eq!(test.stored(id), None);
+    assert!(
+        worktree.exists(),
+        "the worktree stays for the other session"
+    );
+    assert!(
+        local_branch_exists(&fixture.app, "agent"),
+        "the branch stays"
+    );
+}
+
+#[gpui::test]
+async fn deleting_a_session_in_the_main_folder_does_not_offer_a_worktree(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+    test.write_task("fix the build");
+    test.start().await;
+    let id = test.active_id();
+    test.wait("the session is stored", |this, cx| {
+        this.store.read(cx).entry(id).is_some()
+    })
+    .await;
+
+    test.confirm_delete_in_history(id).await;
+    test.expect_no_prompt().await;
+
+    assert_eq!(test.stored(id), None);
+    assert!(fixture.app.exists(), "the main folder stays");
+    assert!(local_branch_exists(&fixture.app, "main"));
+}
+
+#[gpui::test]
+async fn deleting_a_session_outside_git_does_not_offer_a_worktree(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let notes = fixture.root.join("notes");
+    std::fs::create_dir_all(&notes).expect("the folder is made");
+    let mut test = AgentsTest::open(&notes, cx).await;
+    test.write_task("write notes");
+    test.start().await;
+    let id = test.active_id();
+    test.wait("the session is stored", |this, cx| {
+        this.store.read(cx).entry(id).is_some()
+    })
+    .await;
+
+    test.confirm_delete_in_history(id).await;
+    test.expect_no_prompt().await;
+
+    assert_eq!(test.stored(id), None);
+    assert!(notes.exists(), "the folder stays");
+}
+
+impl Fixture {
+    /// Gives the repository a submodule `sub` that ignores `*.local`.
+    fn add_submodule(&self) {
+        let library = self.root.join("library");
+        git(&self.root, &["init", "-b", "main", "library"]);
+        std::fs::write(library.join(".gitignore"), "*.local\n").expect("the file is written");
+        git(&library, &["add", "."]);
+        git(&library, &["commit", "-m", "library"]);
+        git(&self.root, &["clone", "--bare", "library", "library.git"]);
+        git(
+            &self.seed,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                text(&self.root.join("library.git")),
+                "sub",
+            ],
+        );
+        git(&self.seed, &["commit", "-m", "submodule"]);
+        git(&self.seed, &["push", "origin", self.default_branch]);
+        git(&self.app, &["pull", "origin", self.default_branch]);
+    }
+}
+
+fn init_submodules(worktree: &Path) {
+    git(
+        worktree,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+            "--recursive",
+        ],
+    );
+}
+
+fn worktree_with_submodule(fixture: &Fixture) -> PathBuf {
+    fixture.add_submodule();
+    let worktree = fixture.linked_worktree("agent");
+    init_submodules(&worktree);
+    worktree
+}
+
+async fn delete_worktree(worktree: &Path, cx: &mut TestAppContext) -> anyhow::Result<()> {
+    cx.executor().allow_parking();
+    let fs = fs::RealFs::new(None, cx.executor());
+    let git_binary = which::which("git").expect("git is installed");
+    worktree::remove_worktree(fs.as_ref(), worktree, Some(&git_binary)).await
+}
+
+async fn assert_worktree_stays(worktree: &Path, reason: &str, cx: &mut TestAppContext) {
+    let error = delete_worktree(worktree, cx)
+        .await
+        .expect_err("the worktree holds work");
+    assert!(format!("{error:#}").contains(reason), "{error:#}");
+    assert!(worktree.join("README.md").exists() || worktree.join("packages").exists());
+}
+
+#[gpui::test]
+async fn a_clean_worktree_with_a_submodule_is_deleted(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.add_submodule();
+    let (mut test, id, worktree) = start_in_new_worktree(&fixture.app, "fix the build", cx).await;
+    init_submodules(&worktree);
+
+    test.confirm_delete_in_history(id).await;
+    test.wait_for_prompt().await;
+    test.cx.simulate_prompt_answer("Delete Worktree");
+    test.cx.run_until_parked();
+
+    test.wait_until("the worktree is deleted", |_| !worktree.exists())
+        .await;
+    assert!(local_branch_exists(&fixture.app, "agent"));
+}
+
+#[gpui::test]
+async fn a_file_that_was_not_committed_in_a_submodule_keeps_the_worktree(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let worktree = worktree_with_submodule(&fixture);
+    let unfinished = worktree.join("sub/unfinished.txt");
+    std::fs::write(&unfinished, "mine").expect("the file is written");
+
+    assert_worktree_stays(&worktree, "submodule sub", cx).await;
+    assert!(unfinished.exists());
+}
+
+#[gpui::test]
+async fn an_ignored_file_in_a_submodule_keeps_the_worktree(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let worktree = worktree_with_submodule(&fixture);
+    let secrets = worktree.join("sub/secrets.local");
+    std::fs::write(&secrets, "mine").expect("the file is written");
+
+    assert_worktree_stays(&worktree, "submodule sub", cx).await;
+    assert!(secrets.exists());
+}
+
+#[gpui::test]
+async fn a_commit_that_no_remote_has_in_a_submodule_keeps_the_worktree(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let worktree = worktree_with_submodule(&fixture);
+    let submodule = worktree.join("sub");
+    let recorded = rev(&submodule, "HEAD");
+    commit(&submodule, "unpushed");
+    // Only the reflog keeps the commit now, and the superproject is clean.
+    git(&submodule, &["checkout", &recorded]);
+
+    assert_worktree_stays(&worktree, "no remote", cx).await;
+}
+
+#[gpui::test]
+async fn a_deinitialized_submodule_with_unpushed_commits_keeps_the_worktree(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let worktree = worktree_with_submodule(&fixture);
+    let submodule = worktree.join("sub");
+    let recorded = rev(&submodule, "HEAD");
+    git(&submodule, &["checkout", "-b", "topic"]);
+    commit(&submodule, "unpushed");
+    git(&submodule, &["checkout", &recorded]);
+    git(&worktree, &["submodule", "deinit", "--force", "sub"]);
+
+    assert_worktree_stays(&worktree, "no remote", cx).await;
+}
+
+#[gpui::test]
+async fn the_branch_of_a_worktree_deleted_outside_flint_can_be_checked_out_again(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let gone = fixture.linked_worktree("agent");
+    std::fs::remove_dir_all(&gone).expect("the worktree is removed");
+    let mut test = AgentsTest::open(&fixture.app, cx).await;
+    let form = test.show_form().await;
+
+    test.check_out(&form, "agent").await;
+    test.start().await;
+
+    let session = test.session();
+    assert_eq!(session.branch.as_deref(), Some("agent"));
+    assert!(session.directory.is_dir());
+}
+
+#[gpui::test]
+async fn the_folder_of_a_worktree_deleted_outside_flint_can_be_used_again(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let gone = fixture.agent_path();
+    git(
+        &fixture.app,
+        &["worktree", "add", "-b", "earlier", text(&gone)],
+    );
+    std::fs::remove_dir_all(&gone).expect("the worktree is removed");
+
+    let checkout = resolve(
+        &fixture.app,
+        new_worktree(
+            &fixture.app,
+            gone.clone(),
+            based_on("refs/heads/main", None),
+        ),
+        cx,
+    )
+    .await
+    .expect("the folder is free");
+
+    assert_eq!(checkout.directory, gone);
+    assert!(local_branch_exists(&fixture.app, "earlier"));
+}
+
+#[gpui::test]
+async fn the_start_page_forgets_a_worktree_once_it_is_deleted(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let (mut test, id, worktree) = start_in_new_worktree(&fixture.app, "fix the build", cx).await;
+    test.wait("the new worktree is listed", |this, _| {
+        this.checkouts.worktrees.len() == 2
+    })
+    .await;
+
+    test.confirm_delete_in_history(id).await;
+    test.wait_for_prompt().await;
+    test.cx.simulate_prompt_answer("Delete Worktree");
+    test.cx.run_until_parked();
+    test.wait_until("the worktree is deleted", |_| !worktree.exists())
+        .await;
+
+    test.wait("the deleted worktree is not offered", |this, _| {
+        this.checkouts.worktrees.len() == 1
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn deleting_a_worktree_names_the_ignored_files_it_takes_along(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.app.join(".git/info/exclude"), ".env\n").expect("the file is written");
+    let (mut test, id, worktree) = start_in_new_worktree(&fixture.app, "fix the build", cx).await;
+    std::fs::write(worktree.join(".env"), "mine").expect("the file is written");
+
+    test.confirm_delete_in_history(id).await;
+
+    let (_, detail) = test.wait_for_prompt().await;
+    assert!(detail.contains("ignored by git"), "{detail}");
+    assert!(detail.contains("\n.env"), "{detail}");
+    test.cx.simulate_prompt_answer("Keep");
+    test.cx.run_until_parked();
+    assert!(worktree.join(".env").exists());
+}
+
+#[gpui::test]
+async fn a_worktree_on_a_drive_that_is_not_connected_keeps_its_registration(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let drive = fixture.root.join("drive");
+    let away = fixture.root.join("away");
+    let worktree = drive.join("agent");
+    git(
+        &fixture.app,
+        &["worktree", "add", "-b", "agent", text(&worktree)],
+    );
+    std::fs::write(worktree.join("staged.txt"), "mine").expect("the file is written");
+    git(&worktree, &["add", "staged.txt"]);
+    std::fs::rename(&drive, &away).expect("the drive is disconnected");
+
+    let error = resolve(
+        &fixture.app,
+        new_worktree(&fixture.app, fixture.agent_path(), existing_branch("agent")),
+        cx,
+    )
+    .await
+    .err()
+    .expect("the branch is still taken");
+
+    assert!(
+        format!("{error:#}").contains("git worktree prune"),
+        "{error:#}"
+    );
+    std::fs::rename(&away, &drive).expect("the drive is connected");
+    assert_eq!(git(&worktree, &["status", "--porcelain"]), "A  staged.txt");
 }

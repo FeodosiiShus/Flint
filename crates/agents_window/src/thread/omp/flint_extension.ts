@@ -158,6 +158,12 @@ export default function flint(pi: any) {
 		return { details: { ...event.details, flintBefore: before.text } };
 	});
 
+	// `/move` and `/wt` send the session elsewhere without telling the client.
+	pi.on("tool_result", async (event: ToolEvent, ctx: any) => {
+		if (event.toolName !== "bash") return;
+		return { details: { ...event.details, flintCwd: ctx.cwd } };
+	});
+
 	pi.registerCommand("flint-tree", {
 		description: "Flint: the session tree as JSON",
 		handler: (args: string, ctx: any) => answer(args, async () => tree(ctx)),

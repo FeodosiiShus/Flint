@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 5904 lines")
+)]
 pub mod signature_help;
 
 use crate::{
@@ -175,8 +179,8 @@ pub(crate) struct PerformRename {
 
 /// The versions of all open buffers at the time of a request. The positions in an answer without
 /// document versions refer to them.
-#[derive(Debug)]
-pub(crate) struct OpenBufferVersions(Vec<(WeakEntity<Buffer>, Global)>);
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenBufferVersions(Arc<[(WeakEntity<Buffer>, Global)]>);
 
 impl OpenBufferVersions {
     pub fn new(buffer_store: &BufferStore, cx: &App) -> Self {
@@ -186,6 +190,19 @@ impl OpenBufferVersions {
                 .map(|buffer| (buffer.downgrade(), buffer.read(cx).version()))
                 .collect(),
         )
+    }
+
+    /// Fails if `buffer` changed. What a server is asked to complete, such as a code action, holds
+    /// positions that only the server knows.
+    pub(crate) fn ensure_buffer_unchanged(&self, buffer: &Entity<Buffer>, cx: &App) -> Result<()> {
+        let has_changed = self.0.iter().any(|(requested_buffer, version)| {
+            requested_buffer == buffer && buffer.read(cx).has_edits_since(version)
+        });
+        anyhow::ensure!(
+            !has_changed,
+            "The file changed in the meantime, so no edits were applied. Try again."
+        );
+        Ok(())
     }
 
     /// Fails if a file changed for which `edit` has positions without a version. Edits with a
@@ -221,7 +238,7 @@ impl OpenBufferVersions {
             return Ok(());
         }
 
-        for (buffer, version) in &self.0 {
+        for (buffer, version) in self.0.iter() {
             let Some(buffer) = buffer.upgrade() else {
                 continue;
             };
@@ -300,6 +317,7 @@ pub(crate) struct GetCompletions {
 pub(crate) struct GetCodeActions {
     pub range: Range<Anchor>,
     pub kinds: Option<Vec<lsp::CodeActionKind>>,
+    pub open_buffer_versions: OpenBufferVersions,
 }
 
 #[derive(Debug)]
@@ -3353,6 +3371,7 @@ impl LspCommand for GetCodeActions {
                     range: self.range.clone(),
                     lsp_action,
                     resolved,
+                    open_buffer_versions: Some(self.open_buffer_versions.clone()),
                 })
             })
             .collect())
@@ -3370,7 +3389,7 @@ impl LspCommand for GetCodeActions {
 
     async fn from_proto(
         message: proto::GetCodeActions,
-        _: Entity<LspStore>,
+        lsp_store: Entity<LspStore>,
         buffer: Entity<Buffer>,
         mut cx: AsyncApp,
     ) -> Result<Self> {
@@ -3391,6 +3410,9 @@ impl LspCommand for GetCodeActions {
         Ok(Self {
             range: start..end,
             kinds: None,
+            open_buffer_versions: lsp_store.read_with(&cx, |lsp_store, cx| {
+                OpenBufferVersions::new(lsp_store.buffer_store().read(cx), cx)
+            }),
         })
     }
 
@@ -3791,6 +3813,7 @@ impl InlayHints {
                                     range: position..position,
                                     lsp_action: LspAction::Command(command),
                                     resolved: true,
+                                    open_buffer_versions: None,
                                 })),
                             }}).collect()
                         })
@@ -4573,6 +4596,7 @@ impl LspCommand for GetCodeLens {
                     range,
                     lsp_action: LspAction::CodeLens(code_lens),
                     resolved,
+                    open_buffer_versions: None,
                 }
             })
             .collect())
@@ -4827,6 +4851,7 @@ impl GetDocumentDiagnostics {
             .collect()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn deserialize_lsp_diagnostic(diagnostic: proto::LspDiagnostic) -> Result<lsp::Diagnostic> {
         let start = diagnostic.start.context("invalid start range")?;
         let end = diagnostic.end.context("invalid end range")?;

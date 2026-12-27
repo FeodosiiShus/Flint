@@ -1,3 +1,10 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 // FluentBuilder
 // pub use gpui_util::{FutureExt, Timeout, arc_cow::ArcCow};
 
@@ -519,6 +526,7 @@ where
 {
     type Output = T;
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
         // SAFETY: the wrapped future is structurally pinned: the field is private, the
         // type has no `Drop` impl, and nothing moves it out of a pinned `self`.

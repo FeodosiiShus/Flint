@@ -52,7 +52,7 @@ Each bar takes a `height` from 24 to 64 and an `icon_size` from 10 to 32. `null`
 }
 ```
 
-`toolbar` is the row above the editor, and `panel` is the header of a tool window. These keys work only in your own settings, not in a project's.
+`toolbar` is the row above the editor, and `panel` is the row of tool window tabs. These keys work only in your own settings, not in a project's.
 
 For a tighter layout everywhere, use:
 
@@ -91,12 +91,18 @@ These are the default frame, editor and accent colors. The full list is in the `
 
 ## Motion and transparency
 
-Popups, menus and the window's bars are translucent. Popups, tool windows, sidebars and notifications move in and out briefly; the switch between the code window and the Agents window is instant. Flint follows two options in macOS System Settings → Accessibility → Display:
+Popups, menus and the window's bars are translucent. Menus with their submenus and side explanations, popups, dialogs and tooltips fade in briefly, as do the outline of a focused text field, the search and replace rows and the error under a field; tool windows, sidebars and notifications move in and out. A tool window you switch to on the same side fades in, except the terminal; the code next to a moving panel takes its new width once. Typing and clicking work at once, and what opens as you type, such as completions of the code editor and suggestions in the Agents window, appears without motion; the switch between the code window and the Agents window is instant. Groups of toggle buttons fade to the one you pick, switches and checkboxes move to their new state, and disclosure arrows turn; rows of lists and menus stay instant. In dialogs, the title bar, the headers of tool windows, the sidebar of the Agents window and Settings, the highlight under the pointer fades in; elsewhere it shows at once. Flint follows two options in macOS System Settings → Accessibility → Display:
 
 - **Reduce transparency** makes them opaque.
 - **Reduce motion** turns off their animations. `"reduce_motion": "on"` or `"off"` overrides it for Flint.
 
+## Sidebar and tool windows
+
+The window has no icon bars: the tool windows of each side are tabs. The sidebar lies on the frame and is 260 px wide, the bottom side is closed when you open a project. [Tool windows](tool-windows.md#tool-windows) says how to open them, move them and change where the bottom side lies.
+
 ## Title bar
+
+From left to right: the button that shows or hides the sidebar, a tab for each project of the window, and the branch with the numbers of incoming and outgoing commits, or `Version Control` in a folder without Git. While the sidebar is hidden, buttons for Search Everywhere and the tool windows stand beside the first one.
 
 ```json
 {
@@ -108,4 +114,4 @@ Popups, menus and the window's bars are translucent. Popups, tool windows, sideb
 }
 ```
 
-These show the Search Everywhere field, a button for worktrees, and the state of the repository in the branch icon.
+These show Search Everywhere (in the sidebar, or as a button in the title bar while the sidebar is hidden), a button for worktrees, and the state of the repository in the branch icon.

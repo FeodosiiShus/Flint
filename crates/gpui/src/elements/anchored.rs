@@ -119,6 +119,7 @@ impl Element for Anchored {
         (layout_id, AnchoredState { child_layout_ids })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn prepaint(
         &mut self,
         _id: Option<&GlobalElementId>,

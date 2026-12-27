@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2383 lines")
+)]
 use super::*;
 use futures::channel::oneshot;
 use git::repository::{Branch as GitBranch, CommitSummary};

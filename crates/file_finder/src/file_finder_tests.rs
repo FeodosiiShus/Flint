@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 6636 lines")
+)]
 use std::{future::IntoFuture, path::Path, time::Duration};
 
 use super::*;
@@ -1182,6 +1186,7 @@ async fn test_toggle_action_include_ignored_param(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_ignored_root(cx: &mut TestAppContext) {
     let app_state = init_test(cx);
     app_state

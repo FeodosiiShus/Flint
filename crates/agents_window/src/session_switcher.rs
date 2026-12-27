@@ -4,7 +4,7 @@ use gpui::{
     Render, ScrollHandle, SharedString, Window,
 };
 use menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
-use ui::{ActivityIndicator, SurfaceKind, WithScrollbar as _, prelude::*};
+use ui::{ActivityIndicator, SurfaceKind, SurfaceMotion, WithScrollbar as _, prelude::*};
 use zed_actions::agents_window::ToggleSessionSwitcher;
 
 use crate::{
@@ -268,7 +268,17 @@ impl Render for SessionSwitcher {
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.emit(SessionSwitcherEvent::Dismissed)),
             )
-            .child(v_flex().pt_20().px_4().items_center().child(popup))
+            .child(
+                v_flex()
+                    .pt_20()
+                    .px_4()
+                    .items_center()
+                    .child(SurfaceMotion::MENU.present(
+                        ("session-switcher", cx.entity_id()),
+                        popup,
+                        cx,
+                    )),
+            )
     }
 }
 

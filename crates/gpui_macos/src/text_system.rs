@@ -538,6 +538,10 @@ impl MacTextSystemState {
         }
     }
 
+    #[cfg_attr(
+        target_os = "macos",
+        expect(clippy::unwrap_used, reason = "Has to return an error")
+    )]
     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
         // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
         let mut string = CFMutableAttributedString::new();

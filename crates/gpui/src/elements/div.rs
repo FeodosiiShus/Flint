@@ -14,21 +14,26 @@
 //! as several associated traits. Together, these provide the full suite of Dom-like events
 //! and Tailwind-like styling that you can use to build your own custom elements. Div is
 //! constructed by combining these two systems into an all-in-one element.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 6521 lines")
+)]
 
 use crate::{
     Action, AnyDrag, AnyElement, AnyTooltip, AnyView, App, Bounds, ClickEvent, DispatchPhase,
     Display, Element, ElementId, Entity, EntityId, ExternalDragPayload, ExternalDragPayloadSource,
-    FileDropEvent, FocusHandle, Global, GlobalElementId, Hitbox, HitboxBehavior, HitboxId,
-    InspectorElementId, IntoElement, IsZero, KeyContext, KeyDownEvent, KeyUpEvent, KeyboardButton,
-    KeyboardClickEvent, LayoutId, LongPressEvent, ModifiersChangedEvent, MouseButton,
-    MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MousePressureEvent,
-    MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels, Point, Render,
-    ScrollWheelEvent, SharedString, Size, Style, StyleRefinement, Styled, Task, TooltipId,
-    TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
+    FileDropEvent, Fill, FocusHandle, Global, GlobalElementId, Hitbox, HitboxBehavior, HitboxId,
+    Hsla, InspectorElementId, IntoElement, IsZero, KeyContext, KeyDownEvent, KeyUpEvent,
+    KeyboardButton, KeyboardClickEvent, LayoutId, LongPressEvent, ModifiersChangedEvent,
+    MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels,
+    Point, Render, Rgba, ScrollWheelEvent, SharedString, Size, Style, StyleRefinement, Styled,
+    Task, TooltipId, TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
 };
 use collections::HashMap;
 use gpui_util::ResultExt;
 use refineable::Refineable;
+use scheduler::Instant;
 use smallvec::SmallVec;
 use std::{
     any::{Any, TypeId},
@@ -432,6 +437,7 @@ impl Interactivity {
     /// The imperative API equivalent to [`InteractiveElement::capture_action`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn capture_action<A: Action>(
         &mut self,
         listener: impl Fn(&A, &mut Window, &mut App) + 'static,
@@ -455,6 +461,7 @@ impl Interactivity {
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
     #[track_caller]
     #[inline(always)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn on_action<A: Action>(&mut self, listener: impl Fn(&A, &mut Window, &mut App) + 'static) {
         self.action_listeners.push((
             TypeId::of::<A>(),
@@ -565,6 +572,7 @@ impl Interactivity {
     /// The imperative API equivalent to [`InteractiveElement::on_drop`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn on_drop<T: 'static>(&mut self, listener: impl Fn(&T, &mut Window, &mut App) + 'static) {
         self.drop_listeners.push((
             TypeId::of::<T>(),
@@ -612,6 +620,7 @@ impl Interactivity {
     /// The imperative API equivalent to [`StatefulInteractiveElement::on_drag`].
     ///
     /// See [`Context::listener`](crate::Context::listener) to get access to a view's state from this callback.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn on_drag<T, W>(
         &mut self,
         value: T,
@@ -835,6 +844,17 @@ pub trait InteractiveElement: Sized {
         if let Some(key_context) = key_context.try_into().log_err() {
             self.interactivity().key_context = Some(key_context);
         }
+        self
+    }
+
+    /// Fades the background of this element and of everything painted inside it over `duration`
+    /// as the pointer comes over it. It leaves at once, so moving along rows draws no trail.
+    /// Zero turns the fade off again inside an element that has it.
+    ///
+    /// Every frame of a fade redraws the views around the hovered element, so this is for places
+    /// that are cheap to draw. Only elements with an id fade.
+    fn fade_hover_within(mut self, duration: Duration) -> Self {
+        self.interactivity().hover_fade_within = Some(duration);
         self
     }
 
@@ -1190,6 +1210,7 @@ pub trait InteractiveElement: Sized {
     }
 
     /// Apply the given style when the given data type is dragged over this element
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn drag_over<S: 'static>(
         mut self,
         f: impl 'static + Fn(StyleRefinement, &S, &mut Window, &mut App) -> StyleRefinement,
@@ -1306,6 +1327,15 @@ pub trait InteractiveElement: Sized {
 /// A trait for elements that want to use the standard GPUI interactivity features
 /// that require state.
 pub trait StatefulInteractiveElement: InteractiveElement {
+    /// Fades the background over `duration` when the element's own background changes, such as
+    /// when it is selected. Hover and active styles apply at once: a frame of a fade redraws
+    /// every view around the element, too much for something that follows the pointer. Only
+    /// solid backgrounds fade, and nothing does under [`App::reduce_motion`].
+    fn transition_background(mut self, duration: Duration) -> Self {
+        self.interactivity().background_transition = Some(duration);
+        self
+    }
+
     /// Set the accessible role for this element.
     ///
     /// See the [accessibility guide](crate::_accessibility) for an overview.
@@ -1965,6 +1995,9 @@ impl Element for Div {
     }
 
     #[cfg_attr(feature = "stacker", stacksafe::stacksafe)]
+    // Not `expect`, because `stacksafe` moves the body away from the attribute. Remove this when
+    // the function is split.
+    #[allow(clippy::excessive_nesting, reason = "Has to be split")]
     fn prepaint(
         &mut self,
         global_id: Option<&GlobalElementId>,
@@ -2170,6 +2203,8 @@ pub struct Interactivity {
     pub(crate) focus_style: Option<Box<StyleRefinement>>,
     pub(crate) in_focus_style: Option<Box<StyleRefinement>>,
     pub(crate) focus_visible_style: Option<Box<StyleRefinement>>,
+    pub(crate) background_transition: Option<Duration>,
+    pub(crate) hover_fade_within: Option<Duration>,
     pub(crate) hover_style: Option<Box<StyleRefinement>>,
     pub(crate) group_hover_style: Option<GroupStyle>,
     pub(crate) active_style: Option<Box<StyleRefinement>>,
@@ -2520,6 +2555,7 @@ impl Interactivity {
     ///
     /// the final computed style will be passed to the provided function, along
     /// with the current scroll offset
+    #[expect(clippy::excessive_nesting, reason = "Has to be split")]
     pub fn paint(
         &mut self,
         global_id: Option<&GlobalElementId>,
@@ -2530,6 +2566,10 @@ impl Interactivity {
         cx: &mut App,
         f: impl FnOnce(&Style, &mut Window, &mut App),
     ) {
+        let outer_hover_fade = window.hover_fade;
+        if let Some(duration) = self.hover_fade_within {
+            window.hover_fade = (!duration.is_zero()).then_some(duration);
+        }
         self.hovered = hitbox.map(|hitbox| hitbox.is_hovered(window));
         window.with_optional_element_state::<InteractiveElementState, _>(
             global_id,
@@ -2652,6 +2692,7 @@ impl Interactivity {
                 ((), element_state)
             },
         );
+        window.hover_fade = outer_hover_fade;
     }
 
     #[cfg(debug_assertions)]
@@ -2771,6 +2812,7 @@ impl Interactivity {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn paint_mouse_listeners(
         &mut self,
         hitbox: &Hitbox,
@@ -3452,6 +3494,8 @@ impl Interactivity {
             }
         }
 
+        let resting_background = style.background.clone();
+
         if !cx.has_active_drag() {
             if let Some(group_hover) = self.group_hover_style.as_ref() {
                 let is_group_hovered =
@@ -3525,6 +3569,7 @@ impl Interactivity {
         }
 
         if let Some(element_state) = element_state {
+            let mut is_pressed = false;
             let clicked_state = element_state
                 .clicked_state
                 .get_or_insert_with(Default::default)
@@ -3538,7 +3583,36 @@ impl Interactivity {
             if let Some(active_style) = self.active_style.as_ref()
                 && clicked_state.element
             {
+                is_pressed = true;
                 style.refine(active_style)
+            }
+            drop(clicked_state);
+
+            // Only the passes that have a hitbox know for sure whether the mouse is over the
+            // element, so the others would restart the fade.
+            let hover_fade = self
+                .hover_style
+                .as_ref()
+                .and(window.hover_fade)
+                .filter(|_| self.hover_fade_within != Some(Duration::ZERO));
+            if let Some(hitbox) = hitbox
+                && (self.background_transition.is_some() || hover_fade.is_some())
+                && !cx.reduce_motion()
+            {
+                let pointed_at = !window.last_input_was_touch() && hitbox.is_hovered(window);
+                BackgroundTransition::apply(
+                    &mut element_state.background_transition,
+                    &mut style,
+                    resting_background,
+                    BackgroundChange {
+                        on_selection: self.background_transition,
+                        on_hover: hover_fade,
+                        pointed_at,
+                        pressed: is_pressed,
+                    },
+                    window,
+                    cx,
+                );
             }
         }
 
@@ -3626,6 +3700,7 @@ impl Interactivity {
 #[derive(Default)]
 pub struct InteractiveElementState {
     pub(crate) focus_handle: Option<FocusHandle>,
+    background_transition: Option<BackgroundTransition>,
     pub(crate) clicked_state: Option<Rc<RefCell<ElementClickedState>>>,
     pub(crate) hover_state: Option<Rc<RefCell<ElementHoverState>>>,
     pub(crate) hover_listener_state: Option<Rc<RefCell<bool>>>,
@@ -3642,6 +3717,110 @@ pub struct InteractiveElementState {
     ongoing_scroll: Option<Rc<RefCell<OngoingScroll>>>,
     pub(crate) active_tooltip: Option<Rc<RefCell<Option<ActiveTooltip>>>>,
     long_press_tooltip_active: Option<Rc<Cell<bool>>>,
+}
+
+/// Which changes of a background fade, and what the element is doing now.
+struct BackgroundChange {
+    on_selection: Option<Duration>,
+    on_hover: Option<Duration>,
+    pointed_at: bool,
+    pressed: bool,
+}
+
+/// The fade of an element's background from the color it showed to the one it has now.
+struct BackgroundTransition {
+    /// The background before hover and active styles.
+    resting: Option<Hsla>,
+    shown: Option<Hsla>,
+    pointed_at: bool,
+    fade: Option<(Option<Hsla>, Instant, Duration)>,
+}
+
+impl BackgroundTransition {
+    fn apply(
+        state: &mut Option<Self>,
+        style: &mut Style,
+        resting: Option<Fill>,
+        change: BackgroundChange,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let solid = |fill: Option<&Fill>| match fill {
+            Some(Fill::Color(background)) => background.as_solid().map(Some),
+            None => Some(None),
+        };
+        let (Some(resting), Some(target)) =
+            (solid(resting.as_ref()), solid(style.background.as_ref()))
+        else {
+            *state = None;
+            return;
+        };
+        let now = cx.background_executor().now();
+        let transition = state.get_or_insert_with(|| Self {
+            resting,
+            shown: target,
+            pointed_at: change.pointed_at,
+            fade: None,
+        });
+        if transition.resting != resting {
+            transition.resting = resting;
+            transition.fade = change
+                .on_selection
+                .map(|duration| (transition.shown, now, duration));
+        }
+        if transition.pointed_at != change.pointed_at {
+            transition.pointed_at = change.pointed_at;
+            if !change.pointed_at {
+                // Leaving is instant, so that a pointer moving along rows draws no trail.
+                if change.on_hover.is_some() {
+                    transition.fade = None;
+                }
+            } else if let Some(duration) = change.on_hover
+                && window.hover_by_pointer
+            {
+                transition.fade = Some((transition.shown, now, duration));
+            }
+        }
+        transition.shown = target;
+        let Some((from, started, duration)) = transition.fade else {
+            return;
+        };
+        if change.pressed || from == target || now.saturating_duration_since(started) >= duration {
+            transition.fade = None;
+            return;
+        }
+        transition.shown = Self::color_at(from, target, now - started, duration);
+        style.background = transition.shown.map(|color| Fill::Color(color.into()));
+        window.request_animation_frame();
+    }
+
+    fn color_at(
+        from: Option<Hsla>,
+        to: Option<Hsla>,
+        elapsed: Duration,
+        duration: Duration,
+    ) -> Option<Hsla> {
+        let progress = (elapsed.as_secs_f32() / duration.as_secs_f32()).min(1.);
+        let eased = 1. - (1. - progress) * (1. - progress);
+        // A missing background is the other color seen through completely.
+        let from = from.or_else(|| to.map(|color| color.opacity(0.)))?;
+        let to = to.unwrap_or_else(|| from.opacity(0.));
+        let (from, to) = (Rgba::from(from), Rgba::from(to));
+        let alpha = from.a + (to.a - from.a) * eased;
+        let channel = |from_channel: f32, to_channel: f32| {
+            if alpha <= 0. {
+                return to_channel;
+            }
+            let premultiplied = from_channel * from.a * (1. - eased) + to_channel * to.a * eased;
+            premultiplied / alpha
+        };
+        Some(Hsla::from(Rgba {
+            r: channel(from.r, to.r),
+            g: channel(from.g, to.g),
+            b: channel(from.b, to.b),
+            a: alpha,
+        }))
+    }
 }
 
 /// Whether or not the element or a group that contains it is clicked by the mouse.
@@ -4488,6 +4667,251 @@ mod tests {
         MouseMoveEvent, TestAppContext, TouchEvent, TouchId, canvas, util::FluentBuilder as _,
     };
     use std::{cell::Cell, rc::Weak};
+
+    #[derive(Default)]
+    struct FadingButtons {
+        selected: bool,
+    }
+
+    impl Render for FadingButtons {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().flex().children((0..4).map(|index| {
+                div()
+                    .id(index)
+                    .size(px(20.))
+                    .bg(if self.selected {
+                        crate::white()
+                    } else {
+                        crate::black()
+                    })
+                    .hover(|style| style.bg(crate::green()))
+                    .active(|style| style.bg(crate::red()))
+                    .transition_background(Duration::from_millis(80))
+            }))
+        }
+    }
+
+    /// The lightness and hue of the first button as painted.
+    fn button_color(cx: &mut crate::VisualTestContext) -> Hsla {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window
+                .painted_quads()
+                .first()
+                .and_then(|quad| quad.background.as_solid())
+                .expect("the first button is painted")
+        })
+    }
+
+    fn next_frame(cx: &mut crate::VisualTestContext) -> usize {
+        let requested = cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        requested
+    }
+
+    fn hover_button(index: usize, cx: &mut crate::VisualTestContext) {
+        cx.simulate_mouse_move(
+            point(px(10. + 20. * index as f32), px(10.)),
+            None,
+            crate::Modifiers::none(),
+        );
+    }
+
+    #[gpui::test]
+    fn test_hovering_along_buttons_asks_for_no_frames(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| FadingButtons::default());
+        cx.run_until_parked();
+        for index in 0..4 {
+            button_color(cx);
+            hover_button(index, cx);
+            assert_eq!(next_frame(cx), 0, "button {index}");
+        }
+        hover_button(0, cx);
+        assert_eq!(button_color(cx), crate::green(), "hover shows at once");
+        cx.simulate_mouse_move(point(px(150.), px(150.)), None, crate::Modifiers::none());
+        assert_eq!(button_color(cx).l, 0.);
+        assert_eq!(next_frame(cx), 0);
+    }
+
+    #[gpui::test]
+    fn test_a_new_background_fades_in_and_stands_still_after(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| FadingButtons::default());
+        cx.run_until_parked();
+        // The mouse starts over the first button.
+        cx.simulate_mouse_move(point(px(150.), px(150.)), None, crate::Modifiers::none());
+        assert_eq!(button_color(cx).l, 0.);
+        view.update(cx, |view, cx| {
+            view.selected = true;
+            cx.notify();
+        });
+        button_color(cx);
+        cx.executor().advance_clock(Duration::from_millis(40));
+        next_frame(cx);
+        let halfway = button_color(cx).l;
+        assert!(halfway > 0. && halfway < 1., "on its way: {halfway}");
+        cx.executor().advance_clock(Duration::from_millis(60));
+        next_frame(cx);
+        assert_eq!(button_color(cx).l, 1.);
+        next_frame(cx);
+        assert_eq!(next_frame(cx), 0, "it stands still");
+    }
+
+    #[gpui::test]
+    fn test_a_press_shows_at_once(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| FadingButtons::default());
+        cx.run_until_parked();
+        hover_button(0, cx);
+        cx.simulate_mouse_down(
+            point(px(10.), px(10.)),
+            MouseButton::Left,
+            crate::Modifiers::none(),
+        );
+        let pressed = button_color(cx);
+        assert_eq!(
+            (pressed.l, pressed.s),
+            (0.5, 1.),
+            "red from the first frame"
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_background_does_not_fade_with_reduced_motion(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (view, cx) = cx.add_window_view(|_, _| FadingButtons::default());
+        cx.run_until_parked();
+        // The mouse starts over the first button.
+        cx.simulate_mouse_move(point(px(150.), px(150.)), None, crate::Modifiers::none());
+        button_color(cx);
+        view.update(cx, |view, cx| {
+            view.selected = true;
+            cx.notify();
+        });
+        assert_eq!(button_color(cx).l, 1.);
+        assert_eq!(next_frame(cx), 0);
+    }
+
+    struct HoverFadeRows {
+        scrolled: Pixels,
+        content_draws: Rc<Cell<usize>>,
+        content: crate::Entity<CountedContent>,
+    }
+
+    struct CountedContent(Rc<Cell<usize>>);
+
+    impl Render for CountedContent {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.set(self.0.get() + 1);
+            div().size_full()
+        }
+    }
+
+    impl Render for HoverFadeRows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .flex()
+                        .ml(-self.scrolled)
+                        .fade_hover_within(Duration::from_millis(90))
+                        .children((0..4).map(|index| {
+                            div()
+                                .id(index)
+                                .size(px(20.))
+                                .bg(crate::black())
+                                .hover(|style| style.bg(crate::white()))
+                        })),
+                )
+                .child(
+                    crate::AnyView::from(self.content.clone())
+                        .cached(StyleRefinement::default().w(px(50.)).h(px(50.))),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn test_hover_fades_in_and_leaves_at_once(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let content_draws = Rc::new(Cell::new(0));
+            HoverFadeRows {
+                scrolled: px(0.),
+                content_draws: content_draws.clone(),
+                content: cx.new(|_| CountedContent(content_draws)),
+            }
+        });
+        cx.run_until_parked();
+        cx.simulate_mouse_move(point(px(150.), px(150.)), None, crate::Modifiers::none());
+        assert_eq!(button_color(cx).l, 0.);
+        let draws = view.read_with(cx, |view, _| view.content_draws.get());
+
+        hover_button(0, cx);
+        button_color(cx);
+        cx.executor().advance_clock(Duration::from_millis(45));
+        next_frame(cx);
+        let halfway = button_color(cx).l;
+        assert!(halfway > 0. && halfway < 1., "on its way: {halfway}");
+        hover_button(1, cx);
+        assert_eq!(button_color(cx).l, 0., "the one left is at rest at once");
+        cx.executor().advance_clock(Duration::from_millis(200));
+        next_frame(cx);
+        button_color(cx);
+        next_frame(cx);
+        assert_eq!(next_frame(cx), 0, "it stands still");
+        assert_eq!(
+            view.read_with(cx, |view, _| view.content_draws.get()),
+            draws,
+            "cached content beside the buttons is not drawn again"
+        );
+    }
+
+    #[gpui::test]
+    fn test_hover_brought_about_by_scrolling_does_not_fade(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| HoverFadeRows {
+            scrolled: px(0.),
+            content_draws: Default::default(),
+            content: cx.new(|_| CountedContent(Default::default())),
+        });
+        cx.run_until_parked();
+        hover_button(0, cx);
+        button_color(cx);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        next_frame(cx);
+        button_color(cx);
+        next_frame(cx);
+
+        cx.simulate_event(crate::ScrollWheelEvent {
+            position: point(px(10.), px(10.)),
+            ..Default::default()
+        });
+        view.update(cx, |view, cx| {
+            view.scrolled = px(20.);
+            cx.notify();
+        });
+        button_color(cx);
+        next_frame(cx);
+        button_color(cx);
+        assert_eq!(
+            next_frame(cx),
+            0,
+            "the row scrolled under the pointer just shows"
+        );
+    }
+
+    #[gpui::test]
+    fn test_hover_does_not_fade_with_reduced_motion(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, cx) = cx.add_window_view(|_, cx| HoverFadeRows {
+            scrolled: px(0.),
+            content_draws: Default::default(),
+            content: cx.new(|_| CountedContent(Default::default())),
+        });
+        cx.run_until_parked();
+        cx.simulate_mouse_move(point(px(150.), px(150.)), None, crate::Modifiers::none());
+        button_color(cx);
+        hover_button(0, cx);
+        assert_eq!(button_color(cx).l, 1.);
+        assert_eq!(next_frame(cx), 0);
+    }
 
     struct GroupHoverTestView {
         render_count: Rc<Cell<usize>>,

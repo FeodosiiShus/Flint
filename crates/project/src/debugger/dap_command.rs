@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1979 lines")
+)]
 use std::sync::Arc;
 
 use anyhow::{Context as _, Ok, Result};

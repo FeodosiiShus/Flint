@@ -52,6 +52,13 @@ impl AgentThread {
         text: &str,
         cx: &mut Context<Self>,
     ) {
+        if !self.on_screen {
+            self.flush_streamed_text(cx);
+            if !text.is_empty() {
+                markdown.update(cx, |markdown, cx| markdown.append(text, cx));
+            }
+            return;
+        }
         if let Some(streaming) = &mut self.streaming_text
             && streaming.markdown == markdown
         {
@@ -85,6 +92,19 @@ impl AgentThread {
             self.streaming_text = None;
         }
         is_done
+    }
+
+    pub(crate) fn is_on_screen(&self) -> bool {
+        self.on_screen
+    }
+
+    /// Tells whether the session is shown and its window is visible.
+    pub(crate) fn set_on_screen(&mut self, on_screen: bool, cx: &mut Context<Self>) {
+        if self.on_screen == on_screen {
+            return;
+        }
+        self.on_screen = on_screen;
+        self.flush_streamed_text(cx);
     }
 
     /// Shows all of the text at once.
@@ -124,5 +144,25 @@ mod tests {
                 "{waiting} bytes take {steps} steps"
             );
         }
+    }
+}
+
+impl AgentThread {
+    /// Markdown of something the agent wrote, with its code highlighted.
+    pub(crate) fn reply_markdown(
+        source: gpui::SharedString,
+        thread: Option<&Entity<Self>>,
+        cx: &mut App,
+    ) -> Entity<Markdown> {
+        let registry = thread.and_then(|thread| thread.read(cx).language_registry.clone());
+        gpui::AppContext::new(cx, |cx| Markdown::new(source, registry, None, cx))
+    }
+
+    pub(crate) fn asked_markdown(
+        question: gpui::SharedString,
+        thread: &gpui::WeakEntity<Self>,
+        cx: &mut App,
+    ) -> Entity<Markdown> {
+        Self::reply_markdown(question, thread.upgrade().as_ref(), cx)
     }
 }

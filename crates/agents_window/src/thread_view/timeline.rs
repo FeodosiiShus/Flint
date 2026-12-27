@@ -1,64 +1,79 @@
 //! The transcript of a session: one row per entry, of which only those on screen are drawn. It is
 //! a view of its own, drawn again only when the transcript or how it is shown changed.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2433 lines")
+)]
 
+mod activity;
+pub(super) use activity::activity_line;
 use std::{
-    cell::Cell,
-    collections::{HashMap, HashSet},
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet, hash_map::Entry},
     ops::Range,
     rc::Rc,
     time::{Duration, Instant},
 };
 
-use agent_client_protocol_schema::v1::ToolKind;
+use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Context, ElementId, Entity, EntityId, FollowMode,
-    FontWeight, HighlightStyle, ListAlignment, ListOffset, ListState, Pixels, Point, Rems,
-    SharedString, StyledText, Subscription, Window, list, point, px, rems,
+    AnyElement, App, Bounds, ClipboardItem, Context, ElementId, Entity, EntityId, EventEmitter,
+    FocusHandle, FollowMode, HighlightStyle, Hsla, ListAlignment, ListOffset, ListState, Pixels,
+    Point, SharedString, StyledText, Subscription, WeakEntity, Window, list, point, px, relative,
 };
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use theme::ActiveTheme as _;
 use ui::{
-    GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XSMALL, ScrollableHandle,
-    VisibleOnHover as _, WithScrollbar as _, prelude::*, right_click_menu,
+    GLASS_RADIUS_MEDIUM, GLASS_RADIUS_XSMALL, ScrollableHandle, VisibleOnHover as _,
+    WithScrollbar as _, prelude::*, right_click_menu,
 };
+use util::paths::PathWithPosition;
 
 use super::{
-    TIMELINE_WIDTH, TextMetrics,
+    TextMetrics,
+    attachments::{sent_images, shown_text},
+    child_session_view::{OpenedSubagent, SubagentClocks},
     code_blocks::{MAX_SHOWN_LINES, PreparedOutput, copy_button, copyable, render_output},
-    format::{format_duration, subagent_model_line, subagent_stats},
-    links, named,
-    permission_prompts::PermissionPrompts,
+    file_cards,
+    format::{format_duration, line_counts, thought_preview},
+    links::{self, LinkMenu, NamedFiles},
+    named,
+    permission_prompts::{PermissionPrompts, is_in_transcript},
+    pictures::render_pictures,
     pulse::Pulses,
-    tool_body::{PreparedSubagent, ToolCache, ToolLook},
+    steps,
+    tool_body::{ToolCache, ToolLook},
     turn::prompt_before,
 };
 use crate::{
-    RetrySession,
+    RetrySession, design,
     harness::Harness,
     text_style::{AgentText, StyledAgentText as _, markdown_style},
     thread::{
-        AgentThread, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus,
-        child_sessions::ChildEntry,
+        AgentFile, AgentThread, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus, ToolEntry,
+        ToolOutput,
         keywords::{self, KeywordLetter},
     },
 };
 
+mod attached;
+mod sizes;
+
 /// How far past the screen the timeline lays out rows, so scrolling a little
 /// shows rows that are ready.
-const TIMELINE_OVERDRAW: f32 = 1000.;
+pub(super) const TIMELINE_OVERDRAW: f32 = 1000.;
 /// How high the scrollbar takes a row to be that was not laid out yet.
 const ESTIMATED_ROW_HEIGHT: Pixels = px(60.);
 /// Room for the scrollbar's track, over the margin beside the rows.
 const SCROLLBAR_WIDTH: Pixels = px(14.);
 const SHORTEST_SHOWN_THOUGHT: Duration = Duration::from_secs(1);
-/// How much of a thought shows while it is being written.
-const THOUGHT_PREVIEW_HEIGHT: Rems = rems(12.);
-/// How much of the end of a running thought is laid out, which is more than its preview shows.
-const THOUGHT_PREVIEW_BYTES: usize = 8 * 1024;
-/// How much the start of that moves at once, as each move wraps the lines anew.
-const THOUGHT_PREVIEW_STEP: usize = 4 * 1024;
 /// How much of the visible height a page key scrolls by.
 const SCROLLED_PAGE_FRACTION: f32 = 0.9;
+/// How many lines of a long message are shown while it is folded.
+const FOLDED_MESSAGE_ROWS: f32 = 8.;
+/// How many lines of text, about 100 characters a line, make a message long.
+const MESSAGE_FOLD_AFTER_LINES: usize = 16;
+const MESSAGE_LINE_CHARS: usize = 100;
 
 /// What can be opened in the transcript, named so that it stays open when the entries around it
 /// change.
@@ -77,6 +92,16 @@ pub(crate) enum EntryKey {
     },
     /// A subagent that runs as a session of its own.
     ChildSession(SharedString),
+    User {
+        text: SharedString,
+        /// The same text can be sent more than once.
+        ordinal: usize,
+    },
+    Notice {
+        text: SharedString,
+        ordinal: usize,
+    },
+    Steps(Box<EntryKey>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -96,6 +121,26 @@ struct ParsedText {
     _subscription: Subscription,
 }
 
+pub(super) struct UserMessageText {
+    pub(super) markdown: Entity<Markdown>,
+    is_long: bool,
+    is_open: bool,
+}
+
+fn message_is_long(text: &str) -> bool {
+    text.lines().count() > MESSAGE_FOLD_AFTER_LINES
+        || text.chars().count() > MESSAGE_FOLD_AFTER_LINES * MESSAGE_LINE_CHARS
+}
+
+pub(crate) enum TimelineEvent {
+    OpenedSubagent(Option<EntryKey>),
+    TextsChanged,
+    /// A picture or a video to show beside the conversation.
+    OpenFile(std::path::PathBuf),
+}
+
+impl EventEmitter<TimelineEvent> for Timeline {}
+
 pub(crate) struct Timeline {
     pub(super) thread: Entity<AgentThread>,
     /// One row per thread entry, then a row for how the session started or ended and what it
@@ -103,22 +148,37 @@ pub(crate) struct Timeline {
     pub(crate) list: ListState,
     /// The key of each entry that can be opened, for as many entries as the thread told of.
     keys: Vec<Option<EntryKey>>,
+    runs: Vec<steps::Run>,
+    waited_tools: HashSet<SharedString>,
+    pub(super) messages: Vec<Option<UserMessageText>>,
+    /// The files of each answer.
+    text_files: RefCell<HashMap<EntityId, file_cards::AnswerFiles>>,
+    /// The file card under the right click that is being handled, and whether its file is gone.
+    pub(super) pressed_file: Option<(AgentFile, bool)>,
     /// What the rows show of a stored conversation until all of it is there.
     stored_tail: Option<Rc<[ThreadEntry]>>,
     /// How many thoughts started at each instant.
     thoughts_started: HashMap<Instant, usize>,
+    /// How often each message was sent.
+    messages_sent: HashMap<SharedString, usize>,
+    notices_sent: HashMap<SharedString, usize>,
     /// Whether the user left an entry open or closed, for those that were clicked. The others are
     /// open only while they matter.
     disclosed: HashMap<EntryKey, bool>,
     /// The finished thoughts that are or were open, as Markdown.
     pub(super) thoughts: HashMap<EntryKey, Entity<Markdown>>,
-    card_texts: HashMap<CardKey, Entity<Markdown>>,
+    pub(super) card_texts: HashMap<CardKey, Entity<Markdown>>,
     pub(super) permission_prompts: Entity<PermissionPrompts>,
     pub(super) tools: ToolCache,
     pub(super) pulses: Pulses,
+    pub(super) opened: Option<OpenedSubagent>,
+    pub(super) link_menu: Option<LinkMenu>,
+    this: WeakEntity<Self>,
+    pub(super) subagent_focus: FocusHandle,
+    pub(super) clocks: SubagentClocks,
     /// The height at the end of the timeline that other views float over; its last row scrolls
     /// clear of it.
-    bottom_inset: Rc<Cell<Pixels>>,
+    pub(super) bottom_inset: Rc<Cell<Pixels>>,
     /// The style of the answers, worked out once per drawing of the timeline.
     markdown_style: MarkdownStyle,
     thought_style: MarkdownStyle,
@@ -127,8 +187,10 @@ pub(crate) struct Timeline {
     parsed_texts: HashMap<EntityId, ParsedText>,
     /// The answer that is still being written.
     streamed_answer: Option<Entity<Markdown>>,
-    /// The status the last row shows.
+    named_files: Entity<NamedFiles>,
+    /// The status and the retry the last row shows.
     shown_status: ThreadStatus,
+    shown_retry: Option<SharedString>,
     #[cfg(test)]
     pub(crate) renders: usize,
     #[cfg(test)]
@@ -142,24 +204,47 @@ impl Timeline {
         bottom_inset: Rc<Cell<Pixels>>,
         pulses: Pulses,
         permission_prompts: Entity<PermissionPrompts>,
+        clocks: SubagentClocks,
         cx: &mut Context<Self>,
     ) -> Self {
         // Entries nobody was told of yet are counted here, and must not be heard of again.
         thread.update(cx, |thread, cx| thread.publish(cx));
         let list = ListState::new(0, ListAlignment::Top, px(TIMELINE_OVERDRAW));
+        let named_files = cx.new(|_| NamedFiles::default());
+        let existing_waited_tools = waited_tools(thread.read(cx));
         let subscriptions = vec![
-            cx.subscribe(&thread, |this, _, event, cx| this.follow_thread(event, cx)),
+            cx.subscribe(&thread, |this, _, event, cx| {
+                this.follow_thread(event, cx);
+                this.read_picture_sizes(event, cx);
+            }),
             cx.observe(&thread, |this, thread, cx| {
                 this.sync_streamed_answer(cx);
-                let status = &thread.read(cx).status;
-                if this.shown_status != *status {
-                    this.shown_status = status.clone();
+                let (waited, changed, status, retry) = {
+                    let thread = thread.read(cx);
+                    let waited = waited_tools(thread);
+                    let changed = changed_tool_rows(thread, &this.waited_tools, &waited);
+                    (waited, changed, thread.status.clone(), thread.retry_line())
+                };
+                if waited != this.waited_tools {
+                    this.waited_tools = waited;
+                    if let Some(first) = changed.first().copied() {
+                        this.rebuild_runs_from_row(first, cx);
+                        for row in changed {
+                            this.sync_row(row, cx);
+                        }
+                    }
+                    cx.notify();
+                }
+                if this.shown_status != status || this.shown_retry != retry {
+                    this.shown_status = status;
+                    this.shown_retry = retry;
                     let last_row = this.keys.len();
                     this.list.remeasure_items(last_row..last_row + 1);
                     cx.notify();
                 }
             }),
             cx.observe(&permission_prompts, |_, _, cx| cx.notify()),
+            cx.observe(&named_files, |_, _, cx| cx.notify()),
         ];
         let shown_status = thread.read(cx).status.clone();
         let stored_tail = thread.read(cx).stored_tail().cloned();
@@ -167,14 +252,26 @@ impl Timeline {
             thread,
             list,
             keys: Vec::new(),
+            runs: Vec::new(),
+            waited_tools: existing_waited_tools,
+            messages: Vec::new(),
+            text_files: RefCell::default(),
+            pressed_file: None,
             stored_tail,
             thoughts_started: HashMap::default(),
+            messages_sent: HashMap::default(),
+            notices_sent: HashMap::default(),
             disclosed: HashMap::default(),
             thoughts: HashMap::default(),
             card_texts: HashMap::default(),
             permission_prompts,
             tools: ToolCache::default(),
             pulses,
+            opened: None,
+            link_menu: None,
+            this: cx.weak_entity(),
+            subagent_focus: cx.focus_handle(),
+            clocks,
             bottom_inset,
             markdown_style: MarkdownStyle::default(),
             thought_style: MarkdownStyle::default(),
@@ -182,7 +279,9 @@ impl Timeline {
             text_metrics: None,
             parsed_texts: HashMap::default(),
             streamed_answer: None,
+            named_files,
             shown_status,
+            shown_retry: None,
             #[cfg(test)]
             renders: 0,
             #[cfg(test)]
@@ -195,23 +294,147 @@ impl Timeline {
         this
     }
 
+    fn run_at(&self, row: usize) -> Option<&steps::Run> {
+        let index = self.runs.partition_point(|run| run.rows.end <= row);
+        self.runs.get(index).filter(|run| run.rows.start <= row)
+    }
+
+    pub(super) fn row_key(&self, row: usize) -> Option<EntryKey> {
+        self.keys.get(row)?.clone()
+    }
+
+    fn run_key(&self, run: &steps::Run) -> Option<EntryKey> {
+        if run.rows.len() < 2 {
+            return None;
+        }
+        let first = run.rows.clone().find(|row| {
+            self.keys.get(*row).is_some_and(|key| {
+                key.as_ref()
+                    .is_some_and(|key| !matches!(key, EntryKey::Notice { .. }))
+            })
+        })?;
+        self.keys
+            .get(first)?
+            .clone()
+            .map(|key| EntryKey::Steps(Box::new(key)))
+    }
+
+    pub(super) fn folded_run_at(&self, row: usize) -> Option<(&steps::Run, EntryKey)> {
+        let run = self.run_at(row)?;
+        let key = self.run_key(run)?;
+        Some((run, key))
+    }
+
+    fn rebuild_runs_from_row(&mut self, row: usize, cx: &App) {
+        let split = self.runs.partition_point(|run| run.rows.start < row);
+        let keep = split.saturating_sub(1);
+        let from = self
+            .runs
+            .get(keep)
+            .map_or(row, |run| run.rows.start.min(row));
+        let old_runs = self.runs.split_off(keep);
+        let entries_len = self.thread.read(cx).shown_entries().len();
+        let new_runs = {
+            let thread = self.thread.read(cx);
+            let entries = thread.shown_entries();
+            if from >= entries.len() {
+                Vec::new()
+            } else {
+                steps::runs_of(&entries[from..], &self.waited_tools)
+                    .into_iter()
+                    .map(|run| steps::Run {
+                        kind: run.kind,
+                        rows: run.rows.start + from..run.rows.end + from,
+                    })
+                    .collect::<Vec<_>>()
+            }
+        };
+        let mut transitions = Vec::new();
+        for new_run in &new_runs {
+            if new_run.rows.len() < 2 {
+                continue;
+            }
+            let Some(start_key) = self.row_key(new_run.rows.start) else {
+                continue;
+            };
+            let old_single = old_runs
+                .iter()
+                .any(|old| old.rows.start == new_run.rows.start && old.rows.len() == 1);
+            if old_single {
+                let open = self.disclosed.get(&start_key) == Some(&true);
+                transitions.push((EntryKey::Steps(Box::new(start_key)), open));
+            }
+        }
+        for old in &old_runs {
+            if old.rows.len() < 2 {
+                continue;
+            }
+            let Some(start_key) = self.row_key(old.rows.start) else {
+                continue;
+            };
+            let new_single = new_runs
+                .iter()
+                .any(|new| new.rows.start == old.rows.start && new.rows.len() == 1);
+            if new_single {
+                let steps_key = EntryKey::Steps(Box::new(start_key.clone()));
+                let open = self.disclosed.get(&steps_key) == Some(&true);
+                transitions.push((start_key, open));
+            }
+        }
+        for (key, open) in transitions {
+            self.disclosed.insert(key, open);
+        }
+        let mut ranges = new_runs
+            .iter()
+            .map(|run| run.rows.clone())
+            .collect::<Vec<_>>();
+        for old in &old_runs {
+            if old.rows.start < entries_len {
+                ranges.push(old.rows.start..old.rows.end.min(entries_len));
+            }
+        }
+        if row < entries_len {
+            ranges.push(row..row + 1);
+        }
+        self.runs.extend(new_runs);
+        for range in ranges {
+            if range.start < range.end {
+                self.list.remeasure_items(range);
+            }
+        }
+    }
+
     /// Changes the rows as the thread's entries changed, and only those: a session can have
     /// thousands, and streams many chunks a second into the last one.
     fn follow_thread(&mut self, event: &ThreadEvent, cx: &mut Context<Self>) {
         match event {
-            ThreadEvent::NewEntry => {
+            ThreadEvent::NewEntry(_) => {
                 let row = self.keys.len();
                 self.list.splice(row..row, 1);
                 self.push_key(cx);
+                self.rebuild_runs_from_row(row, cx);
                 self.sync_row(row, cx);
             }
             ThreadEvent::EntryUpdated(row) => {
-                self.list.remeasure_items(*row..*row + 1);
+                let old_kind = self.run_at(*row).map(|run| run.kind);
+                let new_kind = {
+                    let thread = self.thread.read(cx);
+                    thread
+                        .shown_entries()
+                        .get(*row)
+                        .and_then(|entry| steps::step_kind(entry, &self.waited_tools))
+                };
+                if old_kind != new_kind {
+                    self.rebuild_runs_from_row(*row, cx);
+                } else {
+                    self.list.remeasure_items(*row..*row + 1);
+                }
                 self.sync_row(*row, cx);
             }
             ThreadEvent::EntriesRemoved(rows) => {
                 self.list.splice(rows.clone(), 0);
                 self.keys.drain(rows.clone());
+                self.messages.drain(rows.clone());
                 self.parsed_texts
                     .retain(|_, parsed| !rows.contains(&parsed.row));
                 for parsed in self.parsed_texts.values_mut() {
@@ -219,6 +442,7 @@ impl Timeline {
                         parsed.row -= rows.len();
                     }
                 }
+                self.rebuild_runs_from_row(rows.start, cx);
                 self.forget_missing_entries();
             }
             ThreadEvent::EntriesReset => {
@@ -240,10 +464,16 @@ impl Timeline {
             | ThreadEvent::SessionChanged { .. }
             | ThreadEvent::StatusChanged
             | ThreadEvent::TitleChanged
-            | ThreadEvent::TurnFinished
-            | ThreadEvent::SpawnSession { .. } => return,
+            | ThreadEvent::SpawnSession { .. }
+            | ThreadEvent::SubagentRanCommand
+            | ThreadEvent::WorkingFolderMoved => return,
+            ThreadEvent::TurnFinished => self
+                .named_files
+                .update(cx, |named_files, _| named_files.forget_missing()),
         }
         self.sync_streamed_answer(cx);
+        self.sync_opened_subagent(cx);
+        cx.emit(TimelineEvent::TextsChanged);
         cx.notify();
     }
 
@@ -320,7 +550,7 @@ impl Timeline {
                 |entry| matches!(entry, ThreadEntry::Thought { text, .. } if text.ends_with(&stored_text)),
             );
             if let Some(row) = row
-                && let Some(key) = self.entry_key(row)
+                && let Some(key) = self.row_key(row)
             {
                 self.disclosed.insert(key, is_open);
                 self.sync_row(row, cx);
@@ -330,8 +560,12 @@ impl Timeline {
 
     fn reset_rows(&mut self, cx: &mut Context<Self>) {
         self.keys.clear();
+        self.messages.clear();
         self.thoughts_started.clear();
+        self.messages_sent.clear();
+        self.notices_sent.clear();
         self.parsed_texts.clear();
+        self.runs.clear();
         let count = self.thread.read(cx).shown_entries().len();
         self.list
             .reset_with_uniform_height(count + 1, ESTIMATED_ROW_HEIGHT);
@@ -339,11 +573,33 @@ impl Timeline {
             self.push_key(cx);
             self.sync_row(row, cx);
         }
+        self.rebuild_runs_from_row(0, cx);
     }
 
     /// Notes the key of the first entry that has no row yet.
     fn push_key(&mut self, cx: &App) {
         let key = match self.thread.read(cx).shown_entries().get(self.keys.len()) {
+            Some(ThreadEntry::User { text }) => {
+                let count = self.messages_sent.entry(text.clone()).or_default();
+                let ordinal = *count;
+                *count += 1;
+                Some(EntryKey::User {
+                    text: text.clone(),
+                    ordinal,
+                })
+            }
+            Some(ThreadEntry::Notice {
+                text,
+                is_error: false,
+            }) if text.starts_with("Background job ") => {
+                let count = self.notices_sent.entry(text.clone()).or_default();
+                let ordinal = *count;
+                *count += 1;
+                Some(EntryKey::Notice {
+                    text: text.clone(),
+                    ordinal,
+                })
+            }
             Some(ThreadEntry::Tool(tool)) => Some(EntryKey::Tool(tool.id.clone())),
             Some(ThreadEntry::Thought { started, .. }) => {
                 let count = self.thoughts_started.entry(*started).or_default();
@@ -356,23 +612,31 @@ impl Timeline {
             }
             Some(ThreadEntry::Subagent(id)) => Some(EntryKey::ChildSession(id.clone())),
             Some(
-                ThreadEntry::User { .. }
-                | ThreadEntry::Assistant { .. }
+                ThreadEntry::Assistant { .. }
                 | ThreadEntry::Notice { .. }
                 | ThreadEntry::TurnEnd(_),
             )
             | None => None,
         };
         self.keys.push(key);
+        self.messages.push(None);
     }
 
     fn forget_missing_entries(&mut self) {
         let keys = self.keys.iter().flatten().collect::<HashSet<_>>();
+        let run_keys = self
+            .runs
+            .iter()
+            .filter_map(|run| self.run_key(run))
+            .collect::<HashSet<_>>();
         let is_present = |key: &EntryKey| match key {
             EntryKey::Subagent { tool, .. } => keys.contains(&EntryKey::Tool(tool.clone())),
-            EntryKey::Tool(_) | EntryKey::Thought { .. } | EntryKey::ChildSession(_) => {
-                keys.contains(key)
-            }
+            EntryKey::Steps(_) => run_keys.contains(key),
+            EntryKey::Tool(_)
+            | EntryKey::Thought { .. }
+            | EntryKey::ChildSession(_)
+            | EntryKey::User { .. }
+            | EntryKey::Notice { .. } => keys.contains(key),
         };
         self.disclosed.retain(|key, _| is_present(key));
         self.thoughts.retain(|key, _| is_present(key));
@@ -395,30 +659,68 @@ impl Timeline {
                 duration: Some(_),
                 ..
             }) => {
-                let Some(key) = self
-                    .entry_key(row)
-                    .filter(|key| self.is_expanded(key, false))
-                else {
+                let Some(key) = self.row_key(row).filter(|key| self.is_expanded(key, false)) else {
                     return;
                 };
-                match self.thoughts.get(&key) {
-                    Some(markdown) => markdown.clone(),
-                    None => {
+                match self.thoughts.entry(key) {
+                    Entry::Occupied(entry) => entry.get().clone(),
+                    Entry::Vacant(entry) => {
                         let text = SharedString::from(text.clone());
-                        let markdown = cx.new(|cx| Markdown::new(text, None, None, cx));
-                        self.thoughts.insert(key, markdown.clone());
+                        let markdown = AgentThread::reply_markdown(text, Some(&self.thread), cx);
+                        entry.insert(markdown.clone());
                         markdown
                     }
                 }
             }
-            Some(ThreadEntry::Tool(_) | ThreadEntry::Subagent(_)) => {
+            Some(ThreadEntry::User { text }) => {
+                let image_count = self
+                    .thread
+                    .read(cx)
+                    .shown_images(row)
+                    .map_or(0, |images| images.len());
+                let shown = shown_text(text.as_ref(), image_count);
+                // A picture that is reported after its message takes the marker out of the text.
+                if self
+                    .messages
+                    .get(row)
+                    .and_then(Option::as_ref)
+                    .is_none_or(|message| message.markdown.read(cx).source() != shown.as_ref())
+                {
+                    let markdown = cx.new(|cx| Markdown::new_text(shown.clone(), cx));
+                    if self.messages.len() <= row {
+                        self.messages.resize_with(row + 1, || None);
+                    }
+                    self.messages[row] = Some(UserMessageText {
+                        markdown,
+                        is_long: message_is_long(shown.as_ref()),
+                        is_open: false,
+                    });
+                }
+                let is_open = self
+                    .row_key(row)
+                    .is_some_and(|key| self.is_expanded(&key, false));
+                if let Some(message) = self.messages.get_mut(row).and_then(Option::as_mut) {
+                    message.is_open = is_open;
+                }
+                let markdown = self
+                    .messages
+                    .get(row)
+                    .and_then(Option::as_ref)
+                    .map(|message| message.markdown.clone());
+                if let Some(markdown) = markdown {
+                    self.watch_parsed(row, &markdown, cx);
+                }
+                return;
+            }
+            Some(ThreadEntry::Tool(_)) => {
+                self.note_running_subagents(row, cx);
                 return self.sync_card_texts(row, cx);
             }
             Some(
-                ThreadEntry::User { .. }
-                | ThreadEntry::Thought { .. }
+                ThreadEntry::Thought { .. }
                 | ThreadEntry::Notice { .. }
-                | ThreadEntry::TurnEnd(_),
+                | ThreadEntry::TurnEnd(_)
+                | ThreadEntry::Subagent(_),
             )
             | None => return,
         };
@@ -434,152 +736,101 @@ impl Timeline {
                     if let Some(parsed) = this.parsed_texts.get(&markdown.entity_id()) {
                         this.list.remeasure_items(parsed.row..parsed.row + 1);
                     }
+                    cx.emit(TimelineEvent::TextsChanged);
                     cx.notify();
                 }),
             });
     }
 
-    fn sync_card_texts(&mut self, row: usize, cx: &mut Context<Self>) {
-        for (key, changed) in self.card_texts_of(row, cx) {
-            let markdown = match (self.card_texts.get(&key), changed) {
-                (Some(markdown), Some(text)) => {
-                    let markdown = markdown.clone();
-                    markdown.update(cx, |markdown, cx| markdown.replace(text, cx));
-                    markdown
-                }
-                (Some(markdown), None) => markdown.clone(),
-                (None, Some(text)) => {
-                    let markdown = cx.new(|cx| Markdown::new(text, None, None, cx));
-                    self.card_texts.insert(key, markdown.clone());
-                    markdown
-                }
-                (None, None) => continue,
+    fn note_running_subagents(&self, row: usize, cx: &App) {
+        let Some(ThreadEntry::Tool(tool)) = self.thread.read(cx).shown_entries().get(row) else {
+            return;
+        };
+        let now = cx.background_executor().now();
+        if tool.background
+            || matches!(
+                tool.status,
+                ToolCallStatus::Pending | ToolCallStatus::InProgress
+            )
+        {
+            self.clocks
+                .running_for(&EntryKey::Tool(tool.id.clone()), now);
+        }
+        for subagent in tool
+            .reading(ToolEntry::subagents)
+            .iter()
+            .filter(|subagent| subagent.status == SubagentStatus::Running)
+        {
+            let key = EntryKey::Subagent {
+                tool: tool.id.clone(),
+                subagent: subagent.id.clone(),
             };
-            self.watch_parsed(row, &markdown, cx);
+            self.clocks.running_for(&key, now);
         }
     }
 
-    fn card_texts_of(&self, row: usize, cx: &App) -> Vec<(CardKey, Option<SharedString>)> {
-        let thread = self.thread.read(cx);
-        let changed = |key: &CardKey, text: &str| {
-            self.card_texts
-                .get(key)
-                .is_none_or(|markdown| markdown.read(cx).source().as_ref() != text)
+    fn sync_card_texts(&mut self, row: usize, cx: &mut Context<Self>) {
+        let Some(ThreadEntry::Tool(tool)) = self.thread.read(cx).shown_entries().get(row) else {
+            return;
         };
-        let shared = |key: CardKey, text: &SharedString| {
-            let source = changed(&key, text).then(|| text.clone());
-            (key, source)
-        };
-        let mut texts = Vec::new();
-        match thread.shown_entries().get(row) {
-            Some(ThreadEntry::Tool(tool)) => {
-                if tool.kind == ToolKind::SwitchMode
-                    && let Some(plan) = &tool.output
-                    && !plan.trim().is_empty()
-                {
-                    texts.push(shared(
-                        (EntryKey::Tool(tool.id.clone()), CardPart::Plan),
-                        plan,
-                    ));
-                }
-                let has_open_subagent = self.disclosed.iter().any(|(key, open)| {
-                    *open && matches!(key, EntryKey::Subagent { tool: of, .. } if *of == tool.id)
-                });
-                if !has_open_subagent {
-                    return texts;
-                }
-                let prepared = self
-                    .tools
-                    .prepare(None, ToolLook::of(thread.harness), tool, false);
-                for PreparedSubagent {
-                    subagent, output, ..
-                } in prepared.subagents.iter()
-                {
-                    let card = EntryKey::Subagent {
-                        tool: tool.id.clone(),
-                        subagent: subagent.id.clone(),
-                    };
-                    if !self.is_expanded(&card, false) {
-                        continue;
-                    }
-                    if !subagent.task.trim().is_empty() {
-                        texts.push(shared((card.clone(), CardPart::Task), &subagent.task));
-                    }
-                    if let Some(output) = output {
-                        texts.push(shared((card, CardPart::Reply), &output.full));
-                    }
-                }
-            }
-            Some(ThreadEntry::Subagent(session_id)) => {
-                let card = EntryKey::ChildSession(session_id.clone());
-                if let Some(child) = thread
-                    .children
-                    .get(session_id)
-                    .filter(|_| self.is_expanded(&card, false))
-                {
-                    for (part, text) in [
-                        (CardPart::Task, &child.task),
-                        (CardPart::Reply, &child.answer),
-                    ] {
-                        if let Some(text) = text {
-                            let key = (card.clone(), part);
-                            let source =
-                                changed(&key, text).then(|| SharedString::from(text.clone()));
-                            texts.push((key, source));
-                        }
-                    }
-                    for (place, entry) in child.entries.iter().enumerate() {
-                        let (part, text) = match entry {
-                            ChildEntry::Message(text) => (CardPart::Message(place), text),
-                            ChildEntry::Thought(text) => (CardPart::Thought(place), text),
-                            ChildEntry::Tool(_)
-                            | ChildEntry::Child(_)
-                            | ChildEntry::Received(_) => continue,
-                        };
-                        let key = (card.clone(), part);
-                        let source = changed(&key, text).then(|| SharedString::from(text.clone()));
-                        texts.push((key, source));
-                    }
-                }
-            }
-            Some(
-                ThreadEntry::User { .. }
-                | ThreadEntry::Assistant { .. }
-                | ThreadEntry::Thought { .. }
-                | ThreadEntry::Notice { .. }
-                | ThreadEntry::TurnEnd(_),
-            )
-            | None => {}
+        if tool.kind != ToolKind::SwitchMode {
+            return;
         }
-        texts
+        // The output of a refused plan is what the agent tells its model about the refusal.
+        let proposed = tool
+            .raw_input
+            .as_ref()
+            .and_then(|input| input.get("plan"))
+            .and_then(|plan| plan.as_str())
+            .map(|plan| SharedString::from(plan.to_string()));
+        let Some(plan) = proposed
+            .or_else(|| tool.output.as_ref().and_then(ToolOutput::as_ref).cloned())
+            .filter(|plan| !plan.trim().is_empty())
+        else {
+            return;
+        };
+        let key = (EntryKey::Tool(tool.id.clone()), CardPart::Plan);
+        let markdown = match self.card_texts.entry(key) {
+            Entry::Occupied(entry) => {
+                let markdown = entry.get().clone();
+                if markdown.read(cx).source() != &plan {
+                    markdown.update(cx, |markdown, cx| markdown.replace(plan, cx));
+                }
+                markdown
+            }
+            Entry::Vacant(entry) => {
+                let markdown = AgentThread::reply_markdown(plan, Some(&self.thread), cx);
+                entry.insert(markdown.clone());
+                markdown
+            }
+        };
+        self.watch_parsed(row, &markdown, cx);
     }
 
     /// The Markdown in a row that is still being parsed.
     fn unparsed_texts_of(&self, row: usize, cx: &App) -> Vec<Entity<Markdown>> {
-        let of_card = |is_shown: &dyn Fn(&EntryKey) -> bool| {
-            self.card_texts
-                .iter()
-                .filter(|((card, _), _)| is_shown(card))
-                .map(|(_, markdown)| markdown.clone())
-                .collect::<Vec<_>>()
-        };
         let mut texts = match self.thread.read(cx).shown_entries().get(row) {
             Some(ThreadEntry::Assistant { markdown, .. }) => vec![markdown.clone()],
             Some(ThreadEntry::Thought { .. }) => self
-                .entry_key(row)
+                .row_key(row)
                 .and_then(|key| self.thoughts.get(&key).cloned())
                 .into_iter()
                 .collect(),
-            Some(ThreadEntry::Tool(tool)) => of_card(&|card| match card {
-                EntryKey::Tool(id) | EntryKey::Subagent { tool: id, .. } => *id == tool.id,
-                EntryKey::Thought { .. } | EntryKey::ChildSession(_) => false,
-            }),
-            Some(ThreadEntry::Subagent(session)) => of_card(&|card| match card {
-                EntryKey::ChildSession(id) => id == session,
-                EntryKey::Tool(_) | EntryKey::Thought { .. } | EntryKey::Subagent { .. } => false,
-            }),
+            Some(ThreadEntry::Tool(tool)) => self
+                .card_texts
+                .get(&(EntryKey::Tool(tool.id.clone()), CardPart::Plan))
+                .cloned()
+                .into_iter()
+                .collect(),
+            Some(ThreadEntry::User { .. }) => self
+                .messages
+                .get(row)
+                .and_then(Option::as_ref)
+                .map(|message| message.markdown.clone())
+                .into_iter()
+                .collect(),
             Some(
-                ThreadEntry::User { .. } | ThreadEntry::Notice { .. } | ThreadEntry::TurnEnd(_),
+                ThreadEntry::Notice { .. } | ThreadEntry::TurnEnd(_) | ThreadEntry::Subagent(_),
             )
             | None => Vec::new(),
         };
@@ -593,20 +844,31 @@ impl Timeline {
         style: &MarkdownStyle,
         cx: &App,
     ) -> MarkdownElement {
+        let timeline = self.this.clone();
         let directory = self.thread.read(cx).directory.clone();
+        let named_files = self.named_files.clone();
+        let named_from = directory.clone();
         MarkdownElement::new(markdown.clone(), style.clone())
-            .on_url_click(move |url, window, cx| links::open(&url, &directory, window, cx))
+            .on_url_click(move |url, window, cx| {
+                links::follow(&url, &directory, &timeline, window, cx)
+            })
+            .on_code_span_link(move |code, cx| {
+                NamedFiles::link(&named_files, code, &named_from, cx)
+            })
     }
 
     pub(super) fn card_text(&self, card: EntryKey, part: CardPart, cx: &App) -> Option<AnyElement> {
-        let report_copy_id = match &card {
-            EntryKey::ChildSession(id) if part == CardPart::Reply => Some(format!("report-{id}")),
-            EntryKey::ChildSession(_)
-            | EntryKey::Tool(_)
-            | EntryKey::Thought { .. }
-            | EntryKey::Subagent { .. } => None,
-        };
         let markdown = self.card_texts.get(&(card, part))?;
+        Some(self.markdown_block(markdown, part, None, cx))
+    }
+
+    pub(super) fn markdown_block(
+        &self,
+        markdown: &Entity<Markdown>,
+        part: CardPart,
+        copy_id: Option<String>,
+        cx: &App,
+    ) -> AnyElement {
         let (style, is_copyable) = match part {
             CardPart::Plan | CardPart::Reply | CardPart::Message(_) => (&self.markdown_style, true),
             CardPart::Task => (&self.task_style, false),
@@ -618,54 +880,174 @@ impl Timeline {
             .overflow_hidden()
             .child(self.agent_markdown(markdown, style, cx));
         if !is_copyable {
-            return Some(text.into_any_element());
+            return text.into_any_element();
         }
         let copied = markdown.downgrade();
-        Some(
-            copyable(
-                report_copy_id.unwrap_or_else(|| format!("card-text-{}", markdown.entity_id())),
-                text,
-                move |cx| {
-                    copied
-                        .read_with(cx, |markdown, _| markdown.source().to_string())
-                        .unwrap_or_default()
-                },
-                cx,
-            )
-            .into_any_element(),
+        copyable(
+            copy_id.unwrap_or_else(|| format!("card-text-{}", markdown.entity_id())),
+            text,
+            move |cx| {
+                copied
+                    .read_with(cx, |markdown, _| markdown.source().to_string())
+                    .unwrap_or_default()
+            },
+            cx,
         )
+        .into_any_element()
+    }
+
+    fn shown_list(&self) -> &ListState {
+        self.opened
+            .as_ref()
+            .map_or(&self.list, |opened| &opened.list)
     }
 
     /// Goes to the end of the transcript and stays there as it grows.
     pub(super) fn follow_end(&mut self, cx: &mut Context<Self>) {
-        self.list.set_follow_mode(FollowMode::Tail);
+        self.shown_list().set_follow_mode(FollowMode::Tail);
         cx.notify();
     }
 
     /// Whether the end of the transcript is out of sight because the user scrolled back. Rows
     /// below the screen may not have been measured yet, which also says that they are below it.
     pub(super) fn is_scrolled_back(&self) -> bool {
-        if self.list.is_following_tail() {
+        let list = self.shown_list();
+        if list.is_following_tail() {
             return false;
         }
-        let viewport = self.list.viewport_bounds();
-        let last_row = self.list.item_count().saturating_sub(1);
-        if viewport.size.height <= px(0.) || self.list.logical_scroll_top().item_ix > last_row {
+        let viewport = list.viewport_bounds();
+        let last_row = list.item_count().saturating_sub(1);
+        if viewport.size.height <= px(0.) || list.logical_scroll_top().item_ix > last_row {
             return false;
         }
         let visible_bottom = viewport.bottom() - self.bottom_inset.get();
-        self.list
-            .bounds_for_item(last_row)
+        list.bounds_for_item(last_row)
             .is_none_or(|bounds| bounds.bottom() > visible_bottom + px(1.))
     }
 
     /// Puts the top of `row` at the top of the screen.
     pub(super) fn scroll_to_row(&mut self, row: usize, cx: &mut Context<Self>) {
-        self.list.scroll_to(ListOffset {
+        self.shown_list().scroll_to(ListOffset {
             item_ix: row,
             offset_in_item: px(0.),
         });
         cx.notify();
+    }
+
+    pub(super) fn searchable_texts(&self, cx: &App) -> Vec<(usize, Entity<Markdown>)> {
+        if let Some(opened) = &self.opened {
+            let mut texts = Vec::new();
+            if let Some(task) = opened.texts.get(&CardPart::Task) {
+                texts.push((super::child_session_view::TASK_ROW, task.markdown.clone()));
+            }
+            let mut messages = opened
+                .texts
+                .iter()
+                .filter_map(|(part, text)| match part {
+                    CardPart::Message(place) => Some((
+                        super::child_session_view::TASK_ROW + 1 + *place,
+                        text.markdown.clone(),
+                    )),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            messages.sort_by_key(|(row, _)| *row);
+            texts.extend(messages);
+            if let Some(reply) = opened.texts.get(&CardPart::Reply) {
+                texts.push((
+                    super::child_session_view::TASK_ROW + 1 + opened.entry_count + 1,
+                    reply.markdown.clone(),
+                ));
+            }
+            return texts;
+        }
+        let thread = self.thread.read(cx);
+        let entries = thread.shown_entries();
+        let mut texts = Vec::new();
+        for (row, entry) in entries.iter().enumerate() {
+            let markdown = match entry {
+                ThreadEntry::User { .. } => self
+                    .messages
+                    .get(row)
+                    .and_then(Option::as_ref)
+                    .map(|message| message.markdown.clone()),
+                ThreadEntry::Assistant { markdown, .. } => {
+                    if thread.harness == Harness::Omp
+                        && crate::thread::omp::is_command_report(entries, row)
+                    {
+                        None
+                    } else {
+                        Some(markdown.clone())
+                    }
+                }
+                ThreadEntry::Tool(tool) => self
+                    .card_texts
+                    .get(&(EntryKey::Tool(tool.id.clone()), CardPart::Plan))
+                    .cloned(),
+                ThreadEntry::Thought { .. }
+                | ThreadEntry::Notice { .. }
+                | ThreadEntry::TurnEnd(_)
+                | ThreadEntry::Subagent(_) => None,
+            };
+            if let Some(markdown) = markdown {
+                texts.push((row, markdown));
+            }
+        }
+        texts
+    }
+
+    fn searchable_markdown(&self, row: usize, cx: &App) -> Option<Entity<Markdown>> {
+        self.searchable_texts(cx)
+            .into_iter()
+            .find(|(found, _)| *found == row)
+            .map(|(_, markdown)| markdown)
+    }
+
+    pub(super) fn row_in_sight(&self, row: usize) -> bool {
+        let list = self.shown_list();
+        let viewport = list.viewport_bounds();
+        let visible_bottom = viewport.bottom() - self.bottom_inset.get();
+        list.bounds_for_item(row)
+            .is_some_and(|bounds| bounds.bottom() > viewport.top() && bounds.top() < visible_bottom)
+    }
+
+    pub(super) fn reveal_text(&mut self, row: usize, source_index: usize, cx: &mut Context<Self>) {
+        let key = self.row_key(row);
+        let should_open = self.opened.is_none()
+            && match self.thread.read(cx).shown_entries().get(row) {
+                Some(ThreadEntry::User { .. }) => self
+                    .messages
+                    .get(row)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|message| message.is_long && !message.is_open),
+                Some(ThreadEntry::Tool(tool)) if tool.kind == ToolKind::SwitchMode => {
+                    let key = EntryKey::Tool(tool.id.clone());
+                    self.card_texts.contains_key(&(key.clone(), CardPart::Plan))
+                        && !self.is_expanded(&key, false)
+                }
+                _ => false,
+            };
+        if should_open && let Some(key) = key {
+            self.disclosed.insert(key.clone(), true);
+            if matches!(key, EntryKey::User { .. })
+                && let Some(message) = self.messages.get_mut(row).and_then(Option::as_mut)
+            {
+                message.is_open = true;
+            }
+            self.list.remeasure_items(row..row + 1);
+            self.sync_row(row, cx);
+        }
+        if !self.row_in_sight(row) {
+            self.scroll_to_row(row, cx);
+        } else {
+            self.shown_list().pause_following_tail();
+            cx.notify();
+        }
+        if let Some(markdown) = self.searchable_markdown(row, cx) {
+            markdown.update(cx, |markdown, cx| {
+                markdown.request_scroll_to_source_index_at_top(source_index, cx)
+            });
+        }
     }
 
     pub(super) fn scroll_to_tool(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -686,30 +1068,34 @@ impl Timeline {
 
     /// Scrolls by most of what is in sight, so that the last lines read stay as a hold.
     pub(super) fn scroll_pages(&mut self, pages: f32, cx: &mut Context<Self>) {
-        let height = self.list.viewport_bounds().size.height - self.bottom_inset.get();
+        let height = self.shown_list().viewport_bounds().size.height - self.bottom_inset.get();
         self.scroll_by(height * SCROLLED_PAGE_FRACTION * pages, cx);
     }
 
     fn scroll_by(&mut self, distance: Pixels, cx: &mut Context<Self>) {
-        let offset = -self.list.scroll_px_offset_for_scrollbar().y;
-        let end = self.list.max_offset_for_scrollbar().y;
+        let list = self.shown_list();
+        let offset = -list.scroll_px_offset_for_scrollbar().y;
+        let end = list.max_offset_for_scrollbar().y;
         if distance > px(0.) && offset + distance >= end && self.all_rows_are_measured() {
             self.follow_end(cx);
         } else {
-            self.list.scroll_by(distance);
+            self.shown_list().scroll_by(distance);
             cx.notify();
         }
     }
 
     /// Whether the end of the transcript is known; rows far below the screen are not laid out.
     fn all_rows_are_measured(&self) -> bool {
-        self.list
-            .bounds_for_item(self.list.item_count().saturating_sub(1))
+        let list = self.shown_list();
+        list.bounds_for_item(list.item_count().saturating_sub(1))
             .is_some()
     }
 
     /// Goes to the message before the screen's first line, or to the start of the one in sight.
     pub(super) fn scroll_to_previous_prompt(&mut self, cx: &mut Context<Self>) {
+        if self.opened.is_some() {
+            return;
+        }
         let top = self.list.logical_scroll_top();
         let end = if top.offset_in_item > px(0.) {
             top.item_ix + 1
@@ -722,6 +1108,9 @@ impl Timeline {
 
     /// Goes to the next message, or to the end after the last one.
     pub(super) fn scroll_to_next_prompt(&mut self, cx: &mut Context<Self>) {
+        if self.opened.is_some() {
+            return;
+        }
         let first = self.list.logical_scroll_top().item_ix + 1;
         let row = self
             .thread
@@ -740,10 +1129,21 @@ impl Timeline {
     pub(super) fn tick(&mut self, cx: &mut Context<Self>) {
         let thread = self.thread.read(cx);
         let has_clock = thread.children.any_running()
+            || thread.has_background_work()
+            || thread.retry_line().is_some()
             || thread
                 .shown_entries()
                 .iter()
-                .any(|entry| matches!(entry, ThreadEntry::Thought { duration: None, .. }));
+                .any(|entry| matches!(entry, ThreadEntry::Thought { duration: None, .. }))
+            || (matches!(thread.status, ThreadStatus::Working { .. })
+                // The same steps as `live_line` shows as running.
+                && thread
+                    .shown_entries()
+                    .iter()
+                    .rev()
+                    .take_while(|entry| !matches!(entry, ThreadEntry::User { .. }))
+                    .any(steps::is_unfinished))
+            || self.opened_subagent_is_running(cx);
         if has_clock {
             cx.notify();
         }
@@ -756,11 +1156,43 @@ impl Timeline {
 
     pub(super) fn toggle(&mut self, key: &EntryKey, is_open: bool, cx: &mut Context<Self>) {
         self.disclosed.insert(key.clone(), !is_open);
-        let row = self.keys.iter().position(|row| match (row, key) {
-            (Some(EntryKey::Tool(id)), EntryKey::Subagent { tool, .. }) => id == tool,
-            (row, key) => row.as_ref() == Some(key),
-        });
+        if matches!(key, EntryKey::Steps(_)) {
+            if let Some(index) = self
+                .runs
+                .iter()
+                .position(|run| self.run_key(run).as_ref() == Some(key))
+            {
+                let rows = self.runs[index].rows.clone();
+                if !is_open {
+                    self.list.pause_following_tail();
+                }
+                self.list.remeasure_items(rows);
+            }
+            cx.notify();
+            return;
+        }
+        let row = self.keys.iter().position(|row| row.as_ref() == Some(key));
         if let Some(row) = row {
+            if matches!(key, EntryKey::User { .. }) {
+                if let Some(message) = self.messages.get_mut(row).and_then(Option::as_mut) {
+                    message.is_open = !is_open;
+                }
+                if !is_open {
+                    self.list.pause_following_tail();
+                } else {
+                    let top = self.list.logical_scroll_top();
+                    if top.item_ix > row || (top.item_ix == row && top.offset_in_item > px(0.)) {
+                        self.list.scroll_to(ListOffset {
+                            item_ix: row,
+                            offset_in_item: px(0.),
+                        });
+                    }
+                }
+                self.list.remeasure_items(row..row + 1);
+                self.sync_row(row, cx);
+                cx.notify();
+                return;
+            }
             if !is_open {
                 // What was opened stays under the pointer instead of making way for its end.
                 self.list.pause_following_tail();
@@ -772,16 +1204,13 @@ impl Timeline {
     }
 
     #[cfg(test)]
-    fn is_thought_running(&self, index: usize, cx: &App) -> bool {
-        matches!(
-            self.thread.read(cx).shown_entries().get(index),
-            Some(ThreadEntry::Thought { duration: None, .. })
-        )
-    }
-
-    /// The key of the entry at `index`, when it can be opened.
     pub(crate) fn entry_key(&self, index: usize) -> Option<EntryKey> {
-        self.keys.get(index)?.clone()
+        if let Some((run, key)) = self.folded_run_at(index)
+            && run.rows.start == index
+        {
+            return Some(key);
+        }
+        self.row_key(index)
     }
 
     #[cfg(test)]
@@ -793,9 +1222,14 @@ impl Timeline {
     }
 
     #[cfg(test)]
-    pub(crate) fn is_entry_expanded(&self, index: usize, cx: &App) -> bool {
-        self.entry_key(index)
-            .is_some_and(|key| self.is_expanded(&key, self.is_thought_running(index, cx)))
+    pub(crate) fn is_entry_expanded(&self, index: usize, _cx: &App) -> bool {
+        if let Some((run, key)) = self.folded_run_at(index)
+            && run.rows.start == index
+        {
+            return self.is_expanded(&key, false);
+        }
+        self.row_key(index)
+            .is_some_and(|key| self.is_expanded(&key, false))
     }
 
     fn render_timeline_row(
@@ -804,6 +1238,12 @@ impl Timeline {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some((run, key)) = self.folded_run_at(index)
+            && run.rows.start != index
+            && !self.is_expanded(&key, false)
+        {
+            return div().into_any_element();
+        }
         for markdown in self.unparsed_texts_of(index, cx) {
             markdown.update(cx, |markdown, cx| markdown.parse_before_first_draw(cx));
         }
@@ -818,20 +1258,24 @@ impl Timeline {
                 .children(self.render_last_turn_footer(cx))
                 .into_any_element(),
         };
-        let content = v_flex()
-            .mx_auto()
-            .w_full()
-            .min_w_0()
-            .max_w(px(TIMELINE_WIDTH))
-            .px_4()
+        let top_gap = if index == 0 {
+            design::FIRST_BLOCK_GAP
+        } else if self.in_open_run(index) {
+            px(0.)
+        } else {
+            design::BLOCK_GAP
+        };
+        let content = design::column()
+            .px(design::COLUMN_INSET)
             .debug_selector(|| format!("timeline-row-content-{index}"))
-            .map(|this| if index == 0 { this.pt_2() } else { this.pt_1() })
+            .pt(top_gap)
             .child(row);
         let timeline = cx.weak_entity();
         div()
             .w_full()
             .min_w_0()
             .overflow_hidden()
+            .px(design::COLUMN_MARGIN)
             .debug_selector(|| format!("timeline-row-{index}"))
             .child(
                 right_click_menu(("timeline-row-menu", index))
@@ -845,6 +1289,468 @@ impl Timeline {
             .into_any_element()
     }
 
+    fn in_open_run(&self, index: usize) -> bool {
+        self.folded_run_at(index)
+            .is_some_and(|(run, key)| run.rows.start != index && self.is_expanded(&key, false))
+    }
+
+    fn live_line(&self, rows: &Range<usize>, cx: &App) -> Option<(SharedString, Duration)> {
+        let thread = self.thread.read(cx);
+        if !matches!(thread.status, ThreadStatus::Working { .. }) {
+            return None;
+        }
+        let entries = thread.shown_entries();
+        // A step that ends before an earlier one does not finish the line.
+        let last = entries
+            .get(rows.clone())?
+            .iter()
+            .rev()
+            .find(|entry| steps::is_unfinished(entry))?;
+        // What an earlier turn left open does not run any more.
+        if entries
+            .get(rows.end..)?
+            .iter()
+            .any(|entry| matches!(entry, ThreadEntry::User { .. }))
+        {
+            return None;
+        }
+        let words = steps::live_words(last)?;
+        let now = cx.background_executor().now();
+        let elapsed = match last {
+            ThreadEntry::Tool(tool) => self
+                .clocks
+                .running_for(&EntryKey::Tool(tool.id.clone()), now),
+            ThreadEntry::Thought { started, .. } => now.saturating_duration_since(*started),
+            _ => return None,
+        };
+        Some((words, elapsed))
+    }
+
+    fn render_step_line(
+        &self,
+        index: usize,
+        rows: Range<usize>,
+        selector: String,
+        id: SharedString,
+        key: Option<EntryKey>,
+        is_open: bool,
+        location: Option<PathWithPosition>,
+        note: Option<AnyElement>,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let colors = cx.theme().colors();
+        let inner = match self.live_line(&rows, cx) {
+            Some((words, elapsed)) => h_flex()
+                .debug_selector(|| "thread-live-step".into())
+                .gap(px(6.))
+                .items_center()
+                .min_w_0()
+                .child(self.pulses.spinner(IconSize::Small, Color::Muted, cx))
+                .child(
+                    div()
+                        .agent_text(AgentText::Message, cx)
+                        .min_w_0()
+                        .truncate()
+                        .child(words),
+                )
+                .when(elapsed >= SHORTEST_SHOWN_THOUGHT, |this| {
+                    this.child(
+                        Label::new(format_duration(elapsed))
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder)
+                            .flex_none(),
+                    )
+                })
+                .child(
+                    div().flex_none().child(
+                        Icon::new(if is_open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(IconSize::Medium)
+                        .color(Color::Placeholder),
+                    ),
+                )
+                .into_any_element(),
+            None => {
+                let thread = self.thread.read(cx);
+                let line = steps::line_text(thread.shown_entries(), rows, &thread.directory);
+                let words = self.render_step_words(index, &line, location.as_ref(), cx);
+                h_flex()
+                    .gap(px(6.))
+                    .items_center()
+                    .min_w_0()
+                    .child(words)
+                    .children(line.counts.map(|(added, removed)| {
+                        div().flex_none().child(line_counts(added, removed))
+                    }))
+                    .children(note)
+                    .child(
+                        div().flex_none().child(
+                            Icon::new(if is_open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(IconSize::Medium)
+                            .color(Color::Placeholder),
+                        ),
+                    )
+                    .into_any_element()
+            }
+        };
+        h_flex()
+            .id(id)
+            .debug_selector(move || selector)
+            .w_full()
+            .min_w_0()
+            .gap(px(6.))
+            .items_center()
+            .cursor_pointer()
+            .text_color(colors.text_muted)
+            .hover(|style| style.text_color(colors.text))
+            .when_some(key, |this, key| {
+                this.on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, is_open, cx)))
+            })
+            .child(inner)
+    }
+
+    fn render_step_words(
+        &self,
+        index: usize,
+        line: &steps::LineText,
+        location: Option<&PathWithPosition>,
+        cx: &App,
+    ) -> AnyElement {
+        let error = ui::danger_color(cx);
+        let words = |text: SharedString, failed: Option<Range<usize>>| {
+            div()
+                .min_w_0()
+                .truncate()
+                .child(StyledText::new(text).with_highlights(failed.map(|range| {
+                    (
+                        range,
+                        HighlightStyle {
+                            color: Some(error),
+                            ..HighlightStyle::default()
+                        },
+                    )
+                })))
+        };
+        let (label, failed) = line.label_and_failed();
+        let Some((location, (verb, file))) = location.zip(label.split_once(' ')) else {
+            return words(line.text.clone(), line.failed_range.clone())
+                .agent_text(AgentText::Message, cx)
+                .into_any_element();
+        };
+        h_flex()
+            .agent_text(AgentText::Message, cx)
+            .min_w_0()
+            .child(
+                div()
+                    .flex_none()
+                    .mr(px(4.))
+                    .child(SharedString::from(verb.to_string())),
+            )
+            .child(self.render_location(index, location, words(file.to_string().into(), None), cx))
+            .children(
+                failed.map(|(text, range)| words(text.to_string().into(), Some(range)).flex_none()),
+            )
+            .into_any_element()
+    }
+
+    fn render_tool_single(
+        &self,
+        index: usize,
+        tool: &ToolEntry,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let key = EntryKey::Tool(tool.id.clone());
+        let opened = self.is_expanded(&key, false);
+        let prepared = self.tools.prepare(
+            None,
+            ToolLook::of(self.thread.read(cx).harness),
+            tool,
+            opened,
+        );
+        let note = (tool.background || tool.failure.is_some()).then(|| {
+            h_flex()
+                .flex_none()
+                .gap_2()
+                .children(prepared.summary.detail.clone().map(|detail| {
+                    div()
+                        .debug_selector(move || format!("thread-tool-detail-{index}"))
+                        .child(tool_detail(detail))
+                }))
+                .children(self.render_background_time(index, tool, cx))
+                .into_any_element()
+        });
+        let line = self.render_step_line(
+            index,
+            index..index + 1,
+            format!("thread-tool-header-{index}"),
+            SharedString::from(format!("tool-{}", tool.id)),
+            Some(key),
+            opened,
+            prepared.summary.location.clone(),
+            note,
+            cx,
+        );
+        let is_edit = steps::is_edit(tool);
+        let sections = self.render_tool_sections(index, tool, &prepared, None, window, cx);
+        // The line only counts the step, so what it was about is said once it is open, unless
+        // the box says it with the command.
+        let title = (opened && !is_edit && !(prepared.summary.command && sections.is_some()))
+            .then(|| self.render_tool_title(index, tool, &prepared.summary, cx));
+        let body = (sections.is_some() || title.is_some()).then(|| {
+            let content = v_flex()
+                .w_full()
+                .min_w_0()
+                .children(title)
+                .children(sections);
+            if is_edit {
+                div().mt(px(8.)).child(content)
+            } else {
+                on_rail(content, cx.theme().colors().border_variant).mt(px(8.))
+            }
+        });
+        v_flex()
+            .debug_selector(move || format!("thread-tool-{index}"))
+            .w_full()
+            .min_w_0()
+            .child(line)
+            .children(body)
+            .into_any_element()
+    }
+
+    fn thought_content(&self, index: usize, text: &str, cx: &Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors();
+        let parsed = self
+            .row_key(index)
+            .and_then(|key| self.thoughts.get(&key))
+            .filter(|markdown| !markdown.read(cx).is_parsing());
+        match parsed {
+            Some(markdown) => self
+                .agent_markdown(markdown, &self.thought_style, cx)
+                .into_any_element(),
+            None => div()
+                .w_full()
+                .min_w_0()
+                .agent_text(AgentText::Message, cx)
+                .text_color(colors.text_muted)
+                .child(text.trim().to_string())
+                .into_any_element(),
+        }
+    }
+
+    fn render_thought_body(&self, index: usize, text: &str, cx: &Context<Self>) -> AnyElement {
+        let content = self.thought_content(index, text, cx);
+        on_rail(
+            v_flex().w_full().min_w_0().pb_2().child(content),
+            cx.theme().colors().border_variant,
+        )
+        .debug_selector(move || format!("thread-thought-body-{index}"))
+        .mt(px(4.))
+        .into_any_element()
+    }
+
+    fn render_thought_single(&self, index: usize, text: &str, cx: &Context<Self>) -> AnyElement {
+        let own_key = self.row_key(index);
+        let opened = own_key
+            .as_ref()
+            .is_some_and(|key| self.is_expanded(key, false));
+        let line = self.render_step_line(
+            index,
+            index..index + 1,
+            format!("thread-thought-{index}"),
+            SharedString::from(format!("thread-thought-{index}")),
+            own_key,
+            opened,
+            None,
+            None,
+            cx,
+        );
+        let body = opened.then(|| self.render_thought_body(index, text, cx));
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .child(line)
+            .children(body)
+            .into_any_element()
+    }
+
+    fn render_thought_step_row(
+        &self,
+        index: usize,
+        text: &str,
+        duration: Option<Duration>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let key = self.row_key(index);
+        let opened = key.as_ref().is_some_and(|key| self.is_expanded(key, false));
+        let running = duration.is_none();
+        let icon = if running {
+            self.pulses
+                .icon(IconName::ToolThink, IconSize::Medium, Color::Muted, cx)
+                .into_any_element()
+        } else {
+            Icon::new(IconName::ToolThink)
+                .size(IconSize::Medium)
+                .color(Color::Muted)
+                .into_any_element()
+        };
+        let preview = thought_preview(text);
+        let label = match preview {
+            Some(preview) => div()
+                .debug_selector(move || format!("thread-thought-preview-{index}"))
+                .child(
+                    Label::new(preview)
+                        .size(LabelSize::Default)
+                        .color(Color::Muted)
+                        .truncate(),
+                ),
+            None => div().child(
+                Label::new("Thought".to_string())
+                    .size(LabelSize::Default)
+                    .color(Color::Muted)
+                    .truncate(),
+            ),
+        };
+        let detail = duration
+            .filter(|duration| *duration >= SHORTEST_SHOWN_THOUGHT)
+            .map(|duration| {
+                div().flex_none().child(
+                    Label::new(format_duration(duration))
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder),
+                )
+            });
+        let row = h_flex()
+            .id(SharedString::from(format!("thread-thought-{index}")))
+            .debug_selector(move || format!("thread-thought-{index}"))
+            .w_full()
+            .min_w_0()
+            .min_h(px(28.))
+            .gap_2()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(key) = key.as_ref() {
+                    this.toggle(key, opened, cx);
+                }
+            }))
+            .child(icon)
+            .child(div().flex_1().min_w_0().child(label))
+            .children(detail);
+        let body = opened.then(|| self.render_thought_body(index, text, cx));
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .child(row)
+            .children(body)
+            .into_any_element()
+    }
+
+    fn render_steps_line(
+        &self,
+        index: usize,
+        run: &steps::Run,
+        key: &EntryKey,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let is_open = self.is_expanded(key, false);
+        self.render_step_line(
+            index,
+            run.rows.clone(),
+            format!("thread-steps-{index}"),
+            SharedString::from(format!("steps-{index}")),
+            Some(key.clone()),
+            is_open,
+            None,
+            None,
+            cx,
+        )
+        .into_any_element()
+    }
+
+    fn render_step_on_rail(
+        &self,
+        index: usize,
+        entry: &ThreadEntry,
+        window: &Window,
+        cx: &Context<Self>,
+        top_gap: bool,
+    ) -> AnyElement {
+        let content = match entry {
+            ThreadEntry::Tool(tool) => {
+                let row = self.render_tool_step_row(index, tool, window, cx);
+                v_flex()
+                    .debug_selector(move || format!("thread-tool-{index}"))
+                    .w_full()
+                    .min_w_0()
+                    .child(row)
+                    .into_any_element()
+            }
+            ThreadEntry::Thought { text, duration, .. } => {
+                self.render_thought_step_row(index, text, *duration, cx)
+            }
+            ThreadEntry::Notice { text, is_error } => render_notice_row(index, text, *is_error),
+            ThreadEntry::User { .. }
+            | ThreadEntry::Assistant { .. }
+            | ThreadEntry::TurnEnd(_)
+            | ThreadEntry::Subagent(_) => div().into_any_element(),
+        };
+        let rail = on_rail(content, cx.theme().colors().border_variant);
+        let rail = if top_gap { rail.mt(px(8.)) } else { rail };
+        rail.into_any_element()
+    }
+
+    fn render_notice_single(
+        &self,
+        index: usize,
+        text: &SharedString,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let key = self.row_key(index);
+        let opened = key.as_ref().is_some_and(|key| self.is_expanded(key, false));
+        let line = self.render_step_line(
+            index,
+            index..index + 1,
+            format!("thread-steps-{index}"),
+            SharedString::from(format!("notice-line-{index}")),
+            key,
+            opened,
+            None,
+            None,
+            cx,
+        );
+        let body = opened.then(|| {
+            on_rail(
+                v_flex().w_full().min_w_0().pb_2().child(
+                    div()
+                        .debug_selector(move || format!("notice-text-{index}"))
+                        .w_full()
+                        .min_w_0()
+                        .agent_text(AgentText::Message, cx)
+                        .text_color(cx.theme().colors().text_muted)
+                        .child(text.to_string()),
+                ),
+                cx.theme().colors().border_variant,
+            )
+            .debug_selector(move || format!("notice-body-{index}"))
+            .mt(px(4.))
+            .into_any_element()
+        });
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .child(line)
+            .children(body)
+            .into_any_element()
+    }
+
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_entry(
         &self,
         index: usize,
@@ -852,21 +1758,133 @@ impl Timeline {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let colors = cx.theme().colors();
-        match entry {
-            ThreadEntry::User { text } => {
-                let letters = keywords::keyword_letters(self.thread.read(cx).harness, text);
-                ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
+        if let Some((run, key)) = self.folded_run_at(index) {
+            if run.rows.start == index {
+                let line = self.render_steps_line(index, run, &key, cx);
+                let opened = self.is_expanded(&key, false);
+                let step = opened.then(|| self.render_step_on_rail(index, entry, window, cx, true));
+                return v_flex()
                     .w_full()
                     .min_w_0()
-                    .overflow_hidden()
-                    .mt_3()
-                    .px_3()
-                    .py_2()
-                    .agent_text(AgentText::Body, cx)
-                    .text_color(colors.text)
+                    .child(line)
+                    .children(step)
+                    .into_any_element();
+            }
+            if self.is_expanded(&key, false) {
+                return self.render_step_on_rail(index, entry, window, cx, false);
+            }
+            return div().into_any_element();
+        }
+        if steps::step_kind(entry, &self.waited_tools).is_some() {
+            return match entry {
+                ThreadEntry::Tool(tool) => self.render_tool_single(index, tool, window, cx),
+                ThreadEntry::Thought { text, .. } => self.render_thought_single(index, text, cx),
+                ThreadEntry::Notice { text, .. } => self.render_notice_single(index, text, cx),
+                ThreadEntry::User { .. }
+                | ThreadEntry::Assistant { .. }
+                | ThreadEntry::TurnEnd(_)
+                | ThreadEntry::Subagent(_) => div().into_any_element(),
+            };
+        }
+        match entry {
+            ThreadEntry::User { text } => {
+                let message = self.messages.get(index).and_then(Option::as_ref);
+                let is_long = message.is_some_and(|message| message.is_long);
+                let is_open = message.is_some_and(|message| message.is_open);
+                let shown_images = self
+                    .thread
+                    .read(cx)
+                    .shown_images(index)
+                    .filter(|images| !images.is_empty());
+                let image_count = shown_images.map_or(0, |images| images.len());
+                let shown = shown_text(text.as_ref(), image_count);
+                let has_text = !shown.trim().is_empty();
+                let harness = self.thread.read(cx).harness;
+                let body = match message {
+                    Some(message) => {
+                        let letters = keywords::keyword_letters(harness, shown.as_ref());
+                        div()
+                            .debug_selector(move || format!("message-text-{index}"))
+                            .w_full()
+                            .min_w_0()
+                            .child(
+                                self.agent_markdown(&message.markdown, &self.markdown_style, cx)
+                                    .text_highlights(keyword_highlights(letters)),
+                            )
+                            .into_any_element()
+                    }
+                    None => {
+                        let letters = keywords::keyword_letters(harness, shown.as_ref());
+                        div()
+                            .debug_selector(move || format!("message-text-{index}"))
+                            .w_full()
+                            .min_w_0()
+                            .child(
+                                StyledText::new(shown).with_highlights(keyword_highlights(letters)),
+                            )
+                            .into_any_element()
+                    }
+                };
+                let body = if is_long && !is_open {
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .max_h(AgentText::Message.row_height(cx) * FOLDED_MESSAGE_ROWS)
+                        .child(body)
+                        .into_any_element()
+                } else {
+                    body
+                };
+                let images = shown_images.map(|images| sent_images(index, images));
+                let key = self.row_key(index);
+                let toggle = is_long.then(|| {
+                    let selector = if is_open {
+                        format!("show-less-{index}")
+                    } else {
+                        format!("show-more-{index}")
+                    };
+                    let label = if is_open { "Show less" } else { "Show more" };
+                    let key = key.clone();
+                    div()
+                        .id(SharedString::from(format!("message-toggle-{index}")))
+                        .debug_selector(move || selector)
+                        .w_full()
+                        .pt_1()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(key) = key.as_ref() {
+                                this.toggle(key, is_open, cx);
+                            }
+                        }))
+                        .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
+                });
+                let bubble = has_text.then(|| {
+                    ui::raised_card(design::BUBBLE_RADIUS, cx)
+                        .border_color(gpui::transparent_black())
+                        .debug_selector(move || format!("thread-bubble-{index}"))
+                        .min_w_0()
+                        .max_w_full()
+                        .px(px(14.))
+                        .py(px(10.))
+                        .agent_text(AgentText::Message, cx)
+                        .text_color(design::message_color(cx))
+                        .child(body)
+                        .children(toggle)
+                });
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_end()
+                    .when(has_text, |this| this.pb_2())
                     .child(
-                        StyledText::new(text.clone()).with_highlights(keyword_highlights(letters)),
+                        v_flex()
+                            .items_end()
+                            .gap_2()
+                            .max_w(relative(design::BUBBLE_MAX_FRACTION))
+                            .min_w_0()
+                            .children(images)
+                            .children(bubble),
                     )
                     .into_any_element()
             }
@@ -879,7 +1897,6 @@ impl Timeline {
             {
                 div()
                     .w_full()
-                    .py_1()
                     .child(render_output(
                         format!("report-{index}"),
                         &PreparedOutput::new(text.clone().into(), MAX_SHOWN_LINES),
@@ -887,483 +1904,17 @@ impl Timeline {
                     ))
                     .into_any_element()
             }
-            ThreadEntry::Assistant { markdown, .. } => {
-                let answer = self.agent_markdown(markdown, &self.markdown_style, cx);
-                let copied = markdown.downgrade();
-                copyable(
-                    format!("answer-{}", markdown.entity_id()),
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .py_1()
-                        .child(answer),
-                    move |cx| {
-                        copied
-                            .read_with(cx, |markdown, _| markdown.source().to_string())
-                            .unwrap_or_default()
-                    },
-                    cx,
-                )
-                .into_any_element()
+            ThreadEntry::Assistant { text, markdown } => {
+                self.render_answer(index, text, markdown, cx)
             }
-            ThreadEntry::Thought {
-                text,
-                started,
-                duration,
-            } => self.render_thought(index, text, *started, *duration, cx),
-            ThreadEntry::Tool(tool) => self.render_tool(index, tool, window, cx),
-            ThreadEntry::Subagent(session_id) => {
-                self.render_child_session(index, session_id, window, cx)
-            }
+            ThreadEntry::Thought { text, .. } => self.render_thought_single(index, text, cx),
+            ThreadEntry::Tool(tool) => self.render_tool_and_files(index, tool, window, cx),
+            ThreadEntry::Subagent(session_id) => self.render_child_session(index, session_id, cx),
             ThreadEntry::TurnEnd(stats) => self
                 .render_turn_footer(index, Some(stats), cx)
                 .unwrap_or_else(|| gpui::Empty.into_any_element()),
-            ThreadEntry::Notice { text, is_error } => h_flex()
-                .group(SharedString::from(format!("notice-{index}")))
-                .items_start()
-                .w_full()
-                .min_w_0()
-                .gap_2()
-                .py_1()
-                .child(
-                    div().flex_none().mt_0p5().child(
-                        Icon::new(if *is_error {
-                            IconName::XCircle
-                        } else {
-                            IconName::Info
-                        })
-                        .size(IconSize::Small)
-                        .color(if *is_error {
-                            Color::Error
-                        } else {
-                            Color::Muted
-                        }),
-                    ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .debug_selector(|| format!("notice-text-{index}"))
-                        .child(Label::new(text.clone()).size(LabelSize::Small).color(
-                            if *is_error {
-                                Color::Error
-                            } else {
-                                Color::Muted
-                            },
-                        )),
-                )
-                .when(*is_error, |this| {
-                    this.child(
-                        named(
-                            format!("copy-notice-{index}"),
-                            copy_button(("copy-notice", index), text.clone()),
-                        )
-                        .visible_on_hover(SharedString::from(format!("notice-{index}"))),
-                    )
-                })
-                .into_any_element(),
+            ThreadEntry::Notice { text, is_error } => render_notice_row(index, text, *is_error),
         }
-    }
-
-    /// A thought: a line that opens it, and while it is being written its last lines.
-    fn render_thought(
-        &self,
-        index: usize,
-        text: &str,
-        started: Instant,
-        duration: Option<Duration>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let colors = cx.theme().colors();
-        let running = duration.is_none();
-        let key = self.entry_key(index);
-        let opened_by_user = key
-            .as_ref()
-            .and_then(|key| self.disclosed.get(key).copied());
-        let expanded = opened_by_user.unwrap_or(running);
-        let is_preview = running && opened_by_user.is_none();
-        let label: SharedString = match duration {
-            Some(duration) if duration < SHORTEST_SHOWN_THOUGHT => "Thought".into(),
-            Some(duration) => format!("Thought for {}", format_duration(duration)).into(),
-            None => format!("Thinking… {}", format_duration(started.elapsed())).into(),
-        };
-        let icon = if running {
-            self.pulses
-                .icon(IconName::ToolThink, IconSize::Small, Color::Muted, cx)
-                .into_any_element()
-        } else {
-            Icon::new(IconName::ToolThink)
-                .size(IconSize::Small)
-                .color(Color::Muted)
-                .into_any_element()
-        };
-        let body = expanded.then(|| {
-            let parsed = key
-                .as_ref()
-                .and_then(|key| self.thoughts.get(key))
-                .filter(|markdown| !markdown.read(cx).is_parsing());
-            let thought = match parsed {
-                Some(markdown) => {
-                    let directory = self.thread.read(cx).directory.clone();
-                    MarkdownElement::new(markdown.clone(), self.thought_style.clone())
-                        .on_url_click(move |url, window, cx| {
-                            links::open(&url, &directory, window, cx)
-                        })
-                        .into_any_element()
-                }
-                None => div()
-                    .agent_text(AgentText::Body, cx)
-                    .text_color(colors.text_muted)
-                    .child(
-                        if is_preview {
-                            end_of_thought(text.trim())
-                        } else {
-                            text.trim()
-                        }
-                        .to_string(),
-                    )
-                    .into_any_element(),
-            };
-            div()
-                .debug_selector(move || format!("thread-thought-body-{index}"))
-                .relative()
-                .w_full()
-                .min_w_0()
-                .ml(rems(0.4))
-                .my_1()
-                .pl_3p5()
-                .border_l_1()
-                .border_color(colors.border_variant)
-                .when(is_preview, |this| {
-                    // The end of the text stays in view, and what no longer fits leaves at
-                    // the top.
-                    this.flex()
-                        .flex_col()
-                        .justify_end()
-                        .max_h(THOUGHT_PREVIEW_HEIGHT)
-                        .overflow_hidden()
-                })
-                .child(div().flex_none().w_full().min_w_0().child(thought))
-        });
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .child(
-                h_flex()
-                    .id(SharedString::from(format!("thread-thought-{index}")))
-                    .debug_selector(move || format!("thread-thought-{index}"))
-                    .w_full()
-                    .min_w_0()
-                    .gap_2()
-                    .py_1()
-                    .rounded(GLASS_RADIUS_SMALL)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(colors.ghost_element_hover))
-                    .child(icon)
-                    .child(
-                        Label::new(label)
-                            .size(LabelSize::Default)
-                            .color(Color::Muted),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Icon::new(if expanded {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .size(IconSize::Small)
-                        .color(Color::Placeholder),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(key) = &key {
-                            this.toggle(key, expanded, cx);
-                        }
-                    })),
-            )
-            .children(body)
-            .into_any_element()
-    }
-
-    pub(super) fn render_subagent(
-        &self,
-        index: usize,
-        tool: &SharedString,
-        prepared: &PreparedSubagent,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let PreparedSubagent {
-            subagent,
-            output,
-            task_preview,
-        } = prepared;
-        let key = EntryKey::Subagent {
-            tool: tool.clone(),
-            subagent: subagent.id.clone(),
-        };
-        let expanded = self.is_expanded(&key, false);
-        let output_id = format!("subagent-output-{tool}-{}", subagent.id);
-        let running = matches!(
-            subagent.status,
-            SubagentStatus::Running | SubagentStatus::Pending
-        );
-        let (icon, icon_color) = match subagent.status {
-            SubagentStatus::Pending => (IconName::Circle, Color::Muted),
-            SubagentStatus::Running => (IconName::ArrowCircle, Color::Accent),
-            SubagentStatus::Completed => (IconName::Check, Color::Success),
-            SubagentStatus::Failed => (IconName::XCircle, Color::Error),
-            SubagentStatus::Aborted => (IconName::Dash, Color::Muted),
-        };
-        let element_id = SharedString::from(format!("subagent-{tool}-{}", subagent.id));
-        let icon = if running {
-            self.pulses
-                .icon(icon, IconSize::Small, icon_color, cx)
-                .into_any_element()
-        } else {
-            div()
-                .flex_none()
-                .child(Icon::new(icon).size(IconSize::Small).color(icon_color))
-                .into_any_element()
-        };
-        let stats = subagent_stats(subagent);
-        // The model id without its provider, as omp's badge shows it.
-        let model_badge = subagent.model.as_ref().map(|model| {
-            SharedString::from(
-                model
-                    .rsplit_once('/')
-                    .map(|(_, id)| id)
-                    .unwrap_or(model)
-                    .to_string(),
-            )
-        });
-        let primary_name = if subagent.id.trim().is_empty() {
-            subagent.agent.clone()
-        } else {
-            subagent.id.clone()
-        };
-        let role_badge = (!subagent.agent.trim().is_empty()
-            && !primary_name.eq_ignore_ascii_case(&subagent.agent))
-        .then(|| subagent.agent.clone());
-        let has_task = !subagent.task.trim().is_empty();
-        let shown_preview = (has_task && !expanded).then(|| task_preview.clone());
-        let task_selector = format!("thread-subagent-task-{index}-{}", subagent.id);
-        let preview_selector = format!("thread-subagent-preview-{index}-{}", subagent.id);
-        let output_selector = format!("thread-subagent-output-{index}-{}", subagent.id);
-        let activity = subagent.activity.clone();
-        let body = expanded.then(|| {
-            v_flex()
-                .pl(px(24.))
-                .pb_1()
-                .gap_2()
-                .w_full()
-                .min_w_0()
-                .when_some(
-                    self.card_text(key.clone(), CardPart::Task, cx),
-                    |this, task| {
-                        this.child(
-                            v_flex()
-                                .gap_0p5()
-                                .min_w_0()
-                                .debug_selector(move || task_selector)
-                                .child(
-                                    Label::new("Task")
-                                        .size(LabelSize::Small)
-                                        .color(Color::Placeholder),
-                                )
-                                .child(task),
-                        )
-                    },
-                )
-                .when_some(
-                    activity
-                        .clone()
-                        .filter(|activity| !activity.trim().is_empty()),
-                    |this, activity| {
-                        this.child(
-                            Label::new(activity)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        )
-                    },
-                )
-                .when_some(subagent_model_line(subagent), |this, model| {
-                    this.child(Label::new(model).size(LabelSize::Small).color(
-                        if subagent.model_is_fallback {
-                            Color::Warning
-                        } else {
-                            Color::Placeholder
-                        },
-                    ))
-                })
-                .when(!subagent.recent_tools.is_empty(), |this| {
-                    this.child(v_flex().gap_0p5().w_full().min_w_0().children(
-                        render_subagent_tool_rows(index, &subagent.id, &subagent.recent_tools),
-                    ))
-                })
-                .when_some(
-                    self.card_text(key.clone(), CardPart::Reply, cx),
-                    |this, reply| {
-                        this.child(
-                            div()
-                                .min_w_0()
-                                .debug_selector(move || output_selector)
-                                .child(reply),
-                        )
-                    },
-                )
-        });
-        let collapsed_recent =
-            (!expanded && running && !subagent.recent_tools.is_empty()).then(|| {
-                v_flex()
-                    .pl(px(24.))
-                    .pb_1()
-                    .gap_0p5()
-                    .w_full()
-                    .min_w_0()
-                    .children(render_subagent_tool_rows(
-                        index,
-                        &subagent.id,
-                        &subagent.recent_tools,
-                    ))
-            });
-        let collapsed_output = output
-            .as_ref()
-            .filter(|_| !expanded && subagent.status == SubagentStatus::Failed)
-            .map(|output| render_output(output_id.clone(), output, cx));
-        let name_selector = format!("thread-subagent-name-{index}-{}", subagent.id);
-        let role_selector = format!("thread-subagent-role-{index}-{}", subagent.id);
-        let model_selector = format!("thread-subagent-model-{index}-{}", subagent.id);
-        let stats_selector = format!("thread-subagent-stats-{index}-{}", subagent.id);
-        let header_selector = format!("thread-subagent-header-{index}-{}", subagent.id);
-        let card_selector = format!("thread-subagent-{index}-{}", subagent.id);
-        let has_stats = !stats.is_empty();
-        ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
-            .v_flex()
-            .w_full()
-            .min_w_0()
-            .overflow_hidden()
-            .debug_selector(move || card_selector)
-            .px_2()
-            .py_1p5()
-            .child(
-                v_flex()
-                    .id(element_id)
-                    .debug_selector(move || header_selector)
-                    .w_full()
-                    .min_w_0()
-                    .gap_1()
-                    .cursor_pointer()
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_2()
-                            .items_center()
-                            .child(icon)
-                            .child(
-                                h_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex_wrap()
-                                    .gap_1()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .debug_selector(move || name_selector)
-                                            .child(
-                                                Label::new(primary_name)
-                                                    .size(LabelSize::Default)
-                                                    .weight(FontWeight::SEMIBOLD)
-                                                    .truncate(),
-                                            ),
-                                    )
-                                    .when_some(role_badge, |this, role| {
-                                        this.child(
-                                            div()
-                                                .min_w_0()
-                                                .debug_selector(move || role_selector)
-                                                .child(
-                                                    Label::new(role)
-                                                        .size(LabelSize::Small)
-                                                        .color(Color::Accent)
-                                                        .truncate(),
-                                                ),
-                                        )
-                                    })
-                                    .when_some(model_badge, |this, badge| {
-                                        this.child(
-                                            div()
-                                                .min_w_0()
-                                                .debug_selector(move || model_selector)
-                                                .child(
-                                                    Label::new(badge)
-                                                        .size(LabelSize::Small)
-                                                        .color(if subagent.model_is_fallback {
-                                                            Color::Warning
-                                                        } else {
-                                                            Color::Accent
-                                                        })
-                                                        .truncate(),
-                                                ),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                Icon::new(if expanded {
-                                    IconName::ChevronDown
-                                } else {
-                                    IconName::ChevronRight
-                                })
-                                .size(IconSize::Small)
-                                .color(Color::Placeholder),
-                            ),
-                    )
-                    .when(shown_preview.is_some() || has_stats, |this| {
-                        this.child(
-                            h_flex()
-                                .w_full()
-                                .min_w_0()
-                                .flex_wrap()
-                                .justify_between()
-                                .gap_1()
-                                .items_center()
-                                .when_some(shown_preview, |this, preview| {
-                                    this.child(
-                                        div()
-                                            .min_w_0()
-                                            .debug_selector(move || preview_selector)
-                                            .child(
-                                                Label::new(preview)
-                                                    .size(LabelSize::Small)
-                                                    .color(Color::Muted)
-                                                    .truncate(),
-                                            ),
-                                    )
-                                })
-                                .when(has_stats, |this| {
-                                    this.child(
-                                        div()
-                                            .min_w_0()
-                                            .debug_selector(move || stats_selector)
-                                            .child(
-                                                Label::new(stats)
-                                                    .size(LabelSize::Small)
-                                                    .color(Color::Placeholder)
-                                                    .truncate(),
-                                            ),
-                                    )
-                                }),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, expanded, cx))),
-            )
-            .children(body)
-            .children(collapsed_recent)
-            .children(collapsed_output)
-            .into_any_element()
     }
 
     fn render_start_state(&self, cx: &App) -> Option<AnyElement> {
@@ -1377,7 +1928,6 @@ impl Timeline {
                 h_flex()
                     .items_start()
                     .gap_2()
-                    .py_2()
                     .child(
                         div().flex_none().mt_0p5().child(
                             Icon::new(IconName::Info)
@@ -1416,7 +1966,6 @@ impl Timeline {
             .debug_selector(|| "thread-starting".into())
             .w_full()
             .gap_2()
-            .py_2()
             .child(
                 Label::new(format!("Starting {}…", harness.name()))
                     .size(LabelSize::Small)
@@ -1425,6 +1974,55 @@ impl Timeline {
             .children(lines)
             .into_any_element()
     }
+}
+
+fn render_notice_row(index: usize, text: &SharedString, is_error: bool) -> AnyElement {
+    let (icon, icon_size, label_size, color) = if is_error {
+        (
+            IconName::XCircle,
+            IconSize::Small,
+            LabelSize::Small,
+            Color::Error,
+        )
+    } else {
+        (
+            IconName::Info,
+            IconSize::Medium,
+            LabelSize::Default,
+            Color::Muted,
+        )
+    };
+    let group = SharedString::from(format!("notice-{index}"));
+    h_flex()
+        .group(group.clone())
+        .items_start()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .when(!is_error, |this| this.min_h(px(28.)).items_center())
+        .child(
+            div()
+                .flex_none()
+                .when(is_error, |this| this.mt_0p5())
+                .child(Icon::new(icon).size(icon_size).color(color)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .debug_selector(move || format!("notice-text-{index}"))
+                .child(Label::new(text.clone()).size(label_size).color(color)),
+        )
+        .when(is_error, |this| {
+            this.child(
+                named(
+                    format!("copy-notice-{index}"),
+                    copy_button(("copy-notice", index), text.clone()),
+                )
+                .visible_on_hover(group),
+            )
+        })
+        .into_any_element()
 }
 
 /// The row of `entries` that shows what `row` of `tail` did, which is the end of the same
@@ -1478,11 +2076,14 @@ impl Render for Timeline {
         self.text_metrics = Some(text_metrics);
         if text_size_changed {
             self.list.remeasure();
+            if let Some(opened) = &self.opened {
+                opened.list.remeasure();
+            }
         }
-        self.markdown_style = markdown_style(AgentText::Body, window, cx);
+        self.markdown_style = markdown_style(AgentText::Message, window, cx);
         self.thought_style = thought_style(window, cx);
         self.task_style = task_style(window, cx);
-        div()
+        let timeline = div()
             .id("thread-timeline")
             .debug_selector(|| "thread-timeline".into())
             .relative()
@@ -1490,6 +2091,11 @@ impl Render for Timeline {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
+            .children(self.link_menu.as_ref().map(LinkMenu::render));
+        if let Some(subagent) = self.render_opened_subagent(window, cx) {
+            return timeline.child(subagent);
+        }
+        timeline
             .child(
                 list(
                     self.list.clone(),
@@ -1502,25 +2108,36 @@ impl Render for Timeline {
                 .min_h_0()
                 .pb(self.bottom_inset.get()),
             )
-            .child(
-                // Ends above the composer, which floats over the transcript.
-                div()
-                    .id("thread-scrollbar")
-                    .debug_selector(|| "thread-scrollbar".into())
-                    .absolute()
-                    .top_0()
-                    .right_0()
-                    .bottom(self.bottom_inset.get())
-                    .w(SCROLLBAR_WIDTH)
-                    .vertical_scrollbar_for(
-                        &TimelineScroll {
-                            list: self.list.clone(),
-                            bottom_inset: self.bottom_inset.clone(),
-                        },
-                        window,
-                        cx,
-                    ),
+            .child(self.render_scrollbar("thread-scrollbar", self.list.clone(), window, cx))
+    }
+}
+
+impl Timeline {
+    /// Ends above the composer, which floats over the transcript.
+    pub(super) fn render_scrollbar(
+        &self,
+        id: &'static str,
+        list: ListState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .absolute()
+            .top_0()
+            .right_0()
+            .bottom(self.bottom_inset.get())
+            .w(SCROLLBAR_WIDTH)
+            .vertical_scrollbar_for(
+                &TimelineScroll {
+                    list,
+                    bottom_inset: self.bottom_inset.clone(),
+                },
+                window,
+                cx,
             )
+            .into_any_element()
     }
 }
 
@@ -1659,106 +2276,63 @@ fn retry_button() -> impl IntoElement {
 pub(super) fn tool_detail(detail: SharedString) -> AnyElement {
     Label::new(detail)
         .size(LabelSize::Small)
-        .color(Color::Muted)
+        .color(Color::Placeholder)
         .into_any_element()
 }
 
-pub(super) fn activity_line(
-    id: impl Into<ElementId>,
-    icon: AnyElement,
-    label: SharedString,
-    trailing: Option<AnyElement>,
-    expanded: Option<bool>,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
-    h_flex()
-        .id(id)
-        .w_full()
-        .min_w_0()
-        .py_1()
-        .gap_2()
-        .rounded(GLASS_RADIUS_SMALL)
-        .when(expanded.is_some(), |this| {
-            this.cursor_pointer().on_click(on_click)
-        })
-        .child(icon)
-        .child(
-            Label::new(label)
-                .size(LabelSize::Default)
-                .color(Color::Default)
-                .flex_1()
-                .truncate(),
-        )
-        .children(trailing)
-        .children(expanded.map(|expanded| {
-            Icon::new(if expanded {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            })
-            .size(IconSize::XSmall)
-            .color(Color::Placeholder)
-        }))
+pub(super) fn on_rail(content: impl IntoElement, border: Hsla) -> Div {
+    div().w_full().min_w_0().pl(px(7.)).child(
+        div()
+            .w_full()
+            .min_w_0()
+            .border_l_1()
+            .border_color(border)
+            .pl(px(16.))
+            .child(content),
+    )
 }
 
-fn render_subagent_tool_rows(
-    index: usize,
-    id: &SharedString,
-    tools: &[SharedString],
-) -> Vec<AnyElement> {
-    tools
+fn waited_tools(thread: &AgentThread) -> HashSet<SharedString> {
+    thread
+        .permissions
+        .iter()
+        .filter(|permission| is_in_transcript(thread, permission))
+        .map(|permission| permission.tool_call_id.clone())
+        .collect()
+}
+
+fn changed_tool_rows(
+    thread: &AgentThread,
+    before: &HashSet<SharedString>,
+    after: &HashSet<SharedString>,
+) -> Vec<usize> {
+    let changed = before
+        .symmetric_difference(after)
+        .cloned()
+        .collect::<HashSet<_>>();
+    if changed.is_empty() {
+        return Vec::new();
+    }
+    thread
+        .shown_entries()
         .iter()
         .enumerate()
-        .map(|(tool_index, tool)| {
-            let selector = format!("thread-subagent-tool-{index}-{id}-{tool_index}");
-            h_flex()
-                .debug_selector(move || selector)
-                .w_full()
-                .min_w_0()
-                .gap_2()
-                .child(
-                    Icon::new(IconName::ToolHammer)
-                        .size(IconSize::Small)
-                        .color(Color::Placeholder),
-                )
-                .child(
-                    Label::new(tool.clone())
-                        .flex_1()
-                        .size(LabelSize::Small)
-                        .color(Color::Muted)
-                        .truncate(),
-                )
-                .into_any_element()
+        .filter_map(|(row, entry)| match entry {
+            ThreadEntry::Tool(tool) if changed.contains(&tool.id) => Some(row),
+            _ => None,
         })
         .collect()
 }
 
-/// The last lines of `text`, so that a thought costs as much to draw however long it got.
-fn end_of_thought(text: &str) -> &str {
-    let cut = text.len().saturating_sub(THOUGHT_PREVIEW_BYTES) / THOUGHT_PREVIEW_STEP
-        * THOUGHT_PREVIEW_STEP;
-    if cut == 0 {
-        return text;
-    }
-    let (_, end) = text.split_at(text.ceil_char_boundary(cut));
-    let line_end = end
-        .find('\n')
-        .filter(|line_end| *line_end < THOUGHT_PREVIEW_STEP);
-    match line_end.or_else(|| end.find(' ')) {
-        Some(separator) => end.split_at(separator + 1).1,
-        None => end,
-    }
-}
-
 /// Thoughts read as an aside: smaller and paler than an answer.
 fn thought_style(window: &Window, cx: &App) -> MarkdownStyle {
-    let mut style = markdown_style(AgentText::Body, window, cx);
+    let mut style = markdown_style(AgentText::Message, window, cx);
     style.base_text_style.color = cx.theme().colors().text_muted;
     style
 }
 
 fn task_style(window: &Window, cx: &App) -> MarkdownStyle {
-    let mut style = markdown_style(AgentText::Body, window, cx);
+    let mut style = markdown_style(AgentText::Message, window, cx);
     style.base_text_style.color = cx.theme().colors().text_muted;
     if let Some(levels) = &mut style.heading_level_styles {
         for level in [
@@ -1772,8 +2346,8 @@ fn task_style(window: &Window, cx: &App) -> MarkdownStyle {
         .into_iter()
         .flatten()
         {
-            level.font_size = Some(AgentText::Body.size(cx).into());
-            level.line_height = Some(AgentText::Body.line_height(cx));
+            level.font_size = Some(AgentText::Message.size(cx).into());
+            level.line_height = Some(AgentText::Message.line_height(cx));
         }
     }
     style
@@ -1797,24 +2371,6 @@ fn keyword_highlights(letters: Vec<KeywordLetter>) -> Vec<(Range<usize>, Highlig
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_long_thought_is_drawn_from_a_line_near_its_end() {
-        assert_eq!(end_of_thought("short"), "short");
-        let line = "a line of the thought\n";
-        let long = line.repeat(10_000);
-        let end = end_of_thought(&long);
-        assert!((THOUGHT_PREVIEW_BYTES / 2..2 * THOUGHT_PREVIEW_BYTES).contains(&end.len()));
-        assert!(end.starts_with(line) && long.ends_with(end));
-        let grown = format!("{long}{line}");
-        assert_eq!(
-            end_of_thought(&grown).len(),
-            end.len() + line.len(),
-            "the first line stays where it is while a little is added"
-        );
-        let without_lines = "é".repeat(THOUGHT_PREVIEW_BYTES);
-        assert!(without_lines.ends_with(end_of_thought(&without_lines)));
-    }
 
     #[test]
     fn keyword_highlights_paint_each_letter_its_colour() {

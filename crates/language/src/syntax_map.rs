@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2545 lines")
+)]
 #[cfg(test)]
 mod syntax_map_tests;
 
@@ -48,6 +52,7 @@ pub struct SyntaxSnapshot {
 // Dropping deep treesitter Trees can be quite slow due to deallocating lots of memory.
 // To avoid blocking the main thread, we offload the drop operation to a background thread.
 impl Drop for SyntaxSnapshot {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn drop(&mut self) {
         static DROP_TX: LazyLock<std::sync::mpsc::Sender<SumTree<SyntaxLayerEntry>>> =
             LazyLock::new(|| {
@@ -59,6 +64,10 @@ impl Drop for SyntaxSnapshot {
                 tx
             });
         // This does allocate a new Arc, but it's cheap and avoids blocking the main thread without needing to use an `Option` or `MaybeUninit`.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = DROP_TX.send(std::mem::replace(
             &mut self.layers,
             SumTree::from_summary(SyntaxLayerSummary {
@@ -409,6 +418,59 @@ impl SyntaxSnapshot {
         self.layers.is_empty()
     }
 
+    /// Returns the syntax of `text` as the syntax of `other_text`, a buffer with the same text.
+    /// The trees are shared. Returns `None` if `text` has changed since it was parsed.
+    pub(crate) fn for_same_text(
+        &self,
+        text: &BufferSnapshot,
+        other_text: &BufferSnapshot,
+    ) -> Option<Self> {
+        if self.is_empty()
+            || self.parsed_version != *text.version()
+            || self.interpolated_version != *text.version()
+            || text.len() != other_text.len()
+        {
+            return None;
+        }
+        let anchor = |anchor: &Anchor| {
+            if anchor.is_min() {
+                Anchor::min_for_buffer(other_text.remote_id())
+            } else if anchor.is_max() {
+                Anchor::max_for_buffer(other_text.remote_id())
+            } else {
+                other_text.anchor_at(anchor.to_offset(text), anchor.bias)
+            }
+        };
+        let range = |range: &Range<Anchor>| anchor(&range.start)..anchor(&range.end);
+        let layers = self.layers.iter().map(|layer| SyntaxLayerEntry {
+            depth: layer.depth,
+            range: range(&layer.range),
+            content: match &layer.content {
+                SyntaxLayerContent::Parsed {
+                    tree,
+                    language,
+                    included_sub_ranges,
+                } => SyntaxLayerContent::Parsed {
+                    tree: tree.clone(),
+                    language: language.clone(),
+                    included_sub_ranges: included_sub_ranges
+                        .as_ref()
+                        .map(|ranges| ranges.iter().map(range).collect()),
+                },
+                SyntaxLayerContent::Pending { language_name } => SyntaxLayerContent::Pending {
+                    language_name: language_name.clone(),
+                },
+            },
+        });
+        Some(Self {
+            layers: SumTree::from_iter(layers, other_text),
+            parsed_version: other_text.version().clone(),
+            interpolated_version: other_text.version().clone(),
+            language_registry_version: self.language_registry_version,
+            update_count: self.update_count,
+        })
+    }
+
     pub fn root_language(&self) -> Option<Arc<Language>> {
         match &self.layers.first()?.content {
             SyntaxLayerContent::Parsed { language, .. } => Some(language.clone()),
@@ -624,6 +686,7 @@ impl SyntaxSnapshot {
     }
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn reparse_with_ranges(
         &mut self,
         text: &BufferSnapshot,
@@ -1646,6 +1709,7 @@ fn has_parent(args: &[QueryPredicateArg], mat: &QueryMatch) -> bool {
         .is_some_and(|p| p.kind() == parent_kind.as_ref())
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn join_ranges(
     a: impl Iterator<Item = Range<usize>>,
     b: impl Iterator<Item = Range<usize>>,
@@ -1687,6 +1751,12 @@ impl std::fmt::Display for ParseTimeout {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "parse timeout")
     }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The length of all texts that were parsed, for the first time or again after an edit.
+    pub static PARSED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[ztracing::instrument(skip_all)]
@@ -1732,6 +1802,18 @@ fn parse_text(
                     }),
             )
             .inspect(|_| {
+                #[cfg(any(test, feature = "test-support"))]
+                PARSED_BYTES.with(|count| {
+                    let bytes = ranges
+                        .iter()
+                        .map(|range| {
+                            (start_byte + range.end_byte)
+                                .min(text.len())
+                                .saturating_sub(start_byte + range.start_byte)
+                        })
+                        .sum::<usize>();
+                    count.set(count.get() + bytes);
+                });
                 if let Some(parse_budget) = parse_budget {
                     *parse_budget = parse_budget.saturating_sub(now.elapsed());
                 }
@@ -1773,6 +1855,7 @@ impl<'a> InjectionLanguages<'a> {
 }
 
 #[ztracing::instrument(skip_all)]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn get_injections(
     config: &InjectionConfig,
     text: &BufferSnapshot,
@@ -1938,6 +2021,7 @@ fn get_injections(
 ///
 /// Returns a new vector of ranges, and the range of the vector that was changed,
 /// from the previous `ranges` vector.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn splice_included_ranges(
     mut ranges: Vec<tree_sitter::Range>,
     removed_ranges: &[Range<usize>],
@@ -2365,18 +2449,21 @@ impl QueryCursorHandle {
 impl Deref for QueryCursorHandle {
     type Target = QueryCursor;
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn deref(&self) -> &Self::Target {
         self.0.as_ref().unwrap()
     }
 }
 
 impl DerefMut for QueryCursorHandle {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.0.as_mut().unwrap()
     }
 }
 
 impl Drop for QueryCursorHandle {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn drop(&mut self) {
         let mut cursor = self.0.take().unwrap();
         cursor.set_byte_range(0..usize::MAX);

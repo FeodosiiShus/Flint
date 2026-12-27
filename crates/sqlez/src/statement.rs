@@ -95,6 +95,7 @@ impl<'a> Statement<'a> {
         Ok(statement)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn current_statement(&self) -> *mut sqlite3_stmt {
         *self.raw_statements.get(self.current_statement).unwrap()
     }

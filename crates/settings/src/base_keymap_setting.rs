@@ -127,6 +127,7 @@ impl BaseKeymap {
 }
 
 impl Settings for BaseKeymap {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(s: &crate::settings_content::SettingsContent) -> Self {
         s.base_keymap.unwrap().into()
     }

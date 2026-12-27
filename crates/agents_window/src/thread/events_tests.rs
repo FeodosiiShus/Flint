@@ -68,7 +68,7 @@ impl Listener {
             .filter(|event| {
                 matches!(
                     event,
-                    ThreadEvent::NewEntry
+                    ThreadEvent::NewEntry(_)
                         | ThreadEvent::EntryUpdated(_)
                         | ThreadEvent::EntriesRemoved(_)
                         | ThreadEvent::EntriesReset
@@ -78,7 +78,7 @@ impl Listener {
     }
 }
 
-fn steering_agent(outcome: &'static str) -> Arc<FakeLauncher> {
+pub(super) fn steering_agent(outcome: &'static str) -> Arc<FakeLauncher> {
     agent(move |message, agent| match method(message) {
         Some("initialize") => {
             agent.respond(
@@ -100,17 +100,17 @@ fn say(launcher: &FakeLauncher, text: &str, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-fn chunk(text: &str) -> Value {
+pub(super) fn chunk(text: &str) -> Value {
     json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
 }
 
-fn edit(id: &str, status: &str, new_text: &str) -> Value {
+pub(super) fn edit(id: &str, status: &str, new_text: &str) -> Value {
     json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "Edit", "kind": "edit",
         "status": status, "content": [{"type": "diff", "path": format!("/code/app/{id}.rs"),
             "oldText": "a\n", "newText": new_text}]})
 }
 
-fn update(launcher: &FakeLauncher, update: Value, cx: &mut TestAppContext) {
+pub(super) fn update(launcher: &FakeLauncher, update: Value, cx: &mut TestAppContext) {
     launcher.agent().update("session-1", update);
     cx.run_until_parked();
 }
@@ -197,11 +197,11 @@ async fn each_entry_is_told_of_on_its_own(cx: &mut TestAppContext) {
     let thread = start(&launcher, cx);
     let listener = Listener::new(&thread, cx);
     send(&thread, "hello", cx);
-    assert_eq!(listener.take_entry_events(), [ThreadEvent::NewEntry]);
+    assert_eq!(listener.take_entry_events(), [ThreadEvent::NewEntry(0)]);
 
     let notifications = listener.notifications.get();
     say(&launcher, "on it", cx);
-    assert_eq!(listener.take_entry_events(), [ThreadEvent::NewEntry]);
+    assert_eq!(listener.take_entry_events(), [ThreadEvent::NewEntry(1)]);
     say(&launcher, " now", cx);
     assert_eq!(listener.take_entry_events(), [ThreadEvent::EntryUpdated(1)]);
     assert_eq!(
@@ -216,7 +216,7 @@ async fn each_entry_is_told_of_on_its_own(cx: &mut TestAppContext) {
             "kind": "execute", "status": "in_progress"}),
         cx,
     );
-    assert_eq!(listener.take_entry_events(), [ThreadEvent::NewEntry]);
+    assert_eq!(listener.take_entry_events(), [ThreadEvent::NewEntry(2)]);
     say(&launcher, "done", cx);
     listener.take();
     update(
@@ -507,7 +507,10 @@ async fn a_queued_message_can_be_removed_and_changed(cx: &mut TestAppContext) {
         assert_eq!(removed, Some("third".to_string().into()));
         assert_eq!(thread.remove_queued_message(ids[1], cx), None);
         assert_eq!(
-            thread.begin_queued_edit(ids[0], cx).as_deref(),
+            thread
+                .begin_queued_edit(ids[0], cx)
+                .map(|message| message.text)
+                .as_deref(),
             Some("second")
         );
         assert_eq!(thread.queue().edited(), Some(ids[0]));
@@ -519,7 +522,7 @@ async fn a_queued_message_can_be_removed_and_changed(cx: &mut TestAppContext) {
         "a message being changed holds up the ones behind it"
     );
     thread.update(cx, |thread, cx| {
-        thread.finish_queued_edit(Some(" changed "), cx)
+        thread.finish_queued_edit(Some(" changed ".to_string().into()), cx)
     });
     cx.run_until_parked();
     assert_eq!(sent_texts(&launcher), ["first", "changed"]);
@@ -532,7 +535,7 @@ async fn a_queued_message_can_be_removed_and_changed(cx: &mut TestAppContext) {
     assert_eq!(queued(&thread, cx), ["fourth"], "it was left as it was");
     thread.update(cx, |thread, cx| {
         thread.begin_queued_edit(ids[2], cx);
-        thread.finish_queued_edit(Some(" "), cx);
+        thread.finish_queued_edit(Some(" ".to_string().into()), cx);
     });
     assert!(queued(&thread, cx).is_empty());
 }
@@ -668,7 +671,7 @@ async fn a_message_the_turn_refuses_goes_back_to_the_queue(cx: &mut TestAppConte
     launcher.agent().update("session-1", chunk("still"));
     cx.run_until_parked();
     let events = listener.take_entry_events();
-    assert_eq!(events.first(), Some(&ThreadEvent::NewEntry));
+    assert_eq!(events.first(), Some(&ThreadEvent::NewEntry(2)));
     assert!(
         events.contains(&ThreadEvent::EntriesRemoved(2..3)),
         "{events:?}"
@@ -900,6 +903,43 @@ async fn a_command_sent_during_a_turn_waits_for_its_end(cx: &mut TestAppContext)
     assert_eq!(sent_texts(&launcher), ["first", "/status all"]);
 }
 
+/// omp 19.8 adds what a keyword asks for only to a message that starts a turn. One that it gets
+/// through `_session/steering` stays plain text.
+#[gpui::test]
+async fn a_message_with_a_keyword_sent_during_a_turn_waits_for_a_turn_of_its_own(
+    cx: &mut TestAppContext,
+) {
+    for (harness, text, has_keyword) in [
+        (Harness::Omp, "then orchestrate the tests", true),
+        (Harness::Omp, "ultrathink, workflowz and jevify", true),
+        (Harness::Omp, "chillax", true),
+        (Harness::Omp, "what does `orchestrate` do?", false),
+        (Harness::Omp, "Ultrathink", false),
+        (Harness::ClaudeCode, "Ultrathink about it", true),
+        (Harness::ClaudeCode, "ultracode the rest", true),
+        (Harness::ClaudeCode, "think about it", false),
+        (Harness::Codex, "ultrathink", false),
+    ] {
+        let launcher = steering_agent("injected");
+        let thread = start_with(harness, None, None, &launcher, cx);
+        cx.run_until_parked();
+        send(&thread, "first", cx);
+        send(&thread, text, cx);
+        let joined = requests(&launcher, "_session/steering").len();
+        if !has_keyword {
+            assert_eq!(joined, 1, "{harness:?} takes {text:?} at once");
+            continue;
+        }
+        assert_eq!(
+            joined, 0,
+            "{harness:?} would not notice the keyword in {text:?}"
+        );
+        assert_eq!(queued(&thread, cx), [text]);
+        end_turn(&launcher, cx);
+        assert_eq!(sent_texts(&launcher), ["first", text]);
+    }
+}
+
 fn agent_that_steers_late() -> (Arc<FakeLauncher>, Arc<Mutex<Option<Value>>>) {
     let steering = Arc::new(Mutex::new(None));
     let launcher = agent({
@@ -1121,7 +1161,7 @@ async fn a_long_session_is_replayed_in_batches(cx: &mut TestAppContext) {
     let events = listener.take();
     let added = events
         .iter()
-        .filter(|event| **event == ThreadEvent::NewEntry)
+        .filter(|event| matches!(event, ThreadEvent::NewEntry(_)))
         .count();
     assert_eq!(added, REPLAYED);
     let opened = events
@@ -1129,9 +1169,42 @@ async fn a_long_session_is_replayed_in_batches(cx: &mut TestAppContext) {
         .position(|event| matches!(event, ThreadEvent::SessionChanged { .. }))
         .expect("the session was opened");
     assert!(
-        !events[opened..].contains(&ThreadEvent::NewEntry),
+        !events[opened..]
+            .iter()
+            .any(|event| matches!(event, ThreadEvent::NewEntry(_))),
         "the session counts as open only once all of it is there"
     );
+}
+
+#[gpui::test]
+async fn output_that_changes_no_file_does_not_compare_changed_files(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    send(&thread, "edit", cx);
+    update(&launcher, edit("a", "completed", "b\n"), cx);
+    let refreshes = thread.read_with(cx, |thread, _| thread.changed_file_refreshes);
+    for index in 0..20 {
+        launcher.agent().update(
+            "session-1",
+            json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "a",
+                "_meta": {"terminal_output_delta": {"data": format!("line {index}\n")}},
+            }),
+        );
+    }
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.changed_file_refreshes, refreshes,
+            "an update that streams output does not compare changed files"
+        );
+        assert!(
+            thread
+                .tool("a")
+                .and_then(|tool| tool.output.as_deref())
+                .is_some_and(|output| output.contains("line 19"))
+        );
+    });
 }
 
 #[gpui::test]
@@ -1175,4 +1248,222 @@ async fn a_long_answer_costs_little(cx: &mut TestAppContext) {
     assert!(steps <= 60, "{steps} changes of the markdown");
     let refreshed = thread.read_with(cx, |thread, _| thread.changed_file_refreshes);
     assert_eq!(refreshed, refreshes, "no file changed");
+}
+
+fn wait(seconds: u64, cx: &mut TestAppContext) {
+    cx.executor().advance_clock(Duration::from_secs(seconds));
+    cx.run_until_parked();
+}
+
+fn answer_first_prompt(launcher: &FakeLauncher, response: Value, cx: &mut TestAppContext) {
+    let id = requests(launcher, "session/prompt")[0]["id"].clone();
+    launcher.agent().respond(&id, response);
+    cx.run_until_parked();
+}
+
+fn run_tool(id: &str) -> Value {
+    json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "Run", "kind": "execute",
+        "status": "pending", "rawInput": {"command": "ls"}})
+}
+
+fn finished_tool(id: &str) -> Value {
+    json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed"})
+}
+
+#[gpui::test]
+async fn each_message_of_a_turn_has_its_own_generating_time(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    wait(1, cx);
+    say(&launcher, &"a".repeat(40), cx);
+    update(&launcher, run_tool("run-1"), cx);
+    wait(30, cx);
+    update(&launcher, finished_tool("run-1"), cx);
+    wait(2, cx);
+    say(&launcher, &"b".repeat(80), cx);
+
+    answer_first_prompt(
+        &launcher,
+        json!({"stopReason": "end_turn",
+            "usage": {"inputTokens": 5, "outputTokens": 129, "totalTokens": 134}}),
+        cx,
+    );
+    thread.read_with(cx, |thread, _| {
+        let turn = thread.last_turn.as_ref().expect("the turn's numbers");
+        assert_eq!(turn.generating, Some(Duration::from_secs(3)));
+        assert_eq!(turn.tokens_per_second(), Some(43.));
+        assert_eq!(turn.estimated_output_tokens, None);
+    });
+}
+
+#[gpui::test]
+async fn an_answer_beside_a_running_command_is_not_timed_with_it(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    wait(4, cx);
+    update(&launcher, run_tool("run-1"), cx);
+    wait(14, cx);
+    say(&launcher, &"a".repeat(40), cx);
+    wait(1, cx);
+    say(&launcher, &"b".repeat(40), cx);
+    answer_first_prompt(
+        &launcher,
+        json!({"stopReason": "end_turn",
+        "usage": {"inputTokens": 5, "outputTokens": 100, "totalTokens": 105}}),
+        cx,
+    );
+    thread.read_with(cx, |thread, _| {
+        let turn = thread.last_turn.as_ref().expect("the turn's numbers");
+        assert_eq!(turn.generating, Some(Duration::from_secs(5)));
+    });
+}
+
+#[gpui::test]
+async fn an_answer_to_a_steering_message_is_timed_from_when_it_was_taken(cx: &mut TestAppContext) {
+    let launcher = steering_agent("injected");
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    wait(4, cx);
+    update(&launcher, run_tool("run-1"), cx);
+    wait(14, cx);
+    send(&thread, "say queued", cx);
+    wait(2, cx);
+    say(&launcher, "queued", cx);
+    answer_first_prompt(
+        &launcher,
+        json!({"stopReason": "end_turn",
+        "usage": {"inputTokens": 5, "outputTokens": 100, "totalTokens": 105}}),
+        cx,
+    );
+    thread.read_with(cx, |thread, _| {
+        let turn = thread.last_turn.as_ref().expect("the turn's numbers");
+        assert_eq!(turn.generating, Some(Duration::from_secs(6)));
+    });
+}
+
+#[gpui::test]
+async fn an_answer_after_a_steered_tool_ends_is_timed_from_when_the_steering_was_taken(
+    cx: &mut TestAppContext,
+) {
+    let launcher = steering_agent("injected");
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    wait(4, cx);
+    update(&launcher, run_tool("run-1"), cx);
+    wait(14, cx);
+    send(&thread, "say queued", cx);
+    wait(1, cx);
+    update(&launcher, finished_tool("run-1"), cx);
+    wait(1, cx);
+    say(&launcher, "queued", cx);
+    answer_first_prompt(
+        &launcher,
+        json!({"stopReason": "end_turn",
+        "usage": {"inputTokens": 5, "outputTokens": 100, "totalTokens": 105}}),
+        cx,
+    );
+    thread.read_with(cx, |thread, _| {
+        let turn = thread.last_turn.as_ref().expect("the turn's numbers");
+        assert_eq!(turn.generating, Some(Duration::from_secs(6)));
+    });
+}
+
+#[gpui::test]
+async fn a_steering_before_a_tool_does_not_stretch_the_answers_time(cx: &mut TestAppContext) {
+    let launcher = steering_agent("injected");
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    wait(2, cx);
+    send(&thread, "steer early", cx);
+    wait(2, cx);
+    update(&launcher, run_tool("run-1"), cx);
+    wait(10, cx);
+    say(&launcher, "queued", cx);
+    answer_first_prompt(
+        &launcher,
+        json!({"stopReason": "end_turn",
+        "usage": {"inputTokens": 5, "outputTokens": 100, "totalTokens": 105}}),
+        cx,
+    );
+    thread.read_with(cx, |thread, _| {
+        let turn = thread.last_turn.as_ref().expect("the turn's numbers");
+        assert_eq!(turn.generating, Some(Duration::from_secs(4)));
+    });
+}
+
+#[gpui::test]
+async fn a_turn_that_used_no_tokens_has_no_line_of_numbers(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    send(&thread, "/compact", cx);
+    answer_first_prompt(
+        &launcher,
+        json!({"stopReason": "end_turn", "usage": {"inputTokens": 0, "outputTokens": 0,
+            "cachedReadTokens": 0, "cachedWriteTokens": 0, "totalTokens": 0}}),
+        cx,
+    );
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.last_turn.is_none());
+        assert!(
+            !thread
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, ThreadEntry::TurnEnd(_)))
+        );
+    });
+}
+
+#[gpui::test]
+async fn kiro_without_token_counts_gets_estimates(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start_with(Harness::KiroCli, None, None, &launcher, cx);
+    cx.run_until_parked();
+    send(&thread, "go", cx);
+    wait(2, cx);
+    say(&launcher, &"ж".repeat(40), cx);
+    update(
+        &launcher,
+        json!({"sessionUpdate": "session_info_update", "_meta": {"kiro": {
+            "kind": "turn_completion", "status": "completed",
+            "promptTurnSummaries": [{"usage": 0.5, "unit": "credit", "unitPlural": "credits"}],
+        }}}),
+        cx,
+    );
+    answer_first_prompt(&launcher, json!({"stopReason": "end_turn"}), cx);
+
+    thread.read_with(cx, |thread, _| {
+        let turn = thread.last_turn.as_ref().expect("the turn's numbers");
+        assert_eq!(turn.output_tokens, None);
+        assert_eq!(turn.estimated_output_tokens, Some(20));
+        assert_eq!(turn.tokens_per_second(), None);
+        assert_eq!(turn.estimated_tokens_per_second(), Some(10.));
+    });
+}
+
+#[gpui::test]
+async fn the_live_rate_holds_while_a_tool_runs(cx: &mut TestAppContext) {
+    let launcher = agent(|_, _| false);
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    let live =
+        |cx: &mut TestAppContext| thread.read_with(cx, |thread, _| thread.live_tokens_per_second());
+    wait(2, cx);
+    say(&launcher, &"a".repeat(80), cx);
+    assert_eq!(live(cx), Some(10.));
+    update(
+        &launcher,
+        json!({"sessionUpdate": "tool_call", "toolCallId": "run-1", "title": "Run",
+            "kind": "execute", "status": "in_progress"}),
+        cx,
+    );
+    wait(30, cx);
+    assert_eq!(live(cx), Some(10.), "a running tool generates nothing");
+    update(&launcher, finished_tool("run-1"), cx);
+    say(&launcher, &"b".repeat(4), cx);
+    assert_eq!(live(cx), Some(10.), "too little to tell the next rate");
+    wait(1, cx);
+    say(&launcher, &"b".repeat(156), cx);
+    assert_eq!(live(cx), Some(40.));
 }

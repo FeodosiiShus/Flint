@@ -1,37 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Deletes the Rust caches of this branch that a newer one replaces. GitHub keeps 10 GB for the
-# whole repository, and old copies push out caches that are still in use.
-#
-# With --keep-newest it runs after the new cache was saved. Without it, it runs before, for a
-# cache that is too large to be there twice.
-
-usage() {
-  echo "Usage: ${0##*/} [--keep-newest] CACHE_KEY" >&2
-  exit 2
-}
+# Deletes the caches of main that a newer one replaces. GitHub keeps 10 GB for the whole
+# repository, and old copies push out caches that are still in use.
 
 : "${GITHUB_REPOSITORY:?This script is for GitHub Actions}"
-: "${GITHUB_REF:?This script is for GitHub Actions}"
-kept=0
-if [[ "${1:-}" == "--keep-newest" ]]; then
-  kept=1
-  shift
-fi
-[[ $# -eq 1 && "$1" != -* ]] || usage
+[[ $# -eq 1 || $# -eq 2 ]] || {
+  echo "Usage: ${0##*/} KEY_PREFIX [KEY_THAT_REPLACES_THEM]" >&2
+  exit 2
+}
+replacement="${2:-}"
 
 caches="$(gh api --paginate --method GET "repos/${GITHUB_REPOSITORY}/actions/caches" \
-  --raw-field ref="${GITHUB_REF}" --raw-field key="v0-rust-$1-" --field per_page=100 \
-  --raw-field sort=created_at --raw-field direction=desc \
-  --jq '.actions_caches[] | "\(.id) \(.created_at) \(.key)"')"
-while read -r id created_at key; do
-  [[ -n "${id}" ]] || continue
-  if [[ "${kept}" -gt 0 ]]; then
-    kept=$((kept - 1))
-    echo "Keeping ${key}, saved at ${created_at}"
-    continue
-  fi
-  echo "Deleting ${key}, saved at ${created_at}"
+  --raw-field ref=refs/heads/main --raw-field key="$1" --field per_page=100 \
+  --jq '.actions_caches[] | "\(.id) \(.key)"')"
+if [[ -n "${replacement}" ]] && ! awk '{print $2}' <<<"${caches}" | grep -qxF "${replacement}"; then
+  echo "::error::${replacement} was not saved, so the older caches stay"
+  exit 1
+fi
+while read -r id key; do
+  [[ -n "${id}" && "${key}" != "${replacement}" ]] || continue
+  echo "Deleting ${key}"
   gh api --method DELETE "repos/${GITHUB_REPOSITORY}/actions/caches/${id}"
 done <<<"${caches}"

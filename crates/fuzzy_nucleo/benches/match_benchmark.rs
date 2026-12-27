@@ -227,6 +227,7 @@ fn generate_path_strings(count: usize) -> &'static [String] {
     Box::leak(paths)
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn generate_nucleo_path_candidates(
     paths: &'static [String],
 ) -> Vec<fuzzy_nucleo::PathMatchCandidate<'static>> {
@@ -242,6 +243,7 @@ fn generate_nucleo_path_candidates(
         .collect()
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn generate_fuzzy_path_candidates(
     paths: &'static [String],
 ) -> Vec<fuzzy::PathMatchCandidate<'static>> {

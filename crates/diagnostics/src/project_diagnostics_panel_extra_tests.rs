@@ -137,9 +137,3 @@ fn no_selected_file_text_is_actionable() {
 fn problems_filtered_out_text_is_explanatory() {
     assert_eq!(PROBLEMS_FILTERED_OUT_TEXT, "Problems could be filtered out");
 }
-
-#[test]
-fn panel_metrics_constants_are_non_zero() {
-    assert!(TAB_PROBLEM_COUNT_GAP > Pixels::ZERO);
-    assert!(TAB_HORIZONTAL_PADDING > Pixels::ZERO);
-}

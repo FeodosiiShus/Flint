@@ -1,8 +1,14 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 6313 lines")
+)]
 use std::{
     any::{Any, TypeId},
-    cell::RefCell,
+    borrow::Cow,
+    cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},
-    ops::Range,
+    hash::{DefaultHasher, Hash as _, Hasher as _},
+    ops::{Deref, Range},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -22,36 +28,62 @@ use futures::future::LocalBoxFuture;
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Image, SharedString, Task};
 use language::LanguageRegistry;
 use markdown::Markdown;
+use memchr::memmem;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use util::ResultExt as _;
 
 use crate::{
-    acp::{self, AcpConnection, AgentCommand, AgentEvent, AgentEvents, AgentLauncher},
+    acp::{
+        self, AcpConnection, AgentCommand, AgentEvent, AgentEvents, AgentLauncher, StartOutcome,
+    },
     harness::Harness,
 };
 
 mod activity;
+mod agent_file;
+mod agent_image;
 pub mod child_sessions;
 pub mod claude;
+pub(crate) mod command_changes;
+pub(crate) mod command_summary;
 pub mod elicitation;
 pub mod keywords;
 pub mod kiro;
 pub mod mentions;
+pub(crate) mod message_answer;
 pub mod message_queue;
 pub mod omp;
+mod printed_text;
+mod retry;
 pub mod sessions;
+mod steering;
 mod streaming_text;
+mod text_search;
 mod transcript;
 pub(crate) mod transcript_tail;
+pub(crate) mod working_folder;
 
-use activity::{Loading, MidTurnMessages, RunningTurn, SentMessage};
+use activity::{
+    Generated, Loading, MidTurnMessages, RunningTurn, SentMessage, estimated_argument_tokens,
+    estimated_tokens,
+};
+#[cfg(test)]
+pub(crate) use agent_file::HASHED_FILES;
+use agent_file::files_of;
+pub use agent_file::{AgentFile, FileKind, FileSource};
+pub use agent_image::{AgentImage, decode_picture, size_in};
 use child_sessions::ChildSessions;
 use mentions::MentionDelivery;
 use message_queue::{MessageQueue, UserMessage};
+use printed_text::PrintedText;
+pub(crate) use printed_text::printed;
 use sessions::{AgentFeatures, PastSession};
 use streaming_text::StreamingText;
-use transcript::Transcript;
+use text_search::{
+    as_claude_shows, common_end, common_start, finder_of, only_place, only_place_of, shared_lines,
+};
+use transcript::{MIN_ESTIMATED_TOKENS, MIN_GENERATING, Transcript};
 use transcript_tail::TranscriptTail;
 
 /// A request that sets an option, answered with the agent's options after it.
@@ -69,6 +101,14 @@ pub enum ThreadStatus {
     NeedsApproval,
     Failed(SharedString),
     Closed(SharedString),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TitleSource {
+    FirstMessage,
+    Agent,
+    Generated,
+    User,
 }
 
 impl ThreadStatus {
@@ -105,6 +145,24 @@ pub enum ThreadEntry {
     Subagent(SharedString),
 }
 
+impl ThreadEntry {
+    pub(crate) fn may_have_run_a_command(&self) -> bool {
+        matches!(self, ThreadEntry::Tool(tool) if tool.may_have_run_a_command())
+    }
+
+    pub(crate) fn holds_subagents(&self) -> bool {
+        match self {
+            ThreadEntry::Tool(tool) => !tool.reading(ToolEntry::subagents).is_empty(),
+            ThreadEntry::Subagent(_) => true,
+            ThreadEntry::User { .. }
+            | ThreadEntry::Assistant { .. }
+            | ThreadEntry::Thought { .. }
+            | ThreadEntry::Notice { .. }
+            | ThreadEntry::TurnEnd(_) => false,
+        }
+    }
+}
+
 /// What one turn took, as the agent reports it when the turn ends.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TurnStats {
@@ -117,12 +175,31 @@ pub struct TurnStats {
     pub cost: Option<f64>,
     /// Kiro bills turns in credits instead of money.
     pub credits: Option<f64>,
+    #[serde(default)]
+    pub generating: Option<Duration>,
+    #[serde(default)]
+    pub estimated_output_tokens: Option<u64>,
 }
 
 impl TurnStats {
     pub fn tokens_per_second(&self) -> Option<f64> {
-        let output_tokens = self.output_tokens.filter(|tokens| *tokens > 0)? as f64;
-        let seconds = self.duration.as_secs_f64();
+        self.rate_of(self.output_tokens)
+    }
+
+    pub fn estimated_tokens_per_second(&self) -> Option<f64> {
+        self.rate_of(
+            self.estimated_output_tokens
+                .filter(|tokens| *tokens as f64 >= MIN_ESTIMATED_TOKENS),
+        )
+    }
+
+    fn rate_of(&self, output_tokens: Option<u64>) -> Option<f64> {
+        let output_tokens = output_tokens.filter(|tokens| *tokens > 0)? as f64;
+        let generating = match self.generating {
+            Some(generating) => (generating >= MIN_GENERATING).then_some(generating)?,
+            None => self.duration,
+        };
+        let seconds = generating.as_secs_f64();
         (seconds > 0.).then(|| output_tokens / seconds)
     }
 }
@@ -141,7 +218,8 @@ pub struct ToolEntry {
     pub status: ToolCallStatus,
     pub paths: Vec<PathBuf>,
     pub diffs: Vec<ComputedDiff>,
-    pub output: Option<SharedString>,
+    /// What the agent printed, assembled only when read.
+    pub output: Option<ToolOutput>,
     /// The agent's own result data. omp's `task` tool reports its subagents
     /// here while they run.
     pub raw_output: Option<Value>,
@@ -151,6 +229,14 @@ pub struct ToolEntry {
     pub tool_name: Option<SharedString>,
     /// Why a failed tool did not do its work, when it did not simply go wrong.
     pub failure: Option<ToolFailure>,
+    /// Whether the tool goes on without a turn, as a command the agent runs in the background.
+    pub background: bool,
+    /// The line of the file the tool is about, counted from 1.
+    pub line: Option<u32>,
+    /// The pictures it returned.
+    pub images: Vec<AgentImage>,
+    /// The files its content names. See [`Self::sent_files`] for the rest.
+    pub files: Vec<AgentFile>,
     pub readings: ToolReadings,
 }
 
@@ -159,7 +245,6 @@ pub struct ToolEntry {
 #[derive(Default)]
 pub struct ToolReadings {
     readings: RefCell<Vec<(TypeId, Rc<dyn Any>)>>,
-    streamed_output: RefCell<String>,
 }
 
 impl std::fmt::Debug for ToolReadings {
@@ -192,8 +277,153 @@ pub enum ToolFailure {
     Denied,
 }
 
+/// A tool's output as the agent streams it: pieces are appended to the printed text once and
+/// only assembled into a string when something reads it.
+pub struct ToolOutput {
+    printed: PrintedText,
+    shared: OnceCell<Option<SharedString>>,
+    #[cfg(test)]
+    assemblies: std::cell::Cell<u64>,
+}
+
+impl ToolOutput {
+    fn replace(&mut self, text: &str) {
+        self.printed.clear();
+        self.printed.push(text);
+        self.printed.keep_last(MAX_TOOL_OUTPUT_BYTES);
+        self.shared = OnceCell::new();
+    }
+
+    fn append(&mut self, delta: &str) {
+        if self.printed.as_str().is_empty()
+            && let Some(output) = self.shared.take().flatten()
+        {
+            self.printed.push(&output);
+        }
+        self.shared = OnceCell::new();
+        self.printed.push(delta);
+        let max = MAX_TOOL_OUTPUT_BYTES;
+        if self.printed.current_line_len() >= max || self.printed.len() > max + max / 2 {
+            self.printed.keep_last(max);
+        }
+    }
+
+    /// The output as it is shown, assembled at most once until it changes.
+    pub fn as_ref(&self) -> Option<&SharedString> {
+        self.shared
+            .get_or_init(|| {
+                #[cfg(test)]
+                self.assemblies.set(self.assemblies.get() + 1);
+                let text = self.printed.last(MAX_TOOL_OUTPUT_BYTES);
+                (!text.trim().is_empty()).then(|| SharedString::from(text))
+            })
+            .as_ref()
+    }
+
+    /// The output as it is shown, or `None` until it has anything to show.
+    pub fn as_deref(&self) -> Option<&str> {
+        self.as_ref().map(SharedString::as_str)
+    }
+
+    /// The output as it is shown, taken out of the tool.
+    pub fn into_shared(self) -> Option<SharedString> {
+        match self.shared.into_inner() {
+            Some(output) => output,
+            None => {
+                let text = self.printed.last(MAX_TOOL_OUTPUT_BYTES);
+                (!text.trim().is_empty()).then(|| SharedString::from(text))
+            }
+        }
+    }
+
+    fn is_empty_state(&self) -> bool {
+        self.printed.is_empty_state() && self.shared.get().is_none_or(Option::is_none)
+    }
+
+    #[cfg(test)]
+    pub(super) fn assemblies(&self) -> u64 {
+        self.assemblies.get()
+    }
+}
+
+impl Default for ToolOutput {
+    fn default() -> Self {
+        Self {
+            printed: PrintedText::default(),
+            shared: OnceCell::new(),
+            #[cfg(test)]
+            assemblies: std::cell::Cell::new(0),
+        }
+    }
+}
+
+impl Clone for ToolOutput {
+    fn clone(&self) -> Self {
+        let mut cloned = Self::default();
+        cloned.shared = OnceCell::from(
+            self.shared
+                .get()
+                .cloned()
+                .unwrap_or_else(|| self.as_ref().cloned()),
+        );
+        cloned
+    }
+}
+
+impl PartialEq for ToolOutput {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_ref() == other.as_ref()
+    }
+}
+
+impl std::fmt::Debug for ToolOutput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.as_ref(), formatter)
+    }
+}
+
+impl std::fmt::Display for ToolOutput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_deref().unwrap_or_default())
+    }
+}
+
+impl Deref for ToolOutput {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_deref().unwrap_or_default()
+    }
+}
+
+impl From<SharedString> for ToolOutput {
+    fn from(text: SharedString) -> Self {
+        Self {
+            shared: OnceCell::from(Some(text)),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<String> for ToolOutput {
+    fn from(text: String) -> Self {
+        Self::from(SharedString::from(text))
+    }
+}
+
+impl From<&str> for ToolOutput {
+    fn from(text: &str) -> Self {
+        Self::from(SharedString::from(text))
+    }
+}
+
+impl From<ToolOutput> for SharedString {
+    fn from(output: ToolOutput) -> Self {
+        output.into_shared().unwrap_or_default()
+    }
+}
+
 impl ToolEntry {
-    /// What `read` makes of the tool, worked out once until the tool changes.
     pub fn reading<Reading: 'static, Read: Fn(&Self) -> Reading + 'static>(
         &self,
         read: Read,
@@ -218,32 +448,54 @@ impl ToolEntry {
     }
 
     fn forget_readings(&mut self) {
-        let streamed = std::mem::take(&mut *self.readings.streamed_output.borrow_mut());
         self.readings = ToolReadings::default();
-        *self.readings.streamed_output.borrow_mut() = streamed;
+    }
+
+    /// Whether `text` is not output but tells the model that the user turned the tool down.
+    fn note_refusal(&mut self, text: &str) -> bool {
+        let refusal = claude::refusal(text);
+        self.failure = self.failure.or(refusal);
+        refusal.is_some()
+    }
+
+    fn note_background_notice(&mut self, text: &str) -> bool {
+        if claude::background_notice(text) {
+            self.background = true;
+            true
+        } else {
+            false
+        }
     }
 
     fn replace_streamed_output(&mut self, text: &str) {
-        let mut buffer = self.readings.streamed_output.borrow_mut();
-        buffer.clear();
-        buffer.push_str(text);
-        trim_tool_output(&mut buffer);
-        self.output = (!buffer.trim().is_empty()).then(|| SharedString::from(buffer.as_str()));
+        if self.note_background_notice(text) || self.note_refusal(text) {
+            return;
+        }
+        let mut output = self.output.take().unwrap_or_default();
+        output.replace(text);
+        self.output = (!output.is_empty_state()).then_some(output);
     }
 
     fn append_streamed_output(&mut self, delta: &str) {
-        if delta.is_empty() {
+        if delta.is_empty() || self.note_background_notice(delta) || self.note_refusal(delta) {
             return;
         }
-        let mut buffer = self.readings.streamed_output.borrow_mut();
-        if buffer.is_empty()
-            && let Some(output) = &self.output
-        {
-            buffer.push_str(output);
+        let is_empty = {
+            let output = self.output.get_or_insert_with(ToolOutput::default);
+            output.append(delta);
+            output.is_empty_state()
+        };
+        if is_empty {
+            self.output = None;
         }
-        buffer.push_str(delta);
-        trim_tool_output(&mut buffer);
-        self.output = (!buffer.trim().is_empty()).then(|| SharedString::from(buffer.as_str()));
+    }
+
+    fn may_have_run_a_command(&self) -> bool {
+        matches!(self.kind, ToolKind::Execute | ToolKind::Other)
+            && matches!(
+                self.status,
+                ToolCallStatus::Completed | ToolCallStatus::Failed
+            )
     }
 
     pub fn subagents(&self) -> Vec<Subagent> {
@@ -267,16 +519,26 @@ impl ToolEntry {
 
     /// Returns whether the tool was open.
     fn cancel_if_open(&mut self) -> bool {
-        let is_open = matches!(
-            self.status,
-            ToolCallStatus::Pending | ToolCallStatus::InProgress
-        );
+        // Agents report a command as completed once it is in the background.
+        let is_open = std::mem::take(&mut self.background)
+            || matches!(
+                self.status,
+                ToolCallStatus::Pending | ToolCallStatus::InProgress
+            );
         if is_open {
             self.status = ToolCallStatus::Failed;
-            self.failure = Some(ToolFailure::Cancelled);
+            self.failure = self.failure.or(Some(ToolFailure::Cancelled));
             self.name_failed_edit();
         }
         is_open
+    }
+
+    fn drop_image_copies(&mut self) {
+        if !self.images.is_empty()
+            && let Some(raw_output) = &mut self.raw_output
+        {
+            agent_image::drop_copies(raw_output, &self.images);
+        }
     }
 
     fn name_failed_edit(&mut self) {
@@ -337,6 +599,7 @@ pub struct Subagent {
     pub output: Option<String>,
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn subagents_of(raw_output: &Value) -> Vec<Subagent> {
     let Some(details) = raw_output.get("details") else {
         return Vec::new();
@@ -380,15 +643,16 @@ fn subagents_of(raw_output: &Value) -> Vec<Subagent> {
             None => name,
         })
     };
+    let duration = |value: &Value| {
+        number(value, "durationMs")
+            .filter(|milliseconds| *milliseconds > 0)
+            .map(Duration::from_millis)
+    };
     let last_output = |progress: &Value| {
-        let has_ended = matches!(
-            progress.get("status").and_then(Value::as_str),
-            Some("completed" | "failed" | "aborted")
-        );
         let newest_first = progress
             .get("recentOutput")
             .and_then(Value::as_array)
-            .filter(|lines| has_ended && !lines.is_empty())?;
+            .filter(|lines| !lines.is_empty())?;
         let lines = newest_first
             .iter()
             .rev()
@@ -431,7 +695,7 @@ fn subagents_of(raw_output: &Value) -> Vec<Subagent> {
                     .pointer("/usage/cost/total")
                     .and_then(Value::as_f64)
             }),
-            duration: number(progress, "durationMs").map(Duration::from_millis),
+            duration: duration(progress),
             model: model(progress),
             thinking: text(progress, "resolvedThinkingLevel"),
             role: text(progress, "modelRole"),
@@ -501,8 +765,8 @@ fn subagents_of(raw_output: &Value) -> Vec<Subagent> {
         if let Some(tokens) = number(result, "tokens") {
             subagent.tokens = tokens;
         }
-        if let Some(duration) = number(result, "durationMs") {
-            subagent.duration = Some(Duration::from_millis(duration));
+        if let Some(duration) = duration(result) {
+            subagent.duration = Some(duration);
         }
         if let Some(model) = model(result) {
             subagent.model = Some(model);
@@ -545,6 +809,24 @@ impl FileDiff {
         self.old_text.as_ref().map_or(0, String::len) + self.new_text.len()
     }
 
+    /// Whether the text is the one it was. An empty one may be of a file that was moved here.
+    fn is_as_before(&self) -> bool {
+        !self.new_text.is_empty() && self.old_text.as_ref() == Some(&self.new_text)
+    }
+
+    fn as_claude_shows(&self) -> Option<Self> {
+        let old_text = self.old_text.as_deref().map(as_claude_shows);
+        let new_text = as_claude_shows(&self.new_text);
+        if !matches!(old_text, Some(Cow::Owned(_))) && matches!(new_text, Cow::Borrowed(_)) {
+            return None;
+        }
+        Some(Self {
+            path: self.path.clone(),
+            old_text: old_text.map(Cow::into_owned),
+            new_text: new_text.into_owned(),
+        })
+    }
+
     /// The unified diff, one entry per line, with a header before each hunk.
     pub fn lines(&self) -> Vec<DiffLine> {
         self.lines_after(Some(0))
@@ -552,7 +834,17 @@ impl FileDiff {
 
     fn lines_after(&self, lines_before: Option<usize>) -> Vec<DiffLine> {
         let old_text = self.old_text.as_deref().unwrap_or("");
-        let patch = diffy::create_patch(old_text, &self.new_text);
+        let new_text = self.new_text.as_str();
+        // The last line of an excerpt is not another one because more lines follow it.
+        let is_cut = |text: &str| !text.is_empty() && !text.ends_with('\n');
+        let ended = (is_cut(old_text) && is_cut(new_text))
+            .then(|| (format!("{old_text}\n"), format!("{new_text}\n")));
+        let (old_text, new_text) = ended
+            .as_ref()
+            .map_or((old_text, new_text), |(old_text, new_text)| {
+                (old_text.as_str(), new_text.as_str())
+            });
+        let patch = diffy::create_patch(old_text, new_text);
         let mut lines = Vec::new();
         for hunk in patch.hunks() {
             lines.push(DiffLine::Hunk(match lines_before {
@@ -619,6 +911,10 @@ pub struct ComputedDiff {
     pub added: usize,
     pub removed: usize,
     pub state: DiffState,
+    /// The line where the text is, if the agent told it.
+    line: Option<u32>,
+    /// The path the file had before it was renamed to the diff's.
+    pub(crate) renamed_from: Option<PathBuf>,
 }
 
 impl ComputedDiff {
@@ -639,16 +935,19 @@ impl ComputedDiff {
             added,
             removed,
             state: DiffState::Ready,
+            line: None,
+            renamed_from: None,
         }
     }
 
     /// Leaves the texts [`DiffState::Pending`] for the thread to diff in the
     /// background: diffing takes long enough to stall the window. The largest
     /// are never diffed.
-    pub(crate) fn deferred(file: FileDiff) -> Self {
+    pub(crate) fn deferred(file: impl Into<Arc<FileDiff>>) -> Self {
+        let file = file.into();
         let size = file.size();
         if size == 0 {
-            return Self::new(file);
+            return Self::computed(file);
         }
         let (state, note) = if size > MAX_DIFF_BYTES {
             (
@@ -662,11 +961,13 @@ impl ComputedDiff {
             (DiffState::Pending, "Comparing…".to_string())
         };
         Self {
-            file: Arc::new(file),
+            file,
             lines: Arc::from([DiffLine::Hunk(note)]),
             added: 0,
             removed: 0,
             state,
+            line: None,
+            renamed_from: None,
         }
     }
 
@@ -680,6 +981,26 @@ impl ComputedDiff {
             self.removed = previous.removed;
         }
         self
+    }
+
+    /// A file that moved to the diff's path. One whose text is the same has no lines to
+    /// compare, however large it is.
+    fn renamed(file: FileDiff, renamed_from: Option<PathBuf>) -> Self {
+        let mut diff = if file.old_text.as_ref() == Some(&file.new_text) {
+            Self {
+                file: Arc::new(file),
+                lines: Arc::from([]),
+                added: 0,
+                removed: 0,
+                state: DiffState::Ready,
+                line: None,
+                renamed_from: None,
+            }
+        } else {
+            Self::deferred(file)
+        };
+        diff.renamed_from = renamed_from;
+        diff
     }
 
     fn joined(edits: &[&Self]) -> Self {
@@ -720,6 +1041,8 @@ impl ComputedDiff {
             } else {
                 DiffState::Ready
             },
+            line: None,
+            renamed_from: None,
         }
     }
 
@@ -901,10 +1224,10 @@ pub(crate) fn folder_is_gone(directory: &Path) -> String {
 /// told here; `cx.notify` tells of everything else, such as the status.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ThreadEvent {
-    /// An entry was added at the end of [`AgentThread::entries`]; told once for
-    /// each. All changes of one batch are made by then, so a listener counts
-    /// the entries it was told of instead of asking for their number.
-    NewEntry,
+    /// The entry at this index was added at the end of [`AgentThread::entries`];
+    /// told once for each. All changes of one batch are made by then, so more
+    /// entries can follow it already.
+    NewEntry(usize),
     /// The entry at this index changed, or what the thread shows with it: its
     /// tool's permission, its subagent. An answer's markdown tells itself when
     /// it shows more of the entry's text.
@@ -926,6 +1249,10 @@ pub enum ThreadEvent {
     StatusChanged,
     TitleChanged,
     TurnFinished,
+    /// A subagent has finished a command or its work, which may have changed files.
+    SubagentRanCommand,
+    /// [`AgentThread::work_evidence`] is another.
+    WorkingFolderMoved,
     /// Kiro's `/spawn`: `prompt` runs in a new session with the same agent.
     SpawnSession {
         prompt: String,
@@ -949,6 +1276,9 @@ pub struct StartOptions {
     pub command: AgentCommand,
     pub directory: PathBuf,
     pub model: Option<SharedString>,
+    pub effort: Option<SharedString>,
+    /// The access mode picked before the session started, instead of the default one.
+    pub mode: Option<SharedString>,
     pub client_version: String,
 }
 
@@ -965,6 +1295,15 @@ fn client_meta_for(
     }
 }
 
+/// The limits of the account an agent uses, as the agent reports them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AgentQuota {
+    /// Empty when the agent was asked and has no numbers.
+    pub pools: Vec<schema::QuotaPool>,
+    /// The agent has not told newer numbers for [`QUOTA_STALE_AFTER`].
+    pub is_stale: bool,
+}
+
 /// An agent started for a question of its own, without a session. It ends when this is dropped.
 struct BriefAgent {
     connection: Rc<AcpConnection>,
@@ -978,12 +1317,14 @@ async fn start_brief_agent(
     launcher: &dyn AgentLauncher,
     executor: &gpui::BackgroundExecutor,
 ) -> Result<BriefAgent> {
-    let transport = launcher.launch(&options.command, &options.directory, executor)?;
+    let command = launcher.resolve(options.command.clone(), executor).await?;
+    let transport = launcher.launch(&command, &options.directory, executor)?;
     let (connection, events) = AcpConnection::new(transport, executor);
     let initialize = connection
         .initialize(
             options.client_version.clone(),
             client_meta_for(options.harness, &launcher.home_directory()),
+            false,
         )
         .await?;
     acp::ensure_supported_protocol(&initialize)?;
@@ -1026,20 +1367,29 @@ impl std::fmt::Display for SignInRequired {
 
 impl std::error::Error for SignInRequired {}
 
+pub(crate) struct AgentOffer {
+    pub models: ThreadOption,
+    pub access: Option<ThreadOption>,
+    pub effort_model: SharedString,
+    pub effort: Option<ThreadOption>,
+}
+
 /// The models `harness` offers. An error that means the user has to sign in
 /// first can be downcast to [`SignInRequired`].
 pub(crate) async fn probe_model_option(
     harness: Harness,
     command: AgentCommand,
     directory: PathBuf,
+    model: Option<SharedString>,
     client_version: String,
     launcher: Arc<dyn AgentLauncher>,
     executor: &gpui::BackgroundExecutor,
-) -> Result<Option<ThreadOption>> {
+) -> Result<Option<AgentOffer>> {
     request_model_option(
         harness,
         command,
         directory,
+        model,
         client_version,
         launcher,
         executor,
@@ -1058,21 +1408,30 @@ async fn request_model_option(
     harness: Harness,
     command: AgentCommand,
     directory: PathBuf,
+    model: Option<SharedString>,
     client_version: String,
     launcher: Arc<dyn AgentLauncher>,
     executor: &gpui::BackgroundExecutor,
-) -> Result<Option<ThreadOption>> {
+) -> Result<Option<AgentOffer>> {
     if harness == Harness::KiroCli
+        && model.is_none()
         && let Some(models) =
             kiro::list_models(&command, &directory, launcher.as_ref(), executor).await?
     {
-        return Ok(Some(models));
+        return Ok(Some(AgentOffer {
+            models,
+            access: None,
+            effort_model: SharedString::default(),
+            effort: None,
+        }));
     }
     let options = StartOptions {
         harness,
         command,
         directory: directory.clone(),
         model: None,
+        effort: None,
+        mode: None,
         client_version,
     };
     let mut agent = start_brief_agent(&options, launcher.as_ref(), executor).await?;
@@ -1102,14 +1461,19 @@ async fn request_model_option(
     if harness == Harness::Omp {
         omp::decorate_options(&mut options);
     }
-    let mut model = Ok(options
-        .into_iter()
-        .find(|option| option.category == OptionCategory::Model));
-    if harness == Harness::KiroCli && matches!(model, Ok(None)) {
-        model = kiro::models_to_come(&mut agent.events, &session_id, executor)
-            .await
-            .map(Some);
-    }
+    let options = if harness == Harness::KiroCli
+        && options
+            .iter()
+            .all(|option| option.category != OptionCategory::Model)
+    {
+        kiro::options_with_models_to_come(&mut agent.events, &session_id, executor).await
+    } else {
+        Ok(options)
+    };
+    let offer = match options {
+        Ok(options) => Ok(agent_offer(harness, &connection, &session_id, options, model).await),
+        Err(error) => Err(error),
+    };
     let features = AgentFeatures::from_initialize(&agent.initialize);
     let cleanup = async {
         if features.delete {
@@ -1136,7 +1500,94 @@ async fn request_model_option(
             log::warn!("{} did not remove the session of a probe", harness.name());
         }
     }
-    model
+    offer
+}
+
+async fn agent_offer(
+    harness: Harness,
+    connection: &AcpConnection,
+    session_id: &schema::SessionId,
+    mut options: Vec<ThreadOption>,
+    model: Option<SharedString>,
+) -> Option<AgentOffer> {
+    let models = options
+        .iter()
+        .find(|option| option.category == OptionCategory::Model)
+        .cloned()?;
+    // Kiro's choices are only complete in a session of its own.
+    let access = access_option(harness, &options)
+        .filter(|_| harness != Harness::KiroCli)
+        .cloned();
+    let asked = model
+        .and_then(|model| {
+            models
+                .choices
+                .iter()
+                .find(|choice| choice.value == model || choice.name == model)
+        })
+        .map(|choice| choice.value.clone());
+    let mut effort_model = asked.clone().unwrap_or_else(|| models.current.clone());
+    if let Some(asked) = asked.filter(|asked| *asked != models.current) {
+        match select_probed_model(harness, connection, session_id, &models, &asked).await {
+            Ok(Some(changed_options)) => options = changed_options,
+            Ok(None) => {}
+            Err(error) => {
+                log::warn!(
+                    "{} did not take the model {asked}: {error:#}",
+                    harness.name()
+                );
+                effort_model = SharedString::default();
+            }
+        }
+    }
+    let effort = options
+        .into_iter()
+        .find(|option| option.category == OptionCategory::Thinking && !option.choices.is_empty())
+        .filter(|_| !effort_model.is_empty());
+    Some(AgentOffer {
+        models,
+        access,
+        effort_model,
+        effort,
+    })
+}
+
+async fn select_probed_model(
+    harness: Harness,
+    connection: &AcpConnection,
+    session_id: &schema::SessionId,
+    models: &ThreadOption,
+    model: &str,
+) -> Result<Option<Vec<ThreadOption>>> {
+    match models.source {
+        OptionSource::ConfigOption => {
+            let response = connection
+                .request::<_, schema::SetSessionConfigOptionResponse>(
+                    AGENT_METHOD_NAMES.session_set_config_option,
+                    schema::SetSessionConfigOptionRequest::new(
+                        session_id.clone(),
+                        models.id.to_string(),
+                        model,
+                    ),
+                )
+                .await?;
+            let mut options = thread_options(&response.config_options, None);
+            if harness == Harness::KiroCli {
+                kiro::decorate_options(&mut options, &response.config_options);
+            }
+            Ok(Some(options))
+        }
+        OptionSource::LegacyModel => {
+            connection
+                .request::<_, Value>(
+                    SET_MODEL_METHOD,
+                    serde_json::json!({"sessionId": session_id.0.as_ref(), "modelId": model}),
+                )
+                .await?;
+            Ok(None)
+        }
+        OptionSource::LegacyMode => Ok(None),
+    }
 }
 
 const PROBE_CLEANUP_TIME: Duration = Duration::from_secs(2);
@@ -1144,6 +1595,8 @@ const PROBE_CLEANUP_TIME: Duration = Duration::from_secs(2);
 pub const UNTITLED: &str = "New session";
 /// How often omp's subscription numbers are fetched while nothing happens.
 const QUOTA_REFRESH_INTERVAL: Duration = Duration::from_secs(120);
+/// One failed refresh says little, so the numbers are called old only later.
+const QUOTA_STALE_AFTER: Duration = Duration::from_secs(300);
 const OMP_USAGE_METHOD: &str = "_omp/usage";
 /// The steering extension Claude Code, Codex and omp advertise in their
 /// `initialize` `_meta`: a message sent during a turn joins that turn.
@@ -1152,18 +1605,23 @@ const STEERING_METHOD: &str = "_session/steering";
 const SET_MODEL_METHOD: &str = "session/set_model";
 /// The most agent events applied between two redraws.
 const EVENT_BATCH_SIZE: usize = 256;
-const LIVE_RATE_MIN_ELAPSED: Duration = Duration::from_millis(250);
-const LIVE_RATE_MIN_CHARS: u64 = 4;
+const LIVE_RATE_MIN_TOKENS: f64 = 1.;
 
 pub(in crate::thread) struct TranscriptState {
     entries: Vec<ThreadEntry>,
     user_images: HashMap<usize, Vec<Arc<Image>>>,
+    user_image_numbers: HashMap<usize, Vec<usize>>,
+    attachments: transcript::AnswerAttachments,
     plan: Vec<PlanItem>,
     permissions: Vec<PendingPermission>,
     elicitations: Vec<elicitation::Elicitation>,
     children: ChildSessions,
     changed_files: Vec<ComputedDiff>,
     changed_file_sources: Vec<ChangedFileSource>,
+    renamed_sources: Vec<(PathBuf, ChangedFileSource)>,
+    recorded_changes: omp::change_log::RecordedChanges,
+    command_changes: command_changes::CommandChanges,
+    committed_edits: HashMap<PathBuf, CommittedFile>,
     context: Option<ContextUsage>,
     context_percent: Option<f64>,
     last_turn: Option<TurnStats>,
@@ -1174,6 +1632,161 @@ pub(in crate::thread) struct TranscriptState {
     reported_message: Option<(usize, Option<String>)>,
     turn_credits: Option<f64>,
     kiro: Option<kiro::KiroSessionSnapshot>,
+}
+
+pub(crate) struct UncommittedFile {
+    pub(crate) path: PathBuf,
+    edits: Vec<Arc<FileDiff>>,
+    /// The hashes of the texts omp has written, whose one edit goes from the first to the last.
+    written: Vec<u64>,
+    /// How many times omp had written the file when git took its last text back.
+    taken_back_after: Option<usize>,
+}
+
+/// What of a file's edits the last commit has.
+#[derive(Default)]
+struct CommittedFile {
+    edits: Vec<Arc<FileDiff>>,
+    /// See [`UncommittedFile::taken_back_after`].
+    taken_back_after: Option<usize>,
+}
+
+impl UncommittedFile {
+    /// The file as it is when nothing in it differs from the last commit, which has `text`. That
+    /// is another text than omp wrote after git took the change back.
+    pub(crate) fn as_committed(mut self, text: Option<&str>) -> Self {
+        if !self.written.is_empty()
+            && let Some(text) = text
+            && let Some(edit) = self.edits.first()
+            && edit.new_text != text
+        {
+            self.taken_back_after = Some(self.written.len());
+            self.edits = vec![Arc::new(FileDiff {
+                path: edit.path.clone(),
+                old_text: edit.old_text.clone(),
+                new_text: text.to_string(),
+            })];
+        }
+        self
+    }
+
+    /// The file with only those of its edits that are in `text`, the one of the last commit.
+    pub(crate) fn committed_in(mut self, text: &str) -> Option<Self> {
+        if !self.written.is_empty() {
+            let edit = self.edits.first()?;
+            let committed = FileDiff {
+                path: edit.path.clone(),
+                old_text: edit.old_text.clone(),
+                new_text: text.to_string(),
+            };
+            self.edits = vec![Arc::new(committed)];
+            return self.written.contains(&hash_of(text)).then_some(self);
+        }
+        let shown_text = as_claude_shows(text);
+        let mut excerpts = Vec::new();
+        // Kept with the excerpts, so that none of the pointers is used again.
+        let mut known: HashMap<*const FileDiff, (Arc<FileDiff>, bool)> = HashMap::default();
+        let mut committed = 0;
+        for (index, edit) in self.edits.iter().enumerate() {
+            add_excerpt(&mut excerpts, index, edit);
+            let is_committed = excerpts.iter().all(|excerpt| {
+                let (_, is_committed) =
+                    known.entry(Arc::as_ptr(&excerpt.file)).or_insert_with(|| {
+                        let is_committed = excerpt.is_written_in(text, &shown_text);
+                        (excerpt.file.clone(), is_committed)
+                    });
+                *is_committed
+            });
+            if is_committed {
+                committed = index + 1;
+            }
+        }
+        self.edits.truncate(committed);
+        (committed > 0).then_some(self)
+    }
+}
+
+/// A file some of whose edits are committed, which therefore are not listed.
+pub(crate) struct HiddenFile {
+    committed: UncommittedFile,
+    /// The edits made since, which are listed.
+    later: Vec<Arc<FileDiff>>,
+}
+
+impl HiddenFile {
+    pub(crate) fn path(&self) -> &Path {
+        &self.committed.path
+    }
+
+    /// For a file that is not as in the last commit: what of its hidden edits that commit still
+    /// has, if the disk has more of them, as after `git stash pop` or `git reset --soft`.
+    /// `head` is the commit's text and `disk` the file's, `None` where there is no file.
+    pub(crate) fn uncommitted_again(
+        self,
+        head: Option<&str>,
+        disk: Option<&str>,
+    ) -> Option<UncommittedFile> {
+        let Self {
+            mut committed,
+            later,
+        } = self;
+        if !committed.written.is_empty() {
+            let disk = disk.unwrap_or_default();
+            if head == Some(disk) || !committed.written.contains(&hash_of(disk)) {
+                return None;
+            }
+            let first = committed.edits.first()?;
+            committed.edits = head
+                .filter(|head| committed.written.contains(&hash_of(head)))
+                .map(|head| {
+                    Arc::new(FileDiff {
+                        path: first.path.clone(),
+                        old_text: first.old_text.clone(),
+                        new_text: head.to_string(),
+                    })
+                })
+                .into_iter()
+                .collect();
+            return Some(committed);
+        }
+        let mut edits = committed.edits.clone();
+        edits.extend(later);
+        let last_text = &edits.last()?.new_text;
+        // How many of the edits, from the first one on, are written in the text.
+        let written_in = |text: &str| {
+            if last_text == text {
+                return edits.len();
+            }
+            let file = UncommittedFile {
+                path: committed.path.clone(),
+                edits: edits.clone(),
+                written: Vec::new(),
+                taken_back_after: None,
+            };
+            file.committed_in(text).map_or(0, |file| file.edits.len())
+        };
+        let in_head = head.map_or(0, written_in);
+        if in_head >= committed.edits.len() {
+            return None;
+        }
+        let on_disk = match disk {
+            // Someone has made a new file where the agent's was deleted.
+            Some(disk) if head.is_none() && last_text.is_empty() && !disk.is_empty() => 0,
+            Some(disk) => written_in(disk),
+            None if last_text.is_empty() => edits.len(),
+            None => 0,
+        };
+        (on_disk > in_head).then(|| {
+            committed.edits.truncate(in_head);
+            committed
+        })
+    }
+}
+
+fn hash_of(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The first and the latest diff of a changed file, which its own goes across.
@@ -1191,6 +1804,8 @@ struct SourceExcerpt {
     /// The index of the edit that sent it.
     edit: usize,
     combined: Option<ComputedDiff>,
+    /// `combined`'s or the edit's file as Claude Code shows it, once it was asked for.
+    shown: Option<Option<Arc<FileDiff>>>,
 }
 
 /// A message on its way into the running turn, which shows already.
@@ -1216,6 +1831,7 @@ struct PendingChoice {
     /// The last value the agent is known to run, to return to when it
     /// refuses this one.
     previous: SharedString,
+    previous_picked: Option<SharedString>,
     /// The agent has taken a newer value for the option, so the answer to
     /// this one no longer changes what is chosen.
     superseded: bool,
@@ -1229,10 +1845,23 @@ pub struct AgentThread {
     pub cost: Option<SessionCost>,
     pub last_turn: Option<TurnStats>,
     last_turn_failed: bool,
+    last_turn_stopped: bool,
     /// omp's subscription reports for every account it can use; the footer
     /// picks the ones of the model's provider.
     pub quota_reports: Option<Value>,
-    has_agent_title: bool,
+    pub quota_reports_stale: bool,
+    pub quota_reports_time: Option<chrono::DateTime<chrono::Utc>>,
+    /// The limits an agent with the `quota` capability reports. `None` until it
+    /// answered.
+    pub agent_quota: Option<AgentQuota>,
+    agent_quota_told_at: Option<Instant>,
+    /// The same by the clock, to show it.
+    pub agent_quota_time: Option<chrono::DateTime<chrono::Utc>>,
+    /// The plan of the account, as the agent reports it.
+    pub agent_plan: Option<SharedString>,
+    title_source: TitleSource,
+    title_asked: bool,
+    _title: Task<()>,
     /// Whether Flint allows every tool call the agent asks about.
     approves_all_tools: bool,
     quota_unsupported: bool,
@@ -1243,7 +1872,6 @@ pub struct AgentThread {
     /// Tells the answer to an abandoned request for a session from the one
     /// the thread waits for.
     loading_id: usize,
-    streamed_output_chars: u64,
     pub status: ThreadStatus,
     pub entries: Transcript,
     /// The end of the stored conversation, which shows in the place of the entries until the
@@ -1288,6 +1916,8 @@ pub struct AgentThread {
     launcher: Arc<dyn AgentLauncher>,
     client_version: String,
     startup_model: Option<SharedString>,
+    startup_effort: Option<SharedString>,
+    startup_mode: Option<SharedString>,
     /// The stored session the thread starts with instead of a new one.
     restored_session: Option<PastSession>,
     options_to_restore: Vec<sessions::ChosenOption>,
@@ -1301,8 +1931,18 @@ pub struct AgentThread {
     changed_files: Vec<ComputedDiff>,
     /// What each of the changed files was worked out from.
     changed_file_sources: Vec<ChangedFileSource>,
+    /// The old paths of renamed files, which are not listed on their own.
+    renamed_sources: Vec<(PathBuf, ChangedFileSource)>,
     /// Whether a tool changed so that the changed files may be others now.
     changed_files_are_stale: bool,
+    subagents_changed: bool,
+    /// How many commands of subagents, and how many subagents, had finished when last told.
+    finished_subagent_work: (usize, usize),
+    recorded_changes: omp::change_log::RecordedChanges,
+    command_changes: command_changes::CommandChanges,
+    committed_edits: HashMap<PathBuf, CommittedFile>,
+    work_trail: working_folder::WorkTrail,
+    followed_changes: omp::change_log::FollowedChanges,
     #[cfg(test)]
     changed_file_refreshes: usize,
     diff_jobs: Vec<DiffJob>,
@@ -1310,13 +1950,31 @@ pub struct AgentThread {
     /// Whether a thought was opened since the open ones were last closed.
     thoughts_may_be_open: bool,
     streaming_text: Option<StreamingText>,
+    /// Whether the session is shown and its window is visible.
+    on_screen: bool,
     /// The message a new session starts with, which shows while the session is
     /// being opened.
     opening_prompt: Option<UserMessage>,
+    /// A message the agent did not have the session for, sent again once it is loaded.
+    lost_prompt: Option<UserMessage>,
+    /// The model the session started with or the user chose since. Claude Code and Codex also
+    /// change it by themselves, such as to plan with another one.
+    picked_model: Option<SharedString>,
+    /// Which of the agent's messages the last thought chunk belonged to.
+    thought_message_id: Option<String>,
+    /// What the last message gave to `/model`, which makes the change that follows the user's.
+    sent_model_command: Option<String>,
     queue: MessageQueue,
+    /// What waited in the session the thread left last, until its owner stores it.
+    left_messages: Vec<UserMessage>,
+    /// The entry of the message that the agent worked on or that waited for a sign-in when the
+    /// agent went away.
+    cut_off_at: Option<usize>,
     joining_messages: Vec<JoiningMessage>,
     next_joining_message: usize,
     send_now_joining: bool,
+    /// The message omp got while it answered without it, see [`Self::start_answer`].
+    unread_message: Option<usize>,
     /// Images pasted for the next message, sent after its text.
     pending_images: Vec<Arc<Image>>,
     /// Subagents that run as child sessions, of this session or of each
@@ -1331,8 +1989,10 @@ pub struct AgentThread {
     options_have_changed: bool,
     kiro: Option<kiro::KiroState>,
     connection: Option<Rc<AcpConnection>>,
+    hibernated: bool,
+    reattaching: bool,
     session_id: Option<schema::SessionId>,
-    language_registry: Option<Arc<LanguageRegistry>>,
+    pub(crate) language_registry: Option<Arc<LanguageRegistry>>,
     fs: Option<Arc<dyn Fs>>,
     _events: Task<()>,
     _turn: Task<()>,
@@ -1359,9 +2019,8 @@ impl AgentThread {
         this
     }
 
-    /// Starts an agent with a new session, and sends it `message`, which the agent before it
-    /// left unanswered.
-    pub fn resend(
+    /// Starts an agent with a new session, and sends it `message` with its images.
+    pub fn start_with_message(
         options: StartOptions,
         message: UserMessage,
         launcher: Arc<dyn AgentLauncher>,
@@ -1420,6 +2079,8 @@ impl AgentThread {
             },
             directory: session.cwd.clone(),
             model: None,
+            effort: None,
+            mode: None,
             client_version,
         };
         let mut this = Self::new(
@@ -1434,6 +2095,7 @@ impl AgentThread {
         this
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn new(
         options: StartOptions,
         prompt: Option<UserMessage>,
@@ -1444,15 +2106,28 @@ impl AgentThread {
     ) -> Self {
         let StartOptions {
             harness,
-            command,
+            mut command,
             directory,
             model,
+            effort,
+            mode,
             client_version,
         } = options;
+        // omp takes this one when it starts.
+        if harness == Harness::Omp
+            && let Some(mode) = &mode
+            && (mode == YOLO || Some(mode.as_ref()) == asking_value(harness))
+        {
+            omp::set_approval_mode(&mut command, mode == YOLO);
+        }
         let restored_title = restored_session
             .as_ref()
             .and_then(|session| session.title.clone());
-        let has_agent_title = restored_title.is_some();
+        let title_source = if restored_title.is_some() {
+            TitleSource::Agent
+        } else {
+            TitleSource::FirstMessage
+        };
         let has_restored_session = restored_session.is_some();
         let title = restored_title.unwrap_or_else(|| {
             crate::harness::session_title(prompt.as_ref().map(|prompt| prompt.text.as_ref()))
@@ -1464,7 +2139,14 @@ impl AgentThread {
             cost: None,
             last_turn: None,
             quota_reports: None,
-            has_agent_title,
+            quota_reports_stale: false,
+            quota_reports_time: None,
+            agent_quota: None,
+            agent_quota_told_at: None,
+            agent_quota_time: None,
+            agent_plan: None,
+            title_source,
+            title_asked: false,
             quota_unsupported: false,
             turn: None,
             loading: Some(if has_restored_session {
@@ -1473,7 +2155,6 @@ impl AgentThread {
                 Loading::First
             }),
             loading_id: 0,
-            streamed_output_chars: 0,
             status: ThreadStatus::Starting,
             entries: Transcript::default(),
             stored_tail: None,
@@ -1491,6 +2172,7 @@ impl AgentThread {
             context_percent: None,
             credits: None,
             last_turn_failed: false,
+            last_turn_stopped: false,
             turn_credits: None,
             permissions: Vec::new(),
             elicitations: Vec::new(),
@@ -1511,6 +2193,8 @@ impl AgentThread {
             launcher,
             client_version,
             startup_model: model,
+            startup_effort: effort,
+            startup_mode: mode,
             restored_session,
             options_to_restore: Vec::new(),
             session_is_new: !has_restored_session,
@@ -1520,25 +2204,41 @@ impl AgentThread {
             supports_steering: false,
             changed_files: Vec::new(),
             changed_file_sources: Vec::new(),
+            renamed_sources: Vec::new(),
             changed_files_are_stale: false,
+            subagents_changed: false,
+            finished_subagent_work: (0, 0),
+            recorded_changes: Default::default(),
+            command_changes: Default::default(),
+            committed_edits: HashMap::default(),
+            work_trail: working_folder::WorkTrail::new(options.harness),
+            followed_changes: Default::default(),
             #[cfg(test)]
             changed_file_refreshes: 0,
             diff_jobs: Vec::new(),
             next_diff_job: 0,
             thoughts_may_be_open: false,
             streaming_text: None,
+            on_screen: true,
             opening_prompt: None,
+            lost_prompt: None,
+            picked_model: None,
+            thought_message_id: None,
+            sent_model_command: None,
             queue: MessageQueue::default(),
+            left_messages: Vec::new(),
+            cut_off_at: None,
             joining_messages: Vec::new(),
             next_joining_message: 0,
             send_now_joining: false,
+            unread_message: None,
             pending_images: Vec::new(),
             children: ChildSessions::default(),
             features: AgentFeatures::default(),
             effort_raise: None,
             pending_choices: Vec::new(),
             option_changes: 0,
-            approves_all_tools: false,
+            approves_all_tools: harness == Harness::Omp && omp::starts_in_yolo(&command),
             options_have_changed: false,
             kiro: (harness == Harness::KiroCli).then(|| {
                 kiro::KiroState::new(Arc::new(kiro::commands::ProcessKiroCli::new(
@@ -1548,10 +2248,13 @@ impl AgentThread {
                 )))
             }),
             connection: None,
+            hibernated: false,
+            reattaching: false,
             session_id: None,
             language_registry,
             fs: workspace::AppState::try_global(cx).map(|app_state| app_state.fs.clone()),
             _events: Task::ready(()),
+            _title: Task::ready(()),
             _turn: Task::ready(()),
             _quota_fetch: Task::ready(()),
             _quota_timer: Task::ready(()),
@@ -1573,12 +2276,15 @@ impl AgentThread {
 
     /// Starts the agent of a [`Self::stored`] session. Its process is made in the background, as
     /// that copies the memory map of the whole app.
-    pub fn start_stored(&mut self, command: AgentCommand, cx: &mut Context<Self>) {
+    pub fn start_stored(&mut self, mut command: AgentCommand, cx: &mut Context<Self>) {
         let launcher = self.launcher.clone();
         let harness = self.harness;
         let directory = self.directory.clone();
         let fs = self.fs.clone();
         let executor = cx.background_executor().clone();
+        if harness == Harness::Omp {
+            omp::set_approval_mode(&mut command, self.approves_all_tools);
+        }
         self._turn = cx.spawn(async move |this, cx| {
             let (command, transport) = cx
                 .background_spawn(async move {
@@ -1587,7 +2293,12 @@ impl AgentThread {
                         Some(fs) if !fs.is_dir(&directory).await => {
                             Err(anyhow!(folder_is_gone(&directory)))
                         }
-                        _ => launcher.launch(&command, &directory, &executor),
+                        _ => match launcher.resolve(command.clone(), &executor).await {
+                            Ok(launched) => launcher
+                                .launch(&launched, &directory, &executor)
+                                .map(|transport| (launched.program, transport)),
+                            Err(error) => Err(error),
+                        },
                     };
                     (command, transport)
                 })
@@ -1622,19 +2333,37 @@ impl AgentThread {
     /// Starts the agent's process, in the place of the one before it, and opens the thread's
     /// first session with it.
     fn start_agent(&mut self, cx: &mut Context<Self>) {
-        let transport = self.launcher.launch(
-            &self.agent_command,
-            &self.directory,
-            cx.background_executor(),
-        );
-        self.connect(transport, cx);
+        if self.launcher.resolves(&self.agent_command) {
+            self.start_stored(self.agent_command.clone(), cx);
+            return;
+        }
+        let launcher = self.launcher.clone();
+        let command = self.agent_command.clone();
+        let directory = self.directory.clone();
+        let executor = cx.background_executor().clone();
+        let program = command.program.clone();
+        self._turn = cx.spawn(async move |this, cx| {
+            let launched = cx
+                .background_spawn(async move {
+                    launcher
+                        .launch(&command, &directory, &executor)
+                        .map(|transport| (program, transport))
+                })
+                .await;
+            this.update(cx, |this, cx| this.connect(launched, cx)).ok();
+        });
     }
 
-    fn connect(&mut self, transport: Result<acp::AgentTransport>, cx: &mut Context<Self>) {
+    /// `launched` is the agent and the program it runs.
+    fn connect(
+        &mut self,
+        launched: Result<(PathBuf, acp::AgentTransport)>,
+        cx: &mut Context<Self>,
+    ) {
         let harness = self.harness;
         let executor = cx.background_executor().clone();
-        let transport = match transport {
-            Ok(transport) => transport,
+        let (launched_program, transport) = match launched {
+            Ok(launched) => launched,
             Err(error) => {
                 self.fail(format!("{error:#}"), cx);
                 return;
@@ -1663,12 +2392,42 @@ impl AgentThread {
         }
         let program = self.agent_command.program.clone();
         let client_version = self.client_version.clone();
+        let note = {
+            let launcher = self.launcher.clone();
+            let command = self.agent_command.clone();
+            let launched_program = launched_program.clone();
+            move |outcome| {
+                let launcher = launcher.clone();
+                let command = command.clone();
+                let launched_program = launched_program.clone();
+                executor
+                    .spawn({
+                        let executor = executor.clone();
+                        async move {
+                            launcher
+                                .note_start(command, launched_program, outcome, &executor)
+                                .await
+                        }
+                    })
+                    .detach();
+            }
+        };
         let started = Instant::now();
-        let is_npx = program.file_name().is_some_and(|name| name == "npx");
+        let is_npx = launched_program
+            .file_name()
+            .is_some_and(|name| name == "npx");
         let through = if is_npx { "npx" } else { "its own program" };
         self._turn = cx.spawn(async move |this, cx| {
             let opened = async {
-                let initialize = connection.initialize(client_version, client_meta).await?;
+                let initialize = connection
+                    .initialize(client_version, client_meta, harness == Harness::Omp)
+                    .await;
+                note(if initialize.is_ok() {
+                    StartOutcome::Answered
+                } else {
+                    StartOutcome::Failed
+                });
+                let initialize = initialize?;
                 log::info!(
                     "{} answered {} ms after it was started through {through}",
                     harness.name(),
@@ -1680,6 +2439,9 @@ impl AgentThread {
                 let mut features = AgentFeatures::from_initialize(&initialize);
                 if harness == Harness::KiroCli {
                     kiro::run_sign_in_in_terminal(&mut features, &program);
+                }
+                if harness == Harness::Omp {
+                    omp::run_sign_in_in_terminal(&mut features, &initialize, &program);
                 }
                 this.update(cx, |this, cx| {
                     this.features = features;
@@ -1703,6 +2465,9 @@ impl AgentThread {
                 .await
             }
             .await;
+            if opened.is_ok() {
+                note(StartOutcome::OpenedSession);
+            }
             log::info!(
                 "{} {} its session {} ms after it was started",
                 harness.name(),
@@ -1741,7 +2506,9 @@ impl AgentThread {
         if text.is_empty() {
             return;
         }
-        if self.run_kiro_command(&text, cx) || self.run_omp_local_command(&text, cx) {
+        if self.runs_command_itself(&text)
+            && (self.run_kiro_command(&text, cx) || self.run_omp_local_command(&text, cx))
+        {
             // A command that sends a message takes the images along.
             if !std::mem::take(&mut self.pending_images).is_empty() {
                 self.push_notice(
@@ -1751,11 +2518,17 @@ impl AgentThread {
             }
             return;
         }
+        if self.hibernated {
+            self.wake(cx);
+        }
+        let refused = self.refuse_message_request(&text, cx);
         if self.harness == Harness::Omp {
             self.capture_omp_loop_prompt(&text);
         }
         let message = self.message_with_images(text);
-        // A message says that the user goes on, after a Stop too.
+        // A message says that the user goes on, after a Stop too. It goes first then, whether or
+        // not the turn has ended by now.
+        let goes_first = refused || (self.queue.waits_for_the_user() && self.is_stopping());
         self.queue.resume();
         if self.can_start_turn() {
             self.start_turn(message, cx);
@@ -1764,6 +2537,8 @@ impl AgentThread {
         } else if self.awaits_opening_prompt() {
             self.show_user_message(&message, cx);
             self.opening_prompt = Some(message);
+        } else if goes_first {
+            self.queue.push_front(message);
         } else {
             self.queue.push(message);
         }
@@ -1792,8 +2567,58 @@ impl AgentThread {
         self.permissions.is_empty() && !self.elicitations.is_empty()
     }
 
+    /// Whether a command or subagent runs on in the background without a turn.
+    pub fn has_background_work(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| matches!(entry, ThreadEntry::Tool(tool) if tool.background))
+            || self.children.any_running()
+            || self.has_unfinished_subagents()
+    }
+
+    /// What the background work is called, such as the command that runs on.
+    pub fn background_work_label(&self) -> Option<SharedString> {
+        self.entries.iter().find_map(|entry| match entry {
+            ThreadEntry::Tool(tool) if tool.background => Some(match self.harness {
+                Harness::Omp => {
+                    omp::tool_header(tool).map_or_else(|| tool.title.clone(), |view| view.label)
+                }
+                Harness::ClaudeCode | Harness::Codex | Harness::KiroCli => tool.title.clone(),
+            }),
+            _ => None,
+        })
+    }
+
+    /// Whether a turn the agent keeps open waits only on background work.
+    pub fn is_waiting_for_background(&self) -> bool {
+        self.harness == Harness::Omp
+            && self.turn.is_some()
+            && !self.is_stopping()
+            && self.has_background_work()
+            && matches!(self.entries.last(), Some(ThreadEntry::Assistant { .. }))
+    }
+
     pub fn last_turn_failed(&self) -> bool {
         self.last_turn_failed
+    }
+
+    /// Whether the user stopped the last turn that ended.
+    pub fn last_turn_stopped(&self) -> bool {
+        self.last_turn_stopped
+    }
+
+    /// Whether the first message of this run still has to be answered.
+    pub fn awaits_first_answer(&self) -> bool {
+        self.opening_prompt.is_some()
+    }
+
+    /// What the agent asks the user first.
+    pub fn open_question(&self) -> Option<SharedString> {
+        let permission = self
+            .permissions
+            .first()
+            .map(|request| request.title.clone());
+        permission.or_else(|| Some(self.elicitations.first()?.question()))
     }
 
     /// Shows a message and starts a turn with it.
@@ -1827,118 +2652,13 @@ impl AgentThread {
         mentions::delivery(self.harness, self.accepts_embedded_context)
     }
 
-    /// Hands a message, which the last entry shows, to the running turn. When
-    /// the turn has already ended, or the agent turns the message down, it
-    /// waits for a turn of its own.
-    fn steer(&mut self, message: UserMessage, cx: &mut Context<Self>) {
-        let joining = self.note_joining_message();
-        let (Some(connection), Some(session_id)) = (
-            self.connection.as_ref().map(Rc::downgrade),
-            self.session_id.clone(),
-        ) else {
-            self.queue_refused_message(joining, message, cx);
-            return;
-        };
-        self.note_sent_message(&message.text);
-        cx.emit(ThreadEvent::MessageSent);
-        let prompt = self.prompt_blocks(&message, cx);
-        // Detached, so it holds the connection only while sending: an agent
-        // that never answers must not stay running after its thread is gone.
-        cx.spawn(async move |this, cx| {
-            let prompt = prompt.await;
-            let Some(connection) = connection.upgrade() else {
-                return;
-            };
-            let response = connection.request::<_, Value>(
-                STEERING_METHOD,
-                serde_json::json!({
-                    "sessionId": session_id.0.as_ref(),
-                    "prompt": prompt,
-                    "_meta": {"steering": {"idleBehavior": "promptRequired"}},
-                }),
-            );
-            drop(connection);
-            let response = response.await;
-            this.update(cx, |this, cx| {
-                let outcome = match &response {
-                    Ok(response) => response.get("outcome").and_then(Value::as_str),
-                    Err(error) => {
-                        log::info!("the agent did not take a message mid-turn: {error:#}");
-                        if acp::is_method_missing(error) {
-                            this.supports_steering = false;
-                        }
-                        None
-                    }
-                };
-                if matches!(outcome, Some("injected" | "startedNewTurn")) {
-                    this.take_joining_message(joining);
-                } else {
-                    this.queue_refused_message(joining, message, cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Notes that the message the last entry shows is on its way into the
-    /// running turn. The id it returns tells the message when the agent took
-    /// it or not.
-    fn note_joining_message(&mut self) -> usize {
-        self.next_joining_message += 1;
-        let send_now = std::mem::take(&mut self.send_now_joining);
-        self.joining_messages.push(JoiningMessage {
-            id: self.next_joining_message,
-            entry: self.entries.len().saturating_sub(1),
-            send_now,
-            turn_started: self.turn.as_ref().map(|turn| turn.started),
-        });
-        self.next_joining_message
-    }
-
-    /// The message that was on its way into a turn. `None` when the thread has
-    /// left the session meanwhile.
-    fn take_joining_message(&mut self, id: usize) -> Option<JoiningMessage> {
-        let index = self
-            .joining_messages
-            .iter()
-            .position(|joining| joining.id == id)?;
-        Some(self.joining_messages.remove(index))
-    }
-
-    /// Queues a message the running turn did not take, and shows it again only
-    /// when it is sent.
-    fn queue_refused_message(
-        &mut self,
-        joining: usize,
-        message: UserMessage,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(joining) = self.take_joining_message(joining) else {
-            return;
-        };
-        self.remove_entry(joining.entry);
-        if joining.send_now {
-            self.queue.push_front(message);
-            let still_runs = self
-                .turn
-                .as_ref()
-                .is_some_and(|turn| Some(turn.started) == joining.turn_started);
-            if self.can_start_turn() {
-                self.run_waiting_work(cx);
-            } else if still_runs && !self.is_stopping() && !self.queue.waits_for_the_user() {
-                self.stop_turn(cx);
-            }
-        } else {
-            self.queue.push(message);
-            self.run_waiting_work(cx);
-        }
-        cx.notify();
-    }
-
     fn remove_entry(&mut self, index: usize) {
         self.entries.remove(index);
         let shifted = |entry: usize| if entry > index { entry - 1 } else { entry };
+        self.unread_message = self
+            .unread_message
+            .filter(|entry| *entry != index)
+            .map(shifted);
         for joining in &mut self.joining_messages {
             joining.entry = shifted(joining.entry);
         }
@@ -1983,15 +2703,20 @@ impl AgentThread {
         else {
             return;
         };
+        self.cut_off_at = None;
+        self.unread_message = None;
         self.last_turn_failed = false;
         let mut turn = RunningTurn::new(self.cost.as_ref(), MidTurnMessages::Join);
         turn.message = Some(message.clone());
         turn.asked_before = self.open_requests().cloned().collect();
-        if self.turn.is_none() {
-            self.assistant_message_id = None;
+        turn.generation.begin(cx.background_executor().now());
+        match self.turn.take() {
+            Some(previous) => {
+                previous.generation.finish();
+            }
+            None => self.assistant_message_id = None,
         }
         self.turn = Some(turn);
-        self.streamed_output_chars = 0;
         self.turn_credits = None;
         self.note_sent_message(&message.text);
         cx.emit(ThreadEvent::MessageSent);
@@ -2037,25 +2762,49 @@ impl AgentThread {
 
     pub fn live_tokens_per_second(&self) -> Option<f64> {
         match &self.status {
-            ThreadStatus::Working { since } => {
-                live_token_rate(since.elapsed(), self.streamed_output_chars)
-            }
+            ThreadStatus::Working { .. } => self.turn.as_ref()?.generation.live_rate(),
             _ => None,
         }
     }
 
+    /// The pictures that follow the text of an answer.
+    pub(crate) fn answer_images(&self, index: usize) -> &[AgentImage] {
+        if self.stored_tail.is_some() {
+            return &[];
+        }
+        self.entries.answer_images(index)
+    }
+
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn finish_turn(&mut self, response: Result<schema::PromptResponse>, cx: &mut Context<Self>) {
         if response.is_err() && self.is_agent_gone() {
             // The connection's end follows, which says why and ends the rest.
             return;
         }
+        if self.turn.is_none() {
+            return;
+        }
+        if let Err(error) = &response
+            && acp::is_resource_not_found(error)
+            && self.load_lost_session(cx)
+        {
+            return;
+        }
+        self.show_held_kiro_text(cx);
         let Some(mut turn) = self.turn.take() else {
             return;
         };
+        if let Some(asked) = self.sent_model_command.take()
+            && let Some(model) = self.current_model_if_called(&asked)
+            && self.picked_model.as_ref() != Some(&model)
+        {
+            self.picked_model = Some(model);
+            self.options_have_changed = true;
+        }
         let failed = response.is_err();
+        self.followed_changes.fall_behind();
         self.last_turn_failed = failed;
         let prompt_entry = self.sent_messages.first().and_then(|sent| sent.entry);
-        self.show_held_kiro_text(cx);
         self.sent_messages.clear();
         self.flush_streamed_text(cx);
         self.end_thoughts();
@@ -2064,18 +2813,34 @@ impl AgentThread {
             &response,
             Ok(response) if response.stop_reason == schema::StopReason::Cancelled
         );
+        self.last_turn_stopped = was_cancelled || turn.is_stopping();
         let ended_early = match &response {
             Ok(response) => response.stop_reason != schema::StopReason::EndTurn,
             Err(_) => true,
         };
         if ended_early {
-            self.cancel_open_tools();
+            self.cancel_open_tools_of_turn();
+        } else {
+            self.entries.update_each(|entry| match entry {
+                // The other agents say themselves what goes on in the background.
+                ThreadEntry::Tool(tool)
+                    if matches!(self.harness, Harness::Codex | Harness::ClaudeCode)
+                        && tool.kind == ToolKind::Execute
+                        && !tool.background
+                        && matches!(
+                            tool.status,
+                            ToolCallStatus::Pending | ToolCallStatus::InProgress
+                        ) =>
+                {
+                    tool.background = true;
+                    true
+                }
+                _ => false,
+            });
         }
         if was_cancelled {
-            let children = self.children.cancel_open_tools();
-            self.note_child_updates(children);
-            let children = self.children.cancel_running(cx.background_executor().now());
-            self.note_child_updates(children);
+            self.cancel_child_tools_of_turn();
+            self.cancel_children_of_turn(cx.background_executor().now());
         }
         // A subagent in the background goes on without the turn, and so does
         // its question.
@@ -2087,6 +2852,7 @@ impl AgentThread {
         // Taken whatever the outcome, so that it cannot silence a later turn's error.
         let kiro_error_shown = self.take_kiro_turn_error();
         let kiro_usage = self.take_kiro_turn_usage();
+        let generated = std::mem::take(&mut turn.generation).finish();
         let merge_outcome = match &response {
             Ok(response) if response.stop_reason == schema::StopReason::Cancelled => {
                 kiro::commands::TurnOutcome::Cancelled
@@ -2094,7 +2860,7 @@ impl AgentThread {
             Ok(_) => kiro::commands::TurnOutcome::Finished,
             Err(_) => kiro::commands::TurnOutcome::Failed,
         };
-        let mut auth_failure = None;
+        let mut failure = None;
         match response {
             Ok(response) => {
                 let notice = match response.stop_reason {
@@ -2112,15 +2878,19 @@ impl AgentThread {
                         is_error: false,
                     });
                 }
-                if let Some(stats) =
-                    self.turn_stats(&turn, response.usage.as_ref().or(kiro_usage.as_ref()))
-                {
+                if let Some(stats) = self.turn_stats(
+                    &turn,
+                    response.usage.as_ref().or(kiro_usage.as_ref()),
+                    &generated,
+                ) {
                     self.entries.push(ThreadEntry::TurnEnd(stats.clone()));
                     self.last_turn = Some(stats);
                 }
             }
             Err(error) => {
-                let message = format!("{error:#}");
+                let message = self
+                    .limit_reached(&error)
+                    .unwrap_or_else(|| format!("{error:#}"));
                 let waits_for_login =
                     sessions::is_auth_error(&message) && !self.features.auth_methods.is_empty();
                 // The next message would most likely fail the same way. A turn
@@ -2130,7 +2900,10 @@ impl AgentThread {
                 }
                 if waits_for_login {
                     self.opening_prompt = turn.message.take();
-                    auth_failure = Some(message);
+                    failure = Some(message);
+                } else if turn.resent && acp::is_resource_not_found(&error) {
+                    self.cut_off_at = self.last_user_entry();
+                    failure = Some(message);
                 } else if !kiro_error_shown {
                     // Kiro already showed why the turn failed; its prompt error
                     // only repeats it as "Internal error".
@@ -2142,7 +2915,7 @@ impl AgentThread {
             }
         }
         let previous_status = self.status.clone();
-        if let Some(reason) = auth_failure {
+        if let Some(reason) = failure {
             self.status = ThreadStatus::Failed(reason.into());
             cx.emit(ThreadEvent::StatusChanged);
             cx.notify();
@@ -2174,7 +2947,10 @@ impl AgentThread {
         &mut self,
         turn: &RunningTurn,
         usage: Option<&schema::Usage>,
+        generated: &Generated,
     ) -> Option<TurnStats> {
+        // Claude Code answers `/compact` with a usage of nothing but zeros.
+        let usage = usage.filter(|usage| usage.total_tokens > 0);
         let credits = self.turn_credits.take();
         let cost = self.cost.as_ref().and_then(|cost| {
             let before = match turn.cost_before {
@@ -2199,6 +2975,11 @@ impl AgentThread {
             total_tokens: usage.map(|usage| usage.total_tokens),
             cost,
             credits,
+            generating: Some(generated.time),
+            estimated_output_tokens: usage
+                .is_none_or(|usage| usage.output_tokens == 0)
+                .then(|| generated.tokens.round() as u64)
+                .filter(|tokens| *tokens > 0),
         })
     }
 
@@ -2209,10 +2990,15 @@ impl AgentThread {
         model.current.split_once('/')
     }
 
-    /// Keeps omp's subscription numbers fresh: other harnesses' numbers come
-    /// from their own sign-ins instead.
+    /// Whether the agent itself is asked for the subscription's numbers. The
+    /// others' numbers come from their own sign-ins instead.
+    fn agent_tells_quota(&self) -> bool {
+        self.harness == Harness::Omp || self.features.quota == Some(true)
+    }
+
+    /// Keeps the numbers the agent tells fresh.
     fn watch_quota(&mut self, cx: &mut Context<Self>) {
-        if self.harness != Harness::Omp {
+        if !self.agent_tells_quota() {
             return;
         }
         self._quota_timer = cx.spawn(async move |this, cx| {
@@ -2226,7 +3012,11 @@ impl AgentThread {
     }
 
     fn refresh_quota(&mut self, cx: &mut Context<Self>) {
-        if self.harness != Harness::Omp || self.quota_unsupported {
+        if !self.agent_tells_quota() || self.quota_unsupported {
+            return;
+        }
+        if self.features.quota == Some(true) {
+            self.refresh_agent_quota(cx);
             return;
         }
         let (Some(connection), Some(session_id)) = (&self.connection, &self.session_id) else {
@@ -2241,6 +3031,8 @@ impl AgentThread {
                 Ok(response) => {
                     this.update(cx, |this, cx| {
                         this.quota_reports = response.get("reports").cloned();
+                        this.quota_reports_time = Some(chrono::Utc::now());
+                        this.quota_reports_stale = false;
                         cx.notify();
                     })
                     .ok();
@@ -2256,10 +3048,87 @@ impl AgentThread {
                             this._quota_timer = Task::ready(());
                         })
                         .ok();
+                    } else {
+                        this.update(cx, |this, cx| {
+                            this.quota_reports_stale = true;
+                            cx.notify();
+                        })
+                        .ok();
                     }
                 }
             }
         });
+    }
+
+    /// `quota/status`. Codex reads the account for it, and Claude Code asks
+    /// through the running session, so it is sent once there is one.
+    fn refresh_agent_quota(&mut self, cx: &mut Context<Self>) {
+        let (Some(connection), Some(_)) = (&self.connection, &self.session_id) else {
+            return;
+        };
+        let response = connection.request::<_, schema::QuotaStatusResponse>(
+            AGENT_METHOD_NAMES.quota_status,
+            schema::QuotaStatusRequest::new(),
+        );
+        self._quota_fetch = cx.spawn(async move |this, cx| {
+            let response = response.await;
+            this.update(cx, |this, cx| match response {
+                Ok(response) => this.take_agent_quota(response.pools, cx),
+                Err(error) => {
+                    log::info!("the agent did not report its limits: {error:#}");
+                    let now = cx.background_executor().now();
+                    let quota = AgentQuota {
+                        is_stale: this
+                            .agent_quota_told_at
+                            .is_some_and(|told_at| now - told_at >= QUOTA_STALE_AFTER),
+                        ..this.agent_quota.clone().unwrap_or_default()
+                    };
+                    this.set_agent_quota(quota, cx);
+                }
+            })
+            .ok();
+        });
+    }
+
+    fn take_agent_quota(&mut self, pools: Vec<schema::QuotaPool>, cx: &mut Context<Self>) {
+        self.agent_quota_told_at = Some(cx.background_executor().now());
+        self.agent_quota_time = Some(chrono::Utc::now());
+        self.set_agent_quota(
+            AgentQuota {
+                pools,
+                is_stale: false,
+            },
+            cx,
+        );
+    }
+
+    /// Agents repeat the same numbers, and the footer is only drawn again for
+    /// others.
+    fn set_agent_quota(&mut self, quota: AgentQuota, cx: &mut Context<Self>) {
+        if self.agent_quota.as_ref() != Some(&quota) {
+            self.agent_quota = Some(quota);
+            cx.notify();
+        }
+    }
+
+    /// What to say when a turn ended because a limit of the account is used up.
+    fn limit_reached(&self, error: &anyhow::Error) -> Option<String> {
+        let error = error.downcast_ref::<acp::RpcError>()?;
+        let exceeded = error.quota_exceeded.as_ref()?;
+        if self.features.quota != Some(true) {
+            return None;
+        }
+        let pools = self
+            .agent_quota
+            .as_ref()
+            .map_or(&[][..], |quota| quota.pools.as_slice());
+        Some(crate::usage::limit_reached_text(
+            self.harness.name(),
+            &error.message,
+            exceeded,
+            pools,
+            chrono::Local::now(),
+        ))
     }
 
     pub fn answer_permission(
@@ -2289,6 +3158,17 @@ impl AgentThread {
         };
         let permission = self.permissions.remove(index);
         self.note_permission_update(&permission);
+        let is_denied = permission.options.iter().any(|option| {
+            Some(&option.option_id) == option_id.as_ref()
+                && matches!(
+                    option.kind,
+                    schema::PermissionOptionKind::RejectOnce
+                        | schema::PermissionOptionKind::RejectAlways
+                )
+        });
+        if is_denied {
+            self.note_denied_tool(&permission.tool_call_id);
+        }
         let outcome = match option_id {
             Some(option_id) => schema::RequestPermissionOutcome::Selected(
                 schema::SelectedPermissionOutcome::new(option_id).meta(meta.clone()),
@@ -2307,9 +3187,67 @@ impl AgentThread {
         self.run_waiting_work(cx);
     }
 
+    /// The model to remember and to go on with, which is not the one in use while the agent has
+    /// changed it by itself.
+    pub fn chosen_model(&self) -> Option<SharedString> {
+        let current = &self.option(OptionCategory::Model)?.current;
+        match self.harness {
+            Harness::ClaudeCode | Harness::Codex => {
+                Some(self.picked_model.as_ref().unwrap_or(current).clone())
+            }
+            Harness::Omp | Harness::KiroCli => Some(current.clone()),
+        }
+    }
+
+    fn is_model_option(&self, option_id: &str) -> bool {
+        self.option(OptionCategory::Model)
+            .is_some_and(|option| option.id == option_id)
+    }
+
+    /// Keeps why the tool fails until the agent reports that it did.
+    fn note_denied_tool(&mut self, id: &str) {
+        if let Some(tool) = self.entries.tool_mut(id) {
+            tool.failure = Some(ToolFailure::Denied);
+            return;
+        }
+        let children = self.children.update_tools(|tool| {
+            let is_denied = tool.id == id;
+            if is_denied {
+                tool.failure = Some(ToolFailure::Denied);
+            }
+            is_denied
+        });
+        self.note_child_updates(children);
+    }
+
     pub fn set_option(&mut self, option_id: &str, value: SharedString, cx: &mut Context<Self>) {
-        if let Some(change) = self.change_option(option_id, value, None, cx) {
+        // From here on the user's choice counts, not the one from the start page.
+        if self
+            .access_option()
+            .is_some_and(|option| option.id == option_id)
+        {
+            self.startup_mode = None;
+        }
+        if let Some(change) = self.change_option(option_id, value.clone(), None, cx) {
             change.detach();
+            self.auto_approve(cx);
+            self.note_later_approval_mode();
+            return;
+        }
+        if !self.is_model_option(option_id) {
+            return;
+        }
+        let previous = self.choose(option_id, value.clone());
+        let mut changed = previous.is_some_and(|previous| previous != value);
+        // Also when it is the one the agent changed to by itself, which is nothing to tell it.
+        if self.picked_model.as_ref() != Some(&value) {
+            self.picked_model = Some(value);
+            self.options_have_changed = true;
+            changed = true;
+        }
+        if changed {
+            self.options_have_changed = true;
+            cx.notify();
         }
     }
 
@@ -2354,6 +3292,27 @@ impl AgentThread {
         }))
     }
 
+    /// The model in use, if it is the one that `/model` was sent with.
+    fn current_model_if_called(&self, asked: &str) -> Option<SharedString> {
+        let option = self.option(OptionCategory::Model)?;
+        let is_called = is_called(&option.current, asked)
+            || option
+                .choices
+                .iter()
+                .any(|choice| choice.value == option.current && is_called(&choice.name, asked));
+        is_called.then(|| option.current.clone())
+    }
+
+    /// Whether one of the offered models is the one that `/model` was sent with.
+    fn offers_model_called(&self, asked: &str) -> bool {
+        self.option(OptionCategory::Model).is_some_and(|option| {
+            option
+                .choices
+                .iter()
+                .any(|choice| is_called(&choice.value, asked) || is_called(&choice.name, asked))
+        })
+    }
+
     fn begin_option_change(
         &mut self,
         option_id: &str,
@@ -2366,12 +3325,18 @@ impl AgentThread {
         let option_id = option.id.clone();
         let request = self.option_request(option.source, option_id.clone(), value.clone())?;
         let previous = self.choose(&option_id, value.clone())?;
+        let previous_picked = self.picked_model.clone();
+        if self.is_model_option(&option_id) {
+            self.sent_model_command = None;
+            self.picked_model = Some(value.clone());
+        }
         self.option_changes += 1;
         self.pending_choices.push(PendingChoice {
             change: self.option_changes,
             option_id,
             value,
             previous,
+            previous_picked,
             superseded: false,
         });
         Some((self.option_changes, request))
@@ -2480,9 +3445,15 @@ impl AgentThread {
                     .iter_mut()
                     .find(|newer| newer.change > change && newer.option_id == choice.option_id)
                 {
-                    Some(newer) => newer.previous = choice.previous,
+                    Some(newer) => {
+                        newer.previous = choice.previous;
+                        newer.previous_picked = choice.previous_picked;
+                    }
                     None => {
                         if !choice.superseded {
+                            if self.is_model_option(&choice.option_id) {
+                                self.picked_model = choice.previous_picked;
+                            }
                             self.choose(&choice.option_id, choice.previous);
                         }
                     }
@@ -2510,14 +3481,31 @@ impl AgentThread {
         self.change_option(&option_id, choice, Some("choosing the model"), cx)
     }
 
+    fn effort_request(&mut self, effort: &str, cx: &mut Context<Self>) -> Option<Task<bool>> {
+        let option = self.options.iter().find(|option| {
+            option.category == OptionCategory::Thinking && option.source != OptionSource::LegacyMode
+        })?;
+        let choice = option
+            .choices
+            .iter()
+            .find(|choice| choice.value == effort)?
+            .value
+            .clone();
+        let option_id = option.id.clone();
+        self.change_option(&option_id, choice, Some("choosing the effort"), cx)
+    }
+
+    /// Puts a new session into the mode that asks the least of those the agent offers. The agents
+    /// leave out the modes that an administrator doesn't allow. A mode of another kind that the
+    /// agent's settings chose, such as `plan` or a permission profile, stays.
     fn auto_approval_request(&mut self, cx: &mut Context<Self>) -> Option<Task<bool>> {
         let (option_id, value) = match self.harness {
             Harness::ClaudeCode => {
                 let option = self.permission_mode_option()?;
                 let value = preferred_mode_choice(
                     option,
-                    &["auto", "acceptEdits", "default"],
-                    &["default", "manual", "bypassPermissions"],
+                    default_modes(self.harness),
+                    &["default", "manual", "acceptEdits", "auto"],
                 )?;
                 (option.id.clone(), value)
             }
@@ -2525,14 +3513,8 @@ impl AgentThread {
                 let option = self.permission_mode_option()?;
                 let value = preferred_mode_choice(
                     option,
-                    &["agent", "workspace-write", "read-only"],
-                    &[
-                        "default",
-                        "manual",
-                        "read-only",
-                        "workspace-write",
-                        "agent-full-access",
-                    ],
+                    default_modes(self.harness),
+                    &["default", "manual", "read-only", "workspace-write", "agent"],
                 )?;
                 (option.id.clone(), value)
             }
@@ -2541,14 +3523,25 @@ impl AgentThread {
                     .options
                     .iter()
                     .find(|option| option.id == kiro::AUTOPILOT_OPTION)?;
-                if !option.choices.is_empty()
-                    && !option.choices.iter().any(|choice| choice.value == "on")
-                {
+                let value = if offers_yolo(option) {
+                    if Some(option.current.as_ref()) == asking_value(self.harness) {
+                        self.set_auto_approval(true, cx);
+                        return None;
+                    }
+                    YOLO
+                } else if option.choices.is_empty() {
+                    "on"
+                } else {
                     return None;
-                }
-                (option.id.clone(), SharedString::from("on"))
+                };
+                (option.id.clone(), SharedString::from(value))
             }
-            Harness::Omp => return None,
+            Harness::Omp => {
+                if self.approves_all_tools {
+                    self.set_auto_approval(true, cx);
+                }
+                return None;
+            }
         };
         self.change_option(
             &option_id,
@@ -2559,17 +3552,53 @@ impl AgentThread {
     }
 
     fn permission_mode_option(&self) -> Option<&ThreadOption> {
-        self.options
-            .iter()
-            .find(|option| {
-                option.category == OptionCategory::Mode
-                    && option.source == OptionSource::ConfigOption
-            })
-            .or_else(|| {
-                self.options
-                    .iter()
-                    .find(|option| option.category == OptionCategory::Mode)
-            })
+        permission_mode_option(&self.options)
+    }
+
+    /// The choice of how much the agent may do without asking.
+    pub(crate) fn access_option(&self) -> Option<&ThreadOption> {
+        access_option(self.harness, &self.options)
+    }
+
+    /// The mode picked on the start page that the agent is not known to be in yet. A session
+    /// that takes this one's place has to start in it.
+    pub(crate) fn unapplied_mode(&self) -> Option<SharedString> {
+        self.startup_mode.clone()
+    }
+
+    /// Puts the first session into the mode picked on the start page. Without one, or when the
+    /// agent no longer offers it, into the default mode.
+    fn startup_mode_request(
+        &mut self,
+        mode: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<bool>> {
+        let mode = mode.filter(|mode| mode != YOLO);
+        let picked = mode.as_ref().and_then(|mode| {
+            let option = self.access_option()?;
+            option
+                .choices
+                .iter()
+                .any(|choice| choice.value == *mode)
+                .then(|| (option.id.clone(), mode.clone()))
+        });
+        let Some((option_id, mode)) = picked else {
+            if let Some(mode) = mode {
+                self.push_notice(
+                    format!(
+                        "The agent no longer offers the access mode {mode}, so the session is in \
+                         the default one."
+                    ),
+                    false,
+                );
+            }
+            return self.auto_approval_request(cx);
+        };
+        if asking_value(self.harness).is_some() {
+            self.approves_all_tools = false;
+            self.show_yolo();
+        }
+        self.change_option(&option_id, mode, Some("choosing the access mode"), cx)
     }
 
     pub(crate) fn push_notice(&mut self, text: impl Into<SharedString>, is_error: bool) {
@@ -2583,9 +3612,11 @@ impl AgentThread {
         // A prompt that waits for a login is sent once the agent signs in.
         if !sessions::is_auth_error(&message) {
             self.opening_prompt = None;
-            self.queue.pause();
+            self.queue.pause_for_agent();
         }
         self.loading = None;
+        self.reattaching = false;
+        self.hibernated = false;
         self.status = ThreadStatus::Failed(message.into());
         cx.emit(ThreadEvent::StatusChanged);
         cx.notify();
@@ -2621,9 +3652,12 @@ impl AgentThread {
         if std::mem::take(&mut self.changed_files_are_stale) {
             self.refresh_changed_files(cx);
         }
+        self.follow_change_log(cx);
+        if std::mem::take(&mut self.subagents_changed) {
+            self.tell_of_finished_subagent_work(cx);
+        }
         if self.stored_tail.is_some() && self.loading.is_none() && !self.entries.is_empty() {
-            self.stored_tail = None;
-            self.entries.tell_again();
+            self.replace_stored_tail();
         }
         if self.stored_tail.is_none() {
             for event in self.entries.take_events() {
@@ -2635,6 +3669,25 @@ impl AgentThread {
         }
         if self.queue.take_change() {
             cx.emit(ThreadEvent::QueueChanged);
+        }
+    }
+
+    fn tell_of_finished_subagent_work(&mut self, cx: &mut Context<Self>) {
+        let commands = self
+            .children
+            .iter()
+            .flat_map(|child| child.tools())
+            .filter(|tool| tool.may_have_run_a_command())
+            .count();
+        let subagents = self
+            .children
+            .iter()
+            .filter(|child| !child.is_running())
+            .count();
+        if std::mem::replace(&mut self.finished_subagent_work, (commands, subagents))
+            != (commands, subagents)
+        {
+            cx.emit(ThreadEvent::SubagentRanCommand);
         }
     }
 
@@ -2666,25 +3719,31 @@ impl AgentThread {
         self.stored_tail.as_deref().unwrap_or(&self.entries)
     }
 
+    /// The pictures sent with the entry at `index`.
+    pub(crate) fn shown_images(&self, index: usize) -> Option<&[Arc<Image>]> {
+        if self.stored_tail.is_some() {
+            return None;
+        }
+        self.entries.user_images(index)
+    }
+
+    pub(crate) fn rows_with_subagents(&self) -> Vec<usize> {
+        match &self.stored_tail {
+            Some(tail) => tail
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.holds_subagents())
+                .map(|(row, _)| row)
+                .collect(),
+            None => self.entries.rows_with_subagents(),
+        }
+    }
+
     /// The end of the conversation to keep, unless it is not all there yet.
     pub(crate) fn tail_to_store(&self) -> Option<TranscriptTail> {
         let is_whole = self.loading.is_none() && self.stored_tail.is_none();
         (is_whole && self.session_id.is_some() && self.has_conversation())
             .then(|| TranscriptTail::of(&self.entries))
-    }
-
-    /// Shows the conversation as the agent replayed it from now on. Some agents go on in a session
-    /// without replaying it, and then what was kept of it is all there is to show.
-    fn leave_stored_tail(&mut self) {
-        let Some(tail) = self.stored_tail.take() else {
-            return;
-        };
-        if !self.has_conversation() {
-            let replayed = self.entries.take();
-            self.entries.extend(tail.iter().cloned().chain(replayed));
-            self.changed_files_are_stale = true;
-        }
-        self.entries.tell_again();
     }
 
     /// Notes that the tool a permission is asked for shows something else.
@@ -2713,6 +3772,7 @@ impl AgentThread {
     /// Notes that the subagent `id` changed, which shows in its own entry or in
     /// the one of the subagent that started it.
     fn note_child_update(&mut self, id: &str) {
+        self.subagents_changed = true;
         let shown = self
             .children
             .with_ancestors(id)
@@ -2725,12 +3785,23 @@ impl AgentThread {
 
     fn handle_event(&mut self, event: AgentEvent, cx: &mut Context<Self>) {
         match event {
-            AgentEvent::Update(notification) => {
+            AgentEvent::Update(mut notification) => {
+                if self.reattaching && repeats_conversation(&notification.update) {
+                    return;
+                }
+                match &mut notification.update {
+                    SessionUpdate::ToolCall(call) => self.fill_in_paths(&mut call.content),
+                    SessionUpdate::ToolCallUpdate(update) => {
+                        self.fill_in_paths(update.fields.content.as_deref_mut().unwrap_or_default())
+                    }
+                    _ => {}
+                }
                 let session = notification.session_id.0.as_ref();
                 if self.children.contains(session) {
                     self.apply_child_update(session, notification.update, cx);
                 } else if self.is_shown(session) {
                     self.note_unprompted_work(&notification.update, cx);
+                    self.note_turn_start(&notification.update);
                     self.apply_update(notification.update, cx);
                 } else {
                     log::debug!("skipping an update of session {session}, which is not shown");
@@ -2745,6 +3816,8 @@ impl AgentThread {
                     return;
                 }
                 self.prepare_kiro_permission(&mut request);
+                let content = &mut request.tool_call.fields.content;
+                self.fill_in_paths(content.as_deref_mut().unwrap_or_default());
                 let tool_call_id: SharedString =
                     request.tool_call.tool_call_id.0.to_string().into();
                 let child_session = Some(request.session_id.0.to_string())
@@ -2784,7 +3857,11 @@ impl AgentThread {
                         self.children.apply_tool_update(child, &request.tool_call);
                         self.changed_files_are_stale = true;
                     }
-                    None => self.apply_tool_update(&request.tool_call),
+                    None => {
+                        let is_new_call = self.tool(&request.tool_call.tool_call_id.0).is_none();
+                        self.apply_tool_update(&request.tool_call);
+                        self.measure_tool_update(&request.tool_call, is_new_call, cx);
+                    }
                 }
                 let consent = self
                     .kiro
@@ -2810,6 +3887,21 @@ impl AgentThread {
                 if method == schema::CLIENT_METHOD_NAMES.elicitation_complete =>
             {
                 self.complete_elicitation(&params, cx)
+            }
+            AgentEvent::Extension { method, params }
+                if method == schema::CLIENT_METHOD_NAMES.quota_status_update =>
+            {
+                match serde_json::from_value::<schema::QuotaStatusUpdateNotification>(params) {
+                    Ok(update) => self.take_agent_quota(update.pools, cx),
+                    Err(error) => log::debug!("skipping unreadable limits: {error}"),
+                }
+            }
+            AgentEvent::Extension { method, params } if method == "_auth/status_update" => {
+                let plan = crate::usage::plan_of_identity(&params);
+                if self.agent_plan != plan {
+                    self.agent_plan = plan;
+                    cx.notify();
+                }
             }
             AgentEvent::Extension { method, params } => {
                 if !self.apply_kiro_notification(&method, &params, cx) {
@@ -2844,9 +3936,14 @@ impl AgentThread {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn apply_update(&mut self, update: SessionUpdate, cx: &mut Context<Self>) {
+        self.end_retry(&update);
         match update {
             SessionUpdate::AgentMessageChunk(chunk) => {
+                if self.turn.as_ref().is_some_and(|turn| turn.silent) {
+                    return;
+                }
                 if self.kiro.is_some()
                     && let Some(subtask_id) = kiro::tool_subtask_id(chunk.meta.as_ref())
                 {
@@ -2858,27 +3955,37 @@ impl AgentThread {
                     return;
                 }
                 self.end_open_thoughts();
-                if let Some(text) = text_of(&chunk.content) {
+                if let Some(image) = AgentImage::of(&chunk.content, &[]) {
+                    let message_id = chunk.message_id.map(|id| id.0.to_string());
+                    self.add_answer_image(image, message_id, cx);
+                } else if let Some(file) = AgentFile::of(&chunk.content) {
+                    let message_id = chunk.message_id.map(|id| id.0.to_string());
+                    self.add_answer_file(file, message_id, cx);
+                } else if let Some(text) = text_of(&chunk.content) {
                     let text = self.kiro_visible_text(&text);
                     if !text.is_empty() {
-                        self.streamed_output_chars = self
-                            .streamed_output_chars
-                            .saturating_add(text.chars().count() as u64);
                         // omp writes several messages in one turn, such as when
                         // its background agents report back.
                         let message_id = chunk.message_id.map(|id| id.0.to_string());
-                        if message_id.is_some() && message_id != self.assistant_message_id {
+                        let starts_message =
+                            message_id.is_some() && message_id != self.assistant_message_id;
+                        if starts_message {
                             self.assistant_message_id = message_id;
-                            self.push_assistant_text(&text, cx);
+                            self.start_answer(&text, cx);
                         } else if message_id.is_none()
                             || !self.continue_interrupted_message(&text, cx)
                         {
                             self.append_assistant_text(&text, cx);
                         }
+                        self.measure_message_output(&text, starts_message, cx);
+                        self.note_omp_compaction(&text);
                     }
                 }
             }
             SessionUpdate::AgentThoughtChunk(chunk) => {
+                if self.turn.as_ref().is_some_and(|turn| turn.silent) {
+                    return;
+                }
                 if self.kiro.is_some()
                     && let Some(subtask_id) = kiro::tool_subtask_id(chunk.meta.as_ref())
                 {
@@ -2890,18 +3997,19 @@ impl AgentThread {
                     return;
                 }
                 if let Some(text) = text_of(&chunk.content) {
-                    self.streamed_output_chars = self
-                        .streamed_output_chars
-                        .saturating_add(text.chars().count() as u64);
+                    let tokens = estimated_tokens(&text);
                     let continues = matches!(
                         self.entries.last(),
                         Some(ThreadEntry::Thought { duration: None, .. })
                     );
+                    let item = chunk.message_id.map(|id| id.0.to_string());
+                    let is_new_item = item.is_some() && item != self.thought_message_id;
+                    self.thought_message_id = item;
                     if continues
                         && let Some(ThreadEntry::Thought { text: thought, .. }) =
                             self.entries.last_mut()
                     {
-                        thought.push_str(&text);
+                        child_sessions::append_thought(thought, &text, is_new_item);
                     } else {
                         self.entries.push(ThreadEntry::Thought {
                             text,
@@ -2910,11 +4018,30 @@ impl AgentThread {
                         });
                         self.thoughts_may_be_open = true;
                     }
+                    self.measure_generation(cx, |generation, now| {
+                        generation.add_thought(tokens, now);
+                    });
                 }
             }
             SessionUpdate::UserMessageChunk(chunk) => self.apply_user_message(chunk),
             SessionUpdate::ToolCall(tool_call) => {
                 self.end_open_thoughts();
+                let is_child_tool = self
+                    .is_kiro_child_tool(&tool_call.tool_call_id.0, tool_call.meta.as_ref())
+                    && kiro::subtask_spawn(&tool_call).is_none();
+                let measured = (!is_child_tool).then(|| {
+                    (
+                        tool_call.tool_call_id.clone(),
+                        tool_call.status,
+                        tool_call
+                            .raw_input
+                            .as_ref()
+                            .map_or(0., estimated_argument_tokens),
+                        self.tool(&tool_call.tool_call_id.0).is_none(),
+                    )
+                });
+                let meta = tool_call.meta.clone();
+                let call_id = tool_call.tool_call_id.clone();
                 if !self.apply_kiro_tool_call(&tool_call, cx) {
                     let id = tool_call.tool_call_id.0.to_string();
                     let entry = tool_from_call(tool_call, self.tool(&id));
@@ -2927,13 +4054,29 @@ impl AgentThread {
                         }
                     };
                     self.changed_files_are_stale |= changes_files || changed_files;
+                    self.followed_changes.fall_behind();
+                }
+                if !is_child_tool {
+                    self.note_working_folder(&call_id.0, meta.as_ref(), cx);
+                }
+                if let Some((id, status, input_tokens, is_new_call)) = measured {
+                    self.measure_generation(cx, |generation, now| {
+                        generation.note_tool(&id.0, input_tokens, Some(status), is_new_call, now);
+                    });
                 }
             }
             SessionUpdate::ToolCallUpdate(update) => {
                 self.end_open_thoughts();
+                let is_child_tool =
+                    self.is_kiro_child_tool(&update.tool_call_id.0, update.meta.as_ref());
+                let is_new_call = self.tool(&update.tool_call_id.0).is_none();
                 if !self.apply_kiro_tool_update(&update, cx) {
                     self.apply_tool_update(&update);
                     self.note_kiro_tool(&update.tool_call_id.0, cx);
+                }
+                if !is_child_tool {
+                    self.note_working_folder(&update.tool_call_id.0, update.meta.as_ref(), cx);
+                    self.measure_tool_update(&update, is_new_call, cx);
                 }
             }
             SessionUpdate::Plan(plan) => {
@@ -2967,6 +4110,7 @@ impl AgentThread {
                 } else {
                     self.note_child_update(&child);
                 }
+                self.close_tools_of_stopped_subagents();
             }
             SessionUpdate::SessionMessage(message) => {
                 let own = self
@@ -3020,19 +4164,40 @@ impl AgentThread {
                 }
             }
             SessionUpdate::ConfigOptionUpdate(update) => {
+                let model = |this: &Self| {
+                    this.option(OptionCategory::Model)
+                        .map(|option| option.current.clone())
+                };
+                let before = model(self);
                 self.replace_config_options(&update.config_options);
+                let after = model(self);
+                // An alias, such as `/model best`, is the name of none of them.
+                if let Some(asked) = &self.sent_model_command
+                    && (self.current_model_if_called(asked).is_some()
+                        || before != after && !self.offers_model_called(asked))
+                {
+                    self.picked_model = after;
+                    self.sent_model_command = None;
+                }
                 self.auto_approve(cx);
                 cx.notify();
             }
             SessionUpdate::SessionInfoUpdate(update) => {
                 self.apply_kiro_session_info(update.meta.as_ref(), cx);
+                self.note_codex_retry(update.meta.as_ref(), cx);
                 if let agent_client_protocol_schema::MaybeUndefined::Value(title) = update.title
                     && !title.trim().is_empty()
                 {
-                    self.title = title.into();
-                    self.has_agent_title = true;
-                    cx.emit(ThreadEvent::TitleChanged);
-                    cx.notify();
+                    let keeps_title = matches!(
+                        self.title_source,
+                        TitleSource::Generated | TitleSource::User
+                    ) && !self.last_user_message_is_rename();
+                    if !keeps_title {
+                        self.title = title.into();
+                        self.title_source = TitleSource::Agent;
+                        cx.emit(ThreadEvent::TitleChanged);
+                        cx.notify();
+                    }
                 }
             }
             SessionUpdate::UsageUpdate(update) => {
@@ -3060,6 +4225,13 @@ impl AgentThread {
             }
             _ => {}
         }
+    }
+
+    /// The commands the agent announced itself.
+    pub fn announced_commands(&self) -> impl Iterator<Item = &SlashCommand> {
+        self.agent_commands
+            .iter()
+            .filter(|command| !command.name.starts_with(omp::extension::COMMAND_PREFIX))
     }
 
     fn merge_commands(&mut self) {
@@ -3134,9 +4306,10 @@ impl AgentThread {
                 if let Some(error) = text("errorMessage") {
                     notice.push_str(&format!(" after: {error}"));
                 }
-                self.push_notice(notice, false);
+                self.note_omp_retry(notice);
             }
             "_omp/retry/end" => {
+                self.end_omp_retry();
                 if params.get("success").and_then(Value::as_bool) == Some(false) {
                     self.push_notice(
                         match text("finalError") {
@@ -3147,6 +4320,7 @@ impl AgentThread {
                     );
                 }
             }
+            "_claude/sdkMessage" => self.note_claude_retry(params),
             _ => log::debug!("skipping the agent's {method} notification"),
         }
     }
@@ -3199,8 +4373,37 @@ impl AgentThread {
         self.options_have_changed = true;
     }
 
+    /// omp answers `/compact` with "Tokens: 50439 -> 27667" and no `usage_update`.
+    fn note_omp_compaction(&mut self, reply: &str) {
+        let is_compacting = self.harness == Harness::Omp
+            && self
+                .turn
+                .as_ref()
+                .and_then(|turn| turn.message.as_ref())
+                .is_some_and(|message| message.text.split_whitespace().next() == Some("/compact"));
+        if !is_compacting {
+            return;
+        }
+        let used = reply
+            .split_once("Tokens: ")
+            .and_then(|(_, counts)| counts.split_once("-> "))
+            .and_then(|(_, after)| {
+                after
+                    .split(|character: char| !character.is_ascii_digit())
+                    .next()?
+                    .parse()
+                    .ok()
+            });
+        if let (Some(used), Some(context)) = (used, self.context.as_mut()) {
+            context.used = used;
+        }
+    }
+
     fn append_assistant_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        if !matches!(self.entries.last(), Some(ThreadEntry::Assistant { .. })) {
+        // Text after a picture belongs below it.
+        if !matches!(self.entries.last(), Some(ThreadEntry::Assistant { .. }))
+            || self.entries.ends_with_attachment()
+        {
             self.push_assistant_text(text, cx);
             return;
         }
@@ -3232,6 +4435,10 @@ impl AgentThread {
             .entries
             .len()
             .checked_sub(interruptions + 1)
+            .filter(|index| {
+                self.entries.answer_images(*index).is_empty()
+                    && self.entries.answer_files(*index).is_empty()
+            })
             .and_then(|index| self.entries.entry_mut(index))
         else {
             return false;
@@ -3288,20 +4495,54 @@ impl AgentThread {
         });
     }
 
+    /// Agents may name a file as seen from the session's folder.
+    fn fill_in_paths(&self, content: &mut [ToolCallContent]) {
+        for content in content {
+            let ToolCallContent::Diff(diff) = content else {
+                continue;
+            };
+            let path = filesystem_path(std::mem::take(&mut diff.path));
+            let is_named = !path.as_os_str().is_empty() && !path.to_string_lossy().contains("://");
+            diff.path = if is_named && path.is_relative() {
+                util::normalize_path(&self.directory.join(path))
+            } else {
+                path
+            };
+        }
+    }
+
     fn apply_tool_update(&mut self, update: &schema::ToolCallUpdate) {
         let id = update.tool_call_id.0.to_string();
         if self.tool(&id).is_none() {
             self.entries.push(ThreadEntry::Tool(new_tool(update)));
         }
-        let goes_on = self.stopped_on_restore.remove(id.as_str()) && update.fields.status.is_none();
+        let goes_on = self.stopped_on_restore.remove(id.as_str());
         if let Some(tool) = self.entries.tool_mut(&id) {
-            let changed_files = !tool.diffs.is_empty();
+            let before_status = tool.status;
             if goes_on && tool.failure == Some(ToolFailure::Cancelled) {
-                tool.status = ToolCallStatus::InProgress;
                 tool.failure = None;
+                if update.fields.status.is_none() {
+                    tool.status = ToolCallStatus::InProgress;
+                }
             }
-            update_tool(tool, update);
-            self.changed_files_are_stale |= changed_files || !tool.diffs.is_empty();
+            let raw_changed = update_tool(tool, update);
+            let files_may_change =
+                update.fields.content.is_some() || tool.status != before_status || raw_changed;
+            self.changed_files_are_stale |= files_may_change;
+            self.followed_changes.fall_behind();
+        }
+        if self.harness == Harness::Omp
+            && let Some(raw_output) = &update.fields.raw_output
+        {
+            let running = omp::async_running(raw_output);
+            if self
+                .tool(&id)
+                .is_some_and(|tool| tool.background != running)
+                && let Some(tool) = self.entries.tool_mut(&id)
+            {
+                tool.background = running;
+            }
+            self.settle_waited_subagents(raw_output);
         }
     }
 
@@ -3318,8 +4559,12 @@ impl AgentThread {
             _ => {}
         }
         let now = cx.background_executor().now();
+        let is_subagent_update = matches!(update, SessionUpdate::SubagentUpdate(_));
         if self.children.apply(session, update, now) {
             self.note_child_updates(changed);
+            if is_subagent_update {
+                self.close_tools_of_stopped_subagents();
+            }
         }
     }
 
@@ -3352,8 +4597,158 @@ impl AgentThread {
         self.changed_files.len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn command_change_count(&self) -> usize {
+        self.command_changes.files.len()
+    }
+
+    pub(crate) fn uncommitted_files(&self) -> Vec<UncommittedFile> {
+        self.changed_files
+            .iter()
+            .map(|diff| diff.path())
+            .zip(&self.changed_file_sources)
+            .chain(
+                self.renamed_sources
+                    .iter()
+                    .map(|(path, source)| (path.as_path(), source)),
+            )
+            .map(|(path, source)| UncommittedFile {
+                path: path.to_path_buf(),
+                edits: source.edits.clone(),
+                written: self.written_by_omp(path),
+                taken_back_after: None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn hidden_files(&self) -> Vec<HiddenFile> {
+        let listed = self.uncommitted_files();
+        self.committed_edits
+            .iter()
+            .map(|(path, committed)| HiddenFile {
+                committed: UncommittedFile {
+                    path: path.clone(),
+                    edits: committed.edits.clone(),
+                    written: self.written_by_omp(path),
+                    taken_back_after: None,
+                },
+                later: listed
+                    .iter()
+                    .find(|file| &file.path == path)
+                    .map(|file| file.edits.clone())
+                    .unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    fn written_by_omp(&self, path: &Path) -> Vec<u64> {
+        self.recorded_changes
+            .files
+            .iter()
+            .find(|recorded| recorded.diff.path == path)
+            .map(|recorded| recorded.written.clone())
+            .unwrap_or_default()
+    }
+
+    /// Lists again what [`HiddenFile::uncommitted_again`] found to be no longer committed.
+    pub(crate) fn note_uncommitted(&mut self, files: Vec<UncommittedFile>, cx: &mut Context<Self>) {
+        for file in files {
+            if file.edits.is_empty() {
+                self.committed_edits.remove(&file.path);
+            } else if let Some(committed) = self.committed_edits.get_mut(&file.path) {
+                committed.edits = file.edits;
+                committed.taken_back_after = None;
+            }
+        }
+        self.restore_command_changes();
+        self.refresh_changed_files(cx);
+    }
+
+    pub(crate) fn note_committed(&mut self, files: Vec<UncommittedFile>, cx: &mut Context<Self>) {
+        for file in files {
+            let committed = self.committed_edits.entry(file.path).or_default();
+            committed.taken_back_after = file.taken_back_after;
+            for edit in file.edits {
+                if committed.edits.last() != Some(&edit) || file.written.is_empty() {
+                    committed.edits.push(edit);
+                }
+            }
+        }
+        self.refresh_changed_files(cx);
+    }
+
+    fn committed_edit_pointers(&self) -> HashSet<*const FileDiff> {
+        self.committed_edits
+            .values()
+            .flat_map(|committed| &committed.edits)
+            .map(Arc::as_ptr)
+            .collect()
+    }
+
+    fn recorded_files(
+        &self,
+        pending: &mut Vec<ComputedDiff>,
+    ) -> Vec<(ComputedDiff, ChangedFileSource)> {
+        let known = self
+            .changed_files
+            .iter()
+            .map(|diff| (diff.path(), diff))
+            .collect::<HashMap<_, _>>();
+        self.recorded_changes
+            .files
+            .iter()
+            .filter_map(|recorded| {
+                let committed = self.committed_edits.get(&recorded.diff.path);
+                if committed.is_some_and(|committed| {
+                    committed.taken_back_after == Some(recorded.written.len())
+                }) {
+                    return None;
+                }
+                let committed = committed.and_then(|committed| committed.edits.last());
+                if committed.is_some_and(|committed| {
+                    Arc::ptr_eq(committed, &recorded.diff)
+                        || committed.new_text == recorded.diff.new_text
+                }) {
+                    return None;
+                }
+                let known = known.get(recorded.diff.path.as_path()).copied();
+                let diff = known
+                    .filter(|known| match committed {
+                        Some(committed) => {
+                            known.file.old_text.as_ref() == Some(&committed.new_text)
+                                && known.file.new_text == recorded.diff.new_text
+                        }
+                        None => Arc::ptr_eq(&known.file, &recorded.diff),
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        let file = match committed {
+                            Some(committed) => Arc::new(FileDiff {
+                                path: recorded.diff.path.clone(),
+                                old_text: Some(committed.new_text.clone()),
+                                new_text: recorded.diff.new_text.clone(),
+                            }),
+                            None => recorded.diff.clone(),
+                        };
+                        ComputedDiff::deferred(file).replacing(known)
+                    });
+                if diff.state == DiffState::Pending {
+                    pending.push(diff.clone());
+                }
+                let source = ChangedFileSource {
+                    edits: vec![recorded.diff.clone()],
+                    writes: recorded.writes,
+                    waits_for_edits: false,
+                    excerpts: Vec::new(),
+                };
+                Some((diff, source))
+            })
+            .collect()
+    }
+
     /// A file one tool changed keeps that tool's diff, and a file changed again
     /// only gets a new diff when one of its texts did.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn refresh_changed_files(&mut self, cx: &mut Context<Self>) {
         #[cfg(test)]
         {
@@ -3366,11 +4761,13 @@ impl AgentThread {
         let child_tools = self.children.iter().flat_map(|child| child.tools());
         let mut files: Vec<(Vec<&ComputedDiff>, usize)> = Vec::new();
         let mut indices: HashMap<&Path, usize> = HashMap::new();
-        let mut pending: Vec<Arc<FileDiff>> = Vec::new();
+        let mut pending: Vec<ComputedDiff> = Vec::new();
+        let recorded_files = self.recorded_files(&mut pending);
+        let committed = self.committed_edit_pointers();
         for tool in own_tools.chain(child_tools) {
             for diff in &tool.diffs {
                 if diff.state == DiffState::Pending {
-                    pending.push(diff.file.clone());
+                    pending.push(diff.clone());
                 }
                 let is_applied = match tool.status {
                     ToolCallStatus::Pending => false,
@@ -3378,7 +4775,11 @@ impl AgentThread {
                     ToolCallStatus::InProgress | ToolCallStatus::Completed => true,
                     _ => false,
                 };
-                if !is_applied || is_claude_plan(diff.path()) {
+                if !is_applied
+                    || is_claude_plan(diff.path())
+                    || self.recorded_changes.knows(diff.path())
+                    || committed.contains(&Arc::as_ptr(&diff.file))
+                {
                     continue;
                 }
                 let writes = usize::from(tool.status != ToolCallStatus::InProgress);
@@ -3397,13 +4798,46 @@ impl AgentThread {
                 }
             }
         }
+        let command_changes = &self.command_changes.files;
+        for change in command_changes {
+            if committed.contains(&Arc::as_ptr(&change.diff.file)) {
+                continue;
+            }
+            let index = *indices.entry(change.diff.path()).or_insert_with(|| {
+                files.push((Vec::new(), 0));
+                files.len() - 1
+            });
+            let Some((edits, writes)) = files.get_mut(index) else {
+                continue;
+            };
+            let comes_before = |edit: &&ComputedDiff| {
+                let is = |file: &Arc<FileDiff>| Arc::ptr_eq(file, &edit.file);
+                change.after.as_ref().is_some_and(is)
+                    || command_changes.iter().any(|change| is(&change.diff.file))
+            };
+            let position = edits.iter().rposition(comes_before);
+            edits.insert(position.map_or(0, |position| position + 1), &change.diff);
+            *writes += change.writes;
+        }
+        let covered = command_changes
+            .iter()
+            .chain(&self.command_changes.committed)
+            .flat_map(|change| &change.covers)
+            .chain(&self.command_changes.undone)
+            .map(Arc::as_ptr)
+            .collect::<HashSet<_>>();
+        for (edits, _) in &mut files {
+            edits.retain(|edit| !covered.contains(&Arc::as_ptr(&edit.file)));
+        }
         let known = self
             .changed_files
             .iter()
             .zip(&self.changed_file_sources)
+            // Its texts are those of two files.
+            .filter(|(diff, _)| diff.renamed_from.is_none())
             .map(|(diff, source)| (diff.path(), (diff, source)))
             .collect::<HashMap<_, _>>();
-        let (changed_files, sources): (Vec<_>, Vec<_>) = files
+        let files_of_tools = files
             .into_iter()
             .filter_map(|(edits, writes)| {
                 let (first, latest) = (*edits.first()?, *edits.last()?);
@@ -3414,7 +4848,7 @@ impl AgentThread {
                     excerpts: Vec::new(),
                 };
                 if Arc::ptr_eq(&first.file, &latest.file) {
-                    return Some((first.clone(), source));
+                    return (!first.file.is_as_before()).then(|| (first.clone(), source));
                 }
                 let known = known.get(first.path());
                 // Combining excerpts searches all their texts, too slow to repeat for every
@@ -3432,24 +4866,35 @@ impl AgentThread {
                     && known.edits.len() == source.edits.len()
                 {
                     if diff.state == DiffState::Pending {
-                        pending.push(diff.file.clone());
+                        pending.push(ComputedDiff::clone(diff));
                     }
                     source.excerpts = known.excerpts.clone();
                     return Some((ComputedDiff::clone(diff), source));
                 }
                 if !are_whole_files(&edits) {
-                    let combined = combined_excerpts(&edits, continued.map(|(_, known)| *known));
+                    let combined =
+                        combined_excerpt_results(&edits, continued.map(|(_, known)| *known));
+                    let is_as_before = combined.iter().all(|excerpt| {
+                        excerpt.file.old_text.as_ref() == Some(&excerpt.file.new_text)
+                    });
+                    if is_as_before {
+                        return None;
+                    }
                     let mut excerpts = Vec::new();
-                    for (edit, file) in combined {
-                        let Some(file) = file else {
+                    for excerpt in combined {
+                        let edit = excerpt.edit;
+                        let shown = excerpt.shown.into_inner();
+                        if !excerpt.is_combined {
                             excerpts.push(ComputedDiff::clone(edits.get(edit)?));
                             source.excerpts.push(SourceExcerpt {
                                 edit,
                                 combined: None,
+                                shown,
                             });
                             continue;
-                        };
-                        let excerpt = known
+                        }
+                        let file = excerpt.file;
+                        let computed = known
                             .and_then(|(_, source)| {
                                 source
                                     .excerpts
@@ -3459,14 +4904,15 @@ impl AgentThread {
                             })
                             .cloned()
                             .unwrap_or_else(|| ComputedDiff::deferred(Arc::unwrap_or_clone(file)));
-                        if excerpt.state == DiffState::Pending {
-                            pending.push(excerpt.file.clone());
+                        if computed.state == DiffState::Pending {
+                            pending.push(computed.clone());
                         }
                         source.excerpts.push(SourceExcerpt {
                             edit,
-                            combined: Some(excerpt.clone()),
+                            combined: Some(computed.clone()),
+                            shown,
                         });
-                        excerpts.push(excerpt);
+                        excerpts.push(computed);
                     }
                     let joined = match excerpts.as_slice() {
                         [only] => only.clone(),
@@ -3476,18 +4922,27 @@ impl AgentThread {
                     source.waits_for_edits = joined.state == DiffState::Pending;
                     return Some((joined, source));
                 }
-                let diff = ComputedDiff::deferred(FileDiff {
+                let file = FileDiff {
                     path: first.file.path.clone(),
                     old_text: first.file.old_text.clone(),
                     new_text: latest.file.new_text.clone(),
-                })
-                .replacing(known.map(|(diff, _)| *diff));
+                };
+                if file.is_as_before() {
+                    return None;
+                }
+                let diff = ComputedDiff::deferred(file).replacing(known.map(|(diff, _)| *diff));
                 if diff.state == DiffState::Pending {
-                    pending.push(diff.file.clone());
+                    pending.push(diff.clone());
                 }
                 Some((diff, source))
             })
-            .unzip();
+            .collect::<Vec<_>>();
+        let mut listed = recorded_files
+            .into_iter()
+            .chain(files_of_tools)
+            .collect::<Vec<_>>();
+        self.renamed_sources = self.join_renames(&mut listed, &mut pending);
+        let (changed_files, sources): (Vec<_>, Vec<_>) = listed.into_iter().unzip();
         let has_new_writes = !self
             .changed_file_writes()
             .eq(sources.iter().map(|source| source.writes));
@@ -3499,26 +4954,141 @@ impl AgentThread {
         self.schedule_diffs(pending, cx);
     }
 
+    /// Makes one entry of a file that a command renamed, out of the one of its old path and the
+    /// one of its new path, and returns what the old paths were listed for.
+    fn join_renames(
+        &self,
+        listed: &mut Vec<(ComputedDiff, ChangedFileSource)>,
+        pending: &mut Vec<ComputedDiff>,
+    ) -> Vec<(PathBuf, ChangedFileSource)> {
+        let changes = &self.command_changes.files;
+        if changes.iter().all(|change| change.renamed_from.is_none()) {
+            return Vec::new();
+        }
+        // A folder of hundreds of files can be renamed, and this runs for every streamed chunk.
+        let removals = changes
+            .iter()
+            .filter(|change| change.is_removal)
+            .map(|change| ((change.turn, change.diff.path()), change))
+            .collect::<HashMap<_, _>>();
+        let indices = listed
+            .iter()
+            .enumerate()
+            .map(|(index, (diff, _))| (diff.path().to_path_buf(), index))
+            .collect::<HashMap<_, _>>();
+        let previous_renames = self
+            .changed_files
+            .iter()
+            .filter(|diff| diff.renamed_from.is_some())
+            .map(|diff| (diff.path(), diff))
+            .collect::<HashMap<_, _>>();
+        let mut merged = HashSet::new();
+        for change in changes {
+            let Some(old_path) = change.renamed_from.as_deref() else {
+                continue;
+            };
+            let Some(removal) = removals.get(&(change.turn, old_path)) else {
+                continue;
+            };
+            let (Some(&old_index), Some(&new_index)) =
+                (indices.get(old_path), indices.get(change.diff.path()))
+            else {
+                continue;
+            };
+            if merged.contains(&old_index) || merged.contains(&new_index) {
+                continue;
+            }
+            let (Some((old, old_source)), Some((new, new_source))) =
+                (listed.get(old_index), listed.get(new_index))
+            else {
+                continue;
+            };
+            // Neither a file made again at the old path, nor one whose new path holds only parts
+            // of its text, is a rename any more.
+            let is_rename = old_source
+                .edits
+                .last()
+                .is_some_and(|edit| Arc::ptr_eq(edit, &removal.diff.file))
+                && new.file.old_text.is_none()
+                && new_source.excerpts.len() <= 1;
+            if !is_rename {
+                continue;
+            }
+            let renamed_from = match (&old.renamed_from, &old.file.old_text) {
+                (Some(first_path), _) => Some(first_path.clone()),
+                (None, Some(_)) => Some(old_path.to_path_buf()),
+                // The file is new, wherever it is now.
+                (None, None) => None,
+            };
+            if renamed_from.is_some() {
+                let previous = previous_renames.get(change.diff.path()).filter(|previous| {
+                    previous.renamed_from == renamed_from
+                        && previous.file.old_text == old.file.old_text
+                        && previous.file.new_text == new.file.new_text
+                });
+                let diff = match previous {
+                    Some(previous) => ComputedDiff::clone(previous),
+                    None => ComputedDiff::renamed(
+                        FileDiff {
+                            path: new.file.path.clone(),
+                            old_text: old.file.old_text.clone(),
+                            new_text: new.file.new_text.clone(),
+                        },
+                        renamed_from,
+                    ),
+                };
+                if diff.state == DiffState::Pending {
+                    pending.push(diff.clone());
+                }
+                if let Some((new, _)) = listed.get_mut(new_index) {
+                    *new = diff;
+                }
+            }
+            merged.insert(old_index);
+        }
+        let mut renamed_sources = Vec::new();
+        let mut index = 0;
+        listed.retain_mut(|(diff, source)| {
+            let keep = !merged.contains(&index);
+            if !keep {
+                let source = ChangedFileSource {
+                    edits: std::mem::take(&mut source.edits),
+                    writes: source.writes,
+                    waits_for_edits: false,
+                    excerpts: Vec::new(),
+                };
+                renamed_sources.push((diff.path().to_path_buf(), source));
+            }
+            index += 1;
+            keep
+        });
+        renamed_sources
+    }
+
     /// Works `files` out in the background, except for those that already are.
-    fn schedule_diffs(&mut self, files: Vec<Arc<FileDiff>>, cx: &mut Context<Self>) {
+    fn schedule_diffs(&mut self, diffs: Vec<ComputedDiff>, cx: &mut Context<Self>) {
         let mut scheduled = self
             .diff_jobs
             .iter()
             .flat_map(|job| job.files.iter().map(Arc::as_ptr))
             .collect::<HashSet<_>>();
-        let (small, large): (Vec<_>, Vec<_>) = files
+        // Other agents may mean the line of the first change, not the one the text starts with.
+        let tells_lines = self.harness == Harness::ClaudeCode;
+        let (small, large): (Vec<_>, Vec<_>) = diffs
             .into_iter()
-            .filter(|file| scheduled.insert(Arc::as_ptr(file)))
-            .partition(|file| file.size() <= SMALL_DIFF_BYTES);
+            .filter(|diff| scheduled.insert(Arc::as_ptr(&diff.file)))
+            .map(|diff| (diff.file, diff.line.filter(|_| tells_lines)))
+            .partition(|(file, _)| file.size() <= SMALL_DIFF_BYTES);
         let jobs = std::iter::once(small)
-            .filter(|files| !files.is_empty())
-            .chain(large.into_iter().map(|file| vec![file]));
+            .filter(|diffs| !diffs.is_empty())
+            .chain(large.into_iter().map(|diff| vec![diff]));
         let excerpt_source =
             (self.harness != Harness::Omp).then(|| (self.fs.clone(), self.directory.clone()));
-        for files in jobs {
+        for diffs in jobs {
             let id = self.next_diff_job;
             self.next_diff_job += 1;
-            let computed = cx.background_spawn(placed_diffs(files.clone(), excerpt_source.clone()));
+            let files = diffs.iter().map(|(file, _)| file.clone()).collect();
+            let computed = cx.background_spawn(placed_diffs(diffs, excerpt_source.clone()));
             let task = cx.spawn(async move |this, cx| {
                 let computed = computed.await;
                 this.update(cx, |this, cx| {
@@ -3552,7 +5122,9 @@ impl AgentThread {
             .collect::<HashMap<_, _>>();
         let apply = |diff: &mut ComputedDiff| match computed.get(&Arc::as_ptr(&diff.file)) {
             Some(computed) => {
+                let renamed_from = diff.renamed_from.take();
                 *diff = computed.clone();
+                diff.renamed_from = renamed_from;
                 true
             }
             None => false,
@@ -3601,6 +5173,38 @@ fn filesystem_path(path: PathBuf) -> PathBuf {
     file_path
 }
 
+fn permission_mode_option(options: &[ThreadOption]) -> Option<&ThreadOption> {
+    options
+        .iter()
+        .find(|option| {
+            option.category == OptionCategory::Mode && option.source == OptionSource::ConfigOption
+        })
+        .or_else(|| {
+            options
+                .iter()
+                .find(|option| option.category == OptionCategory::Mode)
+        })
+}
+
+fn access_option(harness: Harness, options: &[ThreadOption]) -> Option<&ThreadOption> {
+    match harness {
+        Harness::ClaudeCode | Harness::Codex => permission_mode_option(options),
+        Harness::KiroCli => options
+            .iter()
+            .find(|option| option.id == kiro::AUTOPILOT_OPTION),
+        Harness::Omp => options.iter().find(|option| offers_yolo(option)),
+    }
+}
+
+/// The modes a new session is put into, the first the agent offers.
+pub(crate) fn default_modes(harness: Harness) -> &'static [&'static str] {
+    match harness {
+        Harness::ClaudeCode => &["bypassPermissions", "auto", "acceptEdits"],
+        Harness::Codex => &["agent-full-access", "agent", "workspace-write"],
+        Harness::KiroCli | Harness::Omp => &[YOLO],
+    }
+}
+
 /// The choice Flint adds for an agent that has no mode without questions while it runs: Flint
 /// answers yes to all of them.
 const YOLO: &str = "yolo";
@@ -3613,6 +5217,18 @@ fn asking_value(harness: Harness) -> Option<&'static str> {
         Harness::Omp => Some("default"),
         Harness::ClaudeCode | Harness::Codex => None,
     }
+}
+
+/// Whether `asked` is the name of a model or whole words of it: `opus` is `claude-opus-5-6`, `op`
+/// is not.
+fn is_called(name: &str, asked: &str) -> bool {
+    let (name, asked) = (name.to_lowercase(), asked.to_lowercase());
+    let is_in_word = |next: Option<char>| next.is_some_and(char::is_alphanumeric);
+    !asked.is_empty()
+        && name.match_indices(&asked).any(|(start, found)| {
+            !is_in_word(name[..start].chars().next_back())
+                && !is_in_word(name[start + found.len()..].chars().next())
+        })
 }
 
 fn offers_yolo(option: &ThreadOption) -> bool {
@@ -3647,7 +5263,7 @@ fn offer_yolo(
 }
 
 /// `replaced` are the modes the choice is made in place of.
-fn preferred_mode_choice(
+pub(crate) fn preferred_mode_choice(
     option: &ThreadOption,
     candidates: &[&str],
     replaced: &[&str],
@@ -3677,12 +5293,39 @@ fn preferred_mode_choice(
     })
 }
 
-fn live_token_rate(elapsed: Duration, streamed_chars: u64) -> Option<f64> {
-    if elapsed < LIVE_RATE_MIN_ELAPSED || streamed_chars < LIVE_RATE_MIN_CHARS {
-        return None;
+fn live_token_rate(generating: Duration, tokens: f64) -> Option<f64> {
+    (generating >= MIN_GENERATING && tokens >= LIVE_RATE_MIN_TOKENS)
+        .then(|| tokens / generating.as_secs_f64())
+}
+
+/// Whether the call is a command for the background. A subagent there has a row of its own.
+fn starts_in_background(kind: ToolKind, raw_input: Option<&Value>) -> bool {
+    kind == ToolKind::Execute
+        && raw_input
+            .and_then(|input| input.get("run_in_background"))
+            .and_then(Value::as_bool)
+            == Some(true)
+}
+
+fn repeats_conversation(update: &SessionUpdate) -> bool {
+    match update {
+        SessionUpdate::UserMessageChunk(_)
+        | SessionUpdate::AgentMessageChunk(_)
+        | SessionUpdate::AgentThoughtChunk(_)
+        | SessionUpdate::ToolCall(_)
+        | SessionUpdate::ToolCallUpdate(_)
+        | SessionUpdate::Plan(_)
+        | SessionUpdate::PlanRemoved(_)
+        | SessionUpdate::SubagentUpdate(_)
+        | SessionUpdate::SessionMessage(_) => true,
+        SessionUpdate::AvailableCommandsUpdate(_)
+        | SessionUpdate::CurrentModeUpdate(_)
+        | SessionUpdate::ConfigOptionUpdate(_)
+        | SessionUpdate::SessionInfoUpdate(_)
+        | SessionUpdate::UsageUpdate(_)
+        | SessionUpdate::Notice(_) => false,
+        _ => false,
     }
-    let seconds = elapsed.as_secs_f64();
-    (seconds > 0.0).then(|| (streamed_chars as f64 / 4.0) / seconds)
 }
 
 fn text_of(content: &ContentBlock) -> Option<String> {
@@ -3710,27 +5353,40 @@ fn tool_name_of(name: Option<&str>, meta: Option<&schema::Meta>) -> Option<Share
 
 fn tool_failure(status: ToolCallStatus, meta: Option<&schema::Meta>) -> Option<ToolFailure> {
     (status == ToolCallStatus::Failed)
-        .then(|| kiro::tool_failure(meta))
+        .then(|| kiro::tool_failure(meta).or_else(|| claude::tool_failure(meta)))
         .flatten()
 }
 
 /// A whole `tool_call`, which replaces what `previous` knew of the tool but
 /// keeps its worked-out diffs.
 fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> ToolEntry {
-    let diffs = diffs_of(
+    let mut diffs = diffs_of(
         &tool_call.content,
         previous
             .map(|tool| tool.diffs.as_slice())
             .unwrap_or_default(),
     );
+    name_lines(&mut diffs, &tool_call.locations);
     let tool_name = tool_name_of(tool_call.name.as_deref(), tool_call.meta.as_ref())
         .or_else(|| previous.and_then(|tool| tool.tool_name.clone()));
     let output = output_of(&tool_call.content);
+    let images = images_of(
+        &tool_call.content,
+        previous
+            .map(|tool| tool.images.as_slice())
+            .unwrap_or_default(),
+    );
+    let background = starts_in_background(tool_call.kind, tool_call.raw_input.as_ref())
+        || tool_call
+            .raw_output
+            .as_ref()
+            .is_some_and(omp::async_running);
     let mut tool = ToolEntry {
         id: tool_call.tool_call_id.0.to_string().into(),
         title: tool_call.title.into(),
         kind: tool_call.kind,
         status: tool_call.status,
+        line: line_of(&tool_call.locations),
         paths: tool_call
             .locations
             .into_iter()
@@ -3742,12 +5398,16 @@ fn tool_from_call(tool_call: schema::ToolCall, previous: Option<&ToolEntry>) -> 
         raw_input: tool_call.raw_input,
         tool_name,
         failure: tool_failure(tool_call.status, tool_call.meta.as_ref()),
+        background,
+        images,
+        files: files_of(&tool_call.content),
         readings: ToolReadings::default(),
     };
     if let Some(output) = output {
         tool.replace_streamed_output(&output);
     }
     apply_tool_output_meta(&mut tool, tool_call.meta.as_ref());
+    tool.drop_image_copies();
     add_written_file(&mut tool);
     tool.name_failed_edit();
     tool
@@ -3768,12 +5428,17 @@ fn new_tool(update: &schema::ToolCallUpdate) -> ToolEntry {
         raw_input: None,
         tool_name: None,
         failure: None,
+        background: false,
+        line: None,
+        images: Vec::new(),
+        files: Vec::new(),
         readings: ToolReadings::default(),
     }
 }
 
-fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
+fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) -> bool {
     let fields = &update.fields;
+    let mut raw_changed = false;
     if let Some(title) = &fields.title {
         tool.title = title.clone().into();
     }
@@ -3782,16 +5447,27 @@ fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
     }
     if let Some(status) = fields.status {
         tool.status = status;
-        tool.failure = tool_failure(status, update.meta.as_ref());
+        // Agents report a step that was stopped or denied like any other that failed.
+        tool.failure = tool
+            .failure
+            .filter(|_| status == ToolCallStatus::Failed)
+            .or_else(|| tool_failure(status, update.meta.as_ref()));
     }
     if let Some(locations) = &fields.locations {
         tool.paths = locations
             .iter()
             .map(|location| filesystem_path(location.path.clone()))
             .collect();
+        tool.line = line_of(locations);
     }
     if let Some(content) = &fields.content {
         tool.diffs = diffs_of(content, &tool.diffs);
+        name_lines(
+            &mut tool.diffs,
+            fields.locations.as_deref().unwrap_or_default(),
+        );
+        tool.images = images_of(content, &tool.images);
+        tool.files = files_of(content);
         if let Some(output) = output_of(content) {
             tool.replace_streamed_output(&output);
         } else if !content
@@ -3801,18 +5477,35 @@ fn update_tool(tool: &mut ToolEntry, update: &schema::ToolCallUpdate) {
             tool.replace_streamed_output("");
         }
     }
-    if let Some(raw_output) = &fields.raw_output {
+    if let Some(raw_output) = &fields.raw_output
+        && tool.raw_output.as_ref() != Some(raw_output)
+    {
         tool.raw_output = Some(raw_output.clone());
+        raw_changed = true;
     }
-    if let Some(raw_input) = &fields.raw_input {
+    if let Some(raw_input) = &fields.raw_input
+        && tool.raw_input.as_ref() != Some(raw_input)
+    {
         tool.raw_input = Some(raw_input.clone());
+        raw_changed = true;
+    }
+    if starts_in_background(tool.kind, fields.raw_input.as_ref()) {
+        tool.background = true;
+    }
+    if tool.status == ToolCallStatus::Failed {
+        // It was refused, or ended before it got there.
+        tool.background = false;
     }
     if let Some(name) = tool_name_of(fields.name.as_deref(), update.meta.as_ref()) {
         tool.tool_name = Some(name);
     }
     apply_tool_output_meta(tool, update.meta.as_ref());
+    if fields.content.is_some() || fields.raw_output.is_some() {
+        tool.drop_image_copies();
+    }
     add_written_file(tool);
     tool.name_failed_edit();
+    raw_changed
 }
 
 fn add_written_file(tool: &mut ToolEntry) {
@@ -3843,20 +5536,32 @@ fn apply_tool_output_meta(tool: &mut ToolEntry, meta: Option<&schema::Meta>) {
     if let Some(delta) = data("mcp_output_delta") {
         tool.append_streamed_output(delta);
     }
+    if let Some(exit) = meta.get("terminal_exit") {
+        let was_in_background = tool.background;
+        if !tool.raw_output.as_ref().is_some_and(omp::async_running) {
+            tool.background = false;
+        }
+        if !was_in_background || tool.background {
+            // Agents give the status of a command that ran in the turn themselves.
+            return;
+        }
+        let code_failed = exit
+            .get("exit_code")
+            .and_then(Value::as_i64)
+            .is_some_and(|code| code != 0);
+        let signalled = exit.get("signal").is_some_and(|signal| !signal.is_null());
+        let output_failed = tool
+            .output
+            .as_deref()
+            .is_some_and(|output| claude::exit_failure(output).is_some());
+        if (code_failed || signalled || output_failed) && tool.status != ToolCallStatus::Failed {
+            tool.status = ToolCallStatus::Failed;
+            tool.failure = None;
+        }
+    }
 }
 
 const MAX_TOOL_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
-
-fn trim_tool_output(output: &mut String) {
-    if output.len() <= MAX_TOOL_OUTPUT_BYTES {
-        return;
-    }
-    let mut start = output.len() - MAX_TOOL_OUTPUT_BYTES;
-    while !output.is_char_boundary(start) {
-        start += 1;
-    }
-    output.drain(..start);
-}
 
 /// Agents send a tool's whole content with every update, so a diff whose
 /// texts did not change keeps the lines worked out before.
@@ -3888,6 +5593,18 @@ fn diffs_of(content: &[ToolCallContent], previous: &[ComputedDiff]) -> Vec<Compu
         .collect()
 }
 
+/// Claude Code names the place of each hunk beside the diff of it.
+fn name_lines(diffs: &mut [ComputedDiff], locations: &[schema::ToolCallLocation]) {
+    if diffs.len() != locations.len() {
+        return;
+    }
+    for (diff, location) in diffs.iter_mut().zip(locations) {
+        if diff.state == DiffState::Pending && diff.path().ends_with(&location.path) {
+            diff.line = location.line;
+        }
+    }
+}
+
 fn are_whole_files(edits: &[&ComputedDiff]) -> bool {
     edits.windows(2).all(|pair| {
         let [earlier, later] = pair else {
@@ -3901,10 +5618,21 @@ fn are_whole_files(edits: &[&ComputedDiff]) -> bool {
 /// What `edits` of excerpts come to: the index of the edit that sent each excerpt and, if other
 /// edits touched the same place, what became of it. Goes on from `known`, whose edits are the
 /// first of `edits`.
+#[cfg(test)]
 fn combined_excerpts(
     edits: &[&ComputedDiff],
     known: Option<&ChangedFileSource>,
 ) -> Vec<(usize, Option<Arc<FileDiff>>)> {
+    combined_excerpt_results(edits, known)
+        .into_iter()
+        .map(|excerpt| (excerpt.edit, excerpt.is_combined.then_some(excerpt.file)))
+        .collect()
+}
+
+fn combined_excerpt_results(
+    edits: &[&ComputedDiff],
+    known: Option<&ChangedFileSource>,
+) -> Vec<CombinedExcerpt> {
     let known = known.filter(|known| !known.excerpts.is_empty());
     let mut excerpts = known
         .into_iter()
@@ -3914,85 +5642,319 @@ fn combined_excerpts(
                 Some(combined) => &combined.file,
                 None => &edits.get(excerpt.edit)?.file,
             };
-            Some(CombinedExcerpt {
-                edit: excerpt.edit,
-                file: file.clone(),
-                is_combined: excerpt.combined.is_some(),
-            })
+            Some(CombinedExcerpt::with_shown(
+                excerpt.edit,
+                file.clone(),
+                excerpt.combined.is_some(),
+                excerpt.shown.clone(),
+            ))
         })
         .collect::<Vec<_>>();
     let known_edits = known.map_or(0, |known| known.edits.len());
     for (index, edit) in edits.iter().enumerate().skip(known_edits) {
-        let old_text = edit.file.old_text.as_deref().unwrap_or_default();
-        let mut holders = excerpts.iter().enumerate().filter(|(_, earlier)| {
-            !old_text.is_empty() && only_place(&earlier.file.new_text, old_text).is_some()
-        });
-        let holder = match (holders.next(), holders.next()) {
-            (Some((index, _)), None) => Some(index),
-            _ => None,
-        };
-        match holder.and_then(|index| excerpts.get_mut(index)) {
-            Some(earlier) => {
-                earlier.file = Arc::new(FileDiff {
-                    path: earlier.file.path.clone(),
-                    old_text: earlier.file.old_text.clone(),
-                    new_text: earlier
-                        .file
-                        .new_text
-                        .replacen(old_text, &edit.file.new_text, 1),
-                });
-                earlier.is_combined = true;
-            }
-            None => {
-                let absorbing = absorb_excerpts(&mut excerpts, edit);
-                excerpts.push(CombinedExcerpt {
-                    edit: index,
-                    is_combined: absorbing.is_some(),
-                    file: absorbing.map_or_else(|| edit.file.clone(), Arc::new),
-                });
-            }
-        }
+        add_excerpt(&mut excerpts, index, &edit.file);
     }
     excerpts
-        .into_iter()
-        .map(|excerpt| (excerpt.edit, excerpt.is_combined.then_some(excerpt.file)))
-        .collect()
 }
 
+#[derive(Debug)]
 struct CombinedExcerpt {
     edit: usize,
     file: Arc<FileDiff>,
     is_combined: bool,
+    /// `file` as Claude Code shows it, if that is something else.
+    shown: OnceCell<Option<Arc<FileDiff>>>,
 }
 
-fn absorb_excerpts(excerpts: &mut Vec<CombinedExcerpt>, edit: &ComputedDiff) -> Option<FileDiff> {
-    let mut old_text = edit.file.old_text.clone()?;
-    let mut has_absorbed = false;
-    let mut creates = false;
-    for index in (0..excerpts.len()).rev() {
-        let Some(CombinedExcerpt { file: earlier, .. }) = excerpts.get(index) else {
-            continue;
-        };
-        if earlier.new_text.is_empty() || only_place(&old_text, &earlier.new_text).is_none() {
-            continue;
-        }
-        let undone = earlier.old_text.as_deref().unwrap_or_default();
-        old_text = old_text.replacen(&earlier.new_text, undone, 1);
-        creates |= earlier.old_text.is_none();
-        has_absorbed = true;
-        excerpts.remove(index);
+impl PartialEq for CombinedExcerpt {
+    fn eq(&self, other: &Self) -> bool {
+        self.edit == other.edit && self.is_combined == other.is_combined && self.file == other.file
     }
-    has_absorbed.then(|| FileDiff {
-        path: edit.file.path.clone(),
-        old_text: (!(creates && old_text.is_empty())).then_some(old_text),
-        new_text: edit.file.new_text.clone(),
+}
+
+impl CombinedExcerpt {
+    fn new(edit: usize, file: Arc<FileDiff>, is_combined: bool) -> Self {
+        Self {
+            edit,
+            file,
+            is_combined,
+            shown: OnceCell::new(),
+        }
+    }
+
+    fn with_shown(
+        edit: usize,
+        file: Arc<FileDiff>,
+        is_combined: bool,
+        shown: Option<Option<Arc<FileDiff>>>,
+    ) -> Self {
+        Self {
+            edit,
+            file,
+            is_combined,
+            shown: shown.map_or_else(OnceCell::new, OnceCell::from),
+        }
+    }
+
+    fn shown(&self) -> Option<&Arc<FileDiff>> {
+        self.shown
+            .get_or_init(|| self.file.as_claude_shows().map(Arc::new))
+            .as_ref()
+    }
+
+    fn has_shown(&self) -> bool {
+        self.shown().is_some()
+    }
+
+    fn text(&self, as_shown: bool) -> &Arc<FileDiff> {
+        if as_shown {
+            self.shown().unwrap_or(&self.file)
+        } else {
+            &self.file
+        }
+    }
+
+    /// Whether `text`, which Claude Code shows as `shown_text`, has what was written here.
+    fn is_written_in(&self, text: &str, shown_text: &str) -> bool {
+        if self.file.old_text.is_none() {
+            let shown = self.text(true);
+            return text == self.file.new_text || shown_text == shown.new_text;
+        }
+        if self.file.old_text.as_deref() == Some("") {
+            return false;
+        }
+        fn old_text(file: &FileDiff) -> &str {
+            file.old_text.as_deref().unwrap_or_default()
+        }
+        let has = |text: &str, part: &str| memmem::find(text.as_bytes(), part.as_bytes()).is_some();
+        let shown = self.text(true);
+        has(shown_text, &shown.new_text)
+            && (has(&shown.new_text, old_text(shown))
+                || !has(shown_text, old_text(shown)) && !has(text, old_text(&self.file)))
+    }
+}
+
+/// Adds the edit with this index to what became of the excerpts before it.
+fn add_excerpt(excerpts: &mut Vec<CombinedExcerpt>, index: usize, edit: &Arc<FileDiff>) {
+    let added = CombinedExcerpt::new(index, edit.clone(), false);
+    if edit.old_text.is_none() {
+        // The whole file is written, so nothing is left of the edits before.
+        let replaces = !excerpts.is_empty();
+        excerpts.clear();
+        excerpts.push(CombinedExcerpt {
+            is_combined: replaces,
+            ..added
+        });
+        return;
+    }
+    // Claude Code sends what it writes as it is, but what it edits as it shows it.
+    if !combine_excerpt(excerpts, &added, false) {
+        let has_shown_texts = added.has_shown() || excerpts.iter().any(CombinedExcerpt::has_shown);
+        if !(has_shown_texts && combine_excerpt(excerpts, &added, true)) {
+            excerpts.push(added);
+        }
+    }
+}
+
+/// Combines the edit with the excerpts it touches. Returns whether there are any.
+fn combine_excerpt(
+    excerpts: &mut Vec<CombinedExcerpt>,
+    added: &CombinedExcerpt,
+    as_shown: bool,
+) -> bool {
+    let edit = added.text(as_shown);
+    let old_text = edit.old_text.as_deref().unwrap_or_default();
+    // Made once, as that costs more than a search and a file can have hundreds of edits.
+    let finder = finder_of(old_text);
+    let mut holders = excerpts.iter_mut().enumerate().filter(|(_, earlier)| {
+        !old_text.is_empty() && only_place_of(&finder, &earlier.text(as_shown).new_text).is_some()
+    });
+    if let (Some((held, holder)), None) = (holders.next(), holders.next()) {
+        let earlier = holder.text(as_shown);
+        let file = FileDiff {
+            path: earlier.path.clone(),
+            old_text: earlier.old_text.clone(),
+            new_text: earlier.new_text.replacen(old_text, &edit.new_text, 1),
+        };
+        *holder = CombinedExcerpt::new(holder.edit, Arc::new(file), true);
+        drop_changed_context(excerpts, edit, as_shown, Some(held));
+        return true;
+    }
+    let mut touched = excerpts
+        .iter()
+        .enumerate()
+        .filter_map(|(index, earlier)| Some((place_in_edit(earlier.text(as_shown), edit)?, index)))
+        .collect::<Vec<_>>();
+    touched.sort_unstable();
+    let Some(file) = with_touched_excerpts(edit, &mut touched, |index| {
+        excerpts
+            .get(index)
+            .map(|excerpt| excerpt.text(as_shown).as_ref())
+    }) else {
+        return false;
+    };
+    let mut index = 0;
+    excerpts.retain(|_| {
+        let is_touched = touched.iter().any(|(_, touched)| *touched == index);
+        index += 1;
+        !is_touched
+    });
+    drop_changed_context(excerpts, edit, as_shown, None);
+    excerpts.push(CombinedExcerpt::new(added.edit, Arc::new(file), true));
+    true
+}
+
+/// Takes the lines that `edit` changes out of the context of the excerpts it was not combined with.
+fn drop_changed_context(
+    excerpts: &mut [CombinedExcerpt],
+    edit: &FileDiff,
+    as_shown: bool,
+    combined: Option<usize>,
+) {
+    for (index, excerpt) in excerpts.iter_mut().enumerate() {
+        if combined != Some(index)
+            && let Some(file) = without_changed_context(excerpt.text(as_shown), edit)
+        {
+            *excerpt = CombinedExcerpt::new(excerpt.edit, Arc::new(file), true);
+        }
+    }
+}
+
+/// `earlier` without the context lines that `edit` removed or rewrote. Excerpts that share only
+/// context stay apart, so one of them would go on showing such lines after the other got the edit.
+fn without_changed_context(earlier: &FileDiff, edit: &FileDiff) -> Option<FileDiff> {
+    let edited = edit.old_text.as_deref()?;
+    let place = only_place(edited, &earlier.new_text)?;
+    let before = edited.split('\n').collect::<Vec<_>>();
+    let after = edit.new_text.split('\n').collect::<Vec<_>>();
+    let same = |(one, other): &(&&str, &&str)| one == other;
+    let start = before.iter().zip(&after).take_while(same).count();
+    let kept_at_end = before.iter().rev().zip(after.iter().rev());
+    let kept_at_end = kept_at_end
+        .take_while(same)
+        .count()
+        .min(before.len().min(after.len()) - start);
+    let end = before.len() - kept_at_end;
+
+    let mut written = earlier.new_text.split('\n').collect::<Vec<_>>();
+    let mut replaced = earlier.old_text.as_deref()?.split('\n').collect::<Vec<_>>();
+    let first = edited.get(..place)?.matches('\n').count();
+    // The lines of `earlier` that the edit changes, none of them if it only inserts between two.
+    let from = start.saturating_sub(first).min(written.len());
+    let to = end.saturating_sub(first).min(written.len());
+    let leading = written.iter().zip(&replaced).take_while(same).count();
+    let trailing = written.iter().rev().zip(replaced.iter().rev());
+    let trailing = trailing.take_while(same).count();
+    // Everything from there to the edge goes, so that what is left stays in one piece.
+    if to <= leading && to > 0 {
+        written.drain(..to);
+        replaced.drain(..to);
+    } else if from >= written.len() - trailing && from < written.len() {
+        let cut = written.len() - from;
+        written.truncate(from);
+        replaced.truncate(replaced.len().checked_sub(cut)?);
+    } else {
+        return None;
+    }
+    Some(FileDiff {
+        path: earlier.path.clone(),
+        old_text: Some(replaced.join("\n")),
+        new_text: written.join("\n"),
     })
 }
 
-fn only_place(text: &str, part: &str) -> Option<usize> {
-    let mut places = text.match_indices(part).map(|(place, _)| place);
+/// Where the text of `earlier` starts in the old text of `edit`, negative if it starts above that.
+/// It may be there as a whole, or reach over one of its ends.
+fn place_in_edit(earlier: &FileDiff, edit: &FileDiff) -> Option<isize> {
+    let old_text = edit.old_text.as_deref()?;
+    let written = earlier.new_text.as_str();
+    if written.is_empty() {
+        return None;
+    }
+    if let Some(place) = only_place(old_text, written) {
+        return isize::try_from(place).ok();
+    }
+    let replaced = earlier.old_text.as_deref().unwrap_or_default();
+    // Lines around a change say little: there are many blank ones and brackets in a file.
+    let is_told = |shared: &str, unchanged: usize| {
+        shared.len() > unchanged && shared.contains(char::is_alphanumeric)
+    };
+    let above = shared_lines(written, old_text).filter_map(|shared| {
+        let unchanged = common_end(replaced, written).min(common_start(old_text, &edit.new_text));
+        is_told(old_text.get(..shared)?, unchanged).then(|| {
+            isize::try_from(written.len() - shared)
+                .ok()
+                .map(|start| -start)
+        })?
+    });
+    let below = shared_lines(old_text, written).filter_map(|shared| {
+        let unchanged = common_start(replaced, written).min(common_end(old_text, &edit.new_text));
+        is_told(written.get(..shared)?, unchanged)
+            .then(|| isize::try_from(old_text.len() - shared).ok())?
+    });
+    let mut places = above.chain(below);
     let place = places.next()?;
     places.next().is_none().then_some(place)
+}
+
+/// `edit` together with the excerpts it touches, which are in the order of their places in its old
+/// text. Those that don't fit beside the others are taken out of `touched`.
+fn with_touched_excerpts<'a>(
+    edit: &FileDiff,
+    touched: &mut Vec<(isize, usize)>,
+    excerpt: impl Fn(usize) -> Option<&'a FileDiff>,
+) -> Option<FileDiff> {
+    let edited = edit.old_text.as_deref()?;
+    let length = isize::try_from(edited.len()).ok()?;
+    let part = |from: isize, to: isize| {
+        let range = usize::try_from(from).ok()?..usize::try_from(to).ok()?;
+        edited.get(range)
+    };
+    let mut above = "";
+    let mut below = "";
+    let mut old_text = String::new();
+    let mut done = touched.first()?.0.min(0);
+    let mut creates = false;
+    touched.retain(|(start, index)| {
+        let Some(earlier) = excerpt(*index) else {
+            return false;
+        };
+        let replaced = earlier.old_text.as_deref().unwrap_or_default();
+        // The unchanged lines after one change may be those before the next one as well.
+        let repeated = usize::try_from(done - start).unwrap_or_default();
+        if repeated > common_start(replaced, &earlier.new_text) {
+            return false;
+        }
+        let Ok(end) = isize::try_from(earlier.new_text.len()).map(|length| start + length) else {
+            return false;
+        };
+        if *start < 0 && above.is_empty() {
+            above = earlier
+                .new_text
+                .get(..start.unsigned_abs())
+                .unwrap_or_default();
+        }
+        if end > length.max(done) {
+            below = usize::try_from(length - start)
+                .ok()
+                .and_then(|inside| earlier.new_text.get(inside..))
+                .unwrap_or_default();
+        }
+        old_text.push_str(part(done, *start).unwrap_or_default());
+        old_text.push_str(replaced.get(repeated..).unwrap_or_default());
+        done = done.max(end);
+        creates |= earlier.old_text.is_none();
+        true
+    });
+    if touched.is_empty() {
+        return None;
+    }
+    old_text.push_str(part(done, length).unwrap_or_default());
+    Some(FileDiff {
+        path: edit.path.clone(),
+        old_text: (!(creates && old_text.is_empty())).then_some(old_text),
+        new_text: [above, edit.new_text.as_str(), below].concat(),
+    })
 }
 
 fn lines_before_excerpt(text: &str, old_text: &str, new_text: &str) -> Option<usize> {
@@ -4017,19 +5979,27 @@ async fn lines_before_in_file(
         return None;
     }
     let text = fs.load(path).await.log_err()?;
-    lines_before_excerpt(&text, old_text, new_text)
+    lines_before_excerpt(&text, old_text, new_text).or_else(|| {
+        lines_before_excerpt(
+            &as_claude_shows(&text),
+            &as_claude_shows(old_text),
+            &as_claude_shows(new_text),
+        )
+    })
 }
 
 async fn placed_diffs(
-    files: Vec<Arc<FileDiff>>,
+    files: Vec<(Arc<FileDiff>, Option<u32>)>,
     excerpt_source: Option<(Option<Arc<dyn Fs>>, PathBuf)>,
 ) -> Vec<ComputedDiff> {
     let mut diffs = Vec::with_capacity(files.len());
-    for file in files {
+    for (file, line) in files {
         let lines_before = match (&excerpt_source, file.old_text.as_deref()) {
             (Some((fs, directory)), Some(old_text)) if !old_text.is_empty() => {
                 let path = directory.join(&file.path);
-                lines_before_in_file(fs.as_deref(), &path, old_text, &file.new_text).await
+                lines_before_in_file(fs.as_deref(), &path, old_text, &file.new_text)
+                    .await
+                    .or_else(|| usize::try_from(line?.saturating_sub(1)).ok())
             }
             _ => Some(0),
         };
@@ -4069,6 +6039,21 @@ fn output_of(content: &[ToolCallContent]) -> Option<SharedString> {
         .collect::<Vec<_>>()
         .join("\n");
     (!text.trim().is_empty()).then(|| text.into())
+}
+
+fn images_of(content: &[ToolCallContent], known: &[AgentImage]) -> Vec<AgentImage> {
+    content
+        .iter()
+        .filter_map(|content| match content {
+            ToolCallContent::Content(content) => AgentImage::of(&content.content, known),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The line to open a tool's file at. It is only used for a tool that is about one file.
+fn line_of(locations: &[schema::ToolCallLocation]) -> Option<u32> {
+    locations.iter().find_map(|location| location.line)
 }
 
 fn thread_options(

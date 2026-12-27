@@ -444,6 +444,7 @@ impl AnyProtoClient {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn add_request_handler<M, E, H, F>(&self, entity: gpui::WeakEntity<E>, handler: H)
     where
         M: RequestMessage,
@@ -478,6 +479,7 @@ impl AnyProtoClient {
             )
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn add_entity_request_handler<M, E, H, F>(&self, handler: H)
     where
         M: EnvelopedMessage + RequestMessage + EntityMessage,
@@ -522,6 +524,7 @@ impl AnyProtoClient {
             );
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn add_entity_stream_request_handler<M, E, H, F, S>(&self, handler: H)
     where
         M: EnvelopedMessage + RequestMessage + EntityMessage,
@@ -584,6 +587,7 @@ impl AnyProtoClient {
             );
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn add_entity_message_handler<M, E, H, F>(&self, handler: H)
     where
         M: EnvelopedMessage + EntityMessage,

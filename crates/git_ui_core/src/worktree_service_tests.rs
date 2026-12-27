@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1691 lines")
+)]
 use super::*;
 use fs::Fs;
 use futures::channel::oneshot;
@@ -629,7 +633,7 @@ fn worktree_creation_target_remote_empty_branch_name() {
     );
 }
 
-fn init_service_test(cx: &mut TestAppContext) {
+pub(super) fn init_service_test(cx: &mut TestAppContext) {
     zlog::init_test();
     cx.update(|cx| {
         let settings_store = SettingsStore::test(cx);
@@ -783,7 +787,7 @@ async fn service_fake_git_creates_and_lists_worktree(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn service_rollback_reports_canceled_creation(cx: &mut TestAppContext) {
-    let (fs, project) = git_project_for_service(cx).await;
+    let (_fs, project) = git_project_for_service(cx).await;
     let (multi_workspace, cx) =
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
     let workspace =
@@ -792,11 +796,10 @@ async fn service_rollback_reports_canceled_creation(cx: &mut TestAppContext) {
     let path = PathBuf::from(path!("/root/trees/canceled"));
     let (sender, receiver) = oneshot::channel::<anyhow::Result<()>>();
     drop(sender);
-    let fs_for_rollback: Arc<dyn Fs> = fs;
     let task = workspace.update_in(cx, |_, window, cx| {
         let creation = vec![(repository.clone(), path.clone(), receiver)];
         cx.spawn_in(window, async move |_, cx| {
-            await_and_rollback_on_failure(creation, fs_for_rollback, cx).await
+            await_and_rollback_on_failure(creation, cx).await
         })
     });
     cx.run_until_parked();
@@ -809,7 +812,7 @@ async fn service_rollback_reports_canceled_creation(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn service_rollback_returns_created_paths_on_success(cx: &mut TestAppContext) {
-    let (fs, project) = git_project_for_service(cx).await;
+    let (_fs, project) = git_project_for_service(cx).await;
     let (multi_workspace, cx) =
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
     let workspace =
@@ -818,11 +821,10 @@ async fn service_rollback_returns_created_paths_on_success(cx: &mut TestAppConte
     let path = PathBuf::from(path!("/root/trees/created"));
     let (sender, receiver) = oneshot::channel::<anyhow::Result<()>>();
     sender.send(Ok(())).expect("the receiver waits");
-    let fs_for_rollback: Arc<dyn Fs> = fs;
     let task = workspace.update_in(cx, |_, window, cx| {
         let creation = vec![(repository.clone(), path.clone(), receiver)];
         cx.spawn_in(window, async move |_, cx| {
-            await_and_rollback_on_failure(creation, fs_for_rollback, cx).await
+            await_and_rollback_on_failure(creation, cx).await
         })
     });
     cx.run_until_parked();

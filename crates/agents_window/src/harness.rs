@@ -6,7 +6,10 @@ use std::{
 use gpui::SharedString;
 use ui::IconName;
 
-use crate::acp::AgentCommand;
+use crate::{
+    acp::AgentCommand, thread::omp::YOLO_APPROVAL_MODE,
+    thread_view::attachments::without_all_markers,
+};
 
 /// A command-line coding agent the agents window can chat with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -55,8 +58,8 @@ impl Harness {
         match self {
             Harness::ClaudeCode => IconName::AiClaude,
             Harness::Codex => IconName::AiOpenAi,
-            Harness::KiroCli => IconName::Sparkle,
-            Harness::Omp => IconName::Terminal,
+            Harness::KiroCli => IconName::AiKiro,
+            Harness::Omp => IconName::AiOmp,
         }
     }
 
@@ -102,11 +105,10 @@ impl Harness {
                 program,
                 environment: Vec::new(),
             }),
-            // omp has no mode in which a model reviews what it does. In this one it reads and
-            // edits by itself and asks before it runs something.
+            // omp has no mode in which a model reviews what it does.
             Harness::Omp => Some(AgentCommand {
                 program,
-                arguments: vec!["--approval-mode=write".to_string(), "acp".to_string()],
+                arguments: vec![YOLO_APPROVAL_MODE.to_string(), "acp".to_string()],
                 // Without a terminal omp's tools would wait on a pty nobody reads.
                 environment: vec![("PI_NO_PTY".to_string(), "1".to_string())],
             }),
@@ -160,13 +162,13 @@ pub fn installed_version(command: &AgentCommand) -> String {
 
 pub fn session_title(prompt: Option<&str>) -> SharedString {
     const MAX_TITLE_CHARS: usize = 200;
-    let Some(prompt) =
-        prompt.and_then(|prompt| prompt.lines().map(str::trim).find(|line| !line.is_empty()))
-    else {
+    let Some(prompt) = prompt.map(without_all_markers) else {
         return crate::thread::UNTITLED.into();
     };
-    prompt
-        .chars()
+    let Some(line) = prompt.lines().map(str::trim).find(|line| !line.is_empty()) else {
+        return crate::thread::UNTITLED.into();
+    };
+    line.chars()
         .take(MAX_TITLE_CHARS)
         .collect::<String>()
         .into()
@@ -222,7 +224,7 @@ mod tests {
         );
         assert_eq!(
             command(Harness::Omp.acp_command(&everything)).as_deref(),
-            Some("/bin/omp --approval-mode=write acp PI_NO_PTY=1")
+            Some("/bin/omp --approval-mode=yolo acp PI_NO_PTY=1")
         );
         assert_eq!(
             command(Harness::ClaudeCode.acp_command(&everything)).as_deref(),
@@ -416,6 +418,26 @@ mod tests {
     }
 
     #[test]
+    fn picture_markers_are_left_out_of_the_title() {
+        assert_eq!(
+            session_title(Some("[Image #1] Fix the bug")).as_ref(),
+            "Fix the bug"
+        );
+        assert_eq!(
+            session_title(Some("\n[Image #1]\nFix the bug")).as_ref(),
+            "Fix the bug"
+        );
+        assert_eq!(
+            session_title(Some("[Image #1] [Image #2] ")).as_ref(),
+            crate::thread::UNTITLED
+        );
+        assert_eq!(
+            session_title(Some("[Image #7]")).as_ref(),
+            crate::thread::UNTITLED
+        );
+    }
+
+    #[test]
     fn titles_are_trimmed_and_taken_from_windows_lines() {
         assert_eq!(
             session_title(Some("\r\n\t Fix the bug \r\nThen test")).as_ref(),
@@ -568,14 +590,14 @@ mod tests {
         har_ext_acp_omp_installed,
         Harness::Omp,
         &["omp"],
-        Some("/bin/omp --approval-mode=write acp PI_NO_PTY=1")
+        Some("/bin/omp --approval-mode=yolo acp PI_NO_PTY=1")
     );
     har_ext_acp!(har_ext_acp_omp_missing, Harness::Omp, &["kiro-cli"], None);
     har_ext_acp!(
         har_ext_acp_omp_ignores_adapters,
         Harness::Omp,
         &["omp", "claude-agent-acp", "npx"],
-        Some("/bin/omp --approval-mode=write acp PI_NO_PTY=1")
+        Some("/bin/omp --approval-mode=yolo acp PI_NO_PTY=1")
     );
     har_ext_acp!(
         har_ext_acp_kiro_ignores_adapters,
@@ -672,7 +694,7 @@ mod tests {
             omp.environment,
             [("PI_NO_PTY".to_string(), "1".to_string())]
         );
-        assert_eq!(omp.arguments, ["--approval-mode=write", "acp"]);
+        assert_eq!(omp.arguments, ["--approval-mode=yolo", "acp"]);
     }
 
     macro_rules! har_ext_title {
@@ -770,8 +792,9 @@ mod tests {
         }
         assert_eq!(Harness::ClaudeCode.icon(), ui::IconName::AiClaude);
         assert_eq!(Harness::Codex.icon(), ui::IconName::AiOpenAi);
-        assert_eq!(Harness::KiroCli.icon(), ui::IconName::Sparkle);
-        assert_eq!(Harness::Omp.icon(), ui::IconName::Terminal);
+        assert_eq!(Harness::KiroCli.icon(), ui::IconName::AiKiro);
+        let omp: &str = Harness::Omp.icon().into();
+        assert_eq!(omp, "ai_omp");
     }
 
     #[test]

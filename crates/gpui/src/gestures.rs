@@ -9,6 +9,10 @@
 //! [`TouchPhase`](crate::TouchPhase), and a pinch becomes
 //! [`PinchEvent`](crate::PinchEvent)s — so components written against
 //! `on_click` and scroll containers work untouched on mobile.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2216 lines")
+)]
 
 use std::collections::VecDeque;
 use std::mem;
@@ -588,6 +592,7 @@ impl TouchGestureRecognizer {
         self.handle_event_at(event, Instant::now())
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn handle_event_at(
         &mut self,
         event: &TouchEvent,

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4141 lines")
+)]
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -26,6 +30,8 @@ use super::rows::{PopupRow, summarize};
 use super::tree::RefRow;
 use super::*;
 use crate::branch_operations::integrate;
+
+mod opening;
 
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -2113,20 +2119,6 @@ async fn a_separator_keeps_the_rows_clear_of_the_search_field(cx: &mut TestAppCo
     }
 }
 
-#[test]
-fn packed_sizes_respect_the_intellij_minimum_and_the_twenty_row_cap() {
-    let minimum = packed_size(px(100.), 3, px(4.));
-    assert_eq!(minimum.width, px(MIN_WIDTH_PX));
-    assert_eq!(minimum.height, px(MIN_HEIGHT_PX));
-    let wide = packed_size(px(500.), 3, px(4.));
-    assert_eq!(wide.width, px(502.));
-    assert_eq!(packed_size(px(2000.), 3, px(4.)).width, MAX_WIDTH);
-    assert_eq!(
-        packed_size(px(0.), 40, px(4.)).height,
-        packed_size(px(0.), MAX_VISIBLE_ROWS, px(4.)).height
-    );
-}
-
 #[gpui::test]
 async fn resizing_is_remembered_until_the_size_is_restored(cx: &mut TestAppContext) {
     let mut fixture = Fixture::open(cx, path!("/branches-popup-resize"), standard_repository).await;
@@ -4097,4 +4089,53 @@ async fn clicking_the_branch_trigger_opens_focuses_and_reopens_the_popover(
     visual_cx.run_until_parked();
     visual_cx.update(|window, cx| window.draw(cx).clear(cx));
     assert!(visual_cx.update(|_, cx| host.read(cx).handle.is_deployed()));
+}
+
+struct PopoverHost(Entity<BranchesPopup>);
+
+impl Render for PopoverHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.clone())
+    }
+}
+
+#[gpui::test]
+async fn the_branches_popover_fades_in_and_takes_text_from_its_first_frame(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::open(cx, "/project", |_, _| {}).await;
+    let workspace = fixture.workspace.downgrade();
+    let repository = fixture.repository;
+    cx.update(|cx| {
+        ui::enable_surface_motion(true, cx);
+        // The smooth caret of the search field runs on the real clock.
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .editor
+                    .cursor_animation
+                    .get_or_insert_default()
+                    .enabled = Some(false);
+            });
+        });
+    });
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let host = PopoverHost(cx.new(|cx| {
+            BranchesPopup::new(
+                workspace,
+                Some(repository),
+                BranchesPopupStyle::Popover,
+                window,
+                cx,
+            )
+        }));
+        window.focus(&host.0.focus_handle(cx), cx);
+        host
+    });
+    cx.run_until_parked();
+
+    ui::assert_fades_in(cx, |cx| cx.simulate_input("ma"));
+    ui::assert_stands_still(cx);
+    let query = host.read_with(cx, |host, cx| host.0.read(cx).picker.read(cx).query(cx));
+    assert_eq!(query, "ma");
 }

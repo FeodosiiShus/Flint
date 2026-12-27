@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3218 lines")
+)]
 use anyhow::{Context as _, anyhow};
 use ashpd::WindowIdentifier;
 use calloop::{
@@ -365,6 +369,7 @@ impl X11Connection {
     ///
     /// Dropping the connection removes those sources, leaving the loop and `common` usable
     /// without X11.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(crate) fn attach(
         handle: LoopHandle<'static, ()>,
         common: Rc<RefCell<LinuxCommon>>,
@@ -879,6 +884,7 @@ impl X11Client {
             .map(|window_reference| window_reference.window.clone())
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn handle_event(&self, event: Event) -> Option<()> {
         match event {
             Event::UnmapNotify(event) => {

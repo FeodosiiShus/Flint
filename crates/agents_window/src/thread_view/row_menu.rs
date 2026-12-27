@@ -7,6 +7,8 @@ use serde_json::Value;
 use ui::{ContextMenu, prelude::*};
 
 use super::{
+    file_cards::file_menu,
+    links::link_entries,
     timeline::Timeline,
     tool_body::{ToolLook, ToolSection, tool_sections},
 };
@@ -30,7 +32,7 @@ fn raw_output_text(raw: &Value) -> Option<String> {
     }
 }
 
-fn tool_text(tool: &ToolEntry, look: ToolLook) -> Option<String> {
+pub(super) fn tool_text(tool: &ToolEntry, look: ToolLook) -> Option<String> {
     let sections = tool_sections(look, tool);
     if sections.is_empty() {
         return None;
@@ -53,7 +55,10 @@ fn tool_text(tool: &ToolEntry, look: ToolLook) -> Option<String> {
                 let part = lines.text();
                 append_part(&mut text, &part);
             }
-            ToolSection::Todo(_) | ToolSection::Answers(_) | ToolSection::Sources(_) => {}
+            ToolSection::Todo(_)
+            | ToolSection::Answers(_)
+            | ToolSection::Sources(_)
+            | ToolSection::Pictures(_) => {}
         }
     }
     let has_raw_output = sections.iter().any(|section| {
@@ -106,27 +111,34 @@ fn conversation_text(thread: &AgentThread) -> String {
     conversation
 }
 
-fn copy(text: String, cx: &mut App) {
+pub(super) fn copy(text: String, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
 }
 
 impl Timeline {
     pub(super) fn row_menu(
-        &self,
+        &mut self,
         row: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ContextMenu> {
+        if let Some((file, is_missing)) = self.pressed_file.take() {
+            return file_menu(&file, is_missing, window, cx);
+        }
         let thread = self.thread.read(cx);
         let entry = thread.shown_entries().get(row);
         let markdown = match entry {
             Some(ThreadEntry::Assistant { markdown, .. }) => Some(markdown.clone()),
+            Some(ThreadEntry::User { .. }) => self
+                .messages
+                .get(row)
+                .and_then(Option::as_ref)
+                .map(|message| message.markdown.clone()),
             Some(ThreadEntry::Thought { .. }) => self
-                .entry_key(row)
+                .row_key(row)
                 .and_then(|key| self.thoughts.get(&key).cloned()),
             Some(
-                ThreadEntry::User { .. }
-                | ThreadEntry::Tool(_)
+                ThreadEntry::Tool(_)
                 | ThreadEntry::Notice { .. }
                 | ThreadEntry::TurnEnd(_)
                 | ThreadEntry::Subagent(_),
@@ -140,6 +152,25 @@ impl Timeline {
             .as_ref()
             .and_then(|markdown| markdown.read(cx).context_menu_link().cloned());
         let look = ToolLook::of(thread.harness);
+        // A closed group is one line, so it copies what all of its steps printed.
+        let group = self
+            .folded_run_at(row)
+            .filter(|(run, key)| {
+                run.rows.start == row && run.rows.len() > 1 && !self.is_expanded(key, false)
+            })
+            .and_then(|(run, _)| thread.shown_entries().get(run.rows.clone()))
+            .map(|entries| {
+                let mut text = String::new();
+                for entry in entries {
+                    if let ThreadEntry::Tool(tool) = entry
+                        && let Some(part) = tool_text(&tool, look)
+                    {
+                        append_part(&mut text, &part);
+                    }
+                }
+                text
+            })
+            .filter(|text| !text.is_empty());
         let (copy_label, text) = match entry {
             Some(entry) => (
                 match entry {
@@ -155,6 +186,10 @@ impl Timeline {
             ),
             None => ("Copy Message", None),
         };
+        let (copy_label, text) = match group {
+            Some(group) => ("Copy Output", Some(group)),
+            None => (copy_label, text),
+        };
         let timeline = cx.weak_entity();
         ContextMenu::build(window, cx, move |menu, _, _| {
             let to_top = timeline.clone();
@@ -164,9 +199,7 @@ impl Timeline {
                     copy(selection.to_string(), cx)
                 })
             })
-            .when_some(link, |menu, link| {
-                menu.entry("Copy Link", None, move |_, cx| copy(link.to_string(), cx))
-            })
+            .when_some(link, link_entries)
             .when_some(text, |menu, text| {
                 menu.entry(copy_label, None, move |_, cx| copy(text.clone(), cx))
             })

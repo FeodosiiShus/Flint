@@ -1,3 +1,12 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4008 lines")
+)]
+mod missing_file;
+mod tab_icon;
+
+use missing_file::{UnsavedEditsWithoutFile, refuse_removed_file};
+
 use crate::{
     ActiveDebugLine, Anchor, Autoscroll, BufferSerialization, Capability, Editor, EditorEvent,
     EditorSettings, ExcerptRange, FormatTarget, MultiBuffer, MultiBufferSnapshot, NavigationData,
@@ -71,7 +80,6 @@ use workspace::{
     item::{FollowEvent, ProjectItemKind},
     notifications::NotificationId,
     searchable::SearchOptions,
-    workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError},
 };
 
 /// How long opening a file may wait for its syntax tree. Without it the first frame has no syntax
@@ -85,6 +93,7 @@ impl FollowableItem for Editor {
         self.remote_id
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_state_proto(
         workspace: Entity<Workspace>,
         remote_id: ViewId,
@@ -759,14 +768,7 @@ impl Item for Editor {
     }
 
     fn tab_icon(&self, _: &Window, cx: &App) -> Option<Icon> {
-        ItemSettings::get_global(cx)
-            .file_icons
-            .then(|| {
-                path_for_buffer(&self.buffer, 0, true, cx)
-                    .and_then(|path| FileIcons::get_icon(Path::new(&*path), cx))
-            })
-            .flatten()
-            .map(Icon::from_path)
+        tab_icon::of(&self.buffer, cx)
     }
 
     fn tab_content(&self, params: TabContentParams, _: &Window, cx: &App) -> AnyElement {
@@ -1337,7 +1339,7 @@ impl SerializableItem for Editor {
                         abs_path: serialized_editor.abs_path,
                         contents: None,
                         language: None,
-                        mtime: None,
+                        mtime: serialized_editor.mtime,
                         saved_digest: None,
                     }
                 }
@@ -1440,7 +1442,11 @@ impl SerializableItem for Editor {
                                 .log_err();
                             buffer
                         }
-                        (buffer, None) => buffer?,
+                        (buffer, None) => {
+                            let buffer = buffer?;
+                            refuse_removed_file(&buffer, abs_path, mtime, &workspace, cx)?;
+                            buffer
+                        }
                     };
 
                     cx.update(|window, cx| {
@@ -2042,13 +2048,13 @@ impl SearchableItem for Editor {
 
         let buffer = self.buffer().read(cx).snapshot(cx);
         let new_idx = match direction {
-            Direction::Next => matches
-                .iter()
-                .position(|m| m.start.cmp(&cursor, &buffer).is_gt())
-                .unwrap_or(0),
+            Direction::Next => {
+                let next = matches.partition_point(|m| m.start.cmp(&cursor, &buffer).is_le());
+                if next < matches.len() { next } else { 0 }
+            }
             Direction::Prev => matches
-                .iter()
-                .rposition(|m| m.end.cmp(&cursor, &buffer).is_lt())
+                .partition_point(|m| m.end.cmp(&cursor, &buffer).is_lt())
+                .checked_sub(1)
                 .unwrap_or(matches.len() - 1),
         } as isize;
 
@@ -2431,37 +2437,6 @@ impl UnopenedFile {
     }
 }
 
-struct UnsavedEditsWithoutFile {
-    file: UnopenedFile,
-    error: anyhow::Error,
-}
-
-impl WorkspaceError for UnsavedEditsWithoutFile {
-    fn primary_message(&self) -> SharedString {
-        format!("Could not open {}", self.file.name()).into()
-    }
-
-    fn secondary_message(&self) -> Option<SharedString> {
-        Some(
-            format!(
-                "{}: {}\nYour unsaved edits are in a tab without a file. Save it to choose where \
-                 they go.",
-                self.file.abs_path.display(),
-                self.error.root_cause()
-            )
-            .into(),
-        )
-    }
-
-    fn primary_action(&self) -> ErrorAction {
-        ErrorAction::dismiss()
-    }
-
-    fn severity(&self) -> ErrorSeverity {
-        ErrorSeverity::Error
-    }
-}
-
 async fn create_untitled_buffer(
     project: &Entity<Project>,
     contents: String,
@@ -2725,7 +2700,7 @@ pub(crate) fn handle_lsp_show_document(
 ) -> Task<()> {
     let request = request.clone();
     if request.external {
-        cx.open_url(request.uri.as_str());
+        workspace.open_url_or_file(request.uri.as_str(), None, window, cx);
         request.respond(true);
         return Task::ready(());
     }
@@ -2781,11 +2756,10 @@ pub(crate) fn handle_lsp_show_document(
 
 #[cfg(test)]
 mod tests {
+    mod agent_write_tests;
+    use super::*;
     use crate::editor_tests::init_test;
     use fs::Fs;
-    use workspace::MultiWorkspace;
-
-    use super::*;
     use fs::MTime;
     use gpui::{App, UpdateGlobal as _, VisualTestContext};
     use language::TestFile;
@@ -2800,6 +2774,7 @@ mod tests {
         paths::PathWithPosition,
         rel_path::{RelPath, rel_path},
     };
+    use workspace::MultiWorkspace;
     use workspace::path_link::{OpenTarget, OpenTargetFoundBy};
 
     #[gpui::test]
@@ -3036,6 +3011,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_deserialize(cx: &mut gpui::TestAppContext) {
         init_test(cx, |_| {});
 

@@ -489,6 +489,7 @@ impl Anchor {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn expect_text_anchor(&self) -> text::Anchor {
         self.excerpt_anchor().unwrap().text_anchor
     }

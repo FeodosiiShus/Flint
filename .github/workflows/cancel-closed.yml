@@ -1,0 +1,21 @@
+name: Cancel checks of closed pull requests
+
+# Being in the concurrency group of checks.yml is all this has to do: it cancels the run of the pull
+# request, so that it gives up its runners or its turn.
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+concurrency:
+  group: Checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  cancel:
+    name: Cancel the checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "Nothing else to do."

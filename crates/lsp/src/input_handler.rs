@@ -119,11 +119,11 @@ impl LspStdoutHandler {
                 };
                 if let Some(handler) = handler {
                     if let Some(error) = error {
-                        handler(Err(error)).await;
+                        (handler.respond)(Err(error)).await;
                     } else if let Some(result) = result {
-                        handler(Ok(result.get().into())).await;
+                        (handler.respond)(Ok(result.get().into())).await;
                     } else {
-                        handler(Ok("null".into())).await;
+                        (handler.respond)(Ok("null".into())).await;
                     }
                 }
             } else {

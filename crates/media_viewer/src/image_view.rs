@@ -1,7 +1,11 @@
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use gpui::{
-    Entity, EntityId, EventEmitter, FocusHandle, Focusable, ObjectFit, Subscription, Task, img,
+    Entity, EntityId, EventEmitter, FocusHandle, Focusable, Image, MouseButton, ObjectFit,
+    Subscription, Task, img,
 };
 use project::{ImageItem, Project, image_store::ImageItemEvent};
 use ui::prelude::*;
@@ -14,10 +18,20 @@ use workspace::{
 
 use crate::MediaViewerEvent;
 
+enum ImageSource {
+    Item(Entity<ImageItem>),
+    /// A file that is shown outside of a project.
+    File(PathBuf),
+    /// A picture that is in no file, such as a pasted one.
+    Data(Arc<Image>),
+}
+
 pub struct ImageView {
-    image: Entity<ImageItem>,
+    source: ImageSource,
     focus_handle: FocusHandle,
-    _subscription: Subscription,
+    /// Shown over something else, which stays visible beside the picture.
+    is_bare: bool,
+    _subscription: Option<Subscription>,
 }
 
 impl ImageView {
@@ -30,10 +44,37 @@ impl ImageView {
             ImageItemEvent::Reloaded | ImageItemEvent::MetadataUpdated => cx.notify(),
         });
         Self {
-            image,
+            source: ImageSource::Item(image),
             focus_handle: cx.focus_handle(),
-            _subscription: subscription,
+            is_bare: false,
+            _subscription: Some(subscription),
         }
+    }
+
+    pub fn for_file(path: PathBuf, cx: &mut Context<Self>) -> Self {
+        Self {
+            source: ImageSource::File(path),
+            focus_handle: cx.focus_handle(),
+            is_bare: false,
+            _subscription: None,
+        }
+    }
+
+    pub fn for_image(image: Arc<Image>, cx: &mut Context<Self>) -> Self {
+        Self {
+            source: ImageSource::Data(image),
+            focus_handle: cx.focus_handle(),
+            is_bare: false,
+            _subscription: None,
+        }
+    }
+}
+
+impl ImageView {
+    /// Without the background of an editor tab.
+    pub fn bare(mut self) -> Self {
+        self.is_bare = true;
+        self
     }
 }
 
@@ -47,20 +88,37 @@ impl Focusable for ImageView {
 
 impl Render for ImageView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let picture = match &self.source {
+            ImageSource::Item(image) => img(image.read(cx).image.clone()),
+            ImageSource::File(path) => img(path.clone()),
+            ImageSource::Data(image) => img(image.clone()),
+        };
         v_flex()
             .size_full()
             .track_focus(&self.focus_handle)
             .key_context("ImageView")
-            .bg(cx.theme().colors().editor_background)
+            .when(!self.is_bare, |this| {
+                this.bg(cx.theme().colors().editor_background)
+            })
             .items_center()
             .justify_center()
             .overflow_hidden()
-            .child(
-                img(self.image.read(cx).image.clone())
-                    .size_full()
+            .map(|this| {
+                let preview = picture
                     .object_fit(ObjectFit::Contain)
-                    .debug_selector(|| "image-preview".into()),
-            )
+                    .debug_selector(|| "image-preview".into());
+                if !self.is_bare {
+                    return this.child(preview.size_full());
+                }
+                // No larger than the picture, so that a click beside it is one on what is below.
+                this.child(
+                    div()
+                        .max_w_full()
+                        .max_h_full()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(preview.max_w_full().max_h_full()),
+                )
+            })
     }
 }
 
@@ -68,20 +126,32 @@ impl Item for ImageView {
     type Event = MediaViewerEvent;
 
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString {
-        let image = self.image.read(cx);
-        let project_path = image.project_path(cx);
-        crate::file_tab_title(&project_path, image.abs_path(cx), detail, cx)
+        match &self.source {
+            ImageSource::Item(image) => {
+                let image = image.read(cx);
+                let project_path = image.project_path(cx);
+                crate::file_tab_title(&project_path, image.abs_path(cx), detail, cx)
+            }
+            ImageSource::File(path) => crate::path_title(path),
+            ImageSource::Data(_) => "Image".into(),
+        }
     }
 
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString> {
-        let image = self.image.read(cx);
-        let tooltip = match image.abs_path(cx) {
-            Some(abs_path) => abs_path.display().to_string(),
-            None => image
-                .project_path(cx)
-                .path
-                .display(path::PathStyle::local())
-                .into_owned(),
+        let tooltip = match &self.source {
+            ImageSource::Item(image) => {
+                let image = image.read(cx);
+                match image.abs_path(cx) {
+                    Some(abs_path) => abs_path.display().to_string(),
+                    None => image
+                        .project_path(cx)
+                        .path
+                        .display(path::PathStyle::local())
+                        .into_owned(),
+                }
+            }
+            ImageSource::File(path) => path.display().to_string(),
+            ImageSource::Data(_) => return None,
         };
         Some(tooltip.into())
     }
@@ -113,7 +183,9 @@ impl Item for ImageView {
         cx: &App,
         f: &mut dyn FnMut(EntityId, &dyn project::ProjectItem),
     ) {
-        f(self.image.entity_id(), self.image.read(cx));
+        if let ImageSource::Item(image) = &self.source {
+            f(image.entity_id(), image.read(cx));
+        }
     }
 
     fn buffer_kind(&self, _cx: &App) -> ItemBufferKind {
@@ -130,8 +202,21 @@ impl Item for ImageView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Option<Entity<Self>>> {
-        let image = self.image.clone();
-        Task::ready(Some(cx.new(|cx| Self::new(image, cx))))
+        let view = match &self.source {
+            ImageSource::Item(image) => {
+                let image = image.clone();
+                cx.new(|cx| Self::new(image, cx))
+            }
+            ImageSource::File(path) => {
+                let path = path.clone();
+                cx.new(|cx| Self::for_file(path, cx))
+            }
+            ImageSource::Data(image) => {
+                let image = image.clone();
+                cx.new(|cx| Self::for_image(image, cx))
+            }
+        };
+        Task::ready(Some(view))
     }
 
     fn show_toolbar(&self) -> bool {

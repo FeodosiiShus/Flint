@@ -136,20 +136,32 @@ pub(crate) fn parsing_settled(
     }
 }
 
+/// Makes the rows of the usages. This looks at the syntax around every usage, which takes a second
+/// for ten thousand of them, so only the state of the files is read on the foreground thread.
 pub(crate) fn raw_usages(
     locations: Vec<Location>,
     context: &UsageContext,
     project: &Project,
     cx: &App,
-) -> Vec<RawUsage<Location>> {
+) -> Task<Vec<RawUsage<Location>>> {
     let mut buffers: HashMap<EntityId, Option<BufferFacts>> = HashMap::default();
+    for location in &locations {
+        buffers
+            .entry(location.buffer.entity_id())
+            .or_insert_with(|| buffer_facts(&location.buffer, context, project, cx));
+    }
+    cx.background_executor()
+        .spawn(async move { build_raw_usages(locations, buffers) })
+}
+
+fn build_raw_usages(
+    locations: Vec<Location>,
+    buffers: HashMap<EntityId, Option<BufferFacts>>,
+) -> Vec<RawUsage<Location>> {
     let mut spans = Vec::with_capacity(locations.len());
     for location in locations {
         let buffer_id = location.buffer.entity_id();
-        let facts = buffers
-            .entry(buffer_id)
-            .or_insert_with(|| buffer_facts(&location.buffer, context, project, cx));
-        let Some(facts) = facts.as_ref() else {
+        let Some(Some(facts)) = buffers.get(&buffer_id) else {
             continue;
         };
         let snapshot = &facts.snapshot;

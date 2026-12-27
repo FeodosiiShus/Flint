@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Stands in for an agent of the Agents window in UI checks: speaks the Agent Client Protocol over
+stdin and stdout and answers from a script, without an account, a key or the network.
+
+What it does depends on a word in the message:
+  question    asks to choose one of three answers
+  permission  asks whether it may run a command
+  slow        writes its answer over about five seconds, until it is stopped
+  fail        ends the turn with an error
+  anything else: thinks, reads a file, and answers
+"""
+
+import json
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+SESSION_FILE = Path(os.environ.get("FLINT_FAKE_AGENT_SESSION", ""))
+METHOD_NOT_FOUND = -32601
+INTERNAL_ERROR = -32603
+
+output_lock = threading.Lock()
+answers = {}
+answers_changed = threading.Condition()
+cancelled = set()
+
+
+def send(message):
+    with output_lock:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+        sys.stdout.flush()
+
+
+def ask(method, params):
+    """Sends a request to the app and waits for its answer."""
+    request_id = f"fake-{time.monotonic_ns()}"
+    send({"id": request_id, "method": method, "params": params})
+    with answers_changed:
+        answers_changed.wait_for(lambda: request_id in answers)
+        return answers.pop(request_id)
+
+
+def update(session, **content):
+    send({"method": "session/update", "params": {"sessionId": session, "update": content}})
+
+
+def say(session, text):
+    update(session, sessionUpdate="agent_message_chunk", content={"type": "text", "text": text})
+
+
+def answer_question(session):
+    choices = ["Celsius", "Fahrenheit", "Kelvin"]
+    answer = ask(
+        "elicitation/create",
+        {
+            "mode": "form",
+            "sessionId": session,
+            "message": "Which unit should the forecast use?",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {"unit": {"type": "string", "title": "Unit", "enum": choices}},
+                "required": ["unit"],
+            },
+        },
+    )
+    chosen = ((answer.get("result") or {}).get("content") or {}).get("unit")
+    say(session, f"The forecast now uses {chosen}." if chosen else "Then I leave the unit as it is.")
+
+
+def answer_permission(session):
+    call = {"toolCallId": "run-tests", "title": "make test", "kind": "execute"}
+    update(session, sessionUpdate="tool_call", status="pending", **call)
+    answer = ask(
+        "session/request_permission",
+        {
+            "sessionId": session,
+            "toolCall": call,
+            "options": [
+                {"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"},
+            ],
+        },
+    )
+    outcome = (answer.get("result") or {}).get("outcome") or {}
+    allowed = outcome.get("optionId") == "yes"
+    update(
+        session,
+        sessionUpdate="tool_call_update",
+        toolCallId="run-tests",
+        status="completed" if allowed else "failed",
+        content=[{"type": "content", "content": {"type": "text", "text": "3 tests passed" if allowed else "Rejected"}}],
+    )
+    say(session, "All tests pass." if allowed else "I did not run the tests.")
+
+
+def answer_slowly(session):
+    for number in range(1, 21):
+        if session in cancelled:
+            return
+        say(session, f"Line {number} of 20.\n\n")
+        time.sleep(0.25)
+
+
+def answer_plainly(session, folder):
+    update(
+        session,
+        sessionUpdate="agent_thought_chunk",
+        content={"type": "text", "text": "The forecast is made in one place, so I look there."},
+    )
+    path = str(Path(folder) / "src" / "forecast.rs")
+    update(
+        session,
+        sessionUpdate="tool_call",
+        toolCallId="read-forecast",
+        title="Read src/forecast.rs",
+        kind="read",
+        status="completed",
+        locations=[{"path": path}],
+    )
+    say(
+        session,
+        "The forecast comes from `src/forecast.rs`:\n\n"
+        "1. `Forecast::for_day` picks the day.\n"
+        "2. `describe` turns it into a sentence.\n\n"
+        "Nothing needs to change.",
+    )
+
+
+def prompt(request_id, params, folders):
+    session = params["sessionId"]
+    cancelled.discard(session)
+    text = " ".join(block.get("text", "") for block in params.get("prompt", [])).lower()
+    if "fail" in text:
+        send({"id": request_id, "error": {"code": INTERNAL_ERROR, "message": "The fake agent failed as asked"}})
+        return
+    if "question" in text:
+        answer_question(session)
+    elif "permission" in text:
+        answer_permission(session)
+    elif "slow" in text:
+        answer_slowly(session)
+    else:
+        answer_plainly(session, folders.get(session, "."))
+    reason = "cancelled" if session in cancelled else "end_turn"
+    send({"id": request_id, "result": {"stopReason": reason}})
+
+
+def main():
+    recorded = json.loads(SESSION_FILE.read_text())
+    folders = {}
+    options = {}
+    for line in sys.stdin:
+        message = json.loads(line)
+        method, request_id = message.get("method"), message.get("id")
+        params = message.get("params") or {}
+        if method is None:
+            with answers_changed:
+                answers[request_id] = message
+                answers_changed.notify_all()
+        elif method == "session/cancel":
+            cancelled.add(params.get("sessionId"))
+        elif method == "session/prompt":
+            threading.Thread(target=prompt, args=(request_id, params, folders), daemon=True).start()
+        elif request_id is None:
+            continue
+        elif method == "initialize":
+            send({"id": request_id, "result": recorded["initialize"]})
+        elif method == "session/new":
+            session = f"fake-session-{len(folders) + 1}"
+            folders[session] = params.get("cwd", ".")
+            created = {**recorded["session/new"], "sessionId": session}
+            options[session] = created.get("configOptions", [])
+            send({"id": request_id, "result": created})
+        elif method == "session/set_config_option":
+            for option in options.get(params.get("sessionId"), []):
+                if option["id"] == params.get("configId"):
+                    option["currentValue"] = params.get("value")
+            send({"id": request_id, "result": {"configOptions": options.get(params.get("sessionId"), [])}})
+        elif method == "session/list":
+            send({"id": request_id, "result": {"sessions": []}})
+        elif method in ("session/set_mode", "session/set_model", "session/close", "session/set_title"):
+            send({"id": request_id, "result": {}})
+        else:
+            send({"id": request_id, "error": {"code": METHOD_NOT_FOUND, "message": f"no {method} here"}})
+
+
+if __name__ == "__main__":
+    main()

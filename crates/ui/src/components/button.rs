@@ -5,6 +5,8 @@ mod close_button;
 mod copy_button;
 mod dialog_button;
 mod icon_button;
+mod round_button;
+mod sidebar_button;
 mod split_button;
 mod toggle_button;
 
@@ -15,5 +17,7 @@ pub use close_button::*;
 pub use copy_button::*;
 pub use dialog_button::*;
 pub use icon_button::*;
+pub use round_button::*;
+pub use sidebar_button::*;
 pub use split_button::*;
 pub use toggle_button::*;

@@ -1,3 +1,12 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2570 lines")
+)]
 mod chunk;
 mod offset_utf16;
 mod point;
@@ -144,6 +153,7 @@ impl Rope {
         self.slice(start..end)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn push(&mut self, mut text: &str) {
         self.chunks.update_last(
             |last_chunk| {
@@ -1923,6 +1933,7 @@ mod tests {
     }
 
     #[gpui::test(iterations = 100)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_random_rope(mut rng: StdRng) {
         let operations = env::var("OPERATIONS")
             .map(|i| i.parse().expect("invalid `OPERATIONS` variable"))

@@ -40,7 +40,9 @@ impl Render for SystemNotificationExample {
                             cx.show_system_notification(SystemNotification {
                                 tag: NOTIFICATION_TAG.into(),
                                 title: format!("Example notification {revision}").into(),
-                                body: "This notification was posted by the GPUI example.".into(),
+                                body: SharedString::new_static(
+                                    "This notification was posted by the GPUI example.",
+                                ),
                                 actions: vec![
                                     SystemNotificationAction {
                                         id: "open".into(),
@@ -59,7 +61,7 @@ impl Render for SystemNotificationExample {
                     .child(
                         button("dismiss", "Dismiss").on_click(cx.listener(|this, _, _, cx| {
                             cx.dismiss_system_notification(NOTIFICATION_TAG);
-                            this.status = "Dismissed the notification".into();
+                            this.status = SharedString::new_static("Dismissed the notification");
                             cx.notify();
                         })),
                     ),
@@ -99,7 +101,7 @@ fn run_example() {
 
         let view = cx.new(|_| SystemNotificationExample {
             revision: 0,
-            status: "No notification posted yet".into(),
+            status: SharedString::new_static("No notification posted yet"),
         });
         cx.on_system_notification_response({
             let view = view.clone();
@@ -122,7 +124,7 @@ fn run_example() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(gpui::TitlebarOptions {
-                    title: Some("System Notifications Example".into()),
+                    title: Some(SharedString::new_static("System Notifications Example")),
                     ..Default::default()
                 }),
                 ..Default::default()

@@ -1,9 +1,13 @@
-mod mappings;
-
+#![forbid(clippy::excessive_nesting, clippy::let_underscore_must_use)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 8174 lines")
+)]
 mod alacritty;
+mod file_links;
+mod mappings;
 mod pty_info;
 pub mod terminal_settings;
-
 #[cfg(not(windows))]
 use anyhow::Context as _;
 use anyhow::{Result, bail};
@@ -1080,6 +1084,7 @@ impl TerminalBuilder {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn new(
         working_directory: Option<PathBuf>,
         mode: TerminalMode,
@@ -1881,7 +1886,7 @@ impl Terminal {
         let prev_hovered_word = self.last_content.last_hovered_word.take();
 
         let target = if is_url {
-            if let Some(path) = maybe_url_or_path.strip_prefix("file://") {
+            if let Some(path) = file_links::path_of(&maybe_url_or_path) {
                 let decoded_path = urlencoding::decode(path)
                     .map(|decoded| decoded.into_owned())
                     .unwrap_or(path.to_owned());

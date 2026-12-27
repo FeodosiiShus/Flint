@@ -1,3 +1,10 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 use proc_macro::{Delimiter, Span, TokenStream, TokenTree};
 use syn::Error;
 
@@ -13,6 +20,7 @@ static SQLITE: std::sync::LazyLock<sqlez::thread_safe_connection::ThreadSafeConn
     });
 
 #[proc_macro]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn sql(tokens: TokenStream) -> TokenStream {
     let (spans, sql) = make_sql(tokens);
 

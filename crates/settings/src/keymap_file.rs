@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2948 lines")
+)]
 use anyhow::{Context as _, Result};
 use collections::{BTreeMap, HashMap, IndexMap};
 use fs::Fs;
@@ -222,6 +226,7 @@ impl KeymapFile {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn load_asset_cached(asset_path: &str, cx: &App) -> anyhow::Result<Vec<KeyBinding>> {
         static CACHED: std::sync::OnceLock<KeymapFile> = std::sync::OnceLock::new();
         let keymap = CACHED
@@ -265,6 +270,7 @@ impl KeymapFile {
         keymap_file.load_keymap(cx)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn load_keymap(&self, cx: &App) -> KeymapFileLoadResult {
         // Accumulate errors in order to support partial load of user keymap in the presence of
         // errors in context and binding parsing.
@@ -383,14 +389,26 @@ impl KeymapFile {
 
             for (context, section_errors) in errors {
                 if context.is_empty() {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = write!(error_message, "\nIn section without context predicate:");
                 } else {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = write!(
                         error_message,
                         "\nIn section with {}:",
                         MarkdownInlineCode(&format!("context = \"{}\"", context))
                     );
                 }
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "The error has to be handled"
+                )]
                 let _ = write!(error_message, "{section_errors}");
             }
 
@@ -671,6 +689,7 @@ impl KeymapFile {
         None
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn generate_json_schema<'a>(
         mut generator: schemars::SchemaGenerator,
         action_schemas: Vec<(&'a str, Option<schemars::Schema>)>,
@@ -925,6 +944,7 @@ impl KeymapFile {
         })
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn update_keybinding_inner<'a>(
         mut operation: KeybindUpdateOperation<'a>,
         mut keymap_contents: String,
@@ -1956,6 +1976,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn keymap_update() {
         zlog::init_test();
 

@@ -65,8 +65,8 @@ impl ParentElement for Modal {
 }
 
 impl RenderOnce for Modal {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        v_flex()
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::fade_hover(v_flex(), cx)
             .id(self.id.clone())
             .size_full()
             .flex_1()

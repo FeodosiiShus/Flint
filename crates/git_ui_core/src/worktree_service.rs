@@ -1,6 +1,14 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2866 lines")
+)]
+mod preserved_paths;
+
+use preserved_paths::preserved_repository_paths;
 use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::sync::Arc;
 
 use anyhow::{Context as _, anyhow};
@@ -795,7 +803,6 @@ pub async fn await_and_rollback_on_failure(
         PathBuf,
         futures::channel::oneshot::Receiver<anyhow::Result<()>>,
     )>,
-    fs: Arc<dyn Fs>,
     cx: &mut AsyncWindowContext,
 ) -> anyhow::Result<Vec<PathBuf>> {
     let mut created_paths: Vec<PathBuf> = Vec::new();
@@ -825,10 +832,9 @@ pub async fn await_and_rollback_on_failure(
         return Ok(created_paths);
     };
 
-    // Rollback all attempted worktrees. A forced removal deletes the folder before git runs, so
-    // a failed `git worktree add` is undone only when git registered the worktree anyway (as when
-    // a hook fails after the checkout): a folder git refused, for already having files, belongs
-    // to the user.
+    // Rollback all attempted worktrees. A failed `git worktree add` is undone only when git
+    // registered the worktree anyway (as when a hook fails after the checkout): a folder git
+    // refused, for already having files, belongs to the user.
     let mut rollback_futures = Vec::new();
     for (rollback_repo, rollback_path) in &repos_and_paths {
         if !created_paths.contains(rollback_path) {
@@ -853,62 +859,26 @@ pub async fn await_and_rollback_on_failure(
                 continue;
             }
         }
-        let receiver = cx
-            .update(|_, cx| {
-                rollback_repo.update(cx, |repo, _cx| {
-                    repo.remove_worktree(rollback_path.clone(), true)
-                })
+        let receiver = cx.update(|_, cx| {
+            rollback_repo.update(cx, |repo, _cx| {
+                repo.remove_worktree(rollback_path.clone(), true)
             })
-            .ok();
-
+        });
         rollback_futures.push((rollback_path.clone(), receiver));
     }
 
+    // git removes the folder itself. One that it refuses to remove stays.
     let mut rollback_failures: Vec<String> = Vec::new();
-    for (path, receiver_opt) in rollback_futures {
-        let mut git_remove_failed = false;
-
-        if let Some(receiver) = receiver_opt {
-            match receiver.await {
-                Ok(Ok(())) => {}
-                Ok(Err(rollback_err)) => {
-                    log::error!(
-                        "git worktree remove failed for {}: {rollback_err}",
-                        path.display()
-                    );
-                    git_remove_failed = true;
-                }
-                Err(canceled) => {
-                    log::error!(
-                        "git worktree remove failed for {}: {canceled}",
-                        path.display()
-                    );
-                    git_remove_failed = true;
-                }
-            }
-        } else {
-            log::error!(
-                "failed to dispatch git worktree remove for {}",
-                path.display()
-            );
-            git_remove_failed = true;
-        }
-
-        if git_remove_failed {
-            if let Err(fs_err) = fs
-                .remove_dir(
-                    &path,
-                    fs::RemoveOptions {
-                        recursive: true,
-                        ignore_if_not_exists: true,
-                    },
-                )
+    for (path, receiver) in rollback_futures {
+        let removal = async {
+            receiver?
                 .await
-            {
-                let msg = format!("{}: failed to remove directory: {fs_err}", path.display());
-                log::error!("{}", msg);
-                rollback_failures.push(msg);
-            }
+                .context("git worktree remove was canceled")?
+        };
+        if let Err(error) = removal.await {
+            let message = format!("{}: {error:#}", path.display());
+            log::error!("Failed to remove the worktree {message}");
+            rollback_failures.push(message);
         }
     }
     let mut error_message = format!("Failed to create worktree: {err}");
@@ -1092,11 +1062,7 @@ fn create_worktree_workspace_inner(
         Some(only_repository) => vec![only_repository.clone()],
         None => all_git_repos.clone(),
     };
-    let preserved_git_paths: Vec<PathBuf> = all_git_repos
-        .iter()
-        .filter(|repo| !git_repos.iter().any(|selected| selected == *repo))
-        .map(|repo| repo.read(cx).work_directory_abs_path.to_path_buf())
-        .collect();
+    let preserved_git_paths = preserved_repository_paths(&all_git_repos, &git_repos, cx);
 
     if git_repos.is_empty() {
         let toast_workspace = cx.entity();
@@ -1383,9 +1349,7 @@ async fn do_create_worktree(
         )
     })??;
 
-    let fs = cx.update(|_, cx| <dyn Fs>::global(cx))?;
-
-    let created_paths = match await_and_rollback_on_failure(creation_infos, fs, cx).await {
+    let created_paths = match await_and_rollback_on_failure(creation_infos, cx).await {
         Ok(created_paths) => created_paths,
         Err(error) => {
             for (repository, branch) in new_branches {
@@ -1497,8 +1461,7 @@ async fn do_create_requested_worktree(
         })
     })?;
     let creation =
-        await_and_rollback_on_failure(vec![(repository.clone(), path.clone(), receiver)], fs, cx)
-            .await;
+        await_and_rollback_on_failure(vec![(repository.clone(), path.clone(), receiver)], cx).await;
     let created_paths = match creation {
         Ok(created_paths) => created_paths,
         Err(error) => {
@@ -1713,6 +1676,7 @@ async fn do_switch_worktree(
 
 /// Core workspace opening logic shared by both create and switch flows.
 /// Returns the newly opened workspace entity.
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn open_worktree_workspace(
     all_paths: Vec<PathBuf>,
     path_remapping: Vec<(PathBuf, PathBuf)>,
@@ -1935,13 +1899,16 @@ async fn open_worktree_workspace(
 }
 
 #[cfg(test)]
+mod nested_repository_tests;
+#[cfg(test)]
+mod rollback_tests;
+#[cfg(test)]
 #[path = "worktree_service_tests.rs"]
 mod worktree_service_tests;
 
 #[cfg(test)]
 #[path = "worktree_dialog_target_tests.rs"]
 mod worktree_target_mass_tests;
-
 #[cfg(test)]
 mod tests {
     use super::*;

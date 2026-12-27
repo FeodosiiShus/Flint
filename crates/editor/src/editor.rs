@@ -1,3 +1,8 @@
+#![forbid(clippy::mod_module_files)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 12854 lines")
+)]
 #![allow(rustdoc::private_intra_doc_links)]
 //! This is the place where everything editor-related is stored (data-wise) and displayed (ui-wise).
 //! The main point of interest in this crate is [`Editor`] type, which is used in every other Zed part as a user input element.
@@ -21,6 +26,7 @@ mod document_colors;
 mod document_links;
 mod document_symbols;
 mod editor_settings;
+mod editor_style;
 mod element;
 mod emmet_ext;
 mod fold;
@@ -39,6 +45,7 @@ mod lsp_ext;
 mod mouse_context_menu;
 pub mod movement;
 mod persistence;
+pub mod replaced_edits;
 mod rust_analyzer_ext;
 pub mod scroll;
 mod selections_collection;
@@ -50,10 +57,17 @@ mod text_editor_with_preview;
 #[cfg(test)]
 mod actions_unit_tests;
 mod bookmarks;
+mod clipboard;
+mod code_actions;
 #[cfg(test)]
 mod code_completion_tests;
+mod columnar_selection;
+mod completions;
 #[cfg(test)]
 mod completions_unit_tests;
+mod config;
+mod cursor_animation;
+mod diagnostics;
 #[cfg(test)]
 mod display_points_unit_tests;
 #[cfg(test)]
@@ -66,102 +80,91 @@ mod flicker_tests;
 mod gutter_unit_tests;
 #[cfg(test)]
 mod inlay_unit_tests;
+mod input;
 #[cfg(test)]
 mod invisibles_unit_tests;
+mod markdown_actions;
+mod navigation;
+mod rewrap;
 #[cfg(test)]
 mod scroll_unit_tests;
+mod selection;
 mod signature_help;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
 
-mod clipboard;
-mod code_actions;
-mod columnar_selection;
-mod completions;
-mod config;
-mod cursor_animation;
-mod diagnostics;
-mod input;
-mod markdown_actions;
-mod navigation;
-mod rewrap;
-mod selection;
-
+use crate::{
+    bookmarks::BookmarksTabState,
+    code_context_menus::CompletionsMenuSource,
+    editor_settings::MultiCursorModifier,
+    hover_links::{find_url, find_url_from_range},
+    inlays::{
+        InlineValueCache,
+        inlay_hints::{LspInlayHintData, inlay_hint_settings},
+    },
+    scroll::ScrollOffset,
+    selections_collection::resolve_selections_wrapping_blocks,
+    semantic_tokens::SemanticTokenState,
+    signature_help::{SignatureHelpHiddenBy, SignatureHelpState},
+};
+use ::git::{Blame, status::FileStatus};
 pub(crate) use actions::*;
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, BuildError};
+use anyhow::{Context as _, Result, anyhow, bail};
+use blink_manager::BlinkManager;
 pub use clipboard::ClipboardSelection;
+use clock::ReplicaId;
 pub use code_actions::CodeActionProvider;
+use code_context_menus::{
+    AvailableCodeAction, CodeActionsMenu, CodeContextMenu, CompletionsMenu, ContextMenuOrigin,
+};
+use code_lens::CodeLensState;
 use collections::TypeIdHashMap;
+use collections::{BTreeMap, HashMap, HashSet, VecDeque};
 pub use completions::CompletionProvider;
 #[cfg(test)]
 pub(crate) use completions::snippet_candidate_suffixes;
 pub(crate) use completions::split_words;
+use convert_case::{Case, Casing};
+use cursor_animation::CursorAnimationStates;
 use diagnostics::{
     ActiveDiagnostic, DiagnosticCountsCache, GlobalDiagnosticRenderer, InlineDiagnostic,
 };
 pub use diagnostics::{
     DiagnosticCounts, DiagnosticRenderer, HighlightLevel, set_diagnostic_renderer,
 };
+use display_map::*;
 pub use display_map::{
     ChunkRenderer, ChunkRendererContext, DisplayPoint, FoldPlaceholder, HighlightKey,
     NavigationOverlayKey, SemanticTokenHighlight,
 };
+use document_colors::LspColorData;
+use document_links::LspDocumentLinks;
+use editor_settings::GoToDefinitionFallback;
 pub use editor_settings::{
     CompletionDetailAlignment, CompletionMenuItemKind, CurrentLineHighlight, DiffViewStyle,
     DocumentColorsRenderMode, EditorSettings, EditorSettingsScrollbarProxy, OpenResultsIn,
     ScrollBeyondLastLine, ScrollbarAxes, SearchSettings, ui_scrollbar_settings_from_raw,
 };
+pub use editor_style::EditorStyle;
 pub use element::{
     CursorLayout, EditorElement, HighlightedRange, HighlightedRangeLine, PointForPosition,
     file_status_label_color, render_breadcrumb_text,
 };
-pub(crate) use git::DisplayDiffHunk;
-use git::InlineBlamePopover;
-pub use git::blame::{BlameRenderer, GitBlame};
-pub use git::{
-    DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,
-    HiddenUnstagedDiffHunkRenderer, render_diff_hunk_controls, set_blame_renderer,
-};
-pub use hover_popover::hover_markdown_style;
-pub use inlays::Inlay;
-pub use inline_input::InlineInputState;
-pub(crate) use inline_input::{InlineInputHistoryDirection, InlineInputPreview};
-pub use items::MAX_TAB_TITLE_LEN;
-pub use linked_editing_ranges::LinkedEdits;
-pub use lsp::CompletionContext;
-pub use multi_buffer::{
-    Anchor, AnchorRangeExt, BufferOffset, ExcerptRange, MBTextSummary, MultiBuffer,
-    MultiBufferOffset, MultiBufferOffsetUtf16, MultiBufferSnapshot, PathKey, RowInfo, ToOffset,
-    ToPoint,
-};
-pub use split::{DiffStyleControls, SplittableEditor, ToggleSplitDiff};
-pub use split_editor_view::SplitEditorView;
-pub use text::Bias;
-pub use text_editor_with_preview::{EditorPreview, PreviewLayout};
-pub use workspace::searchable::Direction;
-
-use ::git::{Blame, status::FileStatus};
-use aho_corasick::{AhoCorasick, AhoCorasickBuilder, BuildError};
-use anyhow::{Context as _, Result, anyhow, bail};
-use blink_manager::BlinkManager;
-use clock::ReplicaId;
-use code_context_menus::{
-    AvailableCodeAction, CodeActionsMenu, CodeContextMenu, CompletionsMenu, ContextMenuOrigin,
-};
-use code_lens::CodeLensState;
-use collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use convert_case::{Case, Casing};
-use cursor_animation::CursorAnimationStates;
-use display_map::*;
-use document_colors::LspColorData;
-use document_links::LspDocumentLinks;
-use editor_settings::GoToDefinitionFallback;
 use element::{LineWithInvisibles, PositionMap};
 use futures::{
     FutureExt,
     future::{self, Shared},
 };
 use fuzzy::{StringMatch, StringMatchCandidate};
+pub(crate) use git::DisplayDiffHunk;
+use git::InlineBlamePopover;
 use git::blame::GlobalBlameRenderer;
+pub use git::blame::{BlameRenderer, GitBlame};
+pub use git::{
+    DefaultDiffHunkRenderer, DiffHunkRenderer, HiddenDiffHunkRenderer,
+    HiddenUnstagedDiffHunkRenderer, render_diff_hunk_controls, set_blame_renderer,
+};
 use gpui::{
     Action, AnyElement, App, AppContext, AsyncWindowContext, Background, Bounds, ClickEvent,
     ClipboardEntry, ClipboardItem, Context, DispatchPhase, Entity, EntityId, EntityInputHandler,
@@ -173,9 +176,14 @@ use gpui::{
     div, point, prelude::*, px, relative, size,
 };
 use hover_links::{HoverLink, HoveredLinkState, find_file};
+pub use hover_popover::hover_markdown_style;
 use hover_popover::{HoverState, hide_hover};
 use indent_guides::ActiveIndentGuidesState;
+pub use inlays::Inlay;
 use inlays::{InlaySplice, inlay_hints::InlayHintRefreshReason};
+pub use inline_input::InlineInputState;
+pub(crate) use inline_input::{InlineInputHistoryDirection, InlineInputPreview};
+pub use items::MAX_TAB_TITLE_LEN;
 use itertools::{Either, Itertools};
 use language::{
     AutoindentMode, BlockCommentConfig, BracketMatch, BracketPair, Buffer, BufferRow,
@@ -191,7 +199,9 @@ use language::{
     point_to_lsp, text_diff_with_options,
 };
 use language_detection::detect_language;
+pub use linked_editing_ranges::LinkedEdits;
 use linked_editing_ranges::refresh_linked_ranges;
+pub use lsp::CompletionContext;
 use lsp::{
     CodeActionKind, CompletionItemKind, CompletionTriggerKind, InsertTextFormat, InsertTextMode,
     LanguageServerId,
@@ -199,6 +209,11 @@ use lsp::{
 use markdown::Markdown;
 use mouse_context_menu::MouseContextMenu;
 use movement::TextLayoutDetails;
+pub use multi_buffer::{
+    Anchor, AnchorRangeExt, BufferOffset, ExcerptRange, MBTextSummary, MultiBuffer,
+    MultiBufferOffset, MultiBufferOffsetUtf16, MultiBufferSnapshot, PathKey, RowInfo, ToOffset,
+    ToPoint,
+};
 use multi_buffer::{
     ExcerptBoundaryInfo, ExpandExcerptDirection, MultiBufferDiffHunk, MultiBufferPoint,
     MultiBufferRow,
@@ -237,6 +252,8 @@ use settings::{
 };
 use smallvec::{SmallVec, smallvec};
 use snippet::Snippet;
+pub use split::{DiffStyleControls, SplittableEditor, ToggleSplitDiff};
+pub use split_editor_view::SplitEditorView;
 use std::{
     any::{Any, TypeId},
     borrow::Cow,
@@ -252,10 +269,10 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+pub use text::Bias;
 use text::{BufferId, FromAnchor, OffsetUtf16, Rope, ToOffset as _, ToPoint as _};
-use theme::{
-    AccentColors, ActiveTheme, GlobalTheme, PlayerColor, StatusColors, SyntaxTheme, Theme,
-};
+pub use text_editor_with_preview::{EditorPreview, PreviewLayout};
+use theme::{AccentColors, ActiveTheme, GlobalTheme, PlayerColor, Theme};
 use theme_settings::{ThemeSettings, observe_buffer_font_size_adjustment};
 use ui::{
     CloseButton, CloseButtonSize, ContextMenu, IconButtonShape, Indicator, KeyBinding, Tooltip,
@@ -263,6 +280,7 @@ use ui::{
 };
 use ui_input::ErasedEditor;
 use util::{RangeExt, ResultExt, TryFutureExt, maybe, post_inc};
+pub use workspace::searchable::Direction;
 use workspace::{
     CollaboratorId, Item as WorkspaceItem, ItemId, ItemNavHistory, NavigationEntry, OpenInTerminal,
     OpenTerminal, Pane, RestoreOnStartupBehavior, SERIALIZATION_THROTTLE_TIME, SplitDirection,
@@ -273,21 +291,6 @@ use workspace::{
 };
 pub use zed_actions::editor::RevealInFileManager;
 use zed_actions::editor::{MoveDown, MoveUp};
-
-use crate::{
-    bookmarks::BookmarksTabState,
-    code_context_menus::CompletionsMenuSource,
-    editor_settings::MultiCursorModifier,
-    hover_links::{find_url, find_url_from_range},
-    inlays::{
-        InlineValueCache,
-        inlay_hints::{LspInlayHintData, inlay_hint_settings},
-    },
-    scroll::ScrollOffset,
-    selections_collection::resolve_selections_wrapping_blocks,
-    semantic_tokens::SemanticTokenState,
-    signature_help::{SignatureHelpHiddenBy, SignatureHelpState},
-};
 
 pub const FILE_HEADER_HEIGHT: u32 = 2;
 pub const BUFFER_HEADER_PADDING: Rems = rems(0.25);
@@ -337,6 +340,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(GlobalBlameRenderer(Arc::new(())));
     cx.set_global(breadcrumbs::RenderBreadcrumbText(render_breadcrumb_text));
 
+    replaced_edits::init(cx);
     workspace::register_project_item::<Editor>(cx);
     workspace::FollowableViewRegistry::register::<Editor>(cx);
     workspace::register_serializable_item::<Editor>(cx);
@@ -504,45 +508,6 @@ pub enum SoftWrap {
     EditorWidth,
     /// Soft wrap line at the preferred line length or the editor width (whichever is smaller).
     Bounded(u32),
-}
-
-#[derive(Clone)]
-pub struct EditorStyle {
-    pub background: Hsla,
-    pub border: Hsla,
-    pub local_player: PlayerColor,
-    pub text: TextStyle,
-    pub scrollbar_width: Pixels,
-    pub syntax: Arc<SyntaxTheme>,
-    pub status: StatusColors,
-    pub inlay_hints_style: HighlightStyle,
-    pub unnecessary_code_fade: f32,
-    pub show_underlines: bool,
-}
-
-impl Default for EditorStyle {
-    fn default() -> Self {
-        static NONE_SYNTAX: std::sync::LazyLock<Arc<SyntaxTheme>> =
-            std::sync::LazyLock::new(|| Arc::new(SyntaxTheme::default()));
-        // Views build a style on every render, and these colors are parsed from their hex codes.
-        static DARK_STATUS: std::sync::LazyLock<StatusColors> =
-            std::sync::LazyLock::new(StatusColors::dark);
-        Self {
-            background: Hsla::default(),
-            border: Hsla::default(),
-            local_player: PlayerColor::default(),
-            text: TextStyle::default(),
-            scrollbar_width: Pixels::default(),
-            syntax: NONE_SYNTAX.clone(),
-            // HACK: Status colors don't have a real default.
-            // We should look into removing the status colors from the editor
-            // style and retrieve them directly from the theme.
-            status: DARK_STATUS.clone(),
-            inlay_hints_style: HighlightStyle::default(),
-            unnecessary_code_fade: Default::default(),
-            show_underlines: true,
-        }
-    }
 }
 
 pub fn make_inlay_hints_style(cx: &App) -> HighlightStyle {
@@ -1110,6 +1075,34 @@ pub struct Editor {
 struct AccentData {
     colors: AccentColors,
     overrides: Vec<SharedString>,
+}
+
+/// The name of a symbol without what its outline entry adds around it, such as `#` or `fn`.
+fn symbol_name(symbol: &OutlineItem<Anchor>) -> HighlightedText {
+    let start = symbol.name_ranges.iter().map(|range| range.start).min();
+    let end = symbol.name_ranges.iter().map(|range| range.end).max();
+    let name = start
+        .zip(end)
+        .and_then(|(start, end)| Some((start, symbol.text.get(start..end)?)));
+    let Some((start, name)) = name else {
+        return HighlightedText {
+            text: symbol.text.clone(),
+            highlights: symbol.highlight_ranges.clone(),
+        };
+    };
+    let highlights = symbol
+        .highlight_ranges
+        .iter()
+        .filter_map(|(range, style)| {
+            let range =
+                range.start.saturating_sub(start)..range.end.saturating_sub(start).min(name.len());
+            (!range.is_empty()).then_some((range, *style))
+        })
+        .collect();
+    HighlightedText {
+        text: name.to_string().into(),
+        highlights,
+    }
 }
 
 fn debounce_value(debounce_ms: u64) -> Option<Duration> {
@@ -1883,6 +1876,7 @@ impl Editor {
         });
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn new(
         mode: EditorMode,
         multi_buffer: Entity<MultiBuffer>,
@@ -4246,6 +4240,7 @@ impl Editor {
         breakpoint_display_points
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn gutter_context_menu(
         &self,
         anchor: Anchor,
@@ -4665,6 +4660,7 @@ impl Editor {
         self.context_menu_options = Some(options);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn current_user_player_color(&self, cx: &mut App) -> PlayerColor {
         if self.read_only(cx) {
             cx.theme().players().read_only()
@@ -4997,6 +4993,7 @@ impl Editor {
         });
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only(cx) {
             return;
@@ -5460,6 +5457,7 @@ impl Editor {
         });
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn delete_line(&mut self, _: &DeleteLine, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only(cx) {
             return;
@@ -7121,6 +7119,7 @@ impl Editor {
             .join("\n")
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn convert_to_rot47(
         &mut self,
         _: &ConvertToRot47,
@@ -7276,6 +7275,7 @@ impl Editor {
         self.selection_drag_state = SelectionDragState::None;
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn duplicate(
         &mut self,
         upwards: bool,
@@ -7856,6 +7856,7 @@ impl Editor {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn rename(
         &mut self,
         _: &Rename,
@@ -8238,6 +8239,7 @@ impl Editor {
         ))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn perform_format(
         &mut self,
         project: Entity<Project>,
@@ -9205,9 +9207,17 @@ impl Editor {
         color_fetcher: impl Fn(&usize, &Theme) -> Hsla + Send + Sync + 'static,
         cx: &mut Context<Self>,
     ) {
+        let unchanged_ranges = self
+            .background_highlights
+            .get(&key)
+            .map(|(_, existing_ranges)| existing_ranges)
+            .filter(|existing_ranges| existing_ranges.as_ref() == ranges)
+            .cloned();
+        // The markers don't depend on the colors, and with many matches they take seconds.
+        self.scrollbar_marker_state.dirty |= unchanged_ranges.is_none();
+        let ranges = unchanged_ranges.unwrap_or_else(|| Arc::from(ranges));
         self.background_highlights
-            .insert(key, (Arc::new(color_fetcher), Arc::from(ranges)));
-        self.scrollbar_marker_state.dirty = true;
+            .insert(key, (Arc::new(color_fetcher), ranges));
         cx.notify();
     }
 
@@ -9715,6 +9725,7 @@ impl Editor {
         });
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn on_buffer_event(
         &mut self,
         multibuffer: &Entity<MultiBuffer>,
@@ -9785,6 +9796,12 @@ impl Editor {
                 self.refresh_inlay_hints(InlayHintRefreshReason::NewLinesShown, cx);
                 self.bracket_fetched_tree_sitter_chunks
                     .retain(|range, _| range.start.buffer_id != buffer_id);
+                jsx_tag_auto_close::refresh_enabled_after_buffer_change(
+                    self,
+                    multibuffer,
+                    buffer_id,
+                    cx,
+                );
                 self.colorize_brackets(false, cx);
                 self.refresh_selected_text_highlights(&self.display_snapshot(cx), true, window, cx);
                 self.semantic_token_state.invalidate_buffer(&buffer_id);
@@ -9818,7 +9835,9 @@ impl Editor {
                     display_map.unfold_buffers(removed_buffer_ids.iter().copied(), cx);
                 });
 
-                jsx_tag_auto_close::refresh_enabled_in_any_buffer(self, multibuffer, cx);
+                if self.jsx_tag_auto_close_enabled_in_any_buffer {
+                    jsx_tag_auto_close::refresh_enabled_in_any_buffer(self, multibuffer, cx);
+                }
                 cx.emit(EditorEvent::BuffersRemoved {
                     removed_buffer_ids: removed_buffer_ids.clone(),
                 });
@@ -9837,7 +9856,12 @@ impl Editor {
                 }
                 self.refresh_selected_text_highlights(&self.display_snapshot(cx), true, window, cx);
                 self.colorize_brackets(true, cx);
-                jsx_tag_auto_close::refresh_enabled_in_any_buffer(self, multibuffer, cx);
+                jsx_tag_auto_close::refresh_enabled_after_buffer_change(
+                    self,
+                    multibuffer,
+                    *buffer_id,
+                    cx,
+                );
 
                 cx.emit(EditorEvent::Reparsed(*buffer_id));
             }
@@ -9857,7 +9881,12 @@ impl Editor {
                     self.refresh_inlay_hints(InlayHintRefreshReason::ServerRemoved, cx);
                     self.refresh_document_highlights(cx);
                 }
-                jsx_tag_auto_close::refresh_enabled_in_any_buffer(self, multibuffer, cx);
+                jsx_tag_auto_close::refresh_enabled_after_buffer_change(
+                    self,
+                    multibuffer,
+                    *buffer_id,
+                    cx,
+                );
                 self.schedule_collapse_fold_regions_on_first_open(window, cx);
                 cx.emit(EditorEvent::Reparsed(*buffer_id));
                 cx.notify();
@@ -9880,6 +9909,7 @@ impl Editor {
                 cx.notify();
             }
             multi_buffer::Event::Reloaded | multi_buffer::Event::BufferDiffChanged => {
+                replaced_edits::offer(self, event, cx);
                 cx.emit(EditorEvent::TitleChanged)
             }
             multi_buffer::Event::DiagnosticsUpdated => {
@@ -10248,6 +10278,7 @@ impl Editor {
         );
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn open_buffers_in_workspace(
         workspace: WeakEntity<Workspace>,
         new_selections_by_buffer: HashMap<
@@ -10362,6 +10393,7 @@ impl Editor {
         });
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn selection_replacement_ranges(
         &self,
         range: Range<MultiBufferOffsetUtf16>,
@@ -10391,6 +10423,7 @@ impl Editor {
 
     /// Copy the highlighted chunks to the clipboard as JSON. The format is an array of lines,
     /// with each line being an array of {text, highlight} objects.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn copy_highlight_json(
         &mut self,
         _: &CopyHighlightJson,
@@ -10602,6 +10635,7 @@ impl Editor {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn register_action<A: Action>(
         &mut self,
         listener: impl Fn(&A, &mut Window, &mut App) + 'static,
@@ -10727,6 +10761,7 @@ impl Editor {
             .and_then(|item| item.to_any_mut()?.downcast_mut::<T>())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn character_dimensions(&self, window: &mut Window, cx: &mut App) -> CharacterDimensions {
         let text_layout_details = self.text_layout_details(window, cx);
         let style = &text_layout_details.editor_style;
@@ -11069,6 +11104,7 @@ impl Editor {
             inlay_hints_style: make_inlay_hints_style(cx),
             unnecessary_code_fade: settings.unnecessary_code_fade,
             show_underlines: self.diagnostics_enabled(),
+            placeholder_inset: Pixels::ZERO,
         }
     }
 
@@ -11100,9 +11136,17 @@ impl Editor {
         if let Some((buffer_id, symbols)) = self.outline_symbols_at_cursor.as_ref()
             && multi_buffer.buffer(*buffer_id).is_some()
         {
-            breadcrumbs.extend(symbols.iter().map(|symbol| HighlightedText {
-                text: symbol.text.clone(),
-                highlights: symbol.highlight_ranges.clone(),
+            let names_only = EditorSettings::get_global(cx).toolbar.breadcrumbs_placement
+                == settings::BreadcrumbsPlacement::Bottom;
+            breadcrumbs.extend(symbols.iter().map(|symbol| {
+                if names_only {
+                    symbol_name(symbol)
+                } else {
+                    HighlightedText {
+                        text: symbol.text.clone(),
+                        highlights: symbol.highlight_ranges.clone(),
+                    }
+                }
             }));
         }
 
@@ -11605,6 +11649,7 @@ impl SemanticsProvider for WeakEntity<Project> {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn consume_contiguous_rows(
     contiguous_row_selections: &mut Vec<Selection<Point>>,
     selection: &Selection<Point>,
@@ -11897,12 +11942,19 @@ impl EditorSnapshot {
                 && self.mode.is_full()
                 && self.display_snapshot.companion_snapshot().is_none();
 
+            let gaps = GutterGaps::for_density(ThemeSettings::get_global(cx).ui_density);
             let areas = GutterContent {
-                gaps: GutterGaps::for_density(ThemeSettings::get_global(cx).ui_density),
+                gaps,
                 leading_area_width,
                 line_numbers_width,
                 icons,
-                icon_area_width: icon_area_width(!is_singleton || self.has_gutter_icons),
+                // With line numbers the room for icons is there from the start, so that setting
+                // a breakpoint doesn't move the code.
+                icon_area_width: icon_area_width(
+                    !is_singleton
+                        || self.has_gutter_icons
+                        || (show_line_numbers && gaps.icons_before_numbers),
+                ),
                 folds,
                 vcs_markers: show_git_gutter.then_some(gutter_settings.git_gutter_width),
             }
