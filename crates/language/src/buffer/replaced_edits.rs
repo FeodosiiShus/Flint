@@ -23,16 +23,17 @@ pub struct ReplacedEdits {
 }
 
 impl ReplacedEdits {
-    /// `current` with the edits that it lost. Where both changed the same lines, both versions
-    /// are kept between conflict markers.
-    pub fn restored_into(&self, current: &str) -> String {
-        diffy::merge(&self.base, &self.ours, current).unwrap_or_else(|conflicted| conflicted)
+    /// `current` with the edits that it lost. It is an `Err` where both changed the same lines,
+    /// with both versions between conflict markers.
+    pub fn restored_into(&self, current: &str) -> Result<String, String> {
+        diffy::merge(&self.base, &self.ours, current)
     }
 
     /// Whether `text` has the user's edits, apart from how it is laid out.
     pub fn are_kept_by(&self, text: &str) -> bool {
         let without_whitespace = |text: &str| text.split_whitespace().collect::<String>();
-        without_whitespace(&self.restored_into(text)) == without_whitespace(text)
+        self.restored_into(text)
+            .is_ok_and(|restored| without_whitespace(&restored) == without_whitespace(text))
     }
 }
 

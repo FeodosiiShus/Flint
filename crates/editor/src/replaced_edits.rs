@@ -1,13 +1,14 @@
 //! Offers back what the user typed when another program's write of the file took it away.
 
-use gpui::{App, Context, Entity};
+use gpui::{App, Context, Entity, WeakEntity};
 use language::Buffer;
 use multi_buffer::MultiBuffer;
-use workspace::{Toast, notifications::NotificationId};
+use workspace::{Toast, Workspace, notifications::NotificationId};
 
 use crate::Editor;
 
 struct ReplacedEditsToast;
+struct RestoreConflictToast;
 
 pub(crate) fn init(cx: &mut App) {
     cx.observe_new(|editor: &mut Editor, window, cx| {
@@ -50,19 +51,28 @@ fn offer(editor: &Editor, multibuffer: &Entity<MultiBuffer>, cx: &mut Context<Ed
             buffer.entity_id().as_u64(),
         ));
         let weak_buffer = buffer.downgrade();
+        let weak_workspace = workspace.downgrade();
         let toast = Toast::new(id, format!("Another program removed your edits to {name}"))
             .on_click("Restore my edits", move |_, cx| {
                 let Some(buffer) = weak_buffer.upgrade() else {
                     return;
                 };
-                restore(&buffer, &replaced, cx);
+                restore(&buffer, &replaced, weak_workspace.clone(), cx);
             });
         workspace.update(cx, |workspace, cx| workspace.show_toast(toast, cx));
     }
 }
 
-fn restore(buffer: &Entity<Buffer>, replaced: &language::ReplacedEdits, cx: &mut App) {
-    let restored = replaced.restored_into(&buffer.read(cx).text());
+fn restore(
+    buffer: &Entity<Buffer>,
+    replaced: &language::ReplacedEdits,
+    workspace: WeakEntity<Workspace>,
+    cx: &mut App,
+) {
+    let (restored, is_conflicted) = match replaced.restored_into(&buffer.read(cx).text()) {
+        Ok(restored) => (restored, false),
+        Err(conflicted) => (conflicted, true),
+    };
     let diff = buffer.update(cx, |buffer, cx| buffer.diff(restored, cx));
     let buffer = buffer.downgrade();
     cx.spawn(async move |cx| {
@@ -72,8 +82,27 @@ fn restore(buffer: &Entity<Buffer>, replaced: &language::ReplacedEdits, cx: &mut
                 buffer.finalize_last_transaction();
                 buffer.apply_diff(diff, cx);
                 buffer.finalize_last_transaction();
+                if is_conflicted {
+                    // Autosave leaves a conflicting buffer alone, so that no agent or build
+                    // reads the markers from the disk.
+                    buffer.conflict_found(cx);
+                    report_conflict(buffer, &workspace, cx);
+                }
             })
             .ok();
     })
     .detach();
+}
+
+fn report_conflict(buffer: &Buffer, workspace: &WeakEntity<Workspace>, cx: &mut Context<Buffer>) {
+    let name = buffer
+        .file()
+        .map_or_else(String::new, |file| file.file_name(cx).to_string());
+    let toast = Toast::new(
+        NotificationId::unique::<RestoreConflictToast>(),
+        format!("Restored with conflicts — resolve them in {name}"),
+    );
+    workspace
+        .update(cx, |workspace, cx| workspace.show_toast(toast, cx))
+        .ok();
 }

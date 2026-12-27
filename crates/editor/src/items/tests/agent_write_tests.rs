@@ -121,7 +121,12 @@ async fn restoring_keeps_both_versions_of_a_line_that_both_changed(cx: &mut gpui
         let text = editor.text(cx);
         assert!(text.contains("mine original\n"), "{text}");
         assert!(text.contains("agent original\n"), "{text}");
+        assert!(editor.has_conflict(cx));
     });
+    // The markers stay off the disk, where an agent or a build would read them.
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(fs.load(PATH.as_ref()).await.unwrap(), "agent original\n");
 }
 
 /// Clicks the offer, and says whether it is still shown.
