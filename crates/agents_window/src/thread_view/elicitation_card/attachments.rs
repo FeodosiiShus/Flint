@@ -207,7 +207,9 @@ impl ElicitationCard {
             return true;
         }
         if self.attached.reading > 0 {
-            self.error = Some("The files are still being attached".into());
+            self.error = Some(SharedString::new_static(
+                "The files are still being attached",
+            ));
             cx.notify();
             return true;
         }
