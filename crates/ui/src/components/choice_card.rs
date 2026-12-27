@@ -1,10 +1,6 @@
-use gpui::{ClickEvent, Role, Toggled};
+use gpui::{BorderStyle, ClickEvent, Corners, Edges, Hsla, Role, Toggled, canvas, quad};
 
-use crate::{
-    ExampleState, GLASS_RADIUS_MEDIUM, OPEN_FILL_OPACITY, PRESSED_FILL_OPACITY, TOGGLE_GROUP,
-    checkbox_mark, danger_color, keyboard_focus_ring, light_fill, prelude::*, radio_mark,
-    raised_card,
-};
+use crate::{COMPONENT_CORNER_RADII, Checkbox, ToggleState, prelude::*};
 
 enum ChoiceCardKind {
     Radio,
@@ -25,7 +21,6 @@ pub struct ChoiceCard {
     description: Option<SharedString>,
     is_selected: bool,
     invalid: bool,
-    disabled: bool,
     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
 }
 
@@ -63,7 +58,6 @@ impl ChoiceCard {
             description: None,
             is_selected,
             invalid: false,
-            disabled: false,
             on_click: None,
         }
     }
@@ -80,11 +74,6 @@ impl ChoiceCard {
         self
     }
 
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-
     /// The card is only focusable and shows a pointer cursor once a click handler is set.
     pub fn on_click(
         mut self,
@@ -93,37 +82,106 @@ impl ChoiceCard {
         self.on_click = Some(Box::new(handler));
         self
     }
+
+    fn render_radio_indicator(is_selected: bool, border_color: Hsla, background: Hsla) -> Div {
+        // Sharing the checkbox slot size keeps radio and checkbox labels aligned.
+        div()
+            .size(Checkbox::container_size())
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div().size_3().flex_none().child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, cx| {
+                            let bounds = window.pixel_snap_bounds(bounds);
+                            let radius = bounds.size.width.min(bounds.size.height) / 2.;
+                            window.paint_quad(quad(
+                                bounds,
+                                Corners::all(radius),
+                                background,
+                                Edges::all(px(1.)),
+                                border_color,
+                                BorderStyle::Solid,
+                            ));
+
+                            if is_selected {
+                                // Equal whole-device-pixel insets keep both circles concentric
+                                // when their independently rounded diameters would have different parity.
+                                let scale_factor = window.scale_factor();
+                                let inset =
+                                    px((f32::from(radius) * scale_factor / 2.).round()
+                                        / scale_factor);
+                                let dot_bounds = bounds.dilate(-inset);
+                                window.paint_quad(quad(
+                                    dot_bounds,
+                                    Corners::all(
+                                        dot_bounds.size.width.min(dot_bounds.size.height) / 2.,
+                                    ),
+                                    Color::Accent.color(cx),
+                                    Edges::default(),
+                                    Hsla::transparent_black(),
+                                    BorderStyle::Solid,
+                                ));
+                            }
+                        },
+                    )
+                    .size_full(),
+                ),
+            )
+    }
 }
 
 impl RenderOnce for ChoiceCard {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let on_click = self.on_click.filter(|_| !self.disabled);
-        let (label_color, description_color) = if self.disabled {
-            (Color::Disabled, Color::Disabled)
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        let border_color = if self.invalid {
+            Color::Error.color(cx)
         } else {
-            (Color::Default, Color::Muted)
+            colors.border.opacity(0.8)
         };
-        let mark_id = "mark";
-        let (role, mark) = match self.kind {
+        let focused_border_color = colors.border_focused;
+        let editor_background = colors.editor_background;
+        let (background, hover_background) = if self.is_selected {
+            let accent = Color::Accent.color(cx);
+            (
+                editor_background.blend(accent.opacity(0.08)),
+                editor_background.blend(accent.opacity(0.1)),
+            )
+        } else {
+            (
+                editor_background,
+                colors
+                    .element_background
+                    .blend(colors.editor_foreground.opacity(0.025)),
+            )
+        };
+
+        let (role, indicator) = match self.kind {
             ChoiceCardKind::Radio => (
                 Role::RadioButton,
-                radio_mark(mark_id, self.is_selected, self.disabled, cx),
+                Self::render_radio_indicator(self.is_selected, border_color, editor_background)
+                    .into_any_element(),
             ),
-            ChoiceCardKind::Checkbox => (
-                Role::CheckBox,
-                checkbox_mark(mark_id, self.is_selected, self.disabled, window),
-            ),
+            ChoiceCardKind::Checkbox => {
+                let checkbox_state = if self.is_selected {
+                    ToggleState::Selected
+                } else {
+                    ToggleState::Unselected
+                };
+                (
+                    Role::CheckBox,
+                    div()
+                        .child(Checkbox::new((self.id.clone(), "checkbox"), checkbox_state))
+                        .into_any_element(),
+                )
+            }
         };
-        let mark = mark.invalid(self.invalid).follows_mouse(on_click.is_some());
-        let hover_fill = light_fill(OPEN_FILL_OPACITY, cx);
-        let pressed_fill = light_fill(PRESSED_FILL_OPACITY, cx);
-        let ring_color = cx.theme().colors().border_focused;
-        let focus_ring = keyboard_focus_ring(ring_color);
 
-        raised_card(GLASS_RADIUS_MEDIUM, cx)
-            .h_flex()
+        h_flex()
             .id(self.id)
-            .group(TOGGLE_GROUP)
             .role(role)
             .aria_label(self.label.clone())
             .when_some(self.description.clone(), |this, description| {
@@ -138,36 +196,29 @@ impl RenderOnce for ChoiceCard {
             .min_h(rems_from_px(28_f32))
             .items_start()
             .gap_1p5()
-            .when(self.is_selected && !self.disabled, |this| {
-                this.border_color(cx.theme().colors().text_accent)
-            })
-            .when(self.invalid, |this| this.border_color(danger_color(cx)))
+            .rounded(COMPONENT_CORNER_RADII.button)
+            .border_1()
+            .border_color(border_color.opacity(0.5))
+            .bg(background)
             .px_2()
             .py_1()
-            .when(self.disabled, |this| this.cursor_not_allowed())
-            .when_some(on_click, |this, on_click| {
-                this.tab_index(0)
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover_fill))
-                    .active(move |style| style.bg(pressed_fill))
-                    // The outline would show as a second line around the ring.
-                    .focus_visible(move |style| {
-                        style.border_color(ring_color).shadow(vec![focus_ring])
-                    })
-                    .on_click(on_click)
+            .hover(move |this| this.bg(hover_background))
+            .focus_visible(move |this| this.border_color(focused_border_color))
+            .when_some(self.on_click, |this, on_click| {
+                this.tab_index(0).cursor_pointer().on_click(on_click)
             })
-            .child(mark.render(cx))
+            .child(indicator)
             .child(
                 v_flex()
                     .min_w_0()
                     .flex_1()
                     .gap_0p5()
-                    .child(Label::new(self.label).color(label_color))
+                    .child(Label::new(self.label).size(LabelSize::Small))
                     .when_some(self.description, |this, description| {
                         this.child(
                             Label::new(description)
                                 .size(LabelSize::Small)
-                                .color(description_color),
+                                .color(Color::Muted),
                         )
                     }),
             )
@@ -184,78 +235,102 @@ impl Component for ChoiceCard {
     }
 
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
-        let card = |id: &'static str, selected| {
-            Self::radio(id, "Merge", selected)
-                .description("Keeps every commit of both branches.")
-                .on_click(|_, _, _| {})
-        };
-        let states = |title: &'static str, ids: [&'static str; 6], selected: bool| {
-            let [rest, hovered, pressed, focused, invalid, disabled] = ids;
-            example_group_with_title(
-                title,
-                vec![
-                    single_example("Rest", card(rest, selected).into_any_element()),
-                    single_example("Mouse over it", card(hovered, selected).into_any_element())
-                        .state(ExampleState::Hovered),
-                    single_example("Pressed", card(pressed, selected).into_any_element())
-                        .state(ExampleState::Pressed),
-                    single_example("Keyboard focus", card(focused, selected).into_any_element())
-                        .state(ExampleState::Focused),
-                    single_example(
-                        "Invalid",
-                        card(invalid, selected).invalid(true).into_any_element(),
-                    ),
-                    single_example(
-                        "Disabled",
-                        card(disabled, selected).disabled(true).into_any_element(),
-                    ),
-                ],
-            )
-        };
         v_flex()
             .gap_6()
-            .child(states(
-                "Not chosen",
-                ["off", "off-hover", "off-pressed", "off-focus", "off-invalid", "off-disabled"],
-                false,
-            ))
-            .child(states(
-                "Chosen",
-                ["on", "on-hover", "on-pressed", "on-focus", "on-invalid", "on-disabled"],
-                true,
-            ))
             .child(example_group_with_title(
-                "Several at once",
+                "Radio",
                 vec![
                     single_example(
-                        "Off",
-                        Self::checkbox("several-off", "Include tests", false)
-                            .on_click(|_, _, _| {})
+                        "Unselected",
+                        Self::radio("choice-radio-unselected", "Unselected option", false)
                             .into_any_element(),
                     ),
                     single_example(
-                        "On",
-                        Self::checkbox("several-on", "Include tests", true)
-                            .on_click(|_, _, _| {})
+                        "Selected",
+                        Self::radio("choice-radio-selected", "Selected option", true)
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "With Description",
+                        Self::radio("choice-radio-description", "Option", true)
+                            .description("A longer explanation of what this option does.")
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "Invalid",
+                        Self::radio("choice-radio-invalid", "Invalid option", false)
+                            .invalid(true)
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "Selected and Invalid",
+                        Self::radio("choice-radio-selected-invalid", "Invalid option", true)
+                            .invalid(true)
                             .into_any_element(),
                     ),
                 ],
             ))
             .child(example_group_with_title(
-                "Long text",
-                vec![single_example(
-                    "It wraps",
-                    Self::radio(
-                        "long-text",
-                        "Put the commits of this branch after all commits of the branch that it was once started from",
-                        true,
+                "Checkbox",
+                vec![
+                    single_example(
+                        "Unselected",
+                        Self::checkbox("choice-checkbox-unselected", "Unselected option", false)
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "Selected",
+                        Self::checkbox("choice-checkbox-selected", "Selected option", true)
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "With Description",
+                        Self::checkbox("choice-checkbox-description", "Option", true)
+                            .description("A longer explanation of what this option does.")
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "Invalid",
+                        Self::checkbox("choice-checkbox-invalid", "Invalid option", false)
+                            .invalid(true)
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "Selected and Invalid",
+                        Self::checkbox("choice-checkbox-selected-invalid", "Invalid option", true)
+                            .invalid(true)
+                            .into_any_element(),
+                    ),
+                ],
+            ))
+            .child(example_group_with_title(
+                "Long Text",
+                vec![
+                    single_example(
+                        "Radio",
+                        Self::radio(
+                            "choice-radio-long-text",
+                            "Allow the agent to read and modify every file in this project, including files ignored by version control",
+                            true,
+                        )
+                        .description(
+                            "The agent will be able to create, edit, and delete files without asking for confirmation each time. You can revoke this permission at any point from the agent settings.",
+                        )
+                        .into_any_element(),
+                    ),
+                    single_example(
+                        "Checkbox",
+                        Self::checkbox(
+                            "choice-checkbox-long-text",
+                            "Include terminal output, diagnostics, and recently opened buffers as additional context",
+                            false,
+                        )
+                        .description(
+                            "Additional context can improve results for larger tasks, but it increases the size of each request and may take longer to process.",
+                        )
+                        .into_any_element(),
                     )
-                    .description(
-                        "Every commit is written again, so its number changes. Others who already have this branch will have to fetch it again, and conflicts are resolved commit by commit.",
-                    )
-                    .on_click(|_, _, _| {})
-                    .into_any_element(),
-                )],
+                ],
             ))
             .into_any_element()
     }

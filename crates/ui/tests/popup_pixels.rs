@@ -222,7 +222,7 @@ fn pixels_an_opaque_surface_stays_opaque_when_the_theme_override_is_translucent(
 }
 
 #[test]
-fn pixels_context_menu_rows_and_separators_follow_the_popup_metrics() {
+fn pixels_context_menu_rows_and_separators_follow_the_intellij_popup_metrics() {
     let mut cx = headless_app_with_popup_overrides();
     // The menu is Liquid Glass: the surface color over the blurred red backdrop, at the
     // glass tint.
@@ -233,16 +233,14 @@ fn pixels_context_menu_rows_and_separators_follow_the_popup_metrics() {
         let glass: [f32; 3] = std::array::from_fn(|index| {
             surface[index] * GLASS_TINT + backdrop[index] * (1. - GLASS_TINT)
         });
-        let over_glass = |color: Hsla| {
-            let channels = rgb_channels(color);
-            to_pixel(std::array::from_fn(|index| {
-                channels[index] * color.a + glass[index] * (1. - color.a)
-            }))
-        };
+        let fill = ui::window_fills(cx).open;
+        let fill_channels = rgb_channels(fill);
         (
             to_pixel(glass),
-            over_glass(ui::window_fills(cx).open),
-            over_glass(ui::separator_color(cx)),
+            to_pixel(std::array::from_fn(|index| {
+                fill_channels[index] * fill.a + glass[index] * (1. - fill.a)
+            })),
+            opaque_pixel(colors.border_variant),
         )
     });
     let window = cx
@@ -278,7 +276,7 @@ fn pixels_context_menu_rows_and_separators_follow_the_popup_metrics() {
     assert_position_near(
         pill_top,
         expected_pill_top,
-        "the first pill starts below the 1px border and the 6px menu padding",
+        "the first pill starts below the 1px border, the 6px menu padding and the 1px row inset",
     );
     assert_pixel_near(
         pixel_at(&image, center_column, pill_top - 1),
@@ -292,7 +290,7 @@ fn pixels_context_menu_rows_and_separators_follow_the_popup_metrics() {
     assert_position_near(
         pill_bottom - pill_top,
         scale.physical(row.pill_height),
-        "a single-line menu pill is 28px tall",
+        "a single-line menu pill is 24px tall",
     );
 
     let pill_middle_row = pill_top + scale.pixel(row.pill_height) / 2;
@@ -306,12 +304,12 @@ fn pixels_context_menu_rows_and_separators_follow_the_popup_metrics() {
     assert_position_near(
         pill_left,
         scale.physical(menu_left + border + row.pill_inset_x),
-        "the pill is 7px from the popup's outer left edge",
+        "the pill is 8px from the popup's outer left edge",
     );
     assert_position_near(
         pill_right + 1,
         scale.physical(menu_right - border - row.pill_inset_x),
-        "the pill is 7px from the popup's outer right edge",
+        "the pill is 8px from the popup's outer right edge",
     );
     assert_pixel_near(
         pixel_at(
@@ -324,11 +322,11 @@ fn pixels_context_menu_rows_and_separators_follow_the_popup_metrics() {
     );
     assert!(
         !is_selection(pill_left, pill_top),
-        "the pill's top-left corner pixel is outside its 6px radius and must stay unfilled"
+        "the pill's top-left corner pixel is outside its 4px radius and must stay unfilled"
     );
     assert!(
         !is_selection(pill_right, pill_top),
-        "the pill's top-right corner pixel is outside its 6px radius and must stay unfilled"
+        "the pill's top-right corner pixel is outside its 4px radius and must stay unfilled"
     );
 
     let separator_top = pill_bottom as f32 + scale.physical(row.pill_inset_y);

@@ -57,8 +57,8 @@ use std::{sync::Arc, time::Duration};
 use strum::{IntoEnumIterator, VariantNames};
 use theme_settings::ThemeSettings;
 use ui::{
-    Checkbox, ContextMenu, DIALOG_METRICS, DialogWidth, Modal, ModalHeader, PopoverMenuHandle,
-    prelude::*,
+    Checkbox, ContextMenu, DIALOG_METRICS, DialogWidth, ElevationIndex, Modal, ModalHeader,
+    PopoverMenuHandle, prelude::*,
 };
 use util::{ResultExt, TryFutureExt, maybe};
 use workspace::SERIALIZATION_THROTTLE_TIME;
@@ -2523,6 +2523,8 @@ impl GitPanel {
         };
         let checkbox = Checkbox::new("stage-file", is_staging_or_staged.into())
             .disabled(!self.has_write_access(cx))
+            .fill()
+            .elevation(ElevationIndex::Surface)
             .on_click({
                 let git_panel = entity.downgrade();
                 move |_, _, cx| {

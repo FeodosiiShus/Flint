@@ -1595,14 +1595,15 @@ impl<D: PickerDelegate> Picker<D> {
         is_selected: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        Checkbox::new(("picker-multi-select-checkbox", ix), is_selected.into()).on_click(
-            cx.listener(move |this, _: &ui::ToggleState, window, cx| {
+        Checkbox::new(("picker-multi-select-checkbox", ix), is_selected.into())
+            .fill()
+            .elevation(ui::ElevationIndex::ModalSurface)
+            .on_click(cx.listener(move |this, _: &ui::ToggleState, window, cx| {
                 // Don't let the row's click handler also toggle the item.
                 cx.stop_propagation();
                 this.delegate.toggle_item_selected(ix, window, cx);
                 cx.notify();
-            }),
-        )
+            }))
     }
 
     fn render_element_container(&self, cx: &mut Context<Self>) -> impl IntoElement {

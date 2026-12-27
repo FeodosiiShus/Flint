@@ -19,7 +19,7 @@ const PRIMARY_PRESSED_SHADE: f32 = 0.14;
 const PRIMARY_FOCUS_LIGHT: f32 = 0.7;
 const PRIMARY_FOCUS_SHADE: f32 = 0.5;
 const STRONG_PRESSED_FILL_OPACITY: f32 = 0.18;
-pub(crate) const DISABLED_FILL_OPACITY: f32 = 0.04;
+const DISABLED_FILL_OPACITY: f32 = 0.04;
 
 /// A trait for buttons that can be Selected. Enables setting the [`ButtonStyle`] of a button when it is selected.
 pub trait SelectableButton: Toggleable {
@@ -607,7 +607,7 @@ impl ParentElement for ButtonLike {
     }
 }
 
-pub(crate) fn focus_ring_color(style: ButtonStyle, cx: &App) -> Hsla {
+fn focus_ring_color(style: ButtonStyle, cx: &App) -> Hsla {
     match style {
         // Blue on blue would not show.
         ButtonStyle::Primary if cx.theme().appearance().is_light() => {

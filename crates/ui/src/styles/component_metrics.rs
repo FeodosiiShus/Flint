@@ -1,7 +1,7 @@
 use gpui::{App, Pixels, px};
 use theme::UiDensity;
 
-use crate::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XSMALL};
+use crate::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ComponentCornerRadii {
@@ -16,7 +16,7 @@ pub struct ComponentCornerRadii {
 pub const COMPONENT_CORNER_RADII: ComponentCornerRadii = ComponentCornerRadii {
     button: GLASS_RADIUS_MEDIUM,
     input: px(4.),
-    checkbox: GLASS_RADIUS_XSMALL,
+    checkbox: px(3.),
     selection: GLASS_RADIUS_SMALL,
     toolbar_widget: px(6.),
     banner: px(6.),
@@ -60,7 +60,7 @@ mod tests {
             px(8.),
             "the design has one radius for buttons"
         );
-        assert_eq!(compact.checkbox, px(4.));
+        assert_eq!(compact.checkbox, px(3.));
         assert_eq!(compact.selection, px(6.));
     }
 

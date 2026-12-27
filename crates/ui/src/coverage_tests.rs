@@ -1688,12 +1688,12 @@ fn popup_row_metrics_list_and_menu() {
     assert_eq!(list.row_height(), px(28.));
 
     let menu = PopupRowMetrics::for_style(PopupRowStyle::Menu);
-    assert_eq!(menu.pill_height, px(28.));
-    assert_eq!(menu.pill_inset_x, px(6.));
-    assert_eq!(menu.pill_inset_y, px(0.));
-    assert_eq!(menu.pill_radius, px(6.));
+    assert_eq!(menu.pill_height, px(24.));
+    assert_eq!(menu.pill_inset_x, px(7.));
+    assert_eq!(menu.pill_inset_y, px(1.));
+    assert_eq!(menu.pill_radius, px(5.));
     assert_eq!(menu.content_padding_x, px(6.));
-    assert_eq!(menu.row_height(), px(28.));
+    assert_eq!(menu.row_height(), px(26.));
 }
 
 #[test]
@@ -1757,7 +1757,7 @@ fn component_corner_radii_differ_only_in_compact() {
     assert_eq!(compact.input, px(3.));
     assert_eq!(compact.banner, px(4.));
     assert_eq!(compact.button, px(8.));
-    assert_eq!(compact.checkbox, px(4.));
+    assert_eq!(compact.checkbox, px(3.));
     assert_eq!(compact.selection, px(6.));
     assert_eq!(compact.toolbar_widget, px(6.));
     assert_eq!(
