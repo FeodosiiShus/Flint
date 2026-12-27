@@ -162,6 +162,8 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(sorted(parts), sorted(ci_measure_main.PARTS))
         for part in parts:
             self.assertIn(f"name: Performance ({part})", self.performance)
+            self.assertIn(f"GUNGRAUN_FILTER: foreground::{part}::*", self.performance)
+            self.assertIn(f"MEASURED_PART: {part}", self.performance)
 
     def test_the_programs_are_built_once_and_downloaded_by_the_measurements(self):
         build = re.search(r"\n  build:\n(.*?)(?=\n  [\w-]+:\n)", self.performance, re.DOTALL)[1]
@@ -171,21 +173,26 @@ class WorkflowTest(unittest.TestCase):
         )
         self.assertIn("tar --create", build)
         self.assertIn("name: performance-programs", build)
-        for job in ("memory", "editor", "agents_and_window"):
-            body = re.search(
-                rf"\n  {job}:\n(.*?)(?=\n  [\w-]+:\n|\Z)", self.performance, re.DOTALL
-            )[1]
-            self.assertIn("name: performance-programs", body)
-            self.assertNotIn('script/ci-performance build "${RUNNER_TEMP}/head"', body)
-            self.assertNotIn("cargo test", body)
-        for job in ("editor", "agents_and_window"):
-            body = re.search(rf"\n  {job}:\n(.*?)(?=\n  [\w-]+:\n|\Z)", self.performance, re.DOTALL)[1]
-            self.assertRegex(
-                body,
-                r"if: .*steps\.base\.outputs\.found == 'false'[\s\S]*?uses: \./\.github/actions/setup-rust",
-            )
         memory = re.search(r"\n  memory:\n(.*?)(?=\n  [\w-]+:\n|\Z)", self.performance, re.DOTALL)[1]
+        self.assertIn("name: performance-programs", memory)
+        self.assertNotIn('script/ci-performance build "${RUNNER_TEMP}/head"', memory)
+        self.assertNotIn("cargo test", memory)
         self.assertNotIn("uses: ./.github/actions/setup-rust", memory)
+        editor = re.search(r"\n  editor:\n(.*?)(?=\n  [\w-]+:\n|\Z)", self.performance, re.DOTALL)[1]
+        self.assertIn("steps: &performance_steps", editor)
+        self.assertIn("name: performance-programs", editor)
+        self.assertEqual(editor.count("${{ env.MEASURED_PART }}"), 2)
+        self.assertNotIn('script/ci-performance build "${RUNNER_TEMP}/head"', editor)
+        self.assertNotIn("cargo test", editor)
+        self.assertRegex(
+            editor,
+            r"if: .*steps\.base\.outputs\.found == 'false'[\s\S]*?uses: \./\.github/actions/setup-rust",
+        )
+        agents = re.search(
+            r"\n  agents_and_window:\n(.*?)(?=\n  [\w-]+:\n|\Z)", self.performance, re.DOTALL
+        )[1]
+        self.assertIn("steps: *performance_steps", agents)
+        self.assertNotIn("steps: &performance_steps", agents)
 
     def test_it_runs_after_every_push_to_main(self):
         trigger = self.measure.split("\npermissions:")[0]
