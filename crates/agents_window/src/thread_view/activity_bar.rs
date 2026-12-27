@@ -13,7 +13,7 @@ use editor::{Editor, EditorEvent};
 use gpui::{AnyElement, App, Context, Entity, Focusable as _, SharedString, Stateful, Window};
 use theme::ActiveTheme as _;
 use ui::{
-    CloseButton, CloseButtonSize, ContextMenu, GLASS_RADIUS_SMALL, Tooltip, prelude::*,
+    CloseButton, CloseButtonSize, ContextMenu, GLASS_RADIUS_SMALL, Spinner, Tooltip, prelude::*,
     right_click_menu,
 };
 use util::ResultExt as _;
@@ -29,7 +29,7 @@ use super::{
     named,
 };
 use crate::{
-    SendMessage, StopTurn, composer_card,
+    SendMessage, StopTurn, composer_card, design,
     inspector::{PathMenuAction, PathMenuActions, file_icon, path_menu, reveal_in_file_manager},
     open_in_editor,
     text_style::{AgentText, text_field},
@@ -160,12 +160,14 @@ impl ComposerArea {
             .min_w_0()
             .map(|this| match section {
                 // The plan has no fold arrow; the whole header opens and closes it.
-                ActivitySection::Plan => this.px_3(),
+                ActivitySection::Plan => this
+                    .px(design::PLAN_INSET)
+                    .pt(design::PLAN_PADDING_TOP)
+                    .h(design::PLAN_PADDING_TOP + design::PLAN_ROW_HEIGHT),
                 ActivitySection::Subagents | ActivitySection::Edits | ActivitySection::Queue => {
-                    this.px_2()
+                    this.px_2().py_1p5()
                 }
             })
-            .py_1p5()
             .gap_2()
             .cursor_pointer()
             .hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
@@ -181,11 +183,7 @@ impl ComposerArea {
                 )
             })
             .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
-            .child(
-                div()
-                    .min_w_0()
-                    .child(Label::new(title).size(LabelSize::Small).truncate()),
-            )
+            .child(div().min_w_0().child(Label::new(title).truncate()))
             .child(detail)
             .on_click(cx.listener(move |this, _, _, cx| {
                 let toggled = if this.makes_room_for_question(section, cx) {
@@ -292,7 +290,7 @@ impl ComposerArea {
             .child(
                 Label::new(format!("{done} of {} done", thread.plan.len()))
                     .size(LabelSize::Small)
-                    .color(Color::Muted),
+                    .color(Color::Placeholder),
             )
             .into_any_element();
         let header = SectionHeader {
@@ -312,7 +310,9 @@ impl ComposerArea {
                 .when(is_open, |this| {
                     this.child(
                         self.section_rows(ActivitySection::Plan, "thread-plan-items")
-                            .px_3()
+                            .px(design::PLAN_INSET)
+                            .pb(design::PLAN_PADDING_BOTTOM)
+                            .gap_0()
                             .children(thread.plan.iter().enumerate().map(render_plan_item)),
                     )
                 })
@@ -885,8 +885,19 @@ fn render_plan_item((index, item): (usize, &PlanItem)) -> impl IntoElement {
     // Only what is being done now stands out: what is done steps back, what comes next waits.
     let (icon, color) = match item.status {
         PlanEntryStatus::Completed => (IconName::TodoComplete, Color::Placeholder),
-        PlanEntryStatus::InProgress => (IconName::LoadCircle, Color::Default),
+        PlanEntryStatus::InProgress => (IconName::Spinner, Color::Default),
         _ => (IconName::TodoPending, Color::Muted),
+    };
+    let mark = if item.status == PlanEntryStatus::InProgress {
+        Spinner::new(("thread-plan-ring", index))
+            .size(IconSize::Small)
+            .still()
+            .into_any_element()
+    } else {
+        Icon::new(icon)
+            .size(IconSize::Small)
+            .color(color)
+            .into_any_element()
     };
     h_flex()
         .id(("thread-plan-item", index))
@@ -896,20 +907,16 @@ fn render_plan_item((index, item): (usize, &PlanItem)) -> impl IntoElement {
         .w_full()
         .min_w_0()
         .overflow_hidden()
+        .h(design::PLAN_ROW_HEIGHT)
         .gap_2()
-        .items_start()
-        .child(Icon::new(icon).size(IconSize::Small).color(color))
+        .items_center()
+        .child(mark)
         .child(
             div()
                 .debug_selector(move || format!("thread-plan-item-text-{index}"))
                 .flex_1()
                 .min_w_0()
-                .child(
-                    Label::new(item.content.clone())
-                        .truncate()
-                        .size(LabelSize::Small)
-                        .color(color),
-                ),
+                .child(Label::new(item.content.clone()).truncate().color(color)),
         )
 }
 

@@ -10,14 +10,15 @@ use std::{
 
 use agent_client_protocol_schema::v1::{PermissionOptionKind, ToolKind};
 use gpui::{
-    Action, AnyElement, App, Bounds, ClickEvent, Context, Entity, FontWeight, Pixels, ScrollHandle,
-    actions, canvas,
+    Action, AnyElement, App, Bounds, ClickEvent, Context, Entity, Pixels, ScrollHandle, actions,
+    canvas,
 };
 use theme::ActiveTheme as _;
 use ui::{ButtonCommon as _, GLASS_RADIUS_MEDIUM, KeyBinding, Tooltip, prelude::*};
 
 use super::named;
 use crate::{
+    design,
     text_style::{AgentText, StyledAgentText as _},
     thread::{AgentThread, PendingPermission, kiro::ConsentScope},
 };
@@ -269,12 +270,6 @@ impl PermissionPrompts {
             );
             let button = named(id, button).max_w_full();
             if is_refusing {
-                let is_first_refusal = refusing.is_empty();
-                let button = if refusals_first {
-                    button
-                } else {
-                    button.when(is_first_refusal, |button| button.ml_1())
-                };
                 refusing.push(button);
             } else if is_primary {
                 accepting.insert(0, button);
@@ -493,14 +488,18 @@ pub(super) fn question_header(title: SharedString, trailing: Option<AnyElement>)
         .child(
             Icon::new(IconName::Warning)
                 .size(IconSize::Small)
-                .color(Color::Warning),
+                .color(Color::Custom(design::amber())),
         )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .debug_selector(|| "question-title".into())
-                .child(Label::new(title).weight(FontWeight::MEDIUM).truncate()),
+                .child(
+                    Label::new(title)
+                        .size(LabelSize::Custom(rems_from_px(15.)))
+                        .truncate(),
+                ),
         )
         .children(trailing)
 }
@@ -510,10 +509,11 @@ pub(super) fn command_box(text: SharedString, cx: &App) -> Div {
     div()
         .w_full()
         .min_w_0()
-        .p_2p5()
+        .px_3()
+        .py(px(9.))
         .rounded(GLASS_RADIUS_MEDIUM)
-        .bg(ui::flat_card_fill(cx))
-        .agent_text(AgentText::Code, cx)
+        .bg(design::question_code_fill(cx))
+        .agent_text(AgentText::Output, cx)
         .child(text)
 }
 

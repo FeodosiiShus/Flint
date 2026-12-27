@@ -850,10 +850,6 @@ impl ComposerArea {
                 });
                 design::question_card(cx)
                     .debug_selector(move || format!("permission-card-{index}"))
-                    .flex()
-                    .flex_col()
-                    .p_3()
-                    .gap_3()
                     .child(question_header(question_title(thread, permission), show))
                     .children(title)
                     .children(details)

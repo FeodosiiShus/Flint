@@ -8,6 +8,7 @@ pub struct Spinner {
     id: ElementId,
     color: Color,
     size: IconSize,
+    is_still: bool,
 }
 
 impl Spinner {
@@ -16,6 +17,7 @@ impl Spinner {
             id: id.into(),
             color: Color::Muted,
             size: SPINNER_SIZE,
+            is_still: false,
         }
     }
 
@@ -29,6 +31,12 @@ impl Spinner {
         self.size = size;
         self
     }
+
+    /// The ring at rest, for the step of a list that is under way: the list itself is not what works.
+    pub fn still(mut self) -> Self {
+        self.is_still = true;
+        self
+    }
 }
 
 impl RenderOnce for Spinner {
@@ -36,6 +44,15 @@ impl RenderOnce for Spinner {
         // The renderer brightens half transparent pixels of an icon, so the faint ring is an icon
         // of its own in a faint colour.
         let track = Color::Custom(self.color.color(cx).opacity(SPINNER_TRACK_OPACITY));
+        let arc = Icon::new(IconName::Spinner)
+            .size(self.size)
+            .color(self.color);
+        let arc = if self.is_still {
+            arc.into_any_element()
+        } else {
+            arc.with_keyed_rotate_animation(self.id, SPINNER_TURN_SECONDS)
+                .into_any_element()
+        };
         div()
             .debug_selector(|| "SPINNER".into())
             .relative()
@@ -45,14 +62,7 @@ impl RenderOnce for Spinner {
                     .size(self.size)
                     .color(track),
             )
-            .child(
-                div().absolute().inset_0().child(
-                    Icon::new(IconName::Spinner)
-                        .size(self.size)
-                        .color(self.color)
-                        .with_keyed_rotate_animation(self.id, SPINNER_TURN_SECONDS),
-                ),
-            )
+            .child(div().absolute().inset_0().child(arc))
     }
 }
 

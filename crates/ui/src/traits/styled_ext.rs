@@ -54,15 +54,35 @@ fn surface_fills(cx: &App) -> Arc<[Hsla]> {
 /// The glass every glass surface shares: [`glass_material`] with the shadows of the surface and
 /// the specular rim along the top edge of Liquid Glass.
 ///
+/// On a dark theme the surface is solid, without a blur: text behind it showed through the tint.
+///
 /// Everything painted inside leaves the theme's surface colours transparent
 /// ([`Styled::glass_fills`]), so no panel, placeholder or editor has to know it lies on glass; a
 /// fill that has to hide what lies behind it says so with [`Styled::keep_glass_fill`].
 fn glass_surface<E: Styled>(this: E, fill: Hsla, mut shadows: Vec<BoxShadow>, cx: &App) -> E {
     shadows.push(BoxShadow::new(px(0.), px(1.), glass_highlight()).inset());
-    glass_material(this, fill)
-        .shadow(shadows)
-        .glass_fills(surface_fills(cx))
+    let this = if cx.theme().appearance().is_light() {
+        glass_material(this, fill)
+    } else {
+        this.bg(fill)
+    };
+    this.shadow(shadows).glass_fills(surface_fills(cx))
 }
+
+/// On a dark theme the outline is lighter than the surface itself: the theme's
+/// `border_variant` hardly shows around it.
+pub fn surface_border(cx: &App) -> Hsla {
+    let colors = cx.theme().colors();
+    if cx.theme().appearance().is_light() {
+        colors.border_variant
+    } else {
+        colors
+            .elevated_surface_background
+            .blend(gpui::white().opacity(DARK_SURFACE_BORDER_LIGHT))
+    }
+}
+
+const DARK_SURFACE_BORDER_LIGHT: f32 = 0.08;
 
 fn surface<E: Styled + InteractiveElement>(this: E, kind: SurfaceKind, cx: &App) -> E {
     let standard = kind.standard();
@@ -71,7 +91,7 @@ fn surface<E: Styled + InteractiveElement>(this: E, kind: SurfaceKind, cx: &App)
         .debug_selector(|| kind.debug_selector().to_string())
         .rounded(standard.corner_radius)
         .border(standard.border_width)
-        .border_color(colors.border_variant);
+        .border_color(surface_border(cx));
     if surface_is_glass(kind, cx) {
         glass_surface(
             this,

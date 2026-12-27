@@ -16,6 +16,14 @@ pub(crate) const ROUND_BUTTON_SIDE: Pixels = px(28.);
 /// How far the effort button moves over the empty end of the model button beside it.
 pub(crate) const EFFORT_PULL: Pixels = px(-4.);
 pub(crate) const HARNESS_ICON_GAP: Pixels = px(8.);
+/// From the sides of the plan's card to its header and steps, and the room above and below them.
+pub(crate) const PLAN_INSET: Pixels = px(16.);
+pub(crate) const PLAN_PADDING_TOP: Pixels = px(9.);
+pub(crate) const PLAN_PADDING_BOTTOM: Pixels = px(11.);
+pub(crate) const PLAN_ROW_HEIGHT: Pixels = px(28.);
+const QUESTION_PADDING: Pixels = px(16.);
+const QUESTION_PADDING_BOTTOM: Pixels = px(14.);
+const QUESTION_GAP: Pixels = px(12.);
 
 const DARK_LINK_LIGHTENING: f32 = 0.25;
 const DARK_COMPOSER_BORDER: f32 = 0.12;
@@ -43,8 +51,22 @@ pub(crate) fn composer_border(cx: &App) -> Hsla {
 /// A question that waits for an answer: warm, so that it stands out from what only reports.
 pub(crate) fn question_card(cx: &App) -> Div {
     ui::raised_card(CARD_RADIUS, cx)
+        .flex()
+        .flex_col()
+        .px(QUESTION_PADDING)
+        .pt(QUESTION_PADDING)
+        .pb(QUESTION_PADDING_BOTTOM)
+        .gap(QUESTION_GAP)
         .border_color(question_border())
         .bg(amber().opacity(0.06))
+}
+
+/// The command or request a question is about: opaque, so that the warmth of the card stays out.
+pub(crate) fn question_code_fill(cx: &App) -> Hsla {
+    cx.theme()
+        .colors()
+        .editor_background
+        .blend(ui::flat_card_fill(cx))
 }
 
 pub(crate) fn question_border() -> Hsla {
@@ -52,7 +74,7 @@ pub(crate) fn question_border() -> Hsla {
 }
 
 /// The same in every theme: themes paint warnings from yellow to nearly red.
-fn amber() -> Hsla {
+pub(crate) fn amber() -> Hsla {
     gpui::rgb(0xd99a3d).into()
 }
 

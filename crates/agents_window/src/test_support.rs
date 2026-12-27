@@ -175,7 +175,9 @@ fn open_with(
 struct DesignLauncher {
     session: &'static str,
     title: &'static str,
+    /// Notifications of the session, and requests of the agent, which have a `method`.
     updates: Vec<Value>,
+    ends_turn: bool,
 }
 
 impl AgentLauncher for DesignLauncher {
@@ -188,6 +190,7 @@ impl AgentLauncher for DesignLauncher {
         let (to_client, incoming) = mpsc::unbounded::<String>();
         let (outgoing, mut from_client) = mpsc::unbounded::<String>();
         let session = self.session;
+        let ends_turn = self.ends_turn;
         let updates =
             std::iter::once(json!({"sessionUpdate": "session_info_update", "title": self.title}))
                 .chain(self.updates.iter().cloned())
@@ -206,12 +209,16 @@ impl AgentLauncher for DesignLauncher {
                     Some("session/prompt") => updates
                         .iter()
                         .map(|update| {
+                            if update.get("method").is_some() {
+                                return update.clone();
+                            }
                             json!({
                                 "jsonrpc": "2.0",
                                 "method": "session/update",
                                 "params": {"sessionId": session, "update": update},
                             })
                         })
+                        .chain(ends_turn.then(|| answer(json!({"stopReason": "end_turn"}))))
                         .collect(),
                     _ => Vec::new(),
                 };
@@ -311,6 +318,7 @@ pub fn open_design_conversation(
             } else {
                 Vec::new()
             },
+            ends_turn: false,
         });
         let id = agents_window.update(cx, |this, window, cx| {
             this.services.launcher = launcher;
@@ -357,4 +365,25 @@ pub fn open_design_conversation(
         this.activate_session(review, window, cx)
     })?;
     Ok(agents_window.into())
+}
+
+/// Opens the Agents window on one made-up session of omp that has sent `updates`, for the
+/// pictures of the parts of the design sheets.
+pub fn open_design_parts(
+    updates: Vec<Value>,
+    ends_turn: bool,
+    code_window: AnyWindowHandle,
+    cx: &mut App,
+) -> anyhow::Result<AnyWindowHandle> {
+    open_with(
+        Arc::new(DesignLauncher {
+            session: "parts",
+            title: "Review repo updates",
+            updates,
+            ends_turn,
+        }),
+        "See what else we can prepare",
+        code_window,
+        cx,
+    )
 }

@@ -11,9 +11,9 @@ What to use for what. The pictures are in [`elements/dark`](elements/dark) and [
 | Content of a window | `island`; `outlined_island` below a title row | radius 10, 6 px between islands; the second has its 1 px edge in `separator_color` | done |
 | Card the user acts on | `raised_card` | white 6 % (light: black 4 %), 1 px outline, radius 8 to 16 | done |
 | Code and output | `flat_card` | darker than its background, radius 8, no outline | done |
-| Menu, popover, picker | `popup_surface` | glass: blur 20, half of `elevated_surface` over it, 1 px outline, radius 12, shadow | done |
-| Dialog | `dialog_surface` | the same glass, radius 16, 480, 540 or 720 px wide, 32 px to the window's edges | done |
-| Notification | `balloon_surface` | the same glass, radius 12, 360 px wide | done |
+| Menu, popover, picker | `popup_surface` | dark: solid `elevated_surface`; light: glass, blur 20 with half of it. 1 px outline, radius 12, shadow | done |
+| Dialog | `dialog_surface` | the same surface, radius 16, 480, 540 or 720 px wide, 32 px to the window's edges | done |
+| Notification | `balloon_surface` | the same surface, radius 12, 360 px wide | done |
 | Tooltip | `tooltip_surface` | opaque, radius 8 | 4 |
 | Header over scrolling content | `bar_surface` | glass without outline and shadow | done |
 
@@ -93,7 +93,7 @@ The picture is `RowTitle.webp`. From the left: the room for the window buttons o
 
 | What | Use | Look | Group |
 | --- | --- | --- | --- |
-| Menu | `ContextMenu` in a `PopoverMenu` or `right_click_menu` | rows of 28 px, radius 6, 6 px to the edges, keys at the right in placeholder colour | 4 |
+| Menu | `ContextMenu` in a `PopoverMenu` or `right_click_menu` | rows of 28 px, radius 6, 6 px to the edges, muted icons, keys at the right in placeholder colour | 4 |
 | Free content beside a control | `Popover` | 12 px inside | 4 |
 | Dialog | `Modal` with `ModalHeader`, `Section` and `ModalFooter` | title 13 px semibold, 12 px inside, buttons at the right, the main one last | 4 |
 | Question with two or three answers | `AlertModal` | 480 px, the icon beside the title | 4 |

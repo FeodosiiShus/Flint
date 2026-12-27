@@ -130,8 +130,6 @@ impl Timeline {
                     IntoElement::into_any_element,
                 );
                 design::question_card(cx)
-                    .p_3()
-                    .gap_3()
                     .child(
                         question_header(title, None)
                             .debug_selector(move || format!("thread-tool-header-{index}")),
@@ -185,14 +183,18 @@ impl Timeline {
             .w_full()
             .min_w_0()
             .child(header)
-            .children(self.render_tool_sections(
-                index,
-                tool,
-                &prepared,
-                Some(&prepared.summary.label),
-                window,
-                cx,
-            ))
+            .children(
+                self.render_tool_sections(
+                    index,
+                    tool,
+                    &prepared,
+                    Some(&prepared.summary.label),
+                    window,
+                    cx,
+                )
+                // Room between the line of a command and what it printed.
+                .map(|sections| sections.pt_1()),
+            )
             .into_any_element()
     }
 

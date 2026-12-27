@@ -26,7 +26,7 @@ use project::{Project, ProjectPath, Symbol};
 use search::text_finder::{SearchMatch, TextFinder};
 use settings::Settings;
 use ui::{
-    CloseButton, CloseButtonSize, KeyBinding, LabelLike, SELECTED_ROW_RADIUS, SIDE_TAB_GAP,
+    CloseButton, CloseButtonSize, GLASS_RADIUS_MEDIUM, KeyBinding, LabelLike, SIDE_TAB_GAP,
     SideTab, Tooltip, prelude::*, window_fills,
 };
 use util::{ResultExt, paths::PathMatcher, post_inc, rel_path::RelPath};
@@ -41,8 +41,11 @@ use crate::{
     symbols::{self, SymbolScope},
     text,
 };
+use query_field::query_text;
 
 pub(crate) const SEARCH_DEBOUNCE: Duration = Duration::from_millis(100);
+mod query_field;
+
 const ALL_TAB_CLASS_LIMIT: usize = 4;
 const ALL_TAB_FILE_LIMIT: usize = 6;
 const ALL_TAB_SYMBOL_LIMIT: usize = 6;
@@ -1417,7 +1420,12 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     .size(IconSize::Medium)
                     .color(Color::Placeholder),
             )
-            .child(div().flex_1().min_w_0().child(editor.render(window, cx)));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(query_text(editor, window, cx)),
+            );
         Some(
             v_flex()
                 .child(field)
@@ -1502,7 +1510,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                         .size_full()
                         .min_w_0()
                         .px(ROW_PADDING)
-                        .rounded(SELECTED_ROW_RADIUS)
+                        .rounded(GLASS_RADIUS_MEDIUM)
                         .when(selected, |this| this.bg(window_fills(cx).open))
                         .child(content),
                 ),

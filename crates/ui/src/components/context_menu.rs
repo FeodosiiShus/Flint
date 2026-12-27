@@ -1836,11 +1836,9 @@ impl ContextMenu {
         let menu = cx.entity().downgrade();
 
         let icon_color = if *disabled {
-            Color::Muted
-        } else if toggle.is_some() {
-            icon_color.unwrap_or(Color::Muted)
+            Color::Disabled
         } else {
-            icon_color.unwrap_or(Color::Default)
+            icon_color.unwrap_or(Color::Muted)
         };
 
         let label_color = if *disabled {
@@ -2288,7 +2286,7 @@ fn menu_separator(cx: &App) -> AnyElement {
             div()
                 .w_full()
                 .h(POPUP_MENU_METRICS.separator_line_thickness)
-                .bg(cx.theme().colors().border_variant),
+                .bg(crate::surface_border(cx)),
         )
         .into_any_element()
 }
