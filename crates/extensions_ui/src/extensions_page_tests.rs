@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use extension::ExtensionHostProxy;
 use extension_host::RELOAD_DEBOUNCE_DURATION;
+use fs::Fs as _;
 use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext, point};
 use project::Project;
 use serde_json::json;
