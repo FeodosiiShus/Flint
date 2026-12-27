@@ -255,6 +255,36 @@ async fn a_conflict_that_ends_takes_its_notification_away(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
+async fn a_choice_in_one_pane_counts_in_the_other(cx: &mut gpui::TestAppContext) {
+    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+    fs.unpause_events_and_flush();
+    let workspace = workspace_of(&editor, cx);
+    cx.dispatch_action(workspace::SplitRight::default());
+    cx.run_until_parked();
+    let strips = |cx: &VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            workspace
+                .panes()
+                .iter()
+                .filter(|pane| crate::disk_banner::is_shown_in(pane, cx))
+                .count()
+        })
+    };
+    cx.simulate_input("mine ");
+    agent_writes(&fs, "original\n\nagent\n").await;
+    wait_for_the_autosave(cx);
+    assert_eq!(strips(cx), 2);
+
+    click("disk-load", cx);
+    assert_eq!(strips(cx), 2, "both offer the edits back");
+    assert_eq!(cx.debug_bounds("disk-keep-mine"), None);
+
+    click("disk-restore", cx);
+    assert_eq!(strips(cx), 0);
+    assert!(text(&editor, cx).contains("mine"));
+}
+
+#[gpui::test]
 async fn a_closed_file_can_be_opened_again_with_its_strip(cx: &mut gpui::TestAppContext) {
     let (fs, editor, cx) = open_with_room(cx).await;
     type_and_save_at_the_top(&fs, cx).await;
