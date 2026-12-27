@@ -314,3 +314,46 @@ async fn a_sound_of_the_answer_opens(cx: &mut TestAppContext) {
         [PathBuf::from("/code/app/sound.wav")]
     );
 }
+
+#[gpui::test]
+async fn a_screenshot_pasted_into_a_waiting_message_is_not_lost(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    // Its turn never ends, so the second message waits.
+    let launcher = Arc::new(FakeLauncher::new(|message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+            Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+            _ => {}
+        }
+    }));
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    for text in ["first", "second"] {
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+    }
+    click_at(cx, "thread-queue-change-0");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+        gpui::ImageFormat::Png,
+        png(),
+    )));
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+    assert_bounds(cx, "queued-pictures-not-taken");
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "thread-queue-edit-0");
+
+    click_at(cx, "remove-attached-image-1");
+    draw(cx);
+    assert!(!has_bounds(cx, "queued-pictures-not-taken"));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(!has_bounds(cx, "thread-queue-edit-0"));
+}

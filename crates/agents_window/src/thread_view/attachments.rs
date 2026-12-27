@@ -518,7 +518,8 @@ impl ComposerArea {
         cx: &mut Context<Self>,
     ) -> bool {
         // One that the agent does not take is kept in sight, and holds the message back.
-        let Some(incoming) = self.copied_attachments(true, cx) else {
+        let takes_images = self.thread.read(cx).may_accept_images();
+        let Some(incoming) = self.copied_attachments(takes_images, cx) else {
             return false;
         };
         self.attach(incoming, window, cx);
