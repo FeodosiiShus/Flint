@@ -568,14 +568,14 @@ async fn an_offer_whose_tab_cannot_open_stays_and_says_why(cx: &mut gpui::TestAp
         .update(cx, |buffer, _| buffer.take_replaced_edits())
         .expect("the edit was replaced");
 
+    let offer = cx.update(|_, cx| crate::replaced_edits::Offer::new(&buffer, replaced, cx));
     workspace.update_in(cx, |workspace, window, cx| {
         crate::replaced_edits::show_draft(
             workspace,
             Err(anyhow::anyhow!("no new buffer")),
+            std::sync::Arc::new(offer),
             "mine original\n".to_string(),
-            buffer.downgrade(),
-            std::sync::Arc::new(replaced),
-            "file.txt".to_string(),
+            "unused".to_string(),
             window,
             cx,
         )
@@ -585,4 +585,29 @@ async fn an_offer_whose_tab_cannot_open_stays_and_says_why(cx: &mut gpui::TestAp
     let shown = workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
     assert_eq!(shown, 2, "the error and the offer");
     assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
+}
+
+#[gpui::test]
+async fn restoring_after_the_tab_was_closed_opens_the_users_version(cx: &mut gpui::TestAppContext) {
+    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+    fs.unpause_events_and_flush();
+    let workspace = editor
+        .read_with(cx, |editor, _| editor.workspace())
+        .expect("the editor is in a workspace");
+    type_and_save(&fs, cx).await;
+    agent_writes(&fs, "original\n").await;
+    cx.run_until_parked();
+    drop(editor);
+    cx.dispatch_action(workspace::CloseActiveItem::default());
+    cx.run_until_parked();
+
+    restore_edits(cx);
+
+    let draft = workspace
+        .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+        .expect("a tab with the user's version");
+    draft.read_with(cx, |draft, cx| {
+        assert_eq!(draft.text(cx), "mine original\n")
+    });
+    assert_eq!(fs.load(PATH.as_ref()).await.unwrap(), "original\n");
 }

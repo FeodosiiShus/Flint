@@ -27,9 +27,9 @@ If another program rewrites an open file in another encoding, Flint reads it in 
 }
 ```
 
-When another program, such as a coding agent, writes a file and removes something you typed and saved there, Flint says so and offers **Restore my edits**. This holds for 10 minutes after your last save. Restoring puts your edits back next to the newer changes. If both changed the same or neighbouring lines, the file is left as it is and your version of it opens in a new, unsaved tab to copy from.
+When another program, such as a coding agent, writes a file and removes something you typed and saved there, Flint says so and offers **Restore my edits**. This holds for 10 minutes after your last save. Restoring puts your edits back next to the newer changes. If both changed the same or neighbouring lines, or you have closed the file since, the file is left as it is and your version of it opens in a new, unsaved tab to copy from.
 
-Flint says nothing after its own git commands, after a checkpoint restore in the Agents window, and for edits that are already committed. The limits: files over 1 MB, edits of whitespace only, and files whose tab you closed or that you reopened after a restart are not covered, and a git command in a terminal can't be told apart from an agent.
+Flint says nothing after its own git commands, after a checkpoint restore in the Agents window, and for edits that are already committed. The limits: files over 1 MB, edits of whitespace only, and a file written while its tab is closed, or one reopened after a restart are not covered, and a git command in a terminal can't be told apart from an agent.
 
 Change `milliseconds` for a shorter or longer pause. `autosave` can also be:
 

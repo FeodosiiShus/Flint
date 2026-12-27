@@ -68,6 +68,11 @@ impl ReplacedEdits {
         diffy::merge(&self.base.to_string(), &ours, current).map_err(|_| ours)
     }
 
+    /// The whole file as the user saved it.
+    pub fn users_version(&self) -> String {
+        self.ours.to_string()
+    }
+
     /// The line breaks that the user's version is saved with.
     pub fn line_ending(&self) -> LineEnding {
         self.line_ending

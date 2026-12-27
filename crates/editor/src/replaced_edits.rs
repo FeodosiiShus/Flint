@@ -6,12 +6,13 @@ use std::sync::{
 };
 
 use gpui::{App, AppContext as _, Context, Entity, TaskExt as _, WeakEntity, Window};
-use language::Buffer;
+use language::{Buffer, Language};
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
 use crate::Editor;
 
 struct ReplacedEditsToast;
+struct OverlapToast;
 static OFFERS: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn offer(editor: &Editor, event: &multi_buffer::Event, cx: &mut Context<Editor>) {
@@ -45,55 +46,102 @@ pub(crate) fn offer(editor: &Editor, event: &multi_buffer::Event, cx: &mut Conte
                 buffer_of_offer
                     .update(cx, |buffer, _| buffer.forget_recent_edits())
                     .ok();
-                cx.update(|cx| show_offer(weak_buffer, weak_workspace, Arc::new(replaced), cx));
+                cx.update(|cx| {
+                    let Some(buffer) = weak_buffer.upgrade() else {
+                        return;
+                    };
+                    let offer = Offer::new(&buffer, replaced, cx);
+                    show_offer(Arc::new(offer), weak_workspace, cx);
+                });
             }
         })
         .detach();
     }
 }
 
-/// Each loss has a notification of its own, so that a later one takes nothing from an earlier.
-fn show_offer(
-    weak_buffer: WeakEntity<Buffer>,
-    weak_workspace: WeakEntity<Workspace>,
-    replaced: Arc<language::ReplacedEdits>,
-    cx: &mut App,
-) {
-    let (Some(buffer), Some(workspace)) = (weak_buffer.upgrade(), weak_workspace.upgrade()) else {
-        return;
-    };
-    let offer = OFFERS.fetch_add(1, Ordering::Relaxed);
-    let id = NotificationId::composite::<ReplacedEditsToast>(("offer", offer));
-    let name = file_name(buffer.read(cx), cx);
-    let toast = Toast::new(id, format!("Another program removed your edits to {name}")).on_click(
-        "Restore my edits",
-        move |window, cx| {
-            restore(&weak_buffer, &replaced, &weak_workspace, window, cx);
-        },
-    );
-    workspace.update(cx, |workspace, cx| workspace.show_toast(toast, cx));
+/// What a notification holds on to: it outlives the tab, and the buffer, of its file.
+pub(crate) struct Offer {
+    buffer: WeakEntity<Buffer>,
+    name: String,
+    language: Option<Arc<Language>>,
+    replaced: language::ReplacedEdits,
 }
 
-fn file_name(buffer: &Buffer, cx: &App) -> String {
-    buffer
-        .file()
-        .map_or_else(String::new, |file| file.file_name(cx).to_string())
-}
-
-fn restore(
-    weak_buffer: &WeakEntity<Buffer>,
-    replaced: &Arc<language::ReplacedEdits>,
-    workspace: &WeakEntity<Workspace>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let Some(buffer) = weak_buffer.upgrade() else {
-        return;
-    };
-    match replaced.restored_into(&buffer.read(cx).text()) {
-        Ok(restored) => apply(&buffer, restored, cx),
-        Err(version) => open_version(&buffer, version, replaced.clone(), workspace, window, cx),
+impl Offer {
+    pub(crate) fn new(
+        buffer: &Entity<Buffer>,
+        replaced: language::ReplacedEdits,
+        cx: &App,
+    ) -> Self {
+        let read = buffer.read(cx);
+        Self {
+            buffer: buffer.downgrade(),
+            name: read
+                .file()
+                .map_or_else(String::new, |file| file.file_name(cx).to_string()),
+            language: read.language().cloned(),
+            replaced,
+        }
     }
+}
+
+/// Each loss has a notification of its own, so that a later one takes nothing from an earlier.
+fn show_offer(offer: Arc<Offer>, workspace: WeakEntity<Workspace>, cx: &mut App) {
+    let Some(shown_in) = workspace.upgrade() else {
+        return;
+    };
+    let number = OFFERS.fetch_add(1, Ordering::Relaxed);
+    let id = NotificationId::composite::<ReplacedEditsToast>(("offer", number));
+    let message = format!("Another program removed your edits to {}", offer.name);
+    let toast = Toast::new(id, message).on_click("Restore my edits", move |window, cx| {
+        if let Some(workspace) = workspace.upgrade() {
+            workspace.update(cx, |workspace, cx| {
+                restore(workspace, offer.clone(), window, cx)
+            });
+        }
+    });
+    shown_in.update(cx, |workspace, cx| workspace.show_toast(toast, cx));
+}
+
+/// Puts the edits back into the file while a tab shows it. Elsewhere they would sit unseen or
+/// be gone, so then, as where they overlap newer changes, the user's version opens by itself.
+fn restore(
+    workspace: &mut Workspace,
+    offer: Arc<Offer>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let shown = offer.buffer.upgrade().filter(|buffer| {
+        workspace.items_of_type::<Editor>(cx).any(|editor| {
+            editor
+                .read(cx)
+                .buffer()
+                .read(cx)
+                .all_buffers()
+                .contains(buffer)
+        })
+    });
+    let (version, message) = match shown {
+        Some(buffer) => match offer.replaced.restored_into(&buffer.read(cx).text()) {
+            Ok(restored) => return apply(&buffer, restored, cx),
+            Err(version) => (
+                version,
+                format!(
+                    "Your edits overlap newer changes in {}, so the file was not changed. Your \
+                     version is in a new tab. Copy what you need from it.",
+                    offer.name
+                ),
+            ),
+        },
+        None => (
+            offer.replaced.users_version(),
+            format!(
+                "{} is no longer open. Your version is in a new tab. Copy what you need from it.",
+                offer.name
+            ),
+        ),
+    };
+    open_version(workspace, offer, version, message, window, cx);
 }
 
 fn apply(buffer: &Entity<Buffer>, restored: String, cx: &mut App) {
@@ -115,52 +163,35 @@ fn apply(buffer: &Entity<Buffer>, restored: String, cx: &mut App) {
 /// Opens the user's version in a tab without a file, so that neither the file nor its buffer
 /// changes and nothing is written by itself.
 fn open_version(
-    buffer: &Entity<Buffer>,
+    workspace: &mut Workspace,
+    offer: Arc<Offer>,
     version: String,
-    replaced: Arc<language::ReplacedEdits>,
-    workspace: &WeakEntity<Workspace>,
+    message: String,
     window: &mut Window,
-    cx: &mut App,
+    cx: &mut Context<Workspace>,
 ) {
-    let name = file_name(buffer.read(cx), cx);
-    let language = buffer.read(cx).language().cloned();
-    let weak_buffer = buffer.downgrade();
-    let Some(workspace) = workspace.upgrade() else {
-        return;
-    };
-    workspace.update(cx, |workspace, cx| {
-        let project = workspace.project().clone();
-        let draft = project.update(cx, |project, cx| project.create_buffer(language, true, cx));
-        cx.spawn_in(window, async move |workspace, cx| {
-            let draft = draft.await;
-            workspace.update_in(cx, |workspace, window, cx| {
-                show_draft(
-                    workspace,
-                    draft,
-                    version,
-                    weak_buffer,
-                    replaced,
-                    name,
-                    window,
-                    cx,
-                );
-            })
+    let language = offer.language.clone();
+    let draft = workspace
+        .project()
+        .clone()
+        .update(cx, |project, cx| project.create_buffer(language, true, cx));
+    cx.spawn_in(window, async move |workspace, cx| {
+        let draft = draft.await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            show_draft(workspace, draft, offer, version, message, window, cx);
         })
-        .detach_and_log_err(cx);
-    });
+    })
+    .detach_and_log_err(cx);
 }
-
-struct OverlapToast;
 
 /// Shows the user's version in `draft`. Without one, the offer is made again, so that nothing
 /// is lost.
 pub(crate) fn show_draft(
     workspace: &mut Workspace,
     draft: anyhow::Result<Entity<Buffer>>,
+    offer: Arc<Offer>,
     version: String,
-    weak_buffer: WeakEntity<Buffer>,
-    replaced: Arc<language::ReplacedEdits>,
-    name: String,
+    message: String,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
@@ -169,23 +200,17 @@ pub(crate) fn show_draft(
         Err(error) => {
             workspace.show_error(error, cx);
             let workspace = cx.weak_entity();
-            cx.defer(move |cx| show_offer(weak_buffer, workspace, replaced, cx));
+            cx.defer(move |cx| show_offer(offer, workspace, cx));
             return;
         }
     };
     draft.update(cx, |draft, cx| {
-        draft.set_line_ending(replaced.line_ending(), cx);
+        draft.set_line_ending(offer.replaced.line_ending(), cx);
         draft.edit([(0..0, version)], None, cx);
     });
     let project = workspace.project().clone();
     let editor = cx.new(|cx| Editor::for_buffer(draft, Some(project), window, cx));
     workspace.add_item_to_active_pane(Box::new(editor), None, true, window, cx);
-    let toast = Toast::new(
-        NotificationId::unique::<OverlapToast>(),
-        format!(
-            "Your edits overlap newer changes in {name}, so the file was not changed. Your \
-             version is in a new tab. Copy what you need from it."
-        ),
-    );
+    let toast = Toast::new(NotificationId::unique::<OverlapToast>(), message);
     workspace.show_toast(toast, cx);
 }
