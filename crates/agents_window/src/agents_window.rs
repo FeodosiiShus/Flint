@@ -77,6 +77,7 @@ pub use zed_actions::agents_window::{
 
 use acp::{AgentCommand, AgentLauncher, AgentProcesses, ProcessLauncher};
 use adapter_install::{Adapters, NpmSource};
+use checkout_watch::FolderCheckouts;
 use harness::Harness;
 use open_timer::OpenTimer;
 use opening::StoredConversation;
@@ -699,25 +700,6 @@ struct Opening {
     restored: Option<oneshot::Sender<()>>,
     _show: Task<()>,
     _subscription: Subscription,
-}
-
-#[derive(Default)]
-struct FolderCheckouts {
-    is_repository: bool,
-    /// The work directory of the repository the folder is in.
-    work_directory: Option<PathBuf>,
-    worktrees: Vec<WorktreeEntry>,
-}
-
-impl FolderCheckouts {
-    fn current_branch(&self) -> Option<SharedString> {
-        let work_directory = self.work_directory.as_ref()?;
-        self.worktrees
-            .iter()
-            .find(|worktree| worktree.path == *work_directory)
-            .and_then(|worktree| worktree.branch.clone())
-            .map(Into::into)
-    }
 }
 
 /// What the window reaches outside the app: programs it runs and where the
@@ -6496,9 +6478,11 @@ impl AgentsWindow {
             .worktrees
             .iter()
             .filter(|worktree| {
-                self.selected_folder
-                    .as_ref()
-                    .is_none_or(|folder| !folder.starts_with(&worktree.path))
+                !self.checkouts.is_current(worktree)
+                    && self
+                        .selected_folder
+                        .as_ref()
+                        .is_none_or(|folder| !folder.starts_with(&worktree.path))
             })
             .cloned()
             .collect::<Vec<_>>();

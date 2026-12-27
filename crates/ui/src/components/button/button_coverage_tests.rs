@@ -364,6 +364,68 @@ fn filled_button_keeps_its_fill_on_glass_of_the_same_colour(cx: &mut TestAppCont
     assert_eq!(filled, 2, "both buttons are still told from the glass");
 }
 
+struct LoadingButtons;
+
+impl Render for LoadingButtons {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let placed = |id: &'static str, icon: Option<IconName>, loading: bool| {
+            let button = Button::new(id, "Pull changes")
+                .size(crate::ButtonSize::Medium)
+                .when_some(icon, |button, icon| button.start_icon(Icon::new(icon)))
+                .loading(loading);
+            div()
+                .debug_selector(move || id.into())
+                .flex_none()
+                .child(button)
+        };
+        v_flex()
+            .items_start()
+            .child(placed("icon-at-rest", Some(IconName::ArrowDown), false))
+            .child(placed("icon-loading", Some(IconName::ArrowDown), true))
+            .child(placed("text-at-rest", None, false))
+            .child(placed("text-loading", None, true))
+    }
+}
+
+#[gpui::test]
+fn a_button_that_waits_keeps_its_width(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| LoadingButtons);
+    let mut width = |selector| cx.debug_bounds(selector).expect("it is drawn").size.width;
+    assert_eq!(width("icon-loading"), width("icon-at-rest"));
+    assert_eq!(width("text-loading"), width("text-at-rest"));
+}
+
+#[gpui::test]
+fn a_button_without_an_icon_shows_the_spinner_in_the_middle(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| LoadingButtons);
+    let button = cx.debug_bounds("text-loading").expect("it is drawn");
+    let spinner = cx
+        .debug_bounds_with_prefix("SPINNER")
+        .into_iter()
+        .map(|(_, bounds)| bounds)
+        .find(|spinner| button.contains(&spinner.center()))
+        .expect("the button shows a spinner");
+    let off_center = spinner.center().x - button.center().x;
+    assert!(off_center.abs() <= px(1.), "it is {off_center:?} off");
+}
+
+#[gpui::test]
+fn a_button_that_waits_keeps_its_name(cx: &mut TestAppContext) {
+    init(cx);
+    let cx = cx.add_empty_window();
+    // As the worktree picker shows it while a worktree is deleted: only the ring can be seen.
+    let name = cx.update(|window, cx| {
+        Button::new("delete-worktree", "Deleting…")
+            .loading(true)
+            .disabled(true)
+            .render(window, cx)
+            .aria_label
+    });
+    assert_eq!(name, Some("Deleting…".into()));
+}
+
 #[test]
 fn button_builder_preserves_label() {
     let button = Button::new("id", "Label")

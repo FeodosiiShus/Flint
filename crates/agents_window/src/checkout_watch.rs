@@ -3,11 +3,13 @@
 use std::{ffi::OsStr, path::PathBuf, time::Duration};
 
 use futures::StreamExt as _;
-use gpui::{AppContext as _, AsyncApp, Context, Task, WeakEntity};
+use gpui::{AppContext as _, AsyncApp, Context, SharedString, Task, WeakEntity};
 use util::ResultExt as _;
 
 use crate::{
-    AgentsWindow, CHECKOUT_MAX_AGE, CheckoutMode, FolderCheckouts, thread_store::ThreadId, worktree,
+    AgentsWindow, CHECKOUT_MAX_AGE, CheckoutMode,
+    thread_store::ThreadId,
+    worktree::{self, WorktreeEntry},
 };
 
 const WATCH_LATENCY: Duration = Duration::from_millis(100);
@@ -17,6 +19,34 @@ const WATCH_LATENCY: Duration = Duration::from_millis(100);
 /// write neither.
 fn is_checkout_change(name: &OsStr) -> bool {
     name == "HEAD" || name == "index"
+}
+
+#[derive(Default)]
+pub(crate) struct FolderCheckouts {
+    pub(crate) is_repository: bool,
+    /// The work directory of the repository the folder is in.
+    pub(crate) work_directory: Option<PathBuf>,
+    /// The same without symlinks, as Git lists it.
+    pub(crate) real_work_directory: Option<PathBuf>,
+    pub(crate) worktrees: Vec<WorktreeEntry>,
+}
+
+impl FolderCheckouts {
+    pub(crate) fn current_branch(&self) -> Option<SharedString> {
+        self.worktrees
+            .iter()
+            .find(|worktree| self.is_current(worktree))
+            .and_then(|worktree| worktree.branch.clone())
+            .map(Into::into)
+    }
+
+    /// Whether the folder is in this worktree.
+    pub(crate) fn is_current(&self, worktree: &WorktreeEntry) -> bool {
+        [&self.work_directory, &self.real_work_directory]
+            .into_iter()
+            .flatten()
+            .any(|work_directory| *work_directory == worktree.path)
+    }
 }
 
 impl AgentsWindow {
@@ -122,6 +152,10 @@ impl AgentsWindow {
                                 .await
                                 .log_err()
                                 .unwrap_or_default(),
+                                real_work_directory: fs
+                                    .canonicalize(&work_directory)
+                                    .await
+                                    .log_err(),
                                 work_directory: Some(work_directory),
                             }
                         }
