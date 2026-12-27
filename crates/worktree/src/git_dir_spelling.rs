@@ -3,7 +3,8 @@ use std::{
     sync::Arc,
 };
 
-use fs::Fs;
+use anyhow::Context as _;
+use fs::{Fs, Watcher};
 use util::ResultExt as _;
 
 use crate::{LocalRepositoryEntry, parse_gitfile, resolve_commondir_path, resolve_gitfile_path};
@@ -20,27 +21,56 @@ pub(crate) fn through_root(path: &Path, root: &Path, canonical_root: &Path) -> O
     Some(root.components().chain(suffix.components()).collect())
 }
 
-/// The spelling of a Git directory from a file event that the repositories are known by. A Git
-/// directory that a gitfile points to is known by its real path, so that spelling is kept.
-pub(crate) fn git_dir_as_known<'a>(
+/// The spellings of a Git directory from a file event that the repositories are known by. A Git
+/// directory that a gitfile points to is known by its real path, and the repository that holds it
+/// may be known by its path through a link.
+pub(crate) fn git_dirs_as_known<'a>(
     repositories: impl Iterator<Item = &'a LocalRepositoryEntry>,
     reported: PathBuf,
     spelled: Option<PathBuf>,
-) -> PathBuf {
+) -> Vec<PathBuf> {
     let Some(spelled) = spelled else {
-        return reported;
+        return vec![reported];
     };
-    for repository in repositories {
-        let known = [
-            &repository.dot_git_abs_path,
-            &repository.common_dir_abs_path,
-            &repository.repository_dir_abs_path,
-        ];
-        if known.iter().any(|path| path.as_ref() == reported) {
-            return reported;
+    let (mut reported_is_known, mut spelled_is_known) = (false, false);
+    for git_dir in repositories.flat_map(|repository| repository.git_dirs()) {
+        reported_is_known |= git_dir.as_ref() == reported;
+        spelled_is_known |= git_dir.as_ref() == spelled;
+    }
+    if !reported_is_known {
+        vec![spelled]
+    } else if spelled_is_known {
+        vec![spelled, reported]
+    } else {
+        vec![reported]
+    }
+}
+
+pub(crate) fn add_missing(git_dirs: &mut Vec<PathBuf>, added: &[PathBuf]) {
+    for git_dir in added {
+        if !git_dirs.contains(git_dir) {
+            git_dirs.push(git_dir.clone());
         }
     }
-    spelled
+}
+
+/// Watches the directory that a `.git` symlink leads to and returns its real path. macOS does not
+/// follow a link below a watched folder, and reports changes under the real path only.
+pub(crate) async fn watch_linked_git_dir(
+    dot_git_abs_path: &Path,
+    fs: &dyn Fs,
+    watcher: &dyn Watcher,
+) -> Option<Arc<Path>> {
+    let metadata = fs.metadata(dot_git_abs_path).await.log_err().flatten()?;
+    if !metadata.is_symlink || !metadata.is_dir {
+        return None;
+    }
+    let real_path: Arc<Path> = fs.canonicalize(dot_git_abs_path).await.log_err()?.into();
+    watcher
+        .add(&real_path)
+        .context("failed to add the linked git directory to watcher")
+        .log_err();
+    Some(real_path)
 }
 
 pub(crate) async fn discover_git_paths(
