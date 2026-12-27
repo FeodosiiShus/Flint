@@ -15,7 +15,7 @@ use crate::notifications::{
 
 const PROGRAM_EXTENSIONS: &[&str] = &[
     "action", "app", "appimage", "com", "command", "desktop", "exe", "fileloc", "inetloc", "jar",
-    "scr", "terminal", "tool", "workflow",
+    "scr", "terminal", "tool", "webloc", "workflow",
 ];
 const SCRIPT_EXTENSIONS: &[&str] = &[
     "applescript",
