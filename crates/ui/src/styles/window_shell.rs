@@ -34,8 +34,12 @@ pub const PILL_TAB_GAP: Pixels = px(2.);
 /// The title and the group of actions in the title row, 4 px from its edges.
 pub const TITLE_ROW_ITEM_HEIGHT: Pixels = px(32.);
 pub const TITLE_ROW_ITEM_RADIUS: Pixels = GLASS_RADIUS_MEDIUM;
-/// The icons of the title and of its actions.
-pub const TITLE_ROW_ICON_SIDE: Pixels = px(16.);
+/// The icons of the title and of its actions in light themes, larger than the 16 px of a toolbar.
+pub const TITLE_ROW_ICON_SIDE: Pixels = px(18.);
+/// And in dark themes, where the actions are plain icons.
+pub const TITLE_ROW_PLAIN_ICON_SIDE: Pixels = px(16.);
+/// From the edge of an [`crate::ActionGroup`] to its buttons in light themes.
+pub const ACTION_GROUP_INSET: Pixels = px(2.);
 /// The icon buttons at both ends of the title row, of both windows.
 pub const TITLE_ROW_BUTTON_SIDE: Pixels = px(28.);
 pub const TITLE_ROW_BUTTON_GAP: Pixels = px(4.);

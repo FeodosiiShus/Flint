@@ -2,8 +2,7 @@ use gpui::{Action, AnyView, ClickEvent};
 
 use crate::{
     SIDEBAR_BUTTON_HEIGHT, SIDEBAR_BUTTON_RADIUS, SIDEBAR_INSET, TOOLBAR_ICON_SIDE, danger_color,
-    exact_icon_size, prelude::*,
-    strong_text,
+    exact_icon_size, prelude::*, strong_text,
 };
 
 /// The button at the foot of a sidebar, as wide as the sidebar: `Tool windows`, `History`.
@@ -71,6 +70,17 @@ impl Clickable for SidebarButton {
     }
 }
 
+/// The colour of what stands on a button at the foot of a sidebar. Dark themes say that what it
+/// opens is open with the strong text colour, not by the fill alone, which hardly shows over a
+/// background picture.
+pub fn sidebar_button_color(open: bool, cx: &App) -> Color {
+    if open && !cx.theme().appearance().is_light() {
+        Color::Custom(strong_text(cx))
+    } else {
+        Color::Muted
+    }
+}
+
 impl RenderOnce for SidebarButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let errors = (self.errors > 0).then(|| {
@@ -78,13 +88,7 @@ impl RenderOnce for SidebarButton {
                 .size(LabelSize::Small)
                 .color(Color::Custom(danger_color(cx)))
         });
-        // Dark themes say that what it opens is open with the strong text colour, not by the
-        // fill alone, which hardly shows over a background picture.
-        let color = if self.open && !cx.theme().appearance().is_light() {
-            Color::Custom(strong_text(cx))
-        } else {
-            Color::Muted
-        };
+        let color = sidebar_button_color(self.open, cx);
         self.base.child(
             h_flex()
                 .w_full()

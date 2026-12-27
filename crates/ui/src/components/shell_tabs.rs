@@ -146,6 +146,11 @@ impl TabCloseSlot {
         }
     }
 
+    /// A slot whose content shows only while the mouse is over the tab.
+    pub fn over_name(scale: f32) -> Self {
+        Self::new(scale).only_under_mouse(true)
+    }
+
     pub fn content(mut self, content: Option<impl IntoElement>) -> Self {
         self.content = content.map(IntoElement::into_any_element);
         self

@@ -7,10 +7,14 @@
 )]
 
 mod keyword_paint;
+mod option_triggers;
 #[cfg(test)]
 use keyword_paint::keyword_highlight_key;
 pub(crate) use keyword_paint::paint_keywords;
 mod usage_table;
+
+pub(crate) use option_triggers::option_trigger_colored;
+use option_triggers::{model_trigger, option_trigger};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap, HashSet},
@@ -2164,7 +2168,7 @@ impl Render for ComposerArea {
                                 }))
                                 .children(model_hub),
                         )
-                        .child(div().flex_none().child(footer)),
+                        .child(div().flex_none().mt(-design::FOOTER_RAISE).child(footer)),
                 ),
             )
     }
@@ -2202,46 +2206,6 @@ fn transcript_edge() -> impl IntoElement {
 
 fn find_option<'a>(thread: &'a AgentThread, id: &str) -> Option<&'a ThreadOption> {
     thread.options.iter().find(|option| option.id == id)
-}
-
-fn option_trigger(id: &'static str, label: SharedString) -> Button {
-    option_trigger_colored(id, label, Color::Default)
-}
-
-pub(crate) fn option_trigger_colored(
-    id: &'static str,
-    label: SharedString,
-    color: Color,
-) -> Button {
-    Button::new(id, label)
-        .style(ButtonStyle::Transparent)
-        .size(ButtonSize::Compact)
-        .truncate(true)
-        .color(color)
-        .icon_gap(design::CHEVRON_GAP)
-        .end_icon(
-            Icon::new(IconName::ChevronDown)
-                .size(IconSize::XSmall)
-                .color(Color::Muted),
-        )
-}
-
-fn model_trigger(id: &'static str, label: SharedString, with_chevron: bool) -> Button {
-    let button = Button::new(id, label)
-        .style(ButtonStyle::Transparent)
-        .size(ButtonSize::Compact)
-        .truncate(true)
-        .color(Color::Default)
-        .icon_gap(design::CHEVRON_GAP);
-    if with_chevron {
-        button.end_icon(
-            Icon::new(IconName::ChevronDown)
-                .size(IconSize::XSmall)
-                .color(Color::Muted),
-        )
-    } else {
-        button
-    }
 }
 
 fn without_claude_prefix(label: SharedString) -> SharedString {

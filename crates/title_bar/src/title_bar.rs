@@ -872,11 +872,7 @@ impl TitleBar {
                 .shrinkable()
                 .toggle_state(is_active)
                 .backdrop(cx.theme().colors().title_bar_background)
-                .close_slot(
-                    TabCloseSlot::new(icon_scale)
-                        .only_under_mouse(true)
-                        .content(close_button),
-                )
+                .close_slot(TabCloseSlot::over_name(icon_scale).content(close_button))
                 .debug_selector(move || format!("PROJECT_TAB-{debug_title}"))
                 .tooltip(Tooltip::text(tooltip))
                 .on_click({
@@ -2268,7 +2264,10 @@ mod tests {
         let tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
         assert_eq!(button.size.width, ui::TITLE_ROW_BUTTON_SIDE);
         assert_eq!(search.left() - button.right(), ui::TITLE_ROW_BUTTON_GAP);
-        assert_eq!(tool_windows.left() - search.right(), ui::TITLE_ROW_BUTTON_GAP);
+        assert_eq!(
+            tool_windows.left() - search.right(),
+            ui::TITLE_ROW_BUTTON_GAP
+        );
         assert_eq!(tab.left() - tool_windows.right(), PROJECT_TABS_START_GAP);
 
         cx.simulate_click(button.center(), Modifiers::none());
@@ -2591,7 +2590,8 @@ mod tests {
             let branch_widget = project_tab_bounds(cx, LONG_BRANCH_WIDGET);
             let [_, flint_tab, zed_tab] = with_long_branch;
             assert!(
-                (px(window_width) - ui::TITLE_ROW_EDGE_PADDING - branch_widget.right()).abs() <= px(0.5),
+                (px(window_width) - ui::TITLE_ROW_EDGE_PADDING - branch_widget.right()).abs()
+                    <= px(0.5),
                 "the long branch ends the title row at {window_width} px: {branch_widget:?}"
             );
             assert!(

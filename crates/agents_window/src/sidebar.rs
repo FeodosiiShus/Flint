@@ -23,7 +23,6 @@ use menu::{
 };
 use theme::ActiveTheme as _;
 use ui::{
-    SidebarButton,
     ActivityIndicator, ActivityIndicatorKind, AgentThreadStatus, CloseButton, CloseButtonSize,
     ContextMenu, GLASS_RADIUS_SMALL, HighlightedLabel, ScrollAxes, Scrollbars, SurfaceMotion,
     SurfacePresence, ThreadItem, ThreadItemWorktreeInfo, TintColor, ToolbarWidgetColors, Tooltip,
@@ -44,6 +43,8 @@ use crate::{
 const JOINED_ROW_LIFETIME: Duration = Duration::from_millis(300);
 const LIST_OVERDRAW: Pixels = px(400.);
 /// What the rows keep free at each side, beside the gap of the window's frame.
+mod bottom_bar;
+
 const SIDE_INSET: Pixels = px(4.);
 const RING_PERIOD: Duration = Duration::from_millis(900);
 const RING_ARC_DOTS: usize = 10;
@@ -1372,30 +1373,6 @@ impl AgentsSidebar {
         search_field(&self.filter_editor, Some(clear), window, cx)
             .mx(SIDE_INSET)
             .debug_selector(|| "agents-sidebar-filter".into())
-    }
-
-    fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let shows_history = self.history.is_some();
-        h_flex().flex_none().px(ui::SIDEBAR_INSET).pb_2().pt_1().child(
-            div()
-                .w_full()
-                .debug_selector(|| "toggle-agents-history".into())
-                .child(
-                    SidebarButton::new("toggle-agents-history", IconName::Clock, "History")
-                        .toggle_state(shows_history)
-                        .tooltip(Tooltip::for_action_title(
-                            if shows_history {
-                                "Hide History"
-                            } else {
-                                "Show History"
-                            },
-                            &ToggleHistory,
-                        ))
-                        .on_click(
-                            cx.listener(|_, _, _, cx| cx.emit(AgentsSidebarEvent::ToggleHistory)),
-                        ),
-                ),
-        )
     }
 
     fn render_list(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

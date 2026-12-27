@@ -254,7 +254,10 @@ async fn the_buttons_stand_as_far_in_as_those_of_the_code_window(cx: &mut TestAp
     let sidebar = window.expect_bounds("hide-agents-sidebar");
     let new_session = window.expect_bounds("new-agent-session");
     assert_eq!(sidebar.size.width, ui::TITLE_ROW_BUTTON_SIDE);
-    assert_eq!(new_session.left() - sidebar.right(), ui::TITLE_ROW_BUTTON_GAP);
+    assert_eq!(
+        new_session.left() - sidebar.right(),
+        ui::TITLE_ROW_BUTTON_GAP
+    );
     if !cfg!(target_os = "macos") {
         assert_eq!(sidebar.left(), ui::TITLE_ROW_EDGE_PADDING);
     }

@@ -16,7 +16,6 @@ const MESSAGE_LINE_HEIGHT: f32 = 1.53;
 const BODY_LINE_HEIGHT: f32 = 1.5;
 /// The line height of short notes and single-line fields.
 const NOTE_LINE_HEIGHT: f32 = 1.4;
-const INLINE_CODE_SCALE: f32 = 0.83;
 const INLINE_CODE_OUTSET: Pixels = px(2.5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,8 +151,7 @@ pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> Mark
     style.inline_code.font_features = inline_code.font_features;
     style.inline_code.font_fallbacks = inline_code.font_fallbacks;
     style.inline_code.font_weight = inline_code.font_weight;
-    // Smaller than the sentence around it, because a monospaced font looks larger.
-    style.inline_code.font_size = Some((body_size * INLINE_CODE_SCALE).into());
+    style.inline_code.font_size = inline_code.font_size;
     style.inline_code_outset = INLINE_CODE_OUTSET;
     if let Some(levels) = &mut style.heading_level_styles {
         for level in [
@@ -235,11 +233,7 @@ mod tests {
                     markdown.inline_code.font_family.as_deref(),
                     Some(buffer_font)
                 );
-                assert_eq!(
-                    markdown.inline_code.font_size,
-                    Some((body * INLINE_CODE_SCALE).into()),
-                    "inline code follows the size of its sentence"
-                );
+                assert_eq!(markdown.inline_code.font_size, Some(px(buffer.1).into()));
                 let heading = markdown
                     .heading_level_styles
                     .and_then(|levels| levels.h1)

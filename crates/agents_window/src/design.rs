@@ -19,11 +19,13 @@ pub(crate) const HARNESS_ICON_GAP: Pixels = px(8.);
 /// Between the plus button and the choice beside it.
 pub(crate) const PLUS_GAP: Pixels = px(6.);
 /// Between the text of a choice and its chevron.
-pub(crate) const CHEVRON_GAP: Pixels = px(8.);
+pub(crate) const CHEVRON_GAP: Pixels = px(6.);
 /// Between the context ring and the round button.
 pub(crate) const RING_GAP: Pixels = px(4.);
 /// Between an icon and its name in the line under the message field.
-pub(crate) const LOCATION_ICON_GAP: Pixels = px(7.);
+pub(crate) const LOCATION_ICON_GAP: Pixels = px(5.);
+/// How far the line under the message field of a conversation reaches up towards the card.
+pub(crate) const FOOTER_RAISE: Pixels = px(7.);
 
 const DARK_LINK_LIGHTENING: f32 = 0.25;
 const DARK_COMPOSER_BORDER: f32 = 0.12;

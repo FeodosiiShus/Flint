@@ -1,7 +1,5 @@
 use super::*;
-use ui::{
-    ActionGroup, ActionGroupButton, RowTitle, TITLE_ROW_EDGE_PADDING, TITLE_ROW_MIN_GAP,
-};
+use ui::{ActionGroup, ActionGroupButton, RowTitle, TITLE_ROW_EDGE_PADDING, TITLE_ROW_MIN_GAP};
 
 /// What the panel beside the conversation of `view` shows: whether it is open, and whether the
 /// folder's files are in it.
@@ -19,7 +17,7 @@ fn keeps_the_window_still(part: gpui::Div) -> gpui::Div {
 }
 
 /// A button before the title, as large as those of the code window.
-pub(super) fn sidebar_button(id: &'static str, icon: IconName) -> IconButton {
+fn sidebar_button(id: &'static str, icon: IconName) -> IconButton {
     IconButton::new(id, icon)
         .icon_size(IconSize::Medium)
         .icon_color(Color::Muted)
@@ -33,6 +31,48 @@ fn named(name: &'static str, button: ActionGroupButton) -> gpui::Div {
 }
 
 impl AgentsWindow {
+    fn render_toggle_sidebar_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (name, icon, tooltip) = if self.sidebar_hidden {
+            (
+                "show-agents-sidebar",
+                IconName::ThreadsSidebarLeftClosed,
+                "Show Sidebar",
+            )
+        } else {
+            (
+                "hide-agents-sidebar",
+                IconName::ThreadsSidebarLeftOpen,
+                "Hide Sidebar",
+            )
+        };
+        let wants_attention = self.sidebar_hidden && self.hidden_sidebar_wants_attention;
+        div().debug_selector(move || name.into()).flex_none().child(
+            sidebar_button(name, icon)
+                .when(wants_attention, |this| {
+                    this.indicator(Indicator::dot().color(Color::Accent))
+                })
+                .tooltip(Tooltip::for_action_title(tooltip, &ToggleSidebar))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_sidebar(&ToggleSidebar, window, cx)
+                })),
+        )
+    }
+
+    fn render_new_session_button(cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .debug_selector(|| "new-agent-session".into())
+            .flex_none()
+            .child(
+                sidebar_button("new-agent-session", IconName::Plus)
+                    .tooltip(Tooltip::for_action_title("New Session", &NewSession))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.new_session(&NewSession, window, cx)
+                        }),
+                    ),
+            )
+    }
+
     pub(super) fn render_title_row(
         &self,
         window: &Window,
@@ -108,11 +148,7 @@ impl AgentsWindow {
         )
     }
 
-    fn render_session_actions(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::Div> {
+    fn render_session_actions(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
         self.active_session?;
         // While a session is read, the buttons look as they did, but do nothing: what is on screen
         // is another session.
@@ -172,6 +208,7 @@ impl AgentsWindow {
             .child(named("toggle-review", review))
             .child(named("browse-session-files", browse))
             .child(named("open-session-folder", open))
+            .line()
             .child(named("close-session", close));
         Some(
             keeps_the_window_still(div())
