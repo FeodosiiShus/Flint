@@ -411,3 +411,6 @@ fn clear_flycheck_action(
         });
     clear_flycheck(project.clone(), buffer_id, cx).detach_and_log_err(cx);
 }
+
+#[cfg(test)]
+mod tests;
