@@ -902,4 +902,23 @@ mod tests {
         );
         assert_eq!(initial_branch_name(&RefTarget::tag("v1.0"), &[]), "v1.0");
     }
+
+    #[gpui::test]
+    fn the_checkboxes_stay_inside_the_dialog_in_a_narrow_window(cx: &mut TestAppContext) {
+        let (_, cx) = open_dialog(cx, "feature");
+        cx.simulate_resize(gpui::size(px(460.), px(560.)));
+        cx.run_until_parked();
+        let dialog = cx
+            .debug_bounds(ui::SurfaceKind::Dialog.debug_selector())
+            .expect("the dialog is painted");
+        for name in ["NEW_BRANCH_CHECKOUT", "NEW_BRANCH_OVERWRITE"] {
+            let checkbox = cx.debug_bounds(name).expect("the checkbox is painted");
+            assert!(
+                checkbox.right() <= dialog.right() - DIALOG_METRICS.padding_x,
+                "{name} ends at {:?}, the dialog at {:?}",
+                checkbox.right(),
+                dialog.right()
+            );
+        }
+    }
 }
