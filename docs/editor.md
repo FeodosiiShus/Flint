@@ -107,6 +107,18 @@ A Markdown file opens with its preview beside the text. Three buttons at the rig
 
 The preview follows the editor as you type and scroll. Links, images and task list checkboxes work in it. Scrolling the preview doesn't move the editor.
 
+## Links
+
+A click on a link in a Markdown preview, in the terminal or in an agent's answer depends on the
+kind of address:
+
+| Address | What happens |
+| --- | --- |
+| `http`, `https`, `mailto`, `tel` | Opens at once. In an agent's answer you are first asked to open or copy it. |
+| `file` and paths | Opens the file. A program, script or installer is shown in its folder instead. |
+| `smb`, `afp`, `ftp`, `ssh`, `nfs`, `shortcuts`, `applescript`, `vscode`, `zed`, `flint` and others that connect somewhere or run something | Can only be copied. |
+| Any other kind | Flint shows the address and asks before it opens it. |
+
 ## Images and videos
 
 Images and videos open in a tab.

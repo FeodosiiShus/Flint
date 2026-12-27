@@ -7,7 +7,11 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, bail};
-use gpui::{App, AppContext as _, SharedString};
+use gpui::{
+    App, AppContext as _, ClipboardItem, PromptButton, PromptLevel, SharedString, TaskExt as _,
+    Window,
+};
+use url::Url;
 
 use crate::notifications::{
     NotificationId, show_app_notification, simple_message_notification::MessageNotification,
@@ -79,7 +83,196 @@ impl Runs {
     }
 }
 
+/// Addresses of these kinds open at once.
+const OPENED_AT_ONCE: &[&str] = &["http", "https", "mailto", "tel"];
+/// Addresses of these kinds, and Apple's `x-apple` ones, run something or connect somewhere, so
+/// a link never opens them. Any other kind is asked about.
+const ONLY_COPIED: &[&str] = &[
+    "afp",
+    "alfred",
+    "app-prefs",
+    "applescript",
+    "automator",
+    "blob",
+    "cifs",
+    "cursor",
+    "data",
+    "dav",
+    "davs",
+    "docker-desktop",
+    "facetime",
+    "facetime-audio",
+    "flint",
+    "ftp",
+    "ftps",
+    "git",
+    "hammerspoon",
+    "help",
+    "idea",
+    "imessage",
+    "iterm2",
+    "itms",
+    "itms-apps",
+    "itms-services",
+    "itunes",
+    "javascript",
+    "jetbrains",
+    "jnlp",
+    "keyboardmaestro",
+    "kmtrigger",
+    "ldap",
+    "ldaps",
+    "macappstore",
+    "man",
+    "nfs",
+    "obsidian",
+    "osascript",
+    "prefs",
+    "raycast",
+    "rdp",
+    "rsync",
+    "scp",
+    "sftp",
+    "shell",
+    "shortcuts",
+    "smb",
+    "sms",
+    "ssh",
+    "svn",
+    "swiftbar",
+    "telnet",
+    "terminal",
+    "vnc",
+    "vscode",
+    "vscode-insiders",
+    "warp",
+    "webdav",
+    "webdavs",
+    "workflow",
+    "x-help",
+    "x-man-page",
+    "x-terminal-emulator",
+    "xbar",
+    "zed",
+];
+
 struct SystemOpenNotification;
+
+/// The kind of address `link` is, in small letters, or `None` for a path, such as `main.rs:12`
+/// or one that starts with a drive letter.
+pub fn scheme_of(link: &str) -> Option<String> {
+    let (scheme, rest) = trimmed(link).split_once(':')?;
+    let is_scheme = scheme.len() > 1
+        && scheme.starts_with(|first: char| first.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "+-.".contains(character));
+    let scheme = scheme.to_ascii_lowercase();
+    let names_a_line = !rest.is_empty()
+        && rest
+            .chars()
+            .all(|character| character.is_ascii_digit() || ":-".contains(character));
+    let is_known = OPENED_AT_ONCE.contains(&scheme.as_str()) || is_only_copied(&scheme);
+    (is_scheme && !rest.starts_with(':') && (is_known || !names_a_line)).then_some(scheme)
+}
+
+fn is_only_copied(scheme: &str) -> bool {
+    ONLY_COPIED.contains(&scheme) || scheme.starts_with("x-apple")
+}
+
+fn trimmed(link: &str) -> &str {
+    link.trim_matches(|character: char| character.is_whitespace() || character.is_control())
+}
+
+/// `link` as it is shown and opened: with nothing in it that would hide or reorder a part.
+pub fn shown_address(link: &str) -> String {
+    let link = trimmed(link);
+    if link.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return link.to_string();
+    }
+    let parsed = Url::parse(link).map(String::from);
+    parsed
+        .as_deref()
+        .unwrap_or(link)
+        .bytes()
+        .map(|byte| {
+            if byte.is_ascii_graphic() {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
+
+/// Follows a link from a document, a terminal or an agent. A `file:` link is looked at like any
+/// file, a web page or a mail address opens at once, and the user is asked about the rest.
+pub fn open_link(link: &str, window: &mut Window, cx: &mut App) {
+    let Some(scheme) = scheme_of(link) else {
+        cx.open_url(trimmed(link));
+        return;
+    };
+    if scheme == "file" {
+        match Url::parse(trimmed(link)) {
+            Ok(url) => open_with_system(&path_of_file_url(&url), cx),
+            Err(error) => tell(
+                format!("Could not open {}: {error}", shown_address(link)),
+                cx,
+            ),
+        }
+        return;
+    }
+    let address = shown_address(link);
+    if OPENED_AT_ONCE.contains(&scheme.as_str()) {
+        cx.open_url(&address);
+    } else {
+        ask_about(address, !is_only_copied(&scheme), window, cx);
+    }
+}
+
+/// Neither Return nor Escape opens the address: the first button cancels.
+fn ask_about(address: String, may_open: bool, window: &mut Window, cx: &mut App) {
+    let message = if may_open {
+        "Open this address?"
+    } else {
+        "A link does not open this kind of address"
+    };
+    let mut buttons = vec![PromptButton::cancel("Cancel")];
+    if may_open {
+        buttons.push(PromptButton::new("Open"));
+    }
+    buttons.push(PromptButton::new("Copy Address"));
+    let answer = window.prompt(PromptLevel::Info, message, Some(&address), &buttons, cx);
+    cx.spawn(async move |cx| {
+        let chosen = buttons
+            .get(answer.await?)
+            .map(|button| button.label().clone());
+        cx.update(|cx| match chosen.as_ref().map(|chosen| chosen.as_ref()) {
+            Some("Open") => cx.open_url(&address),
+            Some("Copy Address") => {
+                cx.write_to_clipboard(ClipboardItem::new_string(address));
+            }
+            _ => {}
+        });
+        anyhow::Ok(())
+    })
+    .detach_and_log_err(cx);
+}
+
+pub(crate) fn path_of_file_url(url: &Url) -> PathBuf {
+    url.to_file_path()
+        .unwrap_or_else(|()| PathBuf::from(url.path()))
+}
+
+/// What becomes of a link to `path` that Flint could not show itself. A `file:` link is not
+/// handed to the system as it is, since that would skip looking at the file.
+pub(crate) fn open_unshown(url_or_path: &str, path: &Path, cx: &mut App) {
+    if scheme_of(url_or_path).is_some_and(|scheme| scheme == "file") {
+        open_with_system(path, cx);
+    } else {
+        cx.open_url(url_or_path);
+    }
+}
 
 /// Opens the file or folder at `path` with the system's default application. A program, a script
 /// or an installer is shown in its folder instead, and the user is told what it is.
