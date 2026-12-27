@@ -4,7 +4,7 @@ use git::status::{FileStatus, StatusCode, TrackedStatus, UnmergedStatus, Unmerge
 use gpui::{
     Bounds, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point, px,
 };
-use project::FakeFs;
+use project::{FakeFs, Fs as _};
 use serde_json::json;
 use settings::{DiffViewStyle, SettingsStore};
 use ui::Color;
@@ -364,4 +364,205 @@ fn panel_constants_are_stable() {
     assert_eq!(PANEL_NAME, "Changes");
     assert_eq!(DEFAULT_WIDTH, ui::SIDEBAR_WIDTH);
     assert_eq!(MIN_WIDTH, px(240.));
+}
+
+#[gpui::test]
+async fn a_file_that_the_project_scan_excludes_leaves_the_list_when_it_is_removed(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, cx) = open_changes_panel(&numbered_file_names(1), cx).await;
+    let fs = workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().as_fake()
+    });
+    let row = format!("{ROW_SELECTOR_PREFIX}.DS_Store");
+    let listed =
+        |cx: &mut VisualTestContext| rendered_rows(cx).iter().any(|(name, _)| *name == row);
+
+    fs.insert_file(path!("/project/.DS_Store"), b"\0\0\0\x01Bud1".to_vec())
+        .await;
+    cx.run_until_parked();
+    assert!(listed(cx), "{:?}", rendered_rows(cx));
+
+    fs.remove_file(Path::new(path!("/project/.DS_Store")), Default::default())
+        .await
+        .expect("the file is removed");
+    cx.run_until_parked();
+    assert!(!listed(cx), "{:?}", rendered_rows(cx));
+}
+
+#[gpui::test]
+async fn a_binary_file_alone_does_not_make_the_diff_say_that_nothing_changed(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/project"), json!({ ".git": {} }))
+        .await;
+    fs.insert_file(path!("/project/.DS_Store"), b"\0\0\0\x01Bud1".to_vec())
+        .await;
+    fs.set_head_and_index_for_repo(Path::new(path!("/project/.git")), &[]);
+    let project = Project::test(fs, [Path::new(path!("/project"))], cx).await;
+    project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    workspace.update_in(cx, |workspace, window, cx| {
+        let panel = ChangesPanel::new(workspace, window, cx);
+        workspace.add_panel(panel, window, cx);
+        workspace.open_panel::<ChangesPanel>(window, cx);
+    });
+    cx.run_until_parked();
+
+    click_row(".DS_Store", cx);
+
+    assert!(cx.debug_bounds("diff_changes_not_shown").is_some());
+    assert_eq!(cx.debug_bounds("diff_no_changes"), None);
+}
+
+const CHANGED_FILE: &str = "file-0000.txt";
+
+/// The Changes panel over one modified file, in a project that gets no more file events, as
+/// when the system drops those of the git directory.
+async fn open_one_change_without_file_events(
+    cx: &mut TestAppContext,
+) -> (Entity<project::Project>, &mut VisualTestContext) {
+    let (workspace, cx) = open_changes_panel(&numbered_file_names(1), cx).await;
+    click_row(CHANGED_FILE, cx);
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    project
+        .read_with(cx, |project, _| project.fs().as_fake())
+        .pause_events();
+    (project, cx)
+}
+
+fn repository_of(
+    project: &Entity<project::Project>,
+    cx: &mut VisualTestContext,
+) -> Entity<project::git_store::Repository> {
+    project
+        .read_with(cx, |project, cx| project.active_repository(cx))
+        .expect("the project has a repository")
+}
+
+fn staging_of_changed_file(
+    project: &Entity<project::Project>,
+    cx: &mut VisualTestContext,
+) -> Option<git::status::StageStatus> {
+    repository_of(project, cx).read_with(cx, |repository, _| {
+        let path = git::repository::repo_path(CHANGED_FILE);
+        repository
+            .status_for_path(&path)
+            .map(|entry| entry.status.staging())
+    })
+}
+
+async fn committed_side_of_changed_file(
+    project: &Entity<project::Project>,
+    cx: &mut VisualTestContext,
+) -> Entity<buffer_diff::BufferDiff> {
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/project/file-0000.txt"), cx)
+        })
+        .await
+        .expect("the file opens");
+    project
+        .update(cx, |project, cx| project.open_uncommitted_diff(buffer, cx))
+        .await
+        .expect("the diff opens")
+}
+
+async fn stage_and_commit(project: &Entity<project::Project>, cx: &mut VisualTestContext) {
+    let repository = repository_of(project, cx);
+    repository
+        .update(cx, |repository, cx| {
+            let path = git::repository::repo_path(CHANGED_FILE);
+            repository.stage_entries(vec![path], cx)
+        })
+        .await
+        .expect("the file is staged");
+    repository
+        .update(cx, |repository, cx| {
+            repository.commit(
+                "change".into(),
+                None,
+                Default::default(),
+                askpass::AskPassDelegate::new(&mut cx.to_async(), |_, _, _| {}),
+                cx,
+            )
+        })
+        .await
+        .expect("the commit job runs")
+        .expect("the file is committed");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn staging_a_hunk_in_the_diff_updates_the_list_without_file_events(cx: &mut TestAppContext) {
+    let (project, cx) = open_one_change_without_file_events(cx).await;
+
+    cx.dispatch_action(git::StageAndNext);
+    cx.run_until_parked();
+
+    assert_eq!(
+        staging_of_changed_file(&project, cx),
+        Some(git::status::StageStatus::Staged)
+    );
+}
+
+#[gpui::test]
+async fn staging_a_file_updates_the_list_without_file_events(cx: &mut TestAppContext) {
+    let (project, cx) = open_one_change_without_file_events(cx).await;
+
+    repository_of(&project, cx)
+        .update(cx, |repository, cx| {
+            let path = git::repository::repo_path(CHANGED_FILE);
+            repository.stage_entries(vec![path], cx)
+        })
+        .await
+        .expect("the file is staged");
+    cx.run_until_parked();
+
+    assert_eq!(
+        staging_of_changed_file(&project, cx),
+        Some(git::status::StageStatus::Staged)
+    );
+}
+
+#[gpui::test]
+async fn a_commit_moves_the_diff_base_without_file_events(cx: &mut TestAppContext) {
+    let (project, cx) = open_one_change_without_file_events(cx).await;
+    let diff = committed_side_of_changed_file(&project, cx).await;
+
+    stage_and_commit(&project, cx).await;
+
+    let base = diff.read_with(cx, |diff, cx| diff.base_text_string(cx));
+    assert_eq!(base.as_deref(), Some("after\n"));
+}
+
+#[gpui::test]
+async fn a_reset_moves_the_diff_base_back_without_file_events(cx: &mut TestAppContext) {
+    let (project, cx) = open_one_change_without_file_events(cx).await;
+    let diff = committed_side_of_changed_file(&project, cx).await;
+    let fs = project.read_with(cx, |project, _| project.fs().as_fake());
+    fs.unpause_events_and_flush();
+    stage_and_commit(&project, cx).await;
+    let base = diff.read_with(cx, |diff, cx| diff.base_text_string(cx));
+    assert_eq!(base.as_deref(), Some("after\n"));
+    fs.pause_events();
+
+    repository_of(&project, cx)
+        .update(cx, |repository, cx| {
+            repository.reset("HEAD~1".into(), git::repository::ResetMode::Soft, cx)
+        })
+        .await
+        .expect("the reset job runs")
+        .expect("the commit is undone");
+    cx.run_until_parked();
+
+    let base = diff.read_with(cx, |diff, cx| diff.base_text_string(cx));
+    assert_eq!(base.as_deref(), Some("before\n"));
 }
