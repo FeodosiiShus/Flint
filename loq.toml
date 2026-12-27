@@ -52,7 +52,7 @@ max_lines = 8345
 
 [[rules]]
 path = "crates/agents_window/src/thread.rs"
-max_lines = 6328
+max_lines = 6313
 
 [[rules]]
 path = "crates/agents_window/src/thread/activity.rs"
@@ -76,7 +76,7 @@ max_lines = 1160
 
 [[rules]]
 path = "crates/agents_window/src/thread/elicitation.rs"
-max_lines = 2849
+max_lines = 2826
 
 [[rules]]
 path = "crates/agents_window/src/thread/keywords.rs"

@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 6328 lines")
+    expect(file_too_long, reason = "at most 6313 lines")
 )]
 use std::{
     any::{Any, TypeId},
@@ -3760,8 +3760,7 @@ impl AgentThread {
             self.tell_of_finished_subagent_work(cx);
         }
         if self.stored_tail.is_some() && self.loading.is_none() && !self.entries.is_empty() {
-            self.stored_tail = None;
-            self.entries.tell_again();
+            self.replace_stored_tail();
         }
         if self.stored_tail.is_none() {
             for event in self.entries.take_events() {
@@ -3848,20 +3847,6 @@ impl AgentThread {
         let is_whole = self.loading.is_none() && self.stored_tail.is_none();
         (is_whole && self.session_id.is_some() && self.has_conversation())
             .then(|| TranscriptTail::of(&self.entries))
-    }
-
-    /// Shows the conversation as the agent replayed it from now on. Some agents go on in a session
-    /// without replaying it, and then what was kept of it is all there is to show.
-    fn leave_stored_tail(&mut self) {
-        let Some(tail) = self.stored_tail.take() else {
-            return;
-        };
-        if !self.has_conversation() {
-            let replayed = self.entries.take();
-            self.entries.extend(tail.iter().cloned().chain(replayed));
-            self.changed_files_are_stale = true;
-        }
-        self.entries.tell_again();
     }
 
     /// Notes that the tool a permission is asked for shows something else.
