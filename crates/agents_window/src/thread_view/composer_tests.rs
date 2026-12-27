@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 
 mod controls_tests;
 mod deep_ui;
+mod file_card_tests;
 mod steps_tests;
 mod strip_tests;
 mod subagent_tests;
@@ -1369,11 +1370,7 @@ fn tool_entry(
         raw_output,
         raw_input,
         tool_name: tool_name.map(|name| name.to_string().into()),
-        failure: None,
-        background: false,
-        line: None,
-        images: Vec::new(),
-        readings: Default::default(),
+        ..crate::tests::simple_tool()
     }
 }
 

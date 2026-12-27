@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 16492 lines")
+    expect(file_too_long, reason = "at most 16450 lines")
 )]
 use crate::commit::{CommitDiffObject, CommitDiffObjectKind, parse_git_diff_raw};
 use crate::console::{GitConsoleRecorder, GitConsoleSink};
@@ -27,18 +27,16 @@ use smallvec::SmallVec;
 use smol::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use text::LineEnding;
 
-use std::borrow::Cow;
-use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
-use std::sync::atomic::AtomicBool;
-
-use std::process::{ExitStatus, Output};
-use std::str::FromStr;
-use std::time::SystemTime;
 use std::{
+    borrow::Cow,
     cmp::Ordering,
+    collections::HashSet,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
-    sync::Arc,
+    process::{ExitStatus, Output},
+    str::FromStr,
+    sync::{Arc, atomic::AtomicBool},
+    time::SystemTime,
 };
 use sum_tree::MapSeekTarget;
 use thiserror::Error;
@@ -48,7 +46,13 @@ use util::rel_path::RelPath;
 use util::{ResultExt, paths};
 use uuid::Uuid;
 
+mod forced_checkout;
+mod line_stats;
 pub use askpass::{AskPassDelegate, AskPassResult, AskPassSession};
+pub use forced_checkout::{DiscardedChanges, ForcedCheckout};
+
+mod worktree_merge;
+use worktree_merge::merge_in_worktree;
 
 pub const REMOTE_CANCELLED_BY_USER: &str = "Operation cancelled by user";
 
@@ -2060,48 +2064,6 @@ async fn qualify_ambiguous_reference(
     }
 }
 
-async fn merge_in_worktree(
-    git: Result<GitBinary>,
-    git_dir: PathBuf,
-    reference: String,
-    env: Arc<HashMap<String, String>>,
-) -> Result<MergeOutcome> {
-    let git = git?;
-    let reference = qualify_ambiguous_reference(&git, reference, &env).await?;
-    let merge_was_in_progress = git_dir.join(MERGE_HEAD_FILE).exists();
-    let unmerged_before_merge = has_unmerged_files(&git, &env).await?;
-    let could_have_started = !merge_was_in_progress && !unmerged_before_merge;
-    if could_have_started {
-        ensure_merge_keeps_local_files(&git, "merge", &reference, &env).await?;
-    }
-    let output = git
-        .build_stable_command_with_env(&["merge", "--no-edit", &reference], &env)
-        .output()
-        .await?;
-    if output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if mentions_any(&stdout, &ALREADY_UP_TO_DATE_MARKERS) {
-            return Ok(MergeOutcome::AlreadyUpToDate);
-        }
-        return Ok(MergeOutcome::Merged {
-            output: joined_output(&output),
-        });
-    }
-    if could_have_started {
-        if has_unmerged_files(&git, &env).await? {
-            return Ok(MergeOutcome::Conflicted {
-                output: joined_output(&output),
-            });
-        }
-        if git_dir.join(MERGE_HEAD_FILE).exists() {
-            return Ok(MergeOutcome::Uncommitted {
-                output: joined_output(&output),
-            });
-        }
-    }
-    Err(git_failure_from_output(&output))
-}
-
 async fn rebase_in_worktree(
     git: Result<GitBinary>,
     git_dir: PathBuf,
@@ -3097,7 +3059,7 @@ pub fn delete_branch_flag(is_remote_tracking_ref: bool, force: bool) -> &'static
     }
 }
 
-pub trait GitRepository: Send + Sync {
+pub trait GitRepository: ForcedCheckout {
     /// Returns the contents of an entry in the repository's index, or None if there is no entry for the given path.
     ///
     /// Also returns `None` for symlinks.
@@ -5743,51 +5705,7 @@ impl GitRepository for RealGitRepository {
         let git_binary = self.git_binary_in_worktree();
 
         self.executor
-            .spawn(async move {
-                let git_binary = git_binary?;
-                let base = match diff {
-                    DiffStatType::IndexToWorktree => None,
-                    DiffStatType::HeadToIndex | DiffStatType::HeadToWorktree => {
-                        Some(match resolve_commit(&git_binary, "HEAD").await? {
-                            Some(commit) => commit,
-                            None => empty_tree_oid(&git_binary).await?,
-                        })
-                    }
-                };
-                let mut args: Vec<String> = vec![
-                    "diff".into(),
-                    "--numstat".into(),
-                    "--diff-algorithm=histogram".into(),
-                    "--no-renames".into(),
-                    "--no-ext-diff".into(),
-                    "--no-textconv".into(),
-                    "--no-color".into(),
-                    "-z".into(),
-                ];
-                match diff {
-                    DiffStatType::HeadToIndex => {
-                        args.push("--cached".into());
-                        args.extend(base);
-                    }
-                    DiffStatType::HeadToWorktree => args.extend(base),
-                    DiffStatType::IndexToWorktree => {}
-                }
-                if !path_prefixes.is_empty() {
-                    args.push("--".into());
-                    args.extend(
-                        path_prefixes
-                            .iter()
-                            .map(|p| p.as_std_path().to_string_lossy().into_owned()),
-                    );
-                }
-                let mut command = git_binary.build_stable_command(&args);
-                if !path_prefixes.is_empty() {
-                    command.env(LITERAL_PATHSPECS_ENV, "1");
-                }
-                let output = ensure_git_success(command.output().await?)?;
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                Ok(crate::status::parse_numstat(&stdout))
-            })
+            .spawn(async move { line_stats::diff_stat(&git_binary?, diff, &path_prefixes).await })
             .boxed()
     }
 
@@ -15317,7 +15235,7 @@ exit 2
         use std::os::unix::fs::PermissionsExt as _;
 
         const FAKE_GIT_PUSH: &str = r#"#!/bin/sh
-printf 'Writing objects:  50%% (1/2)\r' >&2
+case " $* " in *" push "*) printf 'Writing objects:  50%% (1/2)\r' >&2 ;; *) exit 1 ;; esac
 attempts=0
 while [ ! -e "$RELEASE_FILE" ]; do
     attempts=$((attempts + 1))

@@ -1,7 +1,7 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 24398 lines")
+    expect(file_too_long, reason = "at most 24317 lines")
 )]
 #![allow(clippy::format_collect)]
 
@@ -10,17 +10,21 @@ mod color_extractor;
 mod debugger;
 mod dynamic_registration;
 mod git_operations;
+mod git_status_removal;
 mod git_store;
 mod image_store;
 mod lsp_command;
 mod lsp_store;
 mod manifest_tree;
 mod project_search;
+mod remote_reset;
 mod search;
 mod search_history;
 mod signature_help;
 mod trusted_worktrees;
 mod yarn;
+
+use remote_reset::open_real_git_project;
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -19548,9 +19552,15 @@ async fn test_git_repository_status(cx: &mut gpui::TestAppContext) {
                 StatusEntry {
                     repo_path: repo_path("b.txt"),
                     status: FileStatus::Untracked,
-                    diff_stat: None,
+                    diff_stat: Some(DiffStat {
+                        added: 1,
+                        deleted: 0
+                    }),
                     staged_diff_stat: None,
-                    unstaged_diff_stat: None,
+                    unstaged_diff_stat: Some(DiffStat {
+                        added: 1,
+                        deleted: 0
+                    }),
                 },
                 StatusEntry {
                     repo_path: repo_path("d.txt"),
@@ -19598,9 +19608,15 @@ async fn test_git_repository_status(cx: &mut gpui::TestAppContext) {
                 StatusEntry {
                     repo_path: repo_path("b.txt"),
                     status: FileStatus::Untracked,
-                    diff_stat: None,
+                    diff_stat: Some(DiffStat {
+                        added: 1,
+                        deleted: 0
+                    }),
                     staged_diff_stat: None,
-                    unstaged_diff_stat: None,
+                    unstaged_diff_stat: Some(DiffStat {
+                        added: 1,
+                        deleted: 0
+                    }),
                 },
                 StatusEntry {
                     repo_path: repo_path("c.txt"),
@@ -19669,100 +19685,6 @@ async fn test_git_repository_status(cx: &mut gpui::TestAppContext) {
                     added: 0,
                     deleted: 1,
                 }),
-            }]
-        );
-    });
-}
-
-#[gpui::test]
-async fn test_git_repository_status_removes_directory_descendants(cx: &mut gpui::TestAppContext) {
-    init_test(cx);
-    cx.executor().allow_parking();
-
-    let fs = FakeFs::new(cx.background_executor.clone());
-    fs.insert_tree(
-        path!("/root"),
-        json!({
-            "project": {
-                ".git": {},
-                "ci2": {
-                    "Dockerfile.namespace": "untracked",
-                },
-            },
-        }),
-    )
-    .await;
-    fs.set_status_for_repo(
-        path!("/root/project/.git").as_ref(),
-        &[("ci2/Dockerfile.namespace", FileStatus::Untracked)],
-    );
-
-    let project = Project::test(fs.clone(), [path!("/root/project").as_ref()], cx).await;
-
-    let tree = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
-    tree.flush_fs_events(cx).await;
-    project
-        .update(cx, |project, cx| project.git_scans_complete(cx))
-        .await;
-    cx.executor().run_until_parked();
-
-    let repository = project.read_with(cx, |project, cx| {
-        project.repositories(cx).values().next().unwrap().clone()
-    });
-
-    repository.read_with(cx, |repository, _| {
-        assert_eq!(
-            repository.cached_status().collect::<Vec<_>>(),
-            [StatusEntry {
-                repo_path: repo_path("ci2/Dockerfile.namespace"),
-                status: FileStatus::Untracked,
-                diff_stat: None,
-                staged_diff_stat: None,
-                unstaged_diff_stat: None,
-            }]
-        );
-    });
-
-    fs.pause_events();
-    fs.create_dir(path!("/root/project/ci3").as_ref())
-        .await
-        .unwrap();
-    fs.copy_file(
-        path!("/root/project/ci2/Dockerfile.namespace").as_ref(),
-        path!("/root/project/ci3/Dockerfile.namespace").as_ref(),
-        Default::default(),
-    )
-    .await
-    .unwrap();
-    fs.remove_dir(
-        path!("/root/project/ci2").as_ref(),
-        RemoveOptions {
-            recursive: true,
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    fs.clear_buffered_events();
-    fs.unpause_events_and_flush();
-    fs.emit_fs_event(path!("/root/project/ci2"), Some(PathEventKind::Removed));
-    fs.emit_fs_event(path!("/root/project/ci3"), Some(PathEventKind::Created));
-
-    tree.flush_fs_events(cx).await;
-    project
-        .update(cx, |project, cx| project.git_scans_complete(cx))
-        .await;
-    cx.executor().run_until_parked();
-
-    repository.read_with(cx, |repository, _| {
-        assert_eq!(
-            repository.cached_status().collect::<Vec<_>>(),
-            [StatusEntry {
-                repo_path: repo_path("ci3/Dockerfile.namespace"),
-                status: FileStatus::Untracked,
-                diff_stat: None,
-                staged_diff_stat: None,
-                unstaged_diff_stat: None,
             }]
         );
     });
@@ -19921,7 +19843,11 @@ async fn test_git_status_postprocessing(cx: &mut gpui::TestAppContext) {
                     added: 0,
                     deleted: 0,
                 }),
-                unstaged_diff_stat: None,
+                // The file left in the worktree is untracked there, and it is empty.
+                unstaged_diff_stat: Some(DiffStat {
+                    added: 0,
+                    deleted: 0,
+                }),
             }]
         )
     });
@@ -20372,16 +20298,28 @@ async fn test_repository_pending_ops_stage_all(
                 StatusEntry {
                     repo_path: repo_path("a.txt"),
                     status: FileStatus::Untracked,
-                    diff_stat: None,
+                    diff_stat: Some(DiffStat {
+                        added: 1,
+                        deleted: 0
+                    }),
                     staged_diff_stat: None,
-                    unstaged_diff_stat: None,
+                    unstaged_diff_stat: Some(DiffStat {
+                        added: 1,
+                        deleted: 0
+                    }),
                 },
                 StatusEntry {
                     repo_path: repo_path("b.txt"),
                     status: FileStatus::Untracked,
-                    diff_stat: None,
+                    diff_stat: Some(DiffStat {
+                        added: 1,
+                        deleted: 0
+                    }),
                     staged_diff_stat: None,
-                    unstaged_diff_stat: None,
+                    unstaged_diff_stat: Some(DiffStat {
+                        added: 1,
+                        deleted: 0
+                    }),
                 },
             ]
         );
@@ -22155,12 +22093,7 @@ async fn test_undo_encoding_change(cx: &mut gpui::TestAppContext) {
     });
     cx.executor().run_until_parked();
 
-    // Wait for reload to complete
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "The error has to be handled"
-    )]
-    let _ = reload_receiver.await;
+    reload_receiver.await.unwrap().unwrap();
 
     // Verify the encoding changed, text is different, and still not dirty (we reloaded from disk)
     let (reloaded_encoding, reloaded_text, reloaded_dirty) = buffer.read_with(cx, |buffer, _| {
@@ -22204,6 +22137,7 @@ async fn test_undo_encoding_change(cx: &mut gpui::TestAppContext) {
             buffer.reload_with_encoding(encoding_rs::UTF_16LE, cx)
         })
         .await
+        .unwrap()
         .unwrap();
     assert_eq!(buffer.read_with(cx, |buffer, _| buffer.text()), thai);
 }
@@ -22228,6 +22162,7 @@ async fn test_save_refuses_characters_the_encoding_cannot_hold(cx: &mut gpui::Te
             buffer.reload_with_encoding(encoding_rs::WINDOWS_1252, cx)
         })
         .await
+        .unwrap()
         .unwrap();
     buffer.update(cx, |buffer, cx| {
         buffer.edit([(2..2, " Ж")], None, cx);
@@ -24305,22 +24240,6 @@ async fn test_commit_reloads_the_repository_without_waiting_for_file_events(
         assert_eq!(repository.cached_status().count(), 0);
         assert_ne!(repository.head_commit, head_before);
     });
-}
-
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
-async fn open_real_git_project(
-    dir: &Path,
-    cx: &mut gpui::TestAppContext,
-) -> (Entity<Project>, Entity<Worktree>, Entity<Repository>) {
-    let project = Project::test(RealFs::new(None, cx.executor()), [dir], cx).await;
-    let tree = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
-    tree.flush_fs_events(cx).await;
-    project
-        .update(cx, |project, cx| project.git_scans_complete(cx))
-        .await;
-    cx.executor().run_until_parked();
-    let repository = project.read_with(cx, |project, cx| project.active_repository(cx).unwrap());
-    (project, tree, repository)
 }
 
 #[expect(clippy::unwrap_used, reason = "Has to return an error")]

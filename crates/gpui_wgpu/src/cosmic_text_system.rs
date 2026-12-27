@@ -1,7 +1,4 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1801 lines")
-)]
+use crate::app_fonts::add_app_fonts;
 use anyhow::{Context as _, Ok, Result};
 use collections::HashMap;
 use cosmic_text::{
@@ -198,6 +195,7 @@ impl PlatformTextSystem for CosmicTextSystem {
             font.features.clone(),
             font.fallbacks.clone(),
         );
+        #[cfg_attr(dylint_lib = "lints", expect(map_lookup_then_insert))]
         let candidates = if let Some(font_ids) = state.font_ids_by_family_cache.get(&key) {
             font_ids.as_slice()
         } else {
@@ -332,10 +330,7 @@ impl CosmicTextSystemState {
     #[profiling::function]
     fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.font_ids_by_family_cache.clear();
-        let db = self.font_system.db_mut();
-        for bytes in fonts {
-            db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)));
-        }
+        add_app_fonts(self.font_system.db_mut(), fonts);
         Ok(())
     }
 
@@ -364,6 +359,7 @@ impl CosmicTextSystemState {
                         features.clone(),
                         None,
                     );
+                    #[cfg_attr(dylint_lib = "lints", expect(map_lookup_then_insert))]
                     let fb_ids = if let Some(cached) = self.font_ids_by_family_cache.get(&fb_key) {
                         cached.clone()
                     } else {

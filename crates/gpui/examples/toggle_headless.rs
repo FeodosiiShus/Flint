@@ -6,8 +6,8 @@ use std::{
 
 use gpui::{
     AnyWindowHandle, App, AppContext as _, AsyncApp, Context, Entity, GraphicalEnvironment,
-    QuitMode, Render, Subscription, TitlebarOptions, Window, WindowOptions, WindowingRequest, div,
-    prelude::*,
+    QuitMode, Render, SharedString, Subscription, TitlebarOptions, Window, WindowOptions,
+    WindowingRequest, div, prelude::*,
 };
 
 struct Todo {
@@ -87,7 +87,7 @@ fn open_window(todos: &Entity<Todos>, cx: &mut App) -> anyhow::Result<()> {
 
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
-            title: Some("Switchable display todos".into()),
+            title: Some(SharedString::new_static("Switchable display todos")),
             ..Default::default()
         }),
         ..Default::default()

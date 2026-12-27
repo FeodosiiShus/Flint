@@ -1,7 +1,7 @@
 use gpui::{Pixels, px, rems};
 use theme::UiDensity;
 
-use crate::{ButtonSize, IconSize};
+use crate::{ButtonSize, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XSMALL, IconSize};
 
 const TOOLBAR_BUTTON_SIDE: Pixels = px(22.);
 const NAVBAR_BUTTON_SIDE: Pixels = px(20.);
@@ -26,6 +26,7 @@ pub struct ButtonMetrics {
     pub horizontal_padding: Option<Pixels>,
     pub icon_gap: Option<Pixels>,
     pub minimum_width: Option<Pixels>,
+    pub corner_radius: Pixels,
 }
 
 impl ButtonMetrics {
@@ -42,6 +43,7 @@ impl ButtonMetrics {
                 horizontal_padding: Some(TOOLBAR_BUTTON_HORIZONTAL_PADDING),
                 icon_gap: Some(TOOLBAR_BUTTON_ICON_GAP),
                 minimum_width: None,
+                corner_radius: GLASS_RADIUS_SMALL,
             },
             ButtonSize::Compact => Self {
                 height: COMPACT_BUTTON_HEIGHT,
@@ -49,6 +51,7 @@ impl ButtonMetrics {
                 horizontal_padding: Some(TOOLBAR_BUTTON_HORIZONTAL_PADDING),
                 icon_gap: Some(TOOLBAR_BUTTON_ICON_GAP),
                 minimum_width: None,
+                corner_radius: GLASS_RADIUS_SMALL,
             },
             ButtonSize::Medium => Self {
                 height: form_height,
@@ -56,6 +59,7 @@ impl ButtonMetrics {
                 horizontal_padding: Some(FORM_BUTTON_HORIZONTAL_PADDING),
                 icon_gap: Some(FORM_BUTTON_ICON_GAP),
                 minimum_width: Some(FORM_BUTTON_MINIMUM_WIDTH),
+                corner_radius: GLASS_RADIUS_MEDIUM,
             },
             ButtonSize::Large => Self {
                 height: LARGE_BUTTON_SIDE,
@@ -63,6 +67,7 @@ impl ButtonMetrics {
                 horizontal_padding: None,
                 icon_gap: None,
                 minimum_width: None,
+                corner_radius: GLASS_RADIUS_MEDIUM,
             },
             ButtonSize::None => Self {
                 height: HUGGING_BUTTON_HEIGHT,
@@ -70,6 +75,7 @@ impl ButtonMetrics {
                 horizontal_padding: Some(HUGGING_BUTTON_HORIZONTAL_PADDING),
                 icon_gap: None,
                 minimum_width: None,
+                corner_radius: GLASS_RADIUS_XSMALL,
             },
         }
     }

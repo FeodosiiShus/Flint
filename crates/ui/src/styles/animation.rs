@@ -61,16 +61,31 @@ pub fn assert_fades_in(
     );
 }
 
+#[cfg(any(test, feature = "test-support"))]
+fn next_frame(cx: &mut gpui::VisualTestContext) -> usize {
+    let requested = cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    requested
+}
+
 /// Asserts that the window asks for no more frames.
 #[cfg(any(test, feature = "test-support"))]
 pub fn assert_stands_still(cx: &mut gpui::VisualTestContext) {
-    let next_frame = |cx: &mut gpui::VisualTestContext| {
-        let requested = cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-        requested
-    };
     next_frame(cx);
     assert_eq!(next_frame(cx), 0, "it stands still");
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn let_real_time_animations_finish(cx: &mut gpui::VisualTestContext) {
+    const LONGEST_ANIMATION: Duration = Duration::from_secs(2);
+    let started = Instant::now();
+    while next_frame(cx) != 0 {
+        assert!(
+            started.elapsed() < LONGEST_ANIMATION,
+            "the animations finish"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// How long the background of a toggle button takes to follow the selection.
@@ -555,6 +570,22 @@ pub fn field_focus_ring(
 /// asked for once they stand.
 #[cfg(any(test, feature = "test-support"))]
 pub fn assert_outline_fades_in(cx: &mut gpui::VisualTestContext, color: gpui::Hsla) {
+    assert_outline_does_not_pop_in(cx, color);
+    assert_stands_still(cx);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn assert_outline_fades_in_among_real_time_animations(
+    cx: &mut gpui::VisualTestContext,
+    color: gpui::Hsla,
+) {
+    assert_outline_does_not_pop_in(cx, color);
+    let_real_time_animations_finish(cx);
+    assert_stands_still(cx);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn assert_outline_does_not_pop_in(cx: &mut gpui::VisualTestContext, color: gpui::Hsla) {
     fn alpha(cx: &mut gpui::VisualTestContext, color: gpui::Hsla) -> f32 {
         cx.update(|window, cx| {
             window.refresh();
@@ -587,7 +618,6 @@ pub fn assert_outline_fades_in(cx: &mut gpui::VisualTestContext, color: gpui::Hs
         settled - entering > color.a * 0.5,
         "it does not pop in: {entering} then {settled}"
     );
-    assert_stands_still(cx);
 }
 
 #[cfg(test)]

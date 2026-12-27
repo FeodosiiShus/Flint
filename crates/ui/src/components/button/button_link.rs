@@ -2,8 +2,10 @@ use gpui::{IntoElement, Window, prelude::*};
 
 use crate::{ButtonLike, prelude::*};
 
-/// A button that takes an underline to look like a regular web link.
-/// It also contains an arrow icon to communicate the link takes you out of Zed.
+const FOCUS_PADDING: Pixels = px(4.);
+const HEIGHT: Pixels = px(22.);
+
+/// Text that opens a page, with an arrow because it leaves the app.
 ///
 /// # Usage Example
 ///
@@ -27,7 +29,7 @@ impl ButtonLink {
             link: link.into(),
             label: label.into(),
             label_size: LabelSize::Default,
-            label_color: Color::Default,
+            label_color: Color::Accent,
             no_icon: false,
         }
     }
@@ -49,25 +51,40 @@ impl ButtonLink {
 }
 
 impl RenderOnce for ButtonLink {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let id = format!("{}-{}", self.label, self.link);
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = SharedString::from(format!("{}-{}", self.label, self.link));
 
-        ButtonLike::new(id)
+        let mut button = ButtonLike::new(id.clone());
+        // Room for the focus ring around the words, which stay where they are.
+        button.base = button.base.mx(-FOCUS_PADDING);
+        button
+            .horizontal_padding(FOCUS_PADDING, FOCUS_PADDING)
+            .height(HEIGHT.into())
             .size(ButtonSize::None)
+            .style(ButtonStyle::Transparent)
+            .aria_role(gpui::Role::Link)
+            .aria_label(self.label.clone())
+            .tab_index(0isize)
             .child(
                 h_flex()
+                    .group(id.clone())
                     .gap_0p5()
                     .child(
-                        Label::new(self.label)
-                            .size(self.label_size)
-                            .color(self.label_color)
-                            .underline(),
+                        div()
+                            .border_b_1()
+                            .border_color(gpui::transparent_black())
+                            .group_hover(id, |this| this.border_color(self.label_color.color(cx)))
+                            .child(
+                                Label::new(self.label)
+                                    .size(self.label_size)
+                                    .color(self.label_color),
+                            ),
                     )
                     .when(!self.no_icon, |this| {
                         this.child(
                             Icon::new(IconName::ArrowUpRight)
                                 .size(IconSize::Small)
-                                .color(Color::Muted),
+                                .color(self.label_color),
                         )
                     }),
             )
@@ -81,20 +98,30 @@ impl Component for ButtonLink {
         ComponentScope::Navigation
     }
 
+    fn sort_name() -> &'static str {
+        "ButtonLink"
+    }
+
     fn description() -> &'static str {
-        "A button that opens a URL."
+        "Opens a page. The arrow says that it leaves the app."
     }
 
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
-        v_flex()
-            .gap_6()
-            .child(
-                example_group(vec![single_example(
-                    "Simple",
-                    ButtonLink::new("zed.dev", "https://zed.dev").into_any_element(),
-                )])
-                .vertical(),
+        let link = |label: &'static str| ButtonLink::new(label, "https://example.com");
+        example_group(vec![
+            single_example("Rest", link("Read the documentation").into_any_element()),
+            single_example("Mouse over it", link("Release notes").into_any_element())
+                .state(ExampleState::Hovered),
+            single_example(
+                "Keyboard focus",
+                link("Report a problem").into_any_element(),
             )
-            .into_any_element()
+            .state(ExampleState::Focused),
+            single_example(
+                "Stays in the app",
+                link("Open settings").no_icon(true).into_any_element(),
+            ),
+        ])
+        .into_any_element()
     }
 }

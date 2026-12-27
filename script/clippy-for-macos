@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+readonly TARGET=aarch64-apple-darwin
+readonly ZIGBUILD_VERSION=0.25.1
+readonly ZIG_VERSION=0.17.1
+
+[[ "$(uname -s)" == "Linux" ]] || {
+  echo "On a Mac, script/clippy checks the code for macOS." >&2
+  exit 2
+}
+cd "$(dirname "$0")/.."
+tools="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/clippy-for-macos"
+python="${tools}/python/bin/python"
+prefix="${tools}/bin/zigcc-${TARGET}-"
+
+write_tool() {
+  printf '#!/usr/bin/env bash\n%s\n' "$2" >"${prefix}$1"
+  chmod +x "${prefix}$1"
+}
+
+install_tools() {
+  local llvm
+  rustup target add "${TARGET}"
+  rustup component add llvm-tools-preview
+  python3 -m venv "${tools}/python"
+  "${python}" -m pip install --quiet "cargo-zigbuild==${ZIGBUILD_VERSION}" "ziglang==${ZIG_VERSION}"
+  mkdir -p "${tools}/bin"
+  llvm="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | awk '/^host:/ {print $2}')/bin"
+  # shellcheck disable=SC2016
+  local without_dynamic='
+arguments=()
+for argument in "$@"; do
+  case "${argument}" in
+    -dynamic | -Wl,-dynamic) continue ;;
+    -Wl,*) argument="${argument//,-dynamic,/,}" argument="${argument%,-dynamic}" ;;
+  esac
+  arguments+=("${argument}")
+done'
+  # shellcheck disable=SC2016
+  write_tool gcc "${without_dynamic}"'
+exec "${CC_aarch64_apple_darwin}" "${arguments[@]}"'
+  # shellcheck disable=SC2016
+  write_tool g++ "${without_dynamic}"'
+exec "${CXX_aarch64_apple_darwin}" "${arguments[@]}"'
+  write_tool ar "exec '${python}' -m ziglang ar \"\$@\""
+  write_tool ranlib "exec '${python}' -m ziglang ranlib \"\$@\""
+  write_tool nm "exec '${llvm}/llvm-nm' \"\$@\""
+  write_tool strip "exec '${llvm}/llvm-strip' \"\$@\""
+}
+
+let_ffmpeg_build_for_macos() {
+  local build_script
+  cargo fetch --locked --target "${TARGET}"
+  for build_script in "${CARGO_HOME:-${HOME}/.cargo}"/registry/src/*/ffmpeg-sys-next-*/build.rs; do
+    sed -i 's/"ios" | "tvos" => "darwin"/"ios" | "tvos" | "macos" => "darwin"/' "${build_script}"
+    grep -q '"macos" => "darwin"' "${build_script}" || {
+      echo "::error::${build_script} has changed; see let_ffmpeg_build_for_macos in $0"
+      exit 1
+    }
+  done
+}
+
+install_tools
+let_ffmpeg_build_for_macos
+export PATH="${tools}/bin:${tools}/python/bin:${PATH}"
+export CARGO_ZIGBUILD_PYTHON_PATH="${python}"
+export CFLAGS_aarch64_apple_darwin=-UNDEBUG CXXFLAGS_aarch64_apple_darwin=-UNDEBUG
+cargo-zigbuild clippy --target "${TARGET}" --locked --workspace --all-targets -- --deny warnings

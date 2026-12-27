@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage="Usage: ${0##*/} start NAME COMMAND... | ${0##*/} finish NAME..."
+[[ $# -ge 2 ]] || {
+  echo "${usage}" >&2
+  exit 2
+}
+state="${RUNNER_TEMP:?This script is for GitHub Actions}/in-background"
+mkdir -p "${state}"
+action="$1"
+shift
+
+case "${action}" in
+  start)
+    name="$1"
+    shift
+    (
+      status=0
+      "$@" >"${state}/${name}.log" 2>&1 </dev/null || status=$?
+      echo "${status}" >"${state}/${name}.finished"
+      mv "${state}/${name}.finished" "${state}/${name}.status"
+    ) >/dev/null 2>&1 &
+    ;;
+  finish)
+    failed=0
+    for name in "$@"; do
+      until [[ -f "${state}/${name}.status" ]]; do
+        sleep 0.2
+      done
+      echo "::group::${name}"
+      cat "${state}/${name}.log"
+      echo "::endgroup::"
+      status="$(<"${state}/${name}.status")"
+      if [[ "${status}" -ne 0 ]]; then
+        echo "::error::${name} ended with status ${status}"
+        failed=1
+      fi
+    done
+    exit "${failed}"
+    ;;
+  *)
+    echo "${usage}" >&2
+    exit 2
+    ;;
+esac

@@ -239,6 +239,7 @@ fn called_tool(id: String, name: &str, arguments: Option<Value>) -> ToolEntry {
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: ToolReadings::default(),
     }
 }

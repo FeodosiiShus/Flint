@@ -1,12 +1,8 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 4211 lines")
-)]
 #![allow(clippy::disallowed_methods)]
 
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     path::{Path, PathBuf},
     process::{Command, Output},
     rc::Rc,
@@ -36,6 +32,9 @@ use project::{
 use settings::SettingsStore;
 use tempfile::TempDir;
 use worktree::{Worktree, WorktreeModelHandle as _};
+
+mod untracked;
+use untracked::numeric_stats;
 
 const UNTOUCHED: &str = "one\ntwo\nthree\nfour\nfive\n";
 const FIRST_CHANGED: &str = "ONE\ntwo\nthree\nfour\nfive\n";
@@ -3434,13 +3433,6 @@ fn git_numstat(directory: &Path, arguments: &[&str]) -> BTreeMap<String, Option<
     entries
 }
 
-fn numeric_stats(entries: &BTreeMap<String, Option<DiffStat>>) -> BTreeMap<String, DiffStat> {
-    entries
-        .iter()
-        .filter_map(|(path, stat)| stat.map(|stat| (path.clone(), stat)))
-        .collect()
-}
-
 fn status_code_from_byte(byte: u8) -> StatusCode {
     match byte {
         b' ' | b'.' => StatusCode::Unmodified,
@@ -3464,17 +3456,21 @@ fn insert_reference_status(
         index_status: StatusCode::Deleted,
         worktree_status: StatusCode::Added,
     });
-    match statuses.get_mut(&path) {
-        None => {
-            statuses.insert(path, status);
+    match statuses.entry(path) {
+        Entry::Vacant(entry) => {
+            entry.insert(status);
         }
-        Some(existing) => {
-            if *existing == DELETED_IN_INDEX && status == FileStatus::Untracked {
-                *existing = deleted_in_index_and_added_in_worktree;
-            } else if *existing == FileStatus::Untracked && status == DELETED_IN_INDEX {
-                *existing = deleted_in_index_and_added_in_worktree;
-            } else if *existing != status {
-                panic!("unexpected duplicate git status for {path}: {existing:?} and {status:?}");
+        Entry::Occupied(mut entry) => {
+            let existing = *entry.get();
+            if existing == DELETED_IN_INDEX && status == FileStatus::Untracked {
+                *entry.get_mut() = deleted_in_index_and_added_in_worktree;
+            } else if existing == FileStatus::Untracked && status == DELETED_IN_INDEX {
+                *entry.get_mut() = deleted_in_index_and_added_in_worktree;
+            } else if existing != status {
+                panic!(
+                    "unexpected duplicate git status for {}: {existing:?} and {status:?}",
+                    entry.key()
+                );
             }
         }
     }
@@ -3682,7 +3678,7 @@ async fn compare_repository_against_git(
     );
 
     let head = head_reference(work_dir);
-    let expected_head_to_worktree = numeric_stats(&git_numstat(
+    let mut expected_head_to_worktree = numeric_stats(&git_numstat(
         work_dir,
         &["diff", "--numstat", "--no-renames", "-z", &head],
     ));
@@ -3690,10 +3686,13 @@ async fn compare_repository_against_git(
         work_dir,
         &["diff", "--numstat", "--no-renames", "--cached", "-z", &head],
     ));
-    let expected_index_to_worktree = numeric_stats(&git_numstat(
+    let mut expected_index_to_worktree = numeric_stats(&git_numstat(
         work_dir,
         &["diff", "--numstat", "--no-renames", "-z"],
     ));
+
+    untracked::add_untracked_stats(work_dir, &mut expected_head_to_worktree);
+    untracked::add_untracked_stats(work_dir, &mut expected_index_to_worktree);
 
     let (flint_head_to_worktree, flint_head_to_index, flint_index_to_worktree) = repository
         .read_with(cx, |repository, _| {

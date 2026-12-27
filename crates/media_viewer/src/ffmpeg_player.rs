@@ -75,9 +75,9 @@ struct State {
     stopped: bool,
 }
 
-struct TimedFrame {
+pub(crate) struct TimedFrame {
     time: f64,
-    image: Arc<RenderImage>,
+    pub(crate) image: Arc<RenderImage>,
 }
 
 /// The playback position in seconds.
@@ -477,7 +477,7 @@ fn next_work(shared: &Shared, decoder: &MediaDecoder, audio_output: Option<&Audi
     }
 }
 
-struct MediaDecoder {
+pub(crate) struct MediaDecoder {
     input: format::context::Input,
     input_finished: bool,
     start: f64,
@@ -526,7 +526,7 @@ fn codec_context(stream: &format::stream::Stream) -> Result<codec::Context> {
 }
 
 impl MediaDecoder {
-    fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
         static INITIALIZE: Once = Once::new();
         INITIALIZE.call_once(|| {
             ffmpeg_next::init().log_err();
@@ -637,7 +637,7 @@ impl MediaDecoder {
         false
     }
 
-    fn next_video(&mut self, playing_position: Option<f64>) -> Result<Option<TimedFrame>> {
+    pub(crate) fn next_video(&mut self, playing: Option<f64>) -> Result<Option<TimedFrame>> {
         let mut decoded = frame::Video::empty();
         let mut skipped = None;
         let mut late_frames = 0;
@@ -650,7 +650,7 @@ impl MediaDecoder {
                     });
                     self.video_end = time + self.video_frame_seconds;
                     let is_late = late_frames < MAX_CONSECUTIVE_LATE_FRAMES
-                        && playing_position.is_some_and(|position| self.video_end <= position);
+                        && playing.is_some_and(|position| self.video_end <= position);
                     if is_late {
                         late_frames += 1;
                     }

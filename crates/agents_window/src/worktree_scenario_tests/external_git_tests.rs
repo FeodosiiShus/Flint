@@ -1,0 +1,121 @@
+//! Git changed from outside, as by `git stash` in a terminal, shows in the open session's Changes.
+
+use std::path::Path;
+use std::time::Duration;
+
+use gpui::TestAppContext;
+use serde_json::json;
+
+use super::{AgentsTest, Fixture, git, text};
+use crate::{AppState, ToggleReview};
+
+const CHANGED_FILE: &str = "inspector-change-name-0";
+const NO_CHANGES: &str = "inspector-changes-empty";
+
+pub(super) async fn session_with_changes_shown(
+    folder: &Path,
+    cx: &mut TestAppContext,
+) -> AgentsTest {
+    let mut test = AgentsTest::open(folder, cx).await;
+    // The side panel is made only with the global state, which the app always has.
+    let app_state = test
+        .view
+        .read_with(&test.cx, |this, _| this.app_state.clone());
+    test.cx.update(|_, cx| AppState::set_global(app_state, cx));
+    test.write_task("fix the build");
+    test.start().await;
+    // Not a click: the start page is still leaving over the button.
+    test.cx.dispatch_action(ToggleReview);
+    test.cx.run_until_parked();
+    // Each part comes in on the test clock, once what holds it is on screen.
+    let mut frames = 0;
+    while test.bounds("inspector-changes-header").is_none() && frames < 20 {
+        test.cx.executor().advance_clock(Duration::from_millis(400));
+        frames += 1;
+    }
+    test.expect_bounds("inspector-changes-header");
+    test
+}
+
+impl AgentsTest {
+    /// Real time for the events of the file system to arrive, then test time for the reads
+    /// that they ask for.
+    #[allow(clippy::disallowed_methods)]
+    async fn let_time_pass(&mut self) {
+        std::thread::sleep(Duration::from_millis(20));
+        self.cx.executor().advance_clock(Duration::from_millis(500));
+        self.cx.run_until_parked();
+    }
+
+    async fn wait_until_painted(&mut self, selector: &str, expectation: &str) {
+        for _ in 0..500 {
+            if self.bounds(selector).is_some() {
+                return;
+            }
+            self.let_time_pass().await;
+        }
+        panic!("never shown: {expectation}");
+    }
+
+    fn checkout_reads(&mut self) -> usize {
+        self.view.read_with(&self.cx, |this, _| {
+            this.active_session()
+                .expect("a session is active")
+                .checkout_reads
+        })
+    }
+
+    /// Lets the reads that are still due run.
+    async fn settle_reads(&mut self) {
+        for _ in 0..30 {
+            self.let_time_pass().await;
+        }
+    }
+}
+
+async fn stash_and_pop_show_in_changes(folder: &Path, cx: &mut TestAppContext) {
+    let file = folder.join("packages/web/index.ts");
+    let mut test = session_with_changes_shown(folder, cx).await;
+    let new_text = "export {}\nexport const one = 1\n";
+    std::fs::write(&file, new_text).expect("the file is written");
+    test.launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "tool_call", "toolCallId": "edit", "title": "Edit",
+            "kind": "edit", "status": "completed", "content": [{"type": "diff",
+                "path": text(&file), "oldText": "export {}\n", "newText": new_text}]}),
+    );
+    test.cx.run_until_parked();
+    test.wait_until_painted(CHANGED_FILE, "the agent's change")
+        .await;
+    test.settle_reads().await;
+
+    git(folder, &["stash", "push", "--", "packages/web/index.ts"]);
+    test.wait_until_painted(NO_CHANGES, "no changes after `git stash`")
+        .await;
+
+    git(folder, &["stash", "pop"]);
+    test.wait_until_painted(CHANGED_FILE, "the change after `git stash pop`")
+        .await;
+
+    test.settle_reads().await;
+    let reads = test.checkout_reads();
+    test.settle_reads().await;
+    assert_eq!(
+        test.checkout_reads(),
+        reads,
+        "Git runs while nothing changes"
+    );
+}
+
+#[gpui::test]
+async fn stash_in_a_terminal_updates_changes_of_a_folder(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    stash_and_pop_show_in_changes(&fixture.app, cx).await;
+}
+
+#[gpui::test]
+async fn stash_in_a_terminal_updates_changes_of_a_linked_worktree(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let worktree = fixture.linked_worktree("linked");
+    stash_and_pop_show_in_changes(&worktree, cx).await;
+}

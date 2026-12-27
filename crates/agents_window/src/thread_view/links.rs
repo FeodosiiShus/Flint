@@ -17,7 +17,7 @@ use workspace::AppState;
 use crate::open_in_editor;
 
 #[derive(Debug, Clone, PartialEq)]
-enum LinkTarget {
+pub(super) enum LinkTarget {
     Web(String),
     File(PathWithPosition),
 }
@@ -31,7 +31,7 @@ pub(super) fn open(link: &str, directory: &Path, window: &mut Window, cx: &mut A
     }
 }
 
-fn link_target(link: &str, directory: &Path) -> Option<LinkTarget> {
+pub(super) fn link_target(link: &str, directory: &Path) -> Option<LinkTarget> {
     let link = link.trim();
     if link.is_empty() || link.starts_with('#') {
         return None;

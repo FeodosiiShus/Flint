@@ -71,6 +71,8 @@ pub(super) fn step_kind(
         ThreadEntry::Tool(tool) => {
             if waited_tools.contains(&tool.id)
                 || tool.kind == ToolKind::SwitchMode
+                // What the agent hands over is never hidden in a fold.
+                || tool.has_files()
                 || !tool.reading(ToolEntry::subagents).is_empty()
             {
                 return None;
@@ -427,6 +429,7 @@ mod tests {
             background: false,
             line: None,
             images: Vec::new(),
+            files: Vec::new(),
             readings: Default::default(),
         })
     }
@@ -475,7 +478,7 @@ mod tests {
 
     #[test]
     fn runs_split_at_non_steps_and_between_kinds() {
-        let waited = HashSet::from(["waited".to_string().into()]);
+        let waited = HashSet::from(["waited".into()]);
         let entries = vec![
             command("one"),
             read("two", Some("/code/app/a.rs")),
