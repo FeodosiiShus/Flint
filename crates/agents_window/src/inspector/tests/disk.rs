@@ -282,3 +282,135 @@ async fn a_deleted_file_says_so_until_it_is_back(cx: &mut TestAppContext) {
     wait(&mut window);
     assert_eq!(text(&window, &inspector, "a.rs").as_deref(), Some("back\n"));
 }
+
+#[gpui::test]
+async fn a_burst_of_changes_costs_few_readings(cx: &mut TestAppContext) {
+    let (mut window, _, _, inspector) = window_with_a_reviewed_file(cx).await;
+    let fs = window.app_state.fs.as_fake();
+    wait(&mut window);
+
+    let before = fs.read_dir_call_count();
+    for step in 0..20 {
+        for index in 0..20 {
+            fs.insert_file(path(&format!("made-{step}-{index}.rs")), Vec::new())
+                .await;
+        }
+        fs.insert_file(path("a.rs"), format!("{step}\n").into_bytes())
+            .await;
+        window
+            .cx
+            .executor()
+            .advance_clock(Duration::from_millis(50));
+        window.cx.run_until_parked();
+    }
+    wait(&mut window);
+    let readings = fs.read_dir_call_count() - before;
+    assert!(
+        (1..=8).contains(&readings),
+        "the folder was read {readings} times"
+    );
+    assert_eq!(text(&window, &inspector, "a.rs").as_deref(), Some("19\n"));
+    assert!(
+        inspector.read_with(&window.cx, |inspector, _| {
+            listing(inspector, &root()).contains(&"made-19-19.rs".to_string())
+        }),
+        "the last change is shown"
+    );
+}
+
+#[gpui::test]
+async fn closed_folders_are_not_followed(cx: &mut TestAppContext) {
+    let (mut window, _, _, _) = window_with_a_reviewed_file(cx).await;
+    let fs = window.app_state.fs.as_fake();
+    fs.insert_tree(
+        path("target"),
+        json!({"debug": {}, "node_modules": {}, ".git": {}}),
+    )
+    .await;
+    wait(&mut window);
+
+    let before = fs.read_dir_call_count();
+    for folder in ["docs", "target/debug", "target/node_modules", "target/.git"] {
+        assert!(!fs.registered_watch_paths().contains(&path(folder)));
+        for index in 0..50 {
+            fs.insert_file(path(&format!("{folder}/{index}")), Vec::new())
+                .await;
+        }
+    }
+    wait(&mut window);
+    assert_eq!(fs.read_dir_call_count(), before);
+}
+
+#[gpui::test]
+async fn a_closed_panel_watches_nothing_and_is_up_to_date_when_it_opens(cx: &mut TestAppContext) {
+    let (mut window, _, second, inspector) = window_with_a_reviewed_file(cx).await;
+    let fs = window.app_state.fs.as_fake();
+    let is_watched = || fs.registered_watch_paths().contains(&root());
+    wait(&mut window);
+    assert!(is_watched());
+
+    window.click("toggle-review");
+    wait(&mut window);
+    assert!(!is_watched());
+    fs.insert_file(path("a.rs"), b"new\n".to_vec()).await;
+    window.click("toggle-review");
+    wait(&mut window);
+    assert!(is_watched());
+    assert_eq!(text(&window, &inspector, "a.rs").as_deref(), Some("new\n"));
+
+    window.click(&format!("agent-session-row-{second}"));
+    wait(&mut window);
+    assert!(
+        !is_watched(),
+        "the panel of another session is out of sight"
+    );
+}
+
+#[gpui::test]
+async fn reading_a_file_again_keeps_the_place_and_the_selection(cx: &mut TestAppContext) {
+    let (mut window, _, _, inspector) = window_with_a_reviewed_file(cx).await;
+    let fs = window.app_state.fs.as_fake();
+    let lines = "line\n".repeat(300);
+    fs.insert_file(path("a.rs"), lines.clone().into_bytes())
+        .await;
+    wait(&mut window);
+    let editor = inspector.read_with(&window.cx, |inspector, _| {
+        match &inspector.tabs.first().expect("a file is open").content {
+            FileContent::Loaded { editor, .. } => editor.clone(),
+            FileContent::Loading
+            | FileContent::Image(_)
+            | FileContent::Video(_)
+            | FileContent::Failed(_) => panic!("the text is shown"),
+        }
+    });
+    let place = |window: &mut TestWindow| {
+        editor.update(&mut window.cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            (
+                editor.scroll_position(cx),
+                editor
+                    .selections
+                    .newest::<language::Point>(&snapshot)
+                    .range(),
+            )
+        })
+    };
+    editor.update_in(&mut window.cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([language::Point::new(120, 1)..language::Point::new(121, 2)])
+        });
+        editor.set_scroll_position(gpui::Point::new(0., 110.), window, cx);
+    });
+    window.draw();
+    let before = place(&mut window);
+    assert!(before.0.y > 100.);
+
+    fs.insert_file(path("a.rs"), format!("{lines}end\n").into_bytes())
+        .await;
+    wait(&mut window);
+    assert_eq!(
+        text(&window, &inspector, "a.rs"),
+        Some(format!("{lines}end\n"))
+    );
+    assert_eq!(place(&mut window), before);
+}

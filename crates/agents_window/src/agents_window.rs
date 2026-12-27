@@ -1495,8 +1495,8 @@ impl AgentsWindow {
         for session in &mut self.sessions {
             let on_screen = visible && active == Some(session.id);
             session
-                .thread
-                .update(cx, |thread, cx| thread.set_on_screen(on_screen, cx));
+                .view
+                .update(cx, |view, cx| view.set_on_screen(on_screen, cx));
         }
     }
 
