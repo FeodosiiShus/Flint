@@ -129,14 +129,14 @@ The files and pictures also work on the page where you start a session. `@` work
 
 ## Goals
 
-A goal is a condition the agent keeps working towards across turns. The agent itself checks it and decides when it is met; Flint sends your command to the agent as you typed it and shows what the agent prints. There is no goal indicator above the message field: the agents don't report the state of a goal to Flint.
+A goal is a condition the agent keeps working towards across turns. The agent itself checks it and decides when it is met; Flint sends your command to the agent as you typed it and shows what the agent prints. Flint doesn't show the state of a goal: there is no indicator above the message field.
 
 | Agent       | Commands                                                                  |
 | ----------- | ------------------------------------------------------------------------- |
 | Claude Code | `/goal <condition>` sets a goal, `/goal` shows it, `/goal clear` ends it  |
-| Codex       | `/goal <objective>` sets a goal, `/goal pause`, `/goal resume` and `/goal clear` control it |
+| Codex       | `/goal <objective>` sets a goal, `/goal pause`, `/goal resume` and `/goal clear` control it, `/goal` alone says how to use it |
 | omp         | Its `/goal` works only in omp's terminal                                   |
-| Kiro CLI    | `/goal`, as Kiro describes it |
+| Kiro CLI    | Has a `/goal` command of its own, described in Kiro's documentation |
 
 Like every command of an agent, `/goal clear` waits for the running turn to end. To stop an agent that works on a goal at once, stop it first. If Codex doesn't offer `/goal`, turn it on with `codex features enable goals`.
 
