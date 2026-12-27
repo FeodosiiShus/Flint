@@ -182,6 +182,12 @@
 //! ID, and the global ID takes into account the IDs of all ancestors, this
 //! works too.
 //!
+//! A plain string or [`StyledText`] has no ID, but is reported too: inside a
+//! control without a label, such as a button or a list item, it becomes the
+//! control's name, and anywhere else a text of its own. Its node is told apart
+//! by its place among the strings with the same ancestors, so use [`text!`]
+//! where the identity matters.
+//!
 //! Occasionally, you will need to create a [`Text`] element with *no* ID. You
 //! can achieve this with [`Text::new_inaccessible`]. If you are creating a
 //! custom UI component (e.g. a button), you may want this so that you can set a

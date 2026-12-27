@@ -316,7 +316,7 @@ max_lines = 50383
 
 [[rules]]
 path = "crates/editor/src/element.rs"
-max_lines = 14052
+max_lines = 14040
 
 [[rules]]
 path = "crates/editor/src/element/header.rs"
@@ -676,7 +676,7 @@ max_lines = 2996
 
 [[rules]]
 path = "crates/gpui/src/elements/text.rs"
-max_lines = 1366
+max_lines = 1362
 
 [[rules]]
 path = "crates/gpui/src/extended_tests/geometry_tests.rs"
@@ -748,7 +748,7 @@ max_lines = 1926
 
 [[rules]]
 path = "crates/gpui/src/window.rs"
-max_lines = 10546
+max_lines = 10443
 
 [[rules]]
 path = "crates/gpui_apple/src/backdrop_blur.rs"
@@ -1052,7 +1052,7 @@ max_lines = 24382
 
 [[rules]]
 path = "crates/project_panel/src/project_panel.rs"
-max_lines = 8690
+max_lines = 8667
 
 [[rules]]
 path = "crates/project_panel/src/project_panel_extra_tests.rs"
