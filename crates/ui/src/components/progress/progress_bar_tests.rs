@@ -51,6 +51,21 @@ fn blue_part(cx: &mut VisualTestContext) -> Option<(f32, f32)> {
     })
 }
 
+/// How wide everything drawn in the bar is, as fractions of it.
+fn parts(cx: &mut VisualTestContext) -> Vec<f32> {
+    let bar = bounds(cx);
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| bar.scale(scale).contains(&quad.bounds.center()))
+            .filter(|quad| quad.background.as_solid().is_some_and(|color| color.a > 0.))
+            .map(|quad| quad.bounds.size.width.0 / scale / f32::from(WIDTH))
+            .collect()
+    })
+}
+
 #[gpui::test]
 fn a_bar_is_4_px_high_and_casts_no_shadow(cx: &mut TestAppContext) {
     let cx = draw(|cx| ProgressBar::new("bar", 1., 2., cx), cx);
@@ -87,13 +102,22 @@ fn without_an_end_a_piece_runs_through_the_bar(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn without_an_end_and_motion_the_piece_stands_in_the_middle(cx: &mut TestAppContext) {
+fn a_bar_with_nothing_done_is_empty(cx: &mut TestAppContext) {
+    let cx = draw(|cx| ProgressBar::new("bar", 0., 100., cx), cx);
+    assert_eq!(blue_part(cx), None);
+    assert_eq!(parts(cx).len(), 1, "only the track is drawn");
+}
+
+#[gpui::test]
+fn without_an_end_and_motion_the_whole_bar_is_muted(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let cx = draw(|cx| ProgressBar::indeterminate("bar", cx), cx);
-    let (start, width) = blue_part(cx).expect("the piece is blue");
+    assert_eq!(blue_part(cx), None, "no piece in full blue");
+    let parts = parts(cx);
+    assert_eq!(parts.len(), 2, "it is told from an empty bar: {parts:?}");
     assert!(
-        (start + width / 2. - 0.5).abs() < 0.01,
-        "it stands in the middle, not at {start} with a width of {width}"
+        parts.iter().all(|width| (width - 1.).abs() < 0.01),
+        "it is even over its whole width: {parts:?}"
     );
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 }

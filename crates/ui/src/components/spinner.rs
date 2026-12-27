@@ -37,6 +37,7 @@ impl RenderOnce for Spinner {
         // of its own in a faint colour.
         let track = Color::Custom(self.color.color(cx).opacity(SPINNER_TRACK_OPACITY));
         div()
+            .debug_selector(|| "SPINNER".into())
             .relative()
             .flex_none()
             .child(
