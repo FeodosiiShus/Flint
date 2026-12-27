@@ -1,6 +1,7 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
 pub mod project_panel_settings;
 mod restore;
+mod row;
 mod undo;
 mod utils;
 
@@ -43,6 +44,7 @@ use project::{
 };
 use project_panel_settings::ProjectPanelSettings;
 use rayon::slice::ParallelSliceMut;
+use row::git_status_indicator;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use settings::{
@@ -6357,6 +6359,7 @@ impl ProjectPanel {
         div()
             .id(id.clone())
             .debug_selector(move || format!("project_panel_row_{}", entry_id.to_usize()))
+            .map(|this| row::describe(this, &details, is_active, window))
             .relative()
             .group(GROUP_NAME)
             .when_some(
@@ -8610,31 +8613,6 @@ pub fn par_sort_worktree_entries(
     order: settings::ProjectPanelSortOrder,
 ) {
     entries.par_sort_by(|lhs, rhs| cmp_worktree_entries(lhs, rhs, &mode, &order));
-}
-
-fn git_status_indicator(git_status: GitSummary) -> Option<(&'static str, Color)> {
-    if git_status.conflict > 0 {
-        return Some(("!", Color::Conflict));
-    }
-    if git_status.untracked > 0 {
-        return Some(("U", Color::Created));
-    }
-    if git_status.worktree.deleted > 0 {
-        return Some(("D", Color::Deleted));
-    }
-    if git_status.worktree.modified > 0 {
-        return Some(("M", Color::Modified));
-    }
-    if git_status.index.deleted > 0 {
-        return Some(("D", Color::Deleted));
-    }
-    if git_status.index.modified > 0 {
-        return Some(("M", Color::Modified));
-    }
-    if git_status.index.added > 0 {
-        return Some(("A", Color::Created));
-    }
-    None
 }
 
 #[cfg(test)]

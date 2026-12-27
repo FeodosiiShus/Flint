@@ -2,11 +2,13 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 14052 lines")
 )]
+mod accessibility;
 pub(crate) mod gutter_geometry;
 mod header;
 pub(crate) mod inlay_hint_pill;
 mod inspection_widget;
 mod mouse;
+mod redactions;
 
 use gutter_geometry::{
     VcsMarkerPlacement, crease_toggle_x, gutter_button_x, left_edge_strip_width,
@@ -5709,31 +5711,6 @@ impl EditorElement {
         }
     }
 
-    fn paint_redactions(&mut self, layout: &EditorLayout, window: &mut Window) {
-        if layout.redacted_ranges.is_empty() {
-            return;
-        }
-
-        let line_end_overshoot = layout.line_end_overshoot();
-
-        // A softer than perfect black
-        let redaction_color = gpui::rgb(0x0e1111);
-
-        window.paint_layer(layout.position_map.text_hitbox.bounds, |window| {
-            for range in layout.redacted_ranges.iter() {
-                self.paint_highlighted_range(
-                    range.clone(),
-                    true,
-                    redaction_color.into(),
-                    Pixels::ZERO,
-                    line_end_overshoot,
-                    layout,
-                    window,
-                );
-            }
-        });
-    }
-
     fn paint_navigation_overlays(
         &mut self,
         layout: &mut EditorLayout,
@@ -9196,6 +9173,17 @@ impl Element for EditorElement {
                         let scroll_pixel_position = point(
                             scroll_position.x * f64::from(em_layout_width),
                             scroll_position.y * f64::from(line_height),
+                        );
+                        self.add_accessible_lines(
+                            &snapshot,
+                            start_row..end_row,
+                            &redacted_ranges,
+                            content_origin,
+                            scroll_pixel_position,
+                            line_height,
+                            bounds,
+                            window,
+                            cx,
                         );
                         let sticky_headers = if is_singleton
                             && EditorSettings::get_global(cx).sticky_scroll.enabled

@@ -218,12 +218,17 @@ fn edit_text(
     rows: Range<usize>,
     directory: &Path,
 ) -> (String, Option<(usize, usize)>) {
-    let tools = rows
+    let mut tools = rows
         .filter_map(|row| match entries.get(row) {
             Some(ThreadEntry::Tool(tool)) => Some(tool),
             _ => None,
         })
         .collect::<Vec<_>>();
+    // Calls the user denied changed nothing. They are named only when there is nothing else.
+    let all_denied = tools.iter().all(|tool| is_denied(tool));
+    if !all_denied {
+        tools.retain(|tool| !is_denied(tool));
+    }
     let mut files: Vec<PathBuf> = Vec::new();
     for tool in &tools {
         for path in tool
@@ -237,22 +242,27 @@ fn edit_text(
             }
         }
     }
-    let counts = sum_of_counts(
-        tools
-            .iter()
-            .flat_map(|tool| tool.diffs.iter().map(KnownCounts::of)),
-    );
+    let counts = (!all_denied)
+        .then(|| {
+            sum_of_counts(
+                tools
+                    .iter()
+                    .flat_map(|tool| tool.diffs.iter().map(KnownCounts::of)),
+            )
+        })
+        .flatten();
     let all_delete = !tools.is_empty() && tools.iter().all(|tool| tool.kind == ToolKind::Delete);
     let all_move = !tools.is_empty() && tools.iter().all(|tool| tool.kind == ToolKind::Move);
     let all_edit = !tools.is_empty() && tools.iter().all(|tool| tool.kind == ToolKind::Edit);
-    let verb = if all_delete {
-        "Deleted"
-    } else if all_move {
-        "Moved"
-    } else if all_edit {
-        "Edited"
-    } else {
-        "Changed"
+    let verb = match (all_denied, all_delete, all_move, all_edit) {
+        (false, true, _, _) => "Deleted",
+        (false, false, true, _) => "Moved",
+        (false, false, false, true) => "Edited",
+        (false, false, false, false) => "Changed",
+        (true, true, _, _) => "Requested deletion of",
+        (true, false, true, _) => "Requested move of",
+        (true, false, false, true) => "Requested edit of",
+        (true, false, false, false) => "Requested change of",
     };
     let text = match files.as_slice() {
         [path] => format!("{verb} {}", file_label(path, directory)),
@@ -261,6 +271,10 @@ fn edit_text(
         _ => format!("{verb} {} files", files.len()),
     };
     (text, counts)
+}
+
+fn is_denied(tool: &ToolEntry) -> bool {
+    tool.failure == Some(ToolFailure::Denied)
 }
 
 fn file_label(path: &Path, directory: &Path) -> String {
@@ -276,7 +290,7 @@ fn file_label(path: &Path, directory: &Path) -> String {
 }
 
 fn quiet_text(entries: &[ThreadEntry], rows: Range<usize>) -> String {
-    let mut categories: Vec<(QuietCategory, usize)> = Vec::new();
+    let mut categories: Vec<((QuietCategory, bool), usize)> = Vec::new();
     let mut read_paths: HashSet<PathBuf> = HashSet::new();
     let mut pathless_reads = 0usize;
     let mut duration = Duration::ZERO;
@@ -284,10 +298,17 @@ fn quiet_text(entries: &[ThreadEntry], rows: Range<usize>) -> String {
     let mut reports = 0usize;
     for entry in rows.filter_map(|row| entries.get(row)) {
         match entry {
-            ThreadEntry::Tool(tool) => match tool.kind {
-                ToolKind::Execute => note(&mut categories, QuietCategory::Execute),
-                ToolKind::Read => {
-                    note(&mut categories, QuietCategory::Read);
+            ThreadEntry::Tool(tool) => {
+                let category = match tool.kind {
+                    ToolKind::Execute => QuietCategory::Execute,
+                    ToolKind::Read => QuietCategory::Read,
+                    ToolKind::Search => QuietCategory::Search,
+                    ToolKind::Fetch => QuietCategory::Fetch,
+                    _ => QuietCategory::Other,
+                };
+                let denied = is_denied(tool);
+                note(&mut categories, (category, denied));
+                if category == QuietCategory::Read && !denied {
                     let mut has_path = false;
                     for path in tool
                         .paths
@@ -301,10 +322,7 @@ fn quiet_text(entries: &[ThreadEntry], rows: Range<usize>) -> String {
                         pathless_reads += 1;
                     }
                 }
-                ToolKind::Search => note(&mut categories, QuietCategory::Search),
-                ToolKind::Fetch => note(&mut categories, QuietCategory::Fetch),
-                _ => note(&mut categories, QuietCategory::Other),
-            },
+            }
             ThreadEntry::Thought {
                 duration: Some(took),
                 ..
@@ -322,37 +340,9 @@ fn quiet_text(entries: &[ThreadEntry], rows: Range<usize>) -> String {
     }
     let parts = categories
         .into_iter()
-        .map(|(category, count)| match category {
-            QuietCategory::Execute => {
-                if count == 1 {
-                    "ran 1 command".to_string()
-                } else {
-                    format!("ran {count} commands")
-                }
-            }
-            QuietCategory::Read => {
-                let files = read_paths.len() + pathless_reads;
-                if files == 1 {
-                    "read 1 file".to_string()
-                } else {
-                    format!("read {files} files")
-                }
-            }
-            QuietCategory::Search => "searched code".to_string(),
-            QuietCategory::Fetch => {
-                if count == 1 {
-                    "opened 1 page".to_string()
-                } else {
-                    format!("opened {count} pages")
-                }
-            }
-            QuietCategory::Other => {
-                if count == 1 {
-                    "used 1 tool".to_string()
-                } else {
-                    format!("used {count} tools")
-                }
-            }
+        .map(|((category, denied), count)| {
+            let files = read_paths.len() + pathless_reads;
+            category_words(category, denied, count, files)
         })
         .collect::<Vec<_>>();
     if parts.is_empty() {
@@ -374,7 +364,30 @@ fn quiet_text(entries: &[ThreadEntry], rows: Range<usize>) -> String {
     }
 }
 
-fn note(categories: &mut Vec<(QuietCategory, usize)>, category: QuietCategory) {
+fn category_words(category: QuietCategory, denied: bool, count: usize, files: usize) -> String {
+    let number = if category == QuietCategory::Read && !denied {
+        files
+    } else {
+        count
+    };
+    let (verb, one, many) = match category {
+        QuietCategory::Execute => ("ran", "command", "commands"),
+        QuietCategory::Read => ("read", "file", "files"),
+        QuietCategory::Search if !denied => return "searched code".to_string(),
+        QuietCategory::Search => return "requested a code search".to_string(),
+        QuietCategory::Fetch => ("opened", "page", "pages"),
+        QuietCategory::Other => ("used", "tool", "tools"),
+    };
+    let verb = match (denied, category) {
+        (false, _) => verb,
+        (true, QuietCategory::Read) => "requested to read",
+        (true, _) => "requested",
+    };
+    let noun = if number == 1 { one } else { many };
+    format!("{verb} {number} {noun}")
+}
+
+fn note(categories: &mut Vec<((QuietCategory, bool), usize)>, category: (QuietCategory, bool)) {
     match categories.iter_mut().find(|(known, _)| *known == category) {
         Some((_, count)) => *count += 1,
         None => categories.push((category, 1)),
