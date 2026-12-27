@@ -388,6 +388,14 @@ impl ThreadedDispatcher {
         canceled
     }
 
+    /// When the last of the armed timers is due, or `None` if there is no timer. A timer that
+    /// nobody waits for anymore counts as well: it is kept until it is due.
+    #[cfg(any(test, feature = "bench-support"))]
+    pub fn last_timer_due(&self) -> Option<Instant> {
+        let state = self.timers.state.lock();
+        state.heap.iter().map(|timer| timer.due).max()
+    }
+
     /// Keeps timers from firing from now on, also those that become due.
     ///
     /// How many timers become due during a workload depends on how fast it
