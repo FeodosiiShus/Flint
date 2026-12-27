@@ -1837,7 +1837,17 @@
     "use_key_equivalents": true,
     "bindings": {
       "cmd-.": "agents_window::StopTurn",
-      "cmd-shift-r": "agents_window::ToggleReview"
+      "cmd-shift-r": "agents_window::ToggleReview",
+      "cmd-alt-shift-i": "agents_window::ViewAttachedImages"
+    }
+  },
+  {
+    "context": "PictureViewer",
+    "use_key_equivalents": true,
+    "bindings": {
+      "escape": "menu::Cancel",
+      "left": "menu::SelectPrevious",
+      "right": "menu::SelectNext"
     }
   },
   {
