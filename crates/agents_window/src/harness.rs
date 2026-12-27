@@ -59,7 +59,7 @@ impl Harness {
             Harness::ClaudeCode => IconName::AiClaude,
             Harness::Codex => IconName::AiOpenAi,
             Harness::KiroCli => IconName::AiKiro,
-            Harness::Omp => IconName::Terminal,
+            Harness::Omp => IconName::AiOmp,
         }
     }
 
