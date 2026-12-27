@@ -8,8 +8,7 @@ use gpui::{
 };
 use picker::{Picker, PickerDelegate};
 use std::sync::Arc;
-use ui::{Divider, HighlightedLabel, ListItem, prelude::*};
-use ui_input::ErasedEditor;
+use ui::{HighlightedLabel, ListItem, prelude::*};
 use util::ResultExt;
 use workspace::{ModalView, Workspace};
 
@@ -51,8 +50,9 @@ pub fn prompt(
 
 impl PickerPrompt {
     fn new(delegate: PickerPromptDelegate, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let width = Rems::from_pixels(px(540.), window);
-        let picker = cx.new(|cx| Picker::uniform_list(delegate, window, cx).initial_width(width));
+        let picker = cx.new(|cx| {
+            Picker::uniform_list(delegate, window, cx).initial_width(picker::DEFAULT_MODAL_WIDTH)
+        });
         let _subscription = cx.subscribe(&picker, |_, _, _, cx| cx.emit(DismissEvent));
         Self {
             picker,
@@ -206,34 +206,6 @@ impl PickerDelegate for PickerPromptDelegate {
         cx.emit(DismissEvent);
     }
 
-    fn render_editor(
-        &self,
-        editor: &Arc<dyn ErasedEditor>,
-        window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) -> Option<Div> {
-        Some(
-            v_flex()
-                .w_full()
-                .child(
-                    h_flex()
-                        .h(px(40.))
-                        .pl(px(14.))
-                        .pr(px(10.))
-                        .gap(px(8.))
-                        .flex_none()
-                        .overflow_hidden()
-                        .child(
-                            Icon::new(IconName::MagnifyingGlass)
-                                .size(IconSize::Medium)
-                                .color(Color::Muted),
-                        )
-                        .child(div().flex_1().min_w_0().child(editor.render(window, cx))),
-                )
-                .child(Divider::horizontal()),
-        )
-    }
-
     fn render_match(
         &self,
         ix: usize,
@@ -246,6 +218,7 @@ impl PickerDelegate for PickerPromptDelegate {
 
         Some(
             ListItem::new(format!("picker-prompt-menu-{ix}"))
+                .popup_row_style(ui::PopupRowStyle::Picker)
                 .inset(true)
                 .toggle_state(selected)
                 .map(|el| {

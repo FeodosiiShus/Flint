@@ -65,6 +65,7 @@ pub struct MarkdownPreview {
     is_stale: bool,
     last_synced_source_index: Option<usize>,
     hovered_url: Option<SharedString>,
+    hovered_link_label: Option<SharedString>,
     _editor_subscription: Subscription,
 }
 
@@ -106,6 +107,7 @@ impl MarkdownPreview {
                 is_stale: false,
                 last_synced_source_index: None,
                 hovered_url: None,
+                hovered_link_label: None,
                 _editor_subscription: cx.subscribe_in(
                     &editor_entity,
                     window,
@@ -195,6 +197,7 @@ impl MarkdownPreview {
         let contents = SharedString::from(buffer.read(cx).as_rope().to_string());
         self.is_stale = false;
         self.hovered_url = None;
+        self.hovered_link_label = None;
         self.markdown.update(cx, |markdown, cx| {
             markdown.reset(contents, cx);
         });
@@ -877,7 +880,7 @@ impl Render for MarkdownPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let background_color = cx.theme().colors().editor_background;
         let preview_font_size = ThemeSettings::get_global(cx).markdown_preview_font_size(cx);
-        let hovered_url = self.hovered_url.clone();
+        let hovered_link_label = self.hovered_link_label.clone();
         let is_empty = self.markdown.read(cx).source().trim().is_empty();
         div()
             .image_cache(self.image_cache.clone())
@@ -886,6 +889,7 @@ impl Render for MarkdownPreview {
             .track_focus(&self.focus_handle(cx))
             .on_hover(cx.listener(|preview, hovered, _window, cx| {
                 if !hovered && preview.hovered_url.take().is_some() {
+                    preview.hovered_link_label = None;
                     cx.notify();
                 }
             }))
@@ -927,9 +931,9 @@ impl Render for MarkdownPreview {
                 window,
                 cx,
             )
-            .when_some(hovered_url, |this, hovered_url| {
+            .when_some(hovered_link_label, |this, label| {
                 this.child(crate::reading_link_preview::reading_link_preview(
-                    hovered_url,
+                    label,
                     preview_font_size,
                     cx,
                 ))

@@ -2,7 +2,12 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 11738 lines")
 )]
+mod drop_line;
+mod empty_pane;
+mod hidden_tabs;
 mod tab_colors;
+use empty_pane::empty_pane_hints;
+use hidden_tabs::{HiddenTab, build_hidden_tabs_menu};
 
 use crate::{
     CloseWindow, OpenOptions, OpenVisible, SplitDirection, ToggleZoom, Workspace,
@@ -335,7 +340,7 @@ actions!(
 const MAX_NAVIGATION_HISTORY_LEN: usize = 1024;
 const HIDDEN_TAB_VISIBILITY_TOLERANCE: Pixels = px(1.);
 const MINIMUM_UNPINNED_TABS_WIDTH: Pixels = px(120.);
-const TAB_BAR_DROP_TARGET_WIDTH: Pixels = px(24.);
+const TAB_BAR_DROP_TARGET_WIDTH: Pixels = px(28.);
 const END_BUTTON_GAP: Pixels = px(4.);
 const PINNED_TABS_SHRINK_FACTOR: f32 = 1000.;
 const TAB_ICON_SIZE: f32 = 16.;
@@ -441,6 +446,7 @@ pub struct Pane {
     pub(crate) workspace: WeakEntity<Workspace>,
     project: WeakEntity<Project>,
     pub drag_split_direction: Option<SplitDirection>,
+    drop_line: Option<drop_line::DropLine>,
     can_drop_predicate: Option<Arc<dyn Fn(&dyn Any, &mut Window, &mut App) -> bool>>,
     can_split_predicate:
         Option<Arc<dyn Fn(&mut Self, &dyn Any, &mut Window, &mut Context<Self>) -> bool>>,
@@ -630,6 +636,7 @@ impl Pane {
             tab_bar_scroll_handle: ScrollHandle::new(),
             suppress_scroll: false,
             drag_split_direction: None,
+            drop_line: None,
             workspace,
             project: project.downgrade(),
             can_drop_predicate,
@@ -2046,9 +2053,9 @@ impl Pane {
                 file_names.insert(filename.unwrap_or("untitled".to_string()));
             });
         }
-        if file_names.len() > 6 {
+        if file_names.len() > 5 {
             format!(
-                "{}\n.. and {} more",
+                "{}\nand {} more",
                 file_names.iter().take(5).join("\n"),
                 file_names.len() - 5
             )
@@ -2158,7 +2165,7 @@ impl Pane {
                                     cx,
                                 );
                                 window.prompt(
-                                    PromptLevel::Warning,
+                                    PromptLevel::Critical,
                                     &format!("Unable to save file: {err}"),
                                     Some(&detail),
                                     &["Close Without Saving", "Cancel"],
@@ -3045,8 +3052,12 @@ impl Pane {
             .preview_item_id
             .map(|id| id == item.item_id())
             .unwrap_or(false);
-        let pane_focused = self.has_focus(window, cx);
-        let label_color = ui::pill_tab_label_color(is_active && pane_focused, cx);
+        let pane_active = !self.in_center_group
+            || self.shows_tab_bar_in_tool_window_header()
+            || self.workspace.upgrade().map_or(true, |workspace| {
+                workspace.read(cx).active_pane().entity_id() == cx.entity_id()
+            });
+        let label_color = ui::pill_tab_label_color(is_active && pane_active, cx);
         let label_size = island_tab_label_size(window, cx);
         let file_color = island_tab_file_color(item, cx);
         let tab_icon_size = if ui::chrome_icon_scale(ui::ChromeRegion::TabBar, cx).is_none() {
@@ -3066,7 +3077,7 @@ impl Pane {
                 .size(ButtonSize::None)
                 .shape(IconButtonShape::Square)
                 .icon_color(Color::Muted)
-                .icon_size(IconSize::Small)
+                .icon_size(IconSize::Medium)
                 .chrome_region(ui::ChromeRegion::TabBar)
                 .disabled(!toggleable)
                 .tooltip(move |_, cx| {
@@ -3235,7 +3246,7 @@ impl Pane {
                 detail: Some(detail),
                 selected: is_active,
                 preview: is_preview,
-                deemphasized: !pane_focused,
+                deemphasized: !pane_active,
                 max_title_len: is_pinned.then_some(12),
                 truncate_title_middle: false,
                 label_color: Some(label_color),
@@ -3271,6 +3282,7 @@ impl Pane {
             });
 
         let tab = PillTab::new(ix)
+            .when(!is_active && !is_pinned, |tab| tab.shrinkable())
             .debug_selector(move || format!("TAB-{ix}"))
             .toggle_state(is_active)
             .tint(file_color)
@@ -3316,19 +3328,12 @@ impl Pane {
                 },
                 |tab, _, _, cx| cx.new(|_| tab.clone()),
             )
-            .drag_over::<DraggedTab>(move |tab, dragged_tab: &DraggedTab, _, cx| {
-                let accent = cx.theme().colors().text_accent;
-                let mut styled_tab = tab
-                    .bg(accent.opacity(DROP_FILL_OPACITY))
-                    .border_color(accent)
-                    .border_0();
-                if ix < dragged_tab.ix {
-                    styled_tab = styled_tab.border_l_2();
-                } else if ix > dragged_tab.ix {
-                    styled_tab = styled_tab.border_r_2();
-                }
-                styled_tab
+            .drag_over::<DraggedTab>(|tab, _, _, cx| {
+                tab.bg(cx.theme().colors().text_accent.opacity(DROP_FILL_OPACITY))
             })
+            .on_drag_move::<DraggedTab>(
+                cx.listener(move |this, event, _, cx| this.track_drop_line(ix, event, cx)),
+            )
             .drag_over::<DraggedSelection>(|tab, _, _, cx| {
                 tab.bg(cx.theme().colors().text_accent.opacity(DROP_FILL_OPACITY))
             })
@@ -3351,6 +3356,7 @@ impl Pane {
                 this.drag_split_direction = None;
                 this.handle_external_paths_drop(paths, window, cx)
             }))
+            .children(self.render_drop_line(ix, cx))
             .child(pane_tab_content)
             .when_some(close_slot, |tab, slot| tab.close_slot(slot));
 
@@ -3544,13 +3550,6 @@ impl Pane {
                 cx,
             )
             .children(pinned_tabs.len().ne(&0).then(|| {
-                let max_scroll = self.tab_bar_scroll_handle.max_offset().x;
-                // We need to check both because offset returns delta values even when the scroll handle is not scrollable
-                let is_scrolled = self.tab_bar_scroll_handle.offset().x < px(0.);
-                // Avoid flickering when max_offset is very small (< 2px).
-                // The border adds 1-2px which can push max_offset back to 0, creating a loop.
-                let is_scrollable = max_scroll > px(2.0);
-                let has_active_unpinned_tab = self.active_item_index >= self.pinned_tab_count;
                 h_flex()
                     .gap(ui::PILL_TAB_GAP)
                     .min_w(self.pinned_tabs_minimum_width())
@@ -3560,11 +3559,6 @@ impl Pane {
                     .track_scroll(&self.pinned_tab_bar_scroll_handle)
                     .on_scroll_wheel(cx.listener(|this, _, _, _| this.keep_scrolled_position()))
                     .children(pinned_tabs)
-                    .when(is_scrollable && is_scrolled, |this| {
-                        this.when(has_active_unpinned_tab, |this| this.border_r_2())
-                            .when(!has_active_unpinned_tab, |this| this.border_r_1())
-                            .border_color(cx.theme().colors().border)
-                    })
             }))
             .child(self.render_unpinned_tabs_container(unpinned_tabs, tab_count, cx))
             .child(self.render_tab_layout_observer(rendered_hidden_tabs, cx))
@@ -3716,10 +3710,14 @@ impl Pane {
             .filter_map(|index| {
                 let item = self.items.get(index)?;
                 let detail = details.get(index).copied().unwrap_or_default();
+                let icon_path = item
+                    .project_path(cx)
+                    .and_then(|path| file_icons::FileIcons::get_icon(path.path.as_std_path(), cx));
                 Some(HiddenTab {
                     item_id: item.item_id(),
                     label: item.tab_content_text(detail, cx),
                     is_active: index == self.active_item_index,
+                    icon_path,
                 })
             })
             .collect()
@@ -3750,9 +3748,10 @@ impl Pane {
     ) -> impl IntoElement {
         div()
             .id("tab_bar_drop_target")
-            .min_w_6()
+            .min_w(TAB_BAR_DROP_TARGET_WIDTH)
             .h(TabBar::strip_height(cx))
             .flex_grow_1()
+            .rounded(ui::GLASS_RADIUS_MEDIUM)
             // HACK: This empty child is currently necessary to force the drop target to appear
             // despite us setting a min width above.
             .child("")
@@ -3794,9 +3793,10 @@ impl Pane {
         div()
             .id("pinned_tabs_border")
             .debug_selector(|| "pinned_tabs_border".into())
-            .min_w_6()
+            .min_w(TAB_BAR_DROP_TARGET_WIDTH)
             .h(TabBar::strip_height(cx))
             .flex_grow_1()
+            .rounded(ui::GLASS_RADIUS_MEDIUM)
             // HACK: This empty child is currently necessary to force the drop target to appear
             // despite us setting a min width above.
             .child("")
@@ -4309,12 +4309,6 @@ impl Pane {
     }
 }
 
-struct HiddenTab {
-    item_id: EntityId,
-    label: SharedString,
-    is_active: bool,
-}
-
 fn hidden_tab_indices(
     viewport: Bounds<Pixels>,
     scroll_offset: Point<Pixels>,
@@ -4362,40 +4356,6 @@ fn is_tab_revealed(scroll_handle: &ScrollHandle, index: usize) -> bool {
         left >= viewport.left() - HIDDEN_TAB_VISIBILITY_TOLERANCE
             && left + tab.size.width <= viewport.right() + HIDDEN_TAB_VISIBILITY_TOLERANCE
     }
-}
-
-fn build_hidden_tabs_menu(
-    weak_pane: &WeakEntity<Pane>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<Entity<ContextMenu>> {
-    let hidden_tabs = weak_pane.upgrade()?.read(cx).hidden_tabs(window, cx);
-    if hidden_tabs.is_empty() {
-        return None;
-    }
-    let weak_pane = weak_pane.clone();
-    Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
-        for hidden_tab in hidden_tabs {
-            let weak_pane = weak_pane.clone();
-            let item_id = hidden_tab.item_id;
-            menu = menu.toggleable_entry(
-                hidden_tab.label,
-                hidden_tab.is_active,
-                IconPosition::Start,
-                None,
-                move |window, cx| {
-                    weak_pane
-                        .update(cx, |pane, cx| {
-                            if let Some(index) = pane.index_for_item_id(item_id) {
-                                pane.activate_item(index, true, true, window, cx);
-                            }
-                        })
-                        .log_err();
-                },
-            );
-        }
-        menu
-    }))
 }
 
 fn default_render_tab_bar_buttons(
@@ -4687,7 +4647,7 @@ impl Render for Pane {
                                     },
                                 ));
                             if has_worktrees || !self.should_display_welcome_page {
-                                placeholder
+                                placeholder.child(empty_pane_hints(cx))
                             } else {
                                 if self.welcome_page.is_none() {
                                     let workspace = self.workspace.clone();

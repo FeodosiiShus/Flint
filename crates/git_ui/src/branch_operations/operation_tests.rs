@@ -595,10 +595,15 @@ async fn the_force_push_confirmation_answers_escape_and_enter_from_the_keyboard(
         .fs
         .with_git_state(&fixture.dot_git, false, |state| state.pushes.clone())
         .expect("the repository exists");
-    assert_eq!(
-        pushes.iter().map(|push| push.options).collect::<Vec<_>>(),
-        vec![Some(PushOptions::Force)],
-        "Enter confirms the force push"
+    assert!(
+        pushes.is_empty(),
+        "Enter does not press the danger button of the force push confirmation"
+    );
+    assert!(
+        dialog
+            .read_with(&fixture.cx, |dialog, _| dialog.force_push_confirmation())
+            .is_some(),
+        "the confirmation stays open"
     );
 }
 

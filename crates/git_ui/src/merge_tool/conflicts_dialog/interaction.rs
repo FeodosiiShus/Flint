@@ -412,6 +412,9 @@ impl ConflictsDialog {
     }
 
     pub(super) fn toggle_row_expanded(&mut self, id: RowId, cx: &mut Context<Self>) {
+        if self.input_blocked() {
+            return;
+        }
         let expanded = self.state.is_expanded(&id);
         self.state.set_expanded(&id, !expanded);
         cx.notify();

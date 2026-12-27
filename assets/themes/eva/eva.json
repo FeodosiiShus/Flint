@@ -52,7 +52,7 @@
         "tab.active_background": "#3e5889ff",
         "tab.test_file_background": "#78b35d1f",
 
-        "search.match_background": "#42444aff",
+        "search.match_background": "#e4bf7f38",
         "search.active_match_background": "#ff8a4c66",
 
         "panel.background": "#21252bff",
@@ -70,7 +70,7 @@
         "editor.subheader.background": "#21252bff",
         "editor.active_line.background": "#2f323cff",
         "editor.highlighted_line.background": "#2f323cff",
-        "editor.line_number": "#535773ff",
+        "editor.line_number": "#666a86ff",
         "editor.active_line_number": "#b0b7c3ff",
         "editor.hover_line_number": "#b0b7c3ff",
         "editor.invisible": "#535773ff",
@@ -119,8 +119,8 @@
         "conflict": "#e51400ff",
         "conflict.background": "#e514001a",
         "conflict.border": "#6c2b2cff",
-        "created": "#98c379ff",
-        "created.background": "#98c3791a",
+        "created": "#78b35dff",
+        "created.background": "#78b35d1a",
         "created.border": "#3a5c2fff",
         "deleted": "#f1655cff",
         "deleted.background": "#f14c4c1a",
@@ -134,7 +134,7 @@
         "hint": "#8a97c3ff",
         "hint.background": "#8a97c31a",
         "hint.border": "#38482fff",
-        "ignored": "#676e95ff",
+        "ignored": "#8289b0ff",
         "ignored.background": "#676e951a",
         "ignored.border": "#21252bff",
         "info": "#4480f4ff",
@@ -160,7 +160,7 @@
         "warning.border": "#5d4c2fff",
 
         "players": [
-          { "cursor": "#fc8357ff", "background": "#fc8357ff", "selection": "#394e75ff" },
+          { "cursor": "#fc8357ff", "background": "#fc8357ff", "selection": "#3871e157" },
           { "cursor": "#4480f4ff", "background": "#4480f4ff", "selection": "#4480f43d" },
           { "cursor": "#a78cfaff", "background": "#a78cfaff", "selection": "#a78cfa3d" },
           { "cursor": "#98c379ff", "background": "#98c379ff", "selection": "#98c3793d" }
@@ -169,8 +169,8 @@
         "syntax": {
           "attribute": { "color": "#56b7c3ff", "font_style": null, "font_weight": null },
           "boolean": { "color": "#cf68e1ff", "font_style": null, "font_weight": null },
-          "comment": { "color": "#676e95ff", "font_style": "italic", "font_weight": null },
-          "comment.doc": { "color": "#676e95ff", "font_style": "italic", "font_weight": null },
+          "comment": { "color": "#7a82aaff", "font_style": "italic", "font_weight": null },
+          "comment.doc": { "color": "#7a82aaff", "font_style": "italic", "font_weight": null },
           "constant": { "color": "#ff8a4cff", "font_style": null, "font_weight": null },
           "constructor": { "color": "#ffc86eff", "font_style": null, "font_weight": null },
           "embedded": { "color": "#b0b7c3ff", "font_style": null, "font_weight": null },

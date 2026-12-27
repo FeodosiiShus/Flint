@@ -24,7 +24,7 @@ use project::{Project, ProjectPath, Symbol};
 use search::text_finder::{SearchMatch, TextFinder};
 use settings::Settings;
 use ui::{
-    Divider, GLASS_RADIUS_MEDIUM, KeyBinding, ListSubHeader, PRESSED_FILL_OPACITY, light_fill,
+    Divider, GLASS_RADIUS_MEDIUM, KeyBinding, LoadingGate, PRESSED_FILL_OPACITY, light_fill,
     prelude::*, window_fills,
 };
 use util::{ResultExt, paths::PathMatcher, post_inc};
@@ -56,7 +56,6 @@ const TABS_FREE_MIN_WIDTH: Pixels = px(16.);
 const ROW_HEIGHT: Pixels = px(30.);
 const ROW_INSET: Pixels = px(6.);
 const ROW_PADDING: Pixels = px(10.);
-const SUBHEADER_PADDING: Pixels = px(8.);
 const ROW_GAP: Pixels = px(8.);
 const CHECKBOX_ROW_HEIGHT: Pixels = px(28.);
 
@@ -217,9 +216,18 @@ pub(crate) struct Command {
     pub(crate) action: Box<dyn Action>,
 }
 
+pub(crate) struct FileRow {
+    pub(crate) file_name: SharedString,
+    pub(crate) file_name_positions: Vec<usize>,
+    pub(crate) directory: SharedString,
+    pub(crate) directory_positions: Vec<usize>,
+    pub(crate) icon: Option<SharedString>,
+}
+
 #[derive(Default)]
 pub(crate) struct Results {
     pub(crate) files: Vec<PathMatch>,
+    pub(crate) file_rows: Vec<FileRow>,
     pub(crate) symbols: Vec<Symbol>,
     pub(crate) classes: Vec<fuzzy::StringMatch>,
     pub(crate) other_symbols: Vec<fuzzy::StringMatch>,
@@ -270,6 +278,10 @@ pub(crate) struct SearchEverywhereDelegate {
     /// Empty answers that would blank the list while other sources are still searching.
     held_updates: Vec<(Source, ResultsUpdate)>,
     pub(crate) panel_side: bool,
+    presentation: Presentation,
+    loading: LoadingGate,
+    scan_watching: bool,
+    _scan_watch: Task<()>,
 }
 
 impl SearchEverywhereDelegate {
@@ -281,6 +293,7 @@ impl SearchEverywhereDelegate {
         recent_files: Vec<FoundPath>,
         actions: Vec<(SharedString, Box<dyn Action>)>,
         tab: Tab,
+        presentation: Presentation,
         focus_handle: FocusHandle,
     ) -> Self {
         let (commands, action_candidates) = Self::build_commands(actions);
@@ -312,6 +325,10 @@ impl SearchEverywhereDelegate {
             searching: false,
             held_updates: Vec::new(),
             panel_side: false,
+            presentation,
+            loading: LoadingGate::new(),
+            scan_watching: false,
+            _scan_watch: Task::ready(()),
         }
     }
 
@@ -339,6 +356,52 @@ impl SearchEverywhereDelegate {
         let changed = self.panel_side != side;
         self.panel_side = side;
         changed
+    }
+
+    fn text_inset(&self) -> Pixels {
+        match self.presentation {
+            Presentation::Modal => TEXT_INSET - px(1.),
+            Presentation::Panel => TEXT_INSET,
+        }
+    }
+
+    fn row_inset(&self) -> Pixels {
+        match self.presentation {
+            Presentation::Modal => ROW_INSET - px(1.),
+            Presentation::Panel => ROW_INSET,
+        }
+    }
+
+    fn scan_running(&self, cx: &App) -> bool {
+        !self.query.is_empty()
+            && !self
+                .project
+                .read(cx)
+                .worktree_store()
+                .read(cx)
+                .initial_scan_completed()
+    }
+
+    fn sync_loading(&mut self, cx: &mut Context<Picker<Self>>) {
+        let loading = self.searching || self.scan_running(cx);
+        self.loading.set_loading(loading, cx);
+    }
+
+    fn watch_project_scan(&mut self, cx: &mut Context<Picker<Self>>) {
+        if self.scan_watching || !self.scan_running(cx) {
+            return;
+        }
+        self.scan_watching = true;
+        let scan_complete = self.project.read(cx).wait_for_initial_scan(cx);
+        self._scan_watch = cx.spawn(async move |picker, cx| {
+            scan_complete.await;
+            picker
+                .update(cx, |picker, cx| {
+                    picker.delegate.scan_watching = false;
+                    picker.delegate.sync_loading(cx);
+                })
+                .ok();
+        });
     }
 
     pub(crate) fn set_previous_focus_handle(&mut self, previous_focus_handle: FocusHandle) {
@@ -410,8 +473,11 @@ impl SearchEverywhereDelegate {
             self.held_updates.push((source, Box::new(update)));
             return;
         }
-        self.apply_held_updates();
+        self.apply_held_updates(cx);
         self.apply_update(source, Box::new(update));
+        if source == Source::Files {
+            self.rebuild_file_rows(cx);
+        }
         self.rebuild_entries();
         cx.notify();
     }
@@ -424,9 +490,14 @@ impl SearchEverywhereDelegate {
         self.latest_search_has_results = true;
     }
 
-    fn apply_held_updates(&mut self) {
+    fn apply_held_updates(&mut self, cx: &App) {
+        let mut files_updated = false;
         for (source, update) in std::mem::take(&mut self.held_updates) {
             self.apply_update(source, update);
+            files_updated |= source == Source::Files;
+        }
+        if files_updated {
+            self.rebuild_file_rows(cx);
         }
     }
 
@@ -435,7 +506,9 @@ impl SearchEverywhereDelegate {
             return;
         }
         self.searching = false;
-        self.apply_held_updates();
+        self.sync_loading(cx);
+        self.watch_project_scan(cx);
+        self.apply_held_updates(cx);
         self.latest_search_has_results = true;
         self.rebuild_entries();
         cx.notify();
@@ -564,6 +637,7 @@ impl SearchEverywhereDelegate {
     fn clear_inactive_results(&mut self) {
         if !searches_files(self.tab) {
             self.results.files.clear();
+            self.results.file_rows.clear();
         }
         if symbol_scope(self.tab).is_none() {
             self.results.symbols.clear();
@@ -934,6 +1008,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
         self.cancel_flag = Arc::new(AtomicBool::new(false));
         self.held_updates.clear();
         self.searching = !self.query.is_empty();
+        self.sync_loading(cx);
         self.clear_inactive_results();
 
         if self.query.is_empty() {
@@ -1052,7 +1127,13 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     let action = command.action.boxed_clone();
                     let is_toggle = toggles::toggle_state(self, &*action, cx).is_some();
                     if !secondary && is_toggle {
-                        toggles::dispatch_toggle(&*action, &self.previous_focus_handle, window, cx);
+                        toggles::dispatch_toggle(
+                            &*action,
+                            &self.previous_focus_handle,
+                            &self.focus_handle,
+                            window,
+                            cx,
+                        );
                         cx.notify();
                         return;
                     }
@@ -1135,7 +1216,13 @@ impl PickerDelegate for SearchEverywhereDelegate {
     ) -> Option<Div> {
         Some(
             v_flex()
-                .child(query_row(editor, self.searching, window, cx))
+                .child(query_row(
+                    editor,
+                    self.loading.indicator_visible(),
+                    self.text_inset(),
+                    window,
+                    cx,
+                ))
                 .child(self.render_header(window, cx))
                 .child(Divider::horizontal()),
         )
@@ -1150,8 +1237,12 @@ impl PickerDelegate for SearchEverywhereDelegate {
     ) -> Option<Self::ListItem> {
         let entry = self.entries.get(index).copied()?;
         let is_header = matches!(entry, Entry::Header(_));
+        let selected = selected && !is_header;
         let content = match entry {
-            Entry::Header(section) => ListSubHeader::new(section.title()).into_any_element(),
+            Entry::Header(section) => Label::new(section.title())
+                .size(LabelSize::Small)
+                .color(Color::Placeholder)
+                .into_any_element(),
             Entry::More(_) => Label::new("more…")
                 .size(LabelSize::Small)
                 .color(Color::Placeholder)
@@ -1171,22 +1262,18 @@ impl PickerDelegate for SearchEverywhereDelegate {
                     cx,
                 ))
                 .into_any_element(),
-            Entry::Item(section, item_index) => self.render_item(section, item_index, cx)?,
+            Entry::Item(section, item_index) => {
+                self.render_item(section, item_index, selected, cx)?
+            }
         };
-        let selected = selected && !is_header;
         let fills = window_fills(cx);
         let pressed = light_fill(PRESSED_FILL_OPACITY, cx);
-        let row_padding = if is_header {
-            SUBHEADER_PADDING
-        } else {
-            ROW_PADDING
-        };
         Some(
             div()
                 .id(("search-everywhere-row", index))
                 .w_full()
                 .h(ROW_HEIGHT)
-                .px(ROW_INSET)
+                .px(self.row_inset())
                 .role(Role::ListBoxOption)
                 .aria_selected(selected)
                 .debug_selector(move || format!("search_everywhere_row-{index}"))
@@ -1202,7 +1289,7 @@ impl PickerDelegate for SearchEverywhereDelegate {
                         })
                         .size_full()
                         .min_w_0()
-                        .px(row_padding)
+                        .px(ROW_PADDING)
                         .rounded(GLASS_RADIUS_MEDIUM)
                         .when(selected, |this| this.bg(fills.open))
                         .when(!selected && !is_header, |this| {

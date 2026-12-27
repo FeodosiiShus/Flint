@@ -15,6 +15,7 @@ pub(crate) fn option_trigger_colored(
     Button::new(id, label)
         .style(ButtonStyle::Ghost)
         .size(ButtonSize::Medium)
+        .horizontal_padding(px(8.), px(8.))
         .natural_width()
         .truncate(true)
         .color(color)
@@ -26,10 +27,11 @@ pub(crate) fn option_trigger_colored(
         )
 }
 
-pub(super) fn model_trigger(id: &'static str, label: SharedString, with_chevron: bool) -> Button {
+pub(crate) fn model_trigger(id: &'static str, label: SharedString, with_chevron: bool) -> Button {
     let button = Button::new(id, label)
         .style(ButtonStyle::Ghost)
         .size(ButtonSize::Medium)
+        .horizontal_padding(px(8.), if with_chevron { px(8.) } else { px(0.) })
         .natural_width()
         .truncate(true)
         .color(Color::Default)

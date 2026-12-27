@@ -3,7 +3,7 @@ use gpui::{AnyView, DefiniteLength, Hsla, Transformation, radians};
 use super::button_like::{ButtonCommon, ButtonLike, ButtonSize, ButtonStyle};
 use crate::{
     ElevationIndex, Icon, IconWithIndicator, Indicator, SelectableButton, icon_button_icon_size,
-    icon_button_side, prelude::*, ui_density,
+    icon_button_side, prelude::*, strong_text, ui_density,
 };
 use crate::{IconName, IconSize, traits::transformable::Transformable as _};
 
@@ -20,7 +20,7 @@ pub struct IconButton {
     shape: IconButtonShape,
     icon: IconName,
     icon_size: IconSize,
-    icon_color: Color,
+    icon_color: Option<Color>,
     selected_icon: Option<IconName>,
     selected_icon_color: Option<Color>,
     selected_style: Option<ButtonStyle>,
@@ -38,7 +38,7 @@ impl IconButton {
             shape: IconButtonShape::Wide,
             icon,
             icon_size: IconSize::default(),
-            icon_color: Color::Default,
+            icon_color: None,
             selected_icon: None,
             selected_icon_color: None,
             selected_style: None,
@@ -61,11 +61,6 @@ impl IconButton {
     /// be the chevron that fits `open`.
     pub(crate) fn turning_chevron(mut self, open: bool) -> Self {
         self.turn = Some(open);
-        self
-    }
-
-    pub(super) fn debug_selector(mut self, selector: impl FnOnce() -> String) -> Self {
-        self.base.base = self.base.base.debug_selector(selector);
         self
     }
 
@@ -127,7 +122,12 @@ impl IconButton {
     }
 
     pub fn icon_color(mut self, icon_color: Color) -> Self {
-        self.icon_color = icon_color;
+        self.icon_color = Some(icon_color);
+        self
+    }
+
+    pub(crate) fn rest_background(mut self, background: Hsla) -> Self {
+        self.base = self.base.rest_background(background);
         self
     }
 
@@ -277,33 +277,36 @@ impl RenderOnce for IconButton {
     fn render(self, window: &mut Window, cx: &mut App) -> ButtonLike {
         let is_disabled = self.base.disabled;
         let is_selected = self.base.selected;
-        // The fill already says that it is open, so the icon keeps its colour.
-        let has_open_fill = is_selected
-            && self.selected_style.is_none()
-            && matches!(self.base.style, ButtonStyle::Ghost | ButtonStyle::Subtle);
 
         let icon = self
             .selected_icon
             .filter(|_| is_selected)
             .unwrap_or(self.icon);
 
+        let style = self
+            .selected_style
+            .filter(|_| is_selected)
+            .unwrap_or(self.base.style);
+        let rest_color = self.icon_color.unwrap_or_else(|| style.text_color(cx));
+        let selected_color = self.selected_icon_color.unwrap_or_else(|| {
+            if matches!(
+                style,
+                ButtonStyle::Ghost | ButtonStyle::Subtle | ButtonStyle::OutlinedCustom(_)
+            ) {
+                Color::Custom(strong_text(cx))
+            } else {
+                style.text_color(cx)
+            }
+        });
+
         let icon_color = if is_disabled {
             Color::Custom(cx.theme().colors().icon_disabled)
         } else if let Some(selected_style) = self.selected_style.filter(|_| is_selected) {
             Color::Custom(icon_foreground(selected_style.into(), cx))
-        } else if is_selected && !has_open_fill {
-            let selected_color = self.selected_icon_color.unwrap_or(Color::Selected);
+        } else if is_selected {
             Color::Custom(icon_foreground(selected_color, cx))
         } else {
-            let base_color = self
-                .selected_icon_color
-                .filter(|_| is_selected)
-                .unwrap_or(self.icon_color);
-            let base_color = match base_color {
-                Color::Default => self.base.style.text_color(cx),
-                color => color,
-            };
-            Color::Custom(icon_foreground(base_color, cx).opacity(self.alpha.unwrap_or(1.0)))
+            Color::Custom(icon_foreground(rest_color, cx).opacity(self.alpha.unwrap_or(1.0)))
         };
 
         let chrome_region = self.base.chrome_region;

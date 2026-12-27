@@ -10,7 +10,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Subscription, Task, WeakFocusHandle, deferred,
 };
 use settings::Settings as _;
-use ui::{IconButtonShape, ResizeHandle, Tooltip, prelude::*};
+use ui::{IconButtonShape, ResizeHandle, Tooltip, prelude::*, strong_text};
 use util::ResultExt as _;
 use workspace::TabBarSettings;
 
@@ -25,8 +25,8 @@ const MIN_SPLIT_PROPORTION: f32 = 0.1;
 const MAX_SPLIT_PROPORTION: f32 = 0.9;
 const FLOATING_TOOLBAR_TOP: f32 = 12.;
 const FLOATING_TOOLBAR_RIGHT: f32 = 12.;
-const FLOATING_TOOLBAR_VERTICAL_PADDING: f32 = 6.;
-const FLOATING_TOOLBAR_HORIZONTAL_PADDING: f32 = 6.;
+const FLOATING_TOOLBAR_VERTICAL_PADDING: f32 = 5.;
+const FLOATING_TOOLBAR_HORIZONTAL_PADDING: f32 = 5.;
 const FLOATING_TOOLBAR_HIDE_DELAY: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -580,6 +580,7 @@ impl Editor {
         };
         let divider = divider
             .line()
+            .full_length()
             .on_click(cx.listener(|editor, event: &ClickEvent, _, cx| {
                 if event.click_count() >= 2 {
                     editor.reset_preview_split_proportion(cx);
@@ -686,7 +687,7 @@ impl Editor {
             IconButton::new(layout.button_id(), layout.icon(vertical_split))
                 .icon_size(IconSize::Medium)
                 .icon_color(Color::Muted)
-                .selected_icon_color(Color::Default)
+                .selected_icon_color(Color::Custom(strong_text(cx)))
                 .toggle_state(layout == current_layout)
                 .tooltip(Tooltip::for_action_title_in(
                     layout.title(),

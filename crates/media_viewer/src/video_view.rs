@@ -292,10 +292,16 @@ impl VideoView {
     fn render_frame(frame: VideoFrame) -> AnyElement {
         match frame {
             #[cfg(target_os = "macos")]
-            VideoFrame::Surface(surface) => gpui::surface(surface)
-                .object_fit(ObjectFit::Contain)
-                .size_full()
-                .into_any_element(),
+            VideoFrame::Surface(surface) => {
+                let width = px(surface.get_width() as f32);
+                let height = px(surface.get_height() as f32);
+                gpui::surface(surface)
+                    .object_fit(ObjectFit::Contain)
+                    .size_full()
+                    .max_w(width)
+                    .max_h(height)
+                    .into_any_element()
+            }
             VideoFrame::Image(image) => img(image)
                 .object_fit(ObjectFit::Contain)
                 .max_w_full()
@@ -407,6 +413,7 @@ impl Render for VideoView {
                     local_path,
                     ui::waiting_color(cx),
                     "video-open-with-system",
+                    None,
                 ))
                 .into_any_element(),
             PlaybackStatus::Loading | PlaybackStatus::Ready => match frame {

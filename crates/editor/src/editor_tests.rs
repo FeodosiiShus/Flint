@@ -1211,7 +1211,7 @@ impl Render for BreadcrumbStripProbe {
 }
 
 #[gpui::test]
-fn test_the_bottom_breadcrumbs_end_2_px_above_their_strip(cx: &mut TestAppContext) {
+fn test_the_bottom_breadcrumbs_fill_their_strip(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
     update_test_editor_settings(cx, &|settings| {
         settings.toolbar.get_or_insert_default().breadcrumbs = Some(true);
@@ -1230,7 +1230,8 @@ fn test_the_bottom_breadcrumbs_end_2_px_above_their_strip(cx: &mut TestAppContex
     let row = cx
         .debug_bounds("breadcrumb_row")
         .expect("the names are painted");
-    assert_eq!(strip.bottom() - row.bottom(), px(2.));
+    assert_eq!(strip.bottom() - row.bottom(), px(0.));
+    assert_eq!(row.size.height, px(28.));
 }
 
 fn breadcrumb_segment_texts(editor: &Editor, cx: &App) -> Option<Vec<String>> {
@@ -38122,6 +38123,42 @@ async fn test_bookmark_toggling_with_label_with_multiple_selections(cx: &mut Tes
     ctx.assert_prompt_block_count(0);
     ctx.assert_bookmarked_file_count(0);
     ctx.assert_bookmark_rows(vec![]);
+}
+
+#[gpui::test]
+async fn test_long_prompt_field_grows_and_shrinks_its_block(cx: &mut TestAppContext) {
+    let mut ctx =
+        BookmarkTestContext::new("First line\nSecond line\nThird line\nFourth line", cx).await;
+    let long_question = "Should this commit also update the documentation, the changelog, and every example that mentions the old behaviour of the inline prompt field?";
+    ctx.toggle_bookmark_with_label();
+    ctx.draw_window();
+    let initial_height = ctx.prompt_blocks()[0].1;
+
+    ctx.cx.simulate_input(long_question);
+    ctx.draw_window();
+    let grown_height = ctx.prompt_blocks()[0].1;
+    assert!(
+        grown_height > initial_height,
+        "a long question wraps and grows the block: {initial_height} -> {grown_height}"
+    );
+
+    for _ in 0..long_question.chars().count() {
+        ctx.cx.simulate_keystrokes("backspace");
+    }
+    ctx.draw_window();
+    assert_eq!(
+        ctx.prompt_blocks()[0].1,
+        initial_height,
+        "clearing the field shrinks the block back"
+    );
+
+    ctx.cx.simulate_input(long_question);
+    ctx.draw_window();
+    assert_eq!(ctx.prompt_blocks()[0].1, grown_height);
+    ctx.cx.dispatch_action(menu::Confirm);
+    ctx.cx.run_until_parked();
+    ctx.assert_bookmark_labels(vec![(0, long_question)]);
+    ctx.assert_prompt_block_count(0);
 }
 
 #[gpui::test]

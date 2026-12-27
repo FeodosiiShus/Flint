@@ -12,17 +12,15 @@ use markdown::{
     ReadingStyle, ReadingTable,
 };
 use ui::{
-    ActiveTheme as _, Color, ContextMenu, FluentBuilder as _, GLASS_RADIUS_LARGE,
-    GLASS_RADIUS_MEDIUM, Label, LabelCommon as _, LabelSize, READING_BLOCK_GAP,
-    READING_CELL_PADDING_X, READING_CELL_PADDING_Y, READING_COLUMN_WIDTH, READING_HEADING_GAPS,
-    READING_HEADING_SCALE, READING_INLINE_CODE_HEIGHT, READING_INLINE_CODE_RESERVE,
-    READING_LARGE_HEADING_GAP, READING_LINE_HEIGHT, READING_LIST_GAP, READING_MARGIN,
-    READING_NARROW_MARGIN, READING_NARROW_TAB_WIDTH, READING_SURFACE_OPACITY, danger_color,
-    flat_card_fill, light_fill, raised_fill, rems, right_click_menu, separator_color, strong_text,
-    waiting_color,
+    ActiveTheme as _, Color, ContextMenu, FluentBuilder as _, GLASS_RADIUS_MEDIUM, Label,
+    LabelCommon as _, LabelSize, READING_BLOCK_GAP, READING_CELL_PADDING_X, READING_CELL_PADDING_Y,
+    READING_COLUMN_WIDTH, READING_HEADING_GAPS, READING_HEADING_SCALE, READING_INLINE_CODE_HEIGHT,
+    READING_INLINE_CODE_RESERVE, READING_LARGE_HEADING_GAP, READING_LINE_HEIGHT, READING_LIST_GAP,
+    READING_MARGIN, READING_NARROW_MARGIN, READING_NARROW_TAB_WIDTH, READING_SHEET_RADIUS,
+    READING_SURFACE_OPACITY, danger_color, flat_card_fill, light_fill, raised_fill, rems,
+    right_click_menu, separator_color, strong_text, waiting_color,
 };
 
-const READING_CELL_MAX_WIDTH: gpui::Pixels = px(320.);
 const READING_LIST_MARKER_WIDTH: gpui::Pixels = px(24.);
 const READING_WIDE_LIST_MARKER_WIDTH: gpui::Pixels = px(32.);
 const READING_INLINE_CODE_PADDING: gpui::Pixels = px(5.);
@@ -35,12 +33,13 @@ const READING_QUOTE_GAP: gpui::Pixels = px(8.);
 const READING_IMAGE_SPACING: gpui::Pixels = px(16.);
 const READING_RULE_SPACING: gpui::Pixels = px(24.);
 const READING_CALLOUT_FILL_OPACITY: f32 = 0.10;
+const READING_IMPORTANT_CALLOUT_FILL_OPACITY: f32 = 0.13;
 
 /// `style` with the measures of a page that is read. The conversation of an agent and the hints of
 /// the editor are drawn by the same element, and keep theirs.
 pub(crate) fn style(mut style: MarkdownStyle, cx: &App) -> MarkdownStyle {
     let line_height = relative(READING_LINE_HEIGHT);
-    let link = link_color(cx);
+    let link = ui::link_color(cx);
     let separator = separator_color(cx);
     style.base_text_style.line_height = line_height;
     style.paragraph_line_height = line_height;
@@ -124,11 +123,12 @@ pub(crate) fn style(mut style: MarkdownStyle, cx: &App) -> MarkdownStyle {
             header_fill: raised_fill(cx),
             header_text_color: Some(strong_text(cx)),
             corner_radius: GLASS_RADIUS_MEDIUM,
-            max_cell_width: Some(READING_CELL_MAX_WIDTH),
+            max_cell_width: None,
         },
         block_quote: ReadingBlockQuote {
             quote_fill: raised_fill(cx),
             fill_opacity: READING_CALLOUT_FILL_OPACITY,
+            important_fill_opacity: READING_IMPORTANT_CALLOUT_FILL_OPACITY,
             corner_radius: GLASS_RADIUS_MEDIUM,
             padding: READING_BOX_PADDING,
             margin: READING_BOX_MARGIN,
@@ -145,15 +145,6 @@ pub(crate) fn style(mut style: MarkdownStyle, cx: &App) -> MarkdownStyle {
         inline_code_height: READING_INLINE_CODE_HEIGHT,
     });
     style
-}
-
-fn link_color(cx: &App) -> Hsla {
-    let accent = cx.theme().colors().text_accent;
-    if cx.theme().appearance().is_light() {
-        accent
-    } else {
-        accent.blend(gpui::white().opacity(0.25))
-    }
 }
 
 /// The rendered document on its page, which scrolls, with the menu of a right click.
@@ -197,7 +188,7 @@ pub(crate) fn scroll_area(
             .py(margin)
             .bg(surface.opacity(READING_SURFACE_OPACITY))
             .when(is_narrow, |page| page.min_h_full())
-            .when(!is_narrow, |page| page.rounded(GLASS_RADIUS_LARGE))
+            .when(!is_narrow, |page| page.rounded(READING_SHEET_RADIUS))
             .child(text);
         div()
             .id("markdown-preview-scroll-container")

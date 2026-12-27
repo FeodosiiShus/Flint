@@ -4,13 +4,13 @@ use anyhow::Result;
 use editor::Editor;
 use fs::Fs;
 use gpui::{
-    Action, AnyView, AsyncWindowContext, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    Subscription, Task, WeakEntity,
+    Action, AnyElement, AnyView, AsyncWindowContext, Entity, EntityId, EventEmitter, FocusHandle,
+    Focusable, Subscription, Task, WeakEntity,
 };
 use language::Buffer;
 use project::{DiagnosticSummary, Project, ProjectPath, lsp_store::StaleDiagnostics};
 use settings::{IntoGpui, RegisterSetting, Settings};
-use ui::{PillTab, Spinner, Tooltip, prelude::*};
+use ui::{ButtonLink, PillTab, Spinner, Tooltip, prelude::*};
 use util::ResultExt;
 use workspace::{
     HideButtonSetting, Workspace,
@@ -22,7 +22,6 @@ use zed_actions::diagnostics::ToggleFileProblems;
 use crate::{
     DIAGNOSTICS_SUMMARY_UPDATE_DEBOUNCE, Deploy, IncludeWarnings, ProjectDiagnosticsEditor,
     ToggleDiagnosticsRefresh, ToggleWarnings, buffer_diagnostics::BufferDiagnosticsEditor,
-    toolbar_controls::action_link,
 };
 
 const PROJECT_DIAGNOSTICS_PANEL_KEY: &str = "ProjectDiagnosticsPanel";
@@ -624,11 +623,14 @@ impl ProjectDiagnosticsPanel {
         match self.no_problems_state(file_problems, cx) {
             Some(empty_state) => {
                 let action = empty_state.detail.map(|_| {
-                    action_link("problems-show-warnings", "Show warnings").on_click(cx.listener(
-                        |_, _, _, cx| {
+                    ButtonLink::action(
+                        "problems-show-warnings",
+                        "Show warnings",
+                        cx.listener(|_, _, _, cx| {
                             cx.set_global(IncludeWarnings(true));
-                        },
-                    ))
+                        }),
+                    )
+                    .into_any_element()
                 });
                 render_empty_state(empty_state, action)
                     .track_focus(&file_problems.view.focus_handle(cx))
@@ -639,7 +641,7 @@ impl ProjectDiagnosticsPanel {
     }
 }
 
-fn render_empty_state(empty_state: EmptyState, action: Option<Button>) -> Div {
+fn render_empty_state(empty_state: EmptyState, action: Option<AnyElement>) -> Div {
     let mut state = ui::EmptyState::new(empty_state.icon, empty_state.title);
     if let Some(detail) = empty_state.detail {
         state = state.detail(detail);
@@ -649,8 +651,6 @@ fn render_empty_state(empty_state: EmptyState, action: Option<Button>) -> Div {
     }
     v_flex()
         .size_full()
-        .px(px(16.))
-        .py(px(16.))
         .items_center()
         .justify_center()
         .child(state)
@@ -710,7 +710,7 @@ impl Render for ProblemsHeaderTabs {
                     ),
                     StaleDiagnostics::Unanswered => (
                         "May be outdated",
-                        Color::Warning,
+                        ui::waiting_color(cx),
                         "A language server did not check this project again. Restart it in Language Services",
                     ),
                 };
@@ -827,18 +827,21 @@ impl Panel for ProjectDiagnosticsPanel {
             } else {
                 PanelHeaderAction::new(
                     "refresh-diagnostics",
-                    IconName::ArrowCircle,
+                    IconName::GeneralRefresh,
                     "Refresh Diagnostics",
                     Box::new(ToggleDiagnosticsRefresh),
                 )
             });
         }
-        actions.push(PanelHeaderAction::new(
-            "toggle-warnings",
-            IconName::Warning,
-            "Toggle Warnings",
-            Box::new(ToggleWarnings),
-        ));
+        actions.push(
+            PanelHeaderAction::new(
+                "toggle-warnings",
+                IconName::Warning,
+                "Toggle Warnings",
+                Box::new(ToggleWarnings),
+            )
+            .toggled(IncludeWarnings::current(cx)),
+        );
         actions
     }
 }

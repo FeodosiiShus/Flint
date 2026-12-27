@@ -653,7 +653,7 @@ fn pixel_setting_parse_and_deref() {
 fn background_image_opacity_defaults_and_conversions() {
     assert_eq!(
         BackgroundImageOpacity::default(),
-        BackgroundImageOpacity(15)
+        BackgroundImageOpacity(26)
     );
     assert_eq!(BackgroundImageOpacity::MAX, 100);
     assert_eq!(BackgroundImageOpacity::from(42), BackgroundImageOpacity(42));

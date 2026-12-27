@@ -62,6 +62,9 @@ impl MarkdownPreview {
                 preview
                     .update(cx, |preview, cx| {
                         if preview.hovered_url != hovered_url {
+                            preview.hovered_link_label = hovered_url
+                                .as_ref()
+                                .map(|url| crate::reading_link_preview::link_preview_label(url));
                             preview.hovered_url = hovered_url;
                             cx.notify();
                         }

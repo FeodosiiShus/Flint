@@ -9,18 +9,18 @@ use smallvec::SmallVec;
 use crate::{
     ButtonMetrics, DynamicSpacing, ElevationIndex, HOVER_FILL_OPACITY, OPEN_FILL_OPACITY,
     PRESSED_FILL_OPACITY, danger_color, keyboard_focus_ring, light_fill, prelude::*, raised_fill,
-    ui_density,
+    strong_text, ui_density,
 };
 
 const TINT_FILL_OPACITY: f32 = 0.14;
 const TINT_HOVER_OPACITY: f32 = 0.2;
-const TINT_PRESSED_OPACITY: f32 = 0.26;
-const PRIMARY_HOVER_LIGHT: f32 = 0.1;
-const PRIMARY_PRESSED_SHADE: f32 = 0.14;
+const TINT_PRESSED_OPACITY: f32 = 0.27;
+const PRIMARY_HOVER_LIGHT: f32 = 0.12;
+const PRIMARY_PRESSED_SHADE: f32 = 0.16;
 const PRIMARY_FOCUS_LIGHT: f32 = 0.7;
 const PRIMARY_FOCUS_SHADE: f32 = 0.5;
-const STRONG_PRESSED_FILL_OPACITY: f32 = 0.18;
-pub(crate) const DISABLED_FILL_OPACITY: f32 = 0.04;
+pub(crate) const STRONG_PRESSED_FILL_OPACITY: f32 = 0.19;
+pub(crate) const DISABLED_FILL_OPACITY: f32 = 0.06;
 
 /// A trait for buttons that can be Selected. Enables setting the [`ButtonStyle`] of a button when it is selected.
 pub trait SelectableButton: Toggleable {
@@ -209,7 +209,7 @@ impl ButtonStyle {
                 rest: light_fill(OPEN_FILL_OPACITY, cx),
                 hover: light_fill(PRESSED_FILL_OPACITY, cx),
                 pressed: light_fill(STRONG_PRESSED_FILL_OPACITY, cx),
-                text: None,
+                text: Some(strong_text(cx)),
             },
             ButtonStyle::Danger | ButtonStyle::Tinted(TintColor::Error) => {
                 let danger = danger_color(cx);
@@ -227,7 +227,7 @@ impl ButtonStyle {
                     rest: transparent_black(),
                     hover: light_fill(HOVER_FILL_OPACITY, cx),
                     pressed: light_fill(PRESSED_FILL_OPACITY, cx),
-                    text: None,
+                    text: Some(cx.theme().colors().text_muted),
                 }
             }
             ButtonStyle::Transparent => ButtonFills {
@@ -242,6 +242,14 @@ impl ButtonStyle {
     /// The colour of the text on the button, unless its caller chooses one.
     pub(crate) fn text_color(self, cx: &App) -> Color {
         self.fills(cx).text.map_or(Color::Default, Color::Custom)
+    }
+
+    /// The colour of the text while the mouse is over the button, when it differs from rest.
+    pub(crate) fn hover_text_color(self, cx: &App) -> Option<Hsla> {
+        match self {
+            ButtonStyle::Ghost | ButtonStyle::Subtle => Some(strong_text(cx)),
+            _ => None,
+        }
     }
 
     /// Whether the button has a fill at rest, which shows that it can't be used.
@@ -288,6 +296,15 @@ impl ButtonSize {
     }
 }
 
+/// The colour of a button's text in its states.
+#[derive(Clone, Copy)]
+pub(super) struct ButtonTextColors {
+    pub rest: Hsla,
+    pub hover: Hsla,
+    pub pressed: Hsla,
+    pub focus: Hsla,
+}
+
 /// A button-like element that can be used to create a custom button when
 /// prebuilt buttons are not sufficient. Use this sparingly, as it is
 /// unconstrained and may make the UI feel less consistent.
@@ -303,6 +320,7 @@ pub struct ButtonLike {
     pub(super) selected_style: Option<ButtonStyle>,
     pub(super) hover_background: Option<Hsla>,
     pub(super) active_background: Option<Hsla>,
+    pub(super) rest_background: Option<Hsla>,
     pub(super) width: Option<DefiniteLength>,
     pub(super) height: Option<DefiniteLength>,
     tab_index: Option<isize>,
@@ -321,6 +339,7 @@ pub struct ButtonLike {
     pub(super) aria_role: Option<Role>,
     aria_expanded: Option<bool>,
     toggled: Option<bool>,
+    pub(super) text_colors: Option<ButtonTextColors>,
     tooltip: Option<Box<dyn Fn(&mut Window, &mut App) -> AnyView>>,
     hoverable_tooltip: Option<Box<dyn Fn(&mut Window, &mut App) -> AnyView>>,
     cursor_style: CursorStyle,
@@ -352,6 +371,7 @@ impl ButtonLike {
             selected_style: None,
             hover_background: None,
             active_background: None,
+            rest_background: None,
             width: None,
             height: None,
             size: ButtonSize::Default,
@@ -369,6 +389,7 @@ impl ButtonLike {
             aria_role: None,
             aria_expanded: None,
             toggled: None,
+            text_colors: None,
             tooltip: None,
             hoverable_tooltip: None,
             children: SmallVec::new(),
@@ -419,13 +440,13 @@ impl ButtonLike {
         self
     }
 
-    pub(crate) fn horizontal_padding(mut self, left: Pixels, right: Pixels) -> Self {
+    pub fn horizontal_padding(mut self, left: Pixels, right: Pixels) -> Self {
         self.padding_override = Some((left, right));
         self
     }
 
     /// Lets the button get narrower than its content, which then has to truncate itself.
-    pub(crate) fn shrinkable(mut self) -> Self {
+    pub fn shrinkable(mut self) -> Self {
         self.shrinkable = true;
         self
     }
@@ -437,6 +458,16 @@ impl ButtonLike {
 
     pub(crate) fn open_background(mut self, background: Hsla) -> Self {
         self.active_background = Some(background);
+        self
+    }
+
+    pub(super) fn text_colors(mut self, colors: ButtonTextColors) -> Self {
+        self.text_colors = Some(colors);
+        self
+    }
+
+    pub(super) fn rest_background(mut self, background: Hsla) -> Self {
+        self.rest_background = Some(background);
         self
     }
 
@@ -531,6 +562,9 @@ impl Toggleable for ButtonLike {
     fn toggle_state(mut self, selected: bool) -> Self {
         self.selected = selected;
         self.toggled = Some(selected);
+        if self.aria_expanded.is_some() {
+            self.aria_expanded = Some(selected);
+        }
         self
     }
 }
@@ -656,15 +690,29 @@ fn with_right_click<E: InteractiveElement>(
     })
 }
 
-impl RenderOnce for ButtonLike {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+struct ButtonAppearance {
+    style: ButtonStyle,
+    background: Hsla,
+    hover_background: Hsla,
+    pressed_background: Hsla,
+    text_colors: Option<ButtonTextColors>,
+    height: DefiniteLength,
+    gap: DefiniteLength,
+    corner_radius: Pixels,
+    horizontal_padding: Option<Pixels>,
+}
+
+impl ButtonLike {
+    fn appearance(&self, cx: &App) -> ButtonAppearance {
         let style = self
             .selected_style
             .filter(|_| self.selected)
             .unwrap_or(self.style);
         let fills = style.fills(cx);
         // What is open or chosen has a light fill of its own, which the mouse doesn't change.
-        let is_open = self.selected && self.selected_style.is_none() && !style.has_rest_fill();
+        let is_open = self.selected
+            && self.selected_style.is_none()
+            && (style == ButtonStyle::Field || !style.has_rest_fill());
         let open_background = self
             .active_background
             .unwrap_or_else(|| light_fill(OPEN_FILL_OPACITY, cx));
@@ -674,14 +722,13 @@ impl RenderOnce for ButtonLike {
         } else if is_open && style != ButtonStyle::Transparent {
             open_background
         } else {
-            fills.rest
+            self.rest_background.unwrap_or(fills.rest)
         };
         let hover_background = if is_open && style != ButtonStyle::Transparent {
             open_background
         } else {
             self.hover_background.unwrap_or(fills.hover)
         };
-
         let metrics = ButtonMetrics::for_size(self.size, ui_density(cx));
         let chrome_height = self
             .chrome_region
@@ -695,7 +742,33 @@ impl RenderOnce for ButtonLike {
             Some(gap) => DefiniteLength::from(gap),
             None => DefiniteLength::from(DynamicSpacing::Base04.rems(cx)),
         };
-        let corner_radius = self.corner_radius.unwrap_or(metrics.corner_radius);
+        ButtonAppearance {
+            style,
+            background,
+            hover_background,
+            pressed_background,
+            text_colors: self.text_colors,
+            height,
+            gap,
+            corner_radius: self.corner_radius.unwrap_or(metrics.corner_radius),
+            horizontal_padding: metrics.horizontal_padding,
+        }
+    }
+}
+
+impl RenderOnce for ButtonLike {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let ButtonAppearance {
+            style,
+            background,
+            hover_background,
+            pressed_background,
+            text_colors,
+            height,
+            gap,
+            corner_radius,
+            horizontal_padding,
+        } = self.appearance(cx);
 
         self.base
             .h_flex()
@@ -728,6 +801,9 @@ impl RenderOnce for ButtonLike {
                 this.track_focus(&focus_handle)
             })
             .font_ui(cx)
+            .when_some(text_colors.map(|colors| colors.rest), |this, color| {
+                this.text_color(color)
+            })
             .group("")
             .map(|this| match self.shrinkable {
                 true => this.flex_initial().min_w_0().overflow_hidden(),
@@ -751,18 +827,14 @@ impl RenderOnce for ButtonLike {
                     .when(rounding.bottom_left, |this| this.rounded_bl(corner_radius))
             })
             .gap(gap)
-            .map(|this| {
-                match (
-                    self.fixed_side,
-                    self.padding_override,
-                    metrics.horizontal_padding,
-                ) {
+            .map(
+                |this| match (self.fixed_side, self.padding_override, horizontal_padding) {
                     (Some(_), _, _) => this.px_0(),
                     (None, Some((left, right)), _) => this.pl(left).pr(right),
                     (None, None, Some(padding)) => this.px(padding),
                     (None, None, None) => this.px(DynamicSpacing::Base08.rems(cx)),
-                }
-            })
+                },
+            )
             .bg(background)
             // A theme may have a surface in the colour of a button, which glass clears.
             .when(style.has_rest_fill(), |this| this.keep_glass_fill())
@@ -776,9 +848,27 @@ impl RenderOnce for ButtonLike {
             .when(!self.disabled, |this| {
                 let focus_ring = keyboard_focus_ring(focus_ring_color(style, cx));
                 this.cursor(self.cursor_style)
-                    .hover(|hovered| hovered.bg(hover_background))
-                    .focus_visible(|focused| focused.shadow(vec![focus_ring]))
-                    .active(|active| active.bg(pressed_background))
+                    .hover(move |hovered| {
+                        let hovered = hovered.bg(hover_background);
+                        match text_colors {
+                            Some(colors) => hovered.text_color(colors.hover),
+                            None => hovered,
+                        }
+                    })
+                    .focus_visible(move |focused| {
+                        let focused = focused.shadow(vec![focus_ring]);
+                        match text_colors {
+                            Some(colors) => focused.text_color(colors.focus),
+                            None => focused,
+                        }
+                    })
+                    .active(move |active| {
+                        let active = active.bg(pressed_background);
+                        match text_colors {
+                            Some(colors) => active.text_color(colors.pressed),
+                            None => active,
+                        }
+                    })
             })
             .when_some(
                 self.on_right_click.filter(|_| !self.disabled),

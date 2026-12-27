@@ -34,7 +34,7 @@ use std::{ops::Range, sync::Arc, time::Duration};
 use std::{path::PathBuf, rc::Rc};
 use ui::{
     CopyButton, GatedSurface as _, POPOVER_CONTENT_PADDING, ReadyGate, Scrollbars, SurfaceMotion,
-    WithScrollbar, danger_color, prelude::*, theme_is_transparent, waiting_color,
+    WithScrollbar, danger_color, link_color, prelude::*, waiting_color,
 };
 use url::Url;
 use util::TryFutureExt;
@@ -77,6 +77,16 @@ pub fn hover_at(
             let settings = EditorSettings::get_global(cx);
             if !settings.hover_popover_sticky {
                 hide_hover(editor, cx);
+                return;
+            }
+
+            if let Some(mouse_position) = mouse_position
+                && editor
+                    .hover_state
+                    .mouse_within_popover_reach(mouse_position)
+            {
+                editor.hover_state.closest_mouse_distance = Some(px(0.0));
+                editor.hover_state.hiding_delay_task = None;
                 return;
             }
 
@@ -729,8 +739,36 @@ fn combine_hover_blocks(blocks: &[HoverBlock]) -> String {
     combined
 }
 
+fn starts_with_thematic_break(text: &str) -> bool {
+    let Some(line) = text.lines().find(|line| !line.trim().is_empty()) else {
+        return false;
+    };
+    let trimmed = line.trim_end();
+    let trimmed = trimmed.trim_start_matches(' ');
+    if line.len() - trimmed.len() > 3 {
+        return false;
+    }
+    let mut marker = None;
+    let mut count = 0;
+    for ch in trimmed.chars() {
+        match ch {
+            ' ' | '\t' => continue,
+            '-' | '*' | '_' => {
+                if marker.is_some_and(|marker| marker != ch) {
+                    return false;
+                }
+                marker = Some(ch);
+                count += 1;
+            }
+            _ => return false,
+        }
+    }
+    count >= 3
+}
+
 fn insert_hover_type_separator(markdown: String) -> String {
     let mut open_fence: Option<CodeFence> = None;
+    let mut last_fence_end: Option<usize> = None;
     let mut offset = 0;
     for line in markdown.split_inclusive('\n') {
         let trimmed = line.trim_end_matches(['\r', '\n']);
@@ -740,24 +778,32 @@ fn insert_hover_type_separator(markdown: String) -> String {
                 && fence.len >= open.len
                 && !fence.has_info
             {
-                let boundary = offset + line.len();
-                let rest = markdown[boundary..].trim_start_matches(['\r', '\n']);
-                if rest.trim().is_empty() {
-                    return markdown;
-                }
-                let head = markdown[..boundary].trim_end();
-                return format!("{head}\n\n---\n\n{rest}");
+                open_fence = None;
+                offset += line.len();
+                last_fence_end = Some(offset);
+                continue;
             }
         } else if !trimmed.trim().is_empty() {
             if let Some(fence) = parse_code_fence(trimmed) {
                 open_fence = Some(fence);
             } else {
-                return markdown;
+                break;
             }
         }
         offset += line.len();
     }
-    markdown
+    let Some(boundary) = last_fence_end else {
+        return markdown;
+    };
+    if open_fence.is_some() {
+        return markdown;
+    }
+    let rest = markdown[boundary..].trim_start_matches(['\r', '\n']);
+    if rest.trim().is_empty() || starts_with_thematic_break(rest) {
+        return markdown;
+    }
+    let head = markdown[..boundary].trim_end();
+    format!("{head}\n\n---\n\n{rest}")
 }
 
 enum BudgetFit {
@@ -989,11 +1035,7 @@ impl HoverState {
         !self.info_popovers.is_empty() || self.diagnostic_popover.is_some()
     }
 
-    pub fn is_mouse_getting_closer(&mut self, mouse_position: gpui::Point<Pixels>) -> bool {
-        if !self.visible() {
-            return false;
-        }
-
+    fn popover_bounds(&self) -> Vec<Bounds<Pixels>> {
         let mut popover_bounds = Vec::new();
         for info_popover in &self.info_popovers {
             if let Some(bounds) = info_popover.last_bounds.get() {
@@ -1005,14 +1047,44 @@ impl HoverState {
                 popover_bounds.push(bounds);
             }
         }
+        popover_bounds
+    }
 
+    fn popover_reach(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        Bounds::new(
+            gpui::point(
+                bounds.origin.x - HOVER_POPOVER_CLEARANCE,
+                bounds.origin.y - HOVER_POPOVER_CLEARANCE,
+            ),
+            gpui::size(
+                bounds.size.width + HOVER_POPOVER_CLEARANCE * 2.,
+                bounds.size.height + HOVER_POPOVER_CLEARANCE * 2.,
+            ),
+        )
+    }
+
+    pub fn mouse_within_popover_reach(&self, mouse_position: gpui::Point<Pixels>) -> bool {
+        self.popover_bounds()
+            .into_iter()
+            .map(Self::popover_reach)
+            .any(|bounds| bounds.contains(&mouse_position))
+    }
+
+    pub fn is_mouse_getting_closer(&mut self, mouse_position: gpui::Point<Pixels>) -> bool {
+        if !self.visible() {
+            return false;
+        }
+
+        let popover_bounds = self.popover_bounds();
         if popover_bounds.is_empty() {
             return false;
         }
 
         let distance = popover_bounds
-            .iter()
-            .map(|bounds| self.distance_from_point_to_bounds(mouse_position, *bounds))
+            .into_iter()
+            .map(|bounds| {
+                self.distance_from_point_to_bounds(mouse_position, Self::popover_reach(bounds))
+            })
             .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
             .unwrap_or(px(f32::MAX));
 
@@ -1306,7 +1378,7 @@ impl DiagnosticPopover {
                 Color::Custom(danger_color(cx)),
             ),
             DiagnosticSeverity::WARNING => (IconName::Warning, waiting_color(cx)),
-            DiagnosticSeverity::INFORMATION => (IconName::Info, Color::Accent),
+            DiagnosticSeverity::INFORMATION => (IconName::Info, Color::Custom(link_color(cx))),
             DiagnosticSeverity::HINT => (IconName::Info, Color::Placeholder),
             _ => (IconName::Info, Color::Placeholder),
         };
@@ -1330,11 +1402,6 @@ impl DiagnosticPopover {
                 .absolute()
                 .size_full(),
             )
-            // Don't draw the background color if the theme
-            // allows transparent surfaces.
-            .when(theme_is_transparent(cx), |this| {
-                this.bg(gpui::transparent_black())
-            })
             // Prevent a mouse move on the popover from being propagated to the editor,
             // because that would dismiss the popover.
             .on_mouse_move({
@@ -1414,15 +1481,19 @@ impl DiagnosticPopover {
                                 cx,
                             ),
                     )
-                    .child({
-                        let message = self
-                            .local_diagnostic
-                            .diagnostic
-                            .message
-                            .as_shared_string()
-                            .clone();
-                        CopyButton::new("copy-diagnostic", message).tooltip_label("Copy Diagnostic")
-                    }),
+                    .child(
+                        div().h(px(20.)).flex().items_center().child(
+                            CopyButton::new(
+                                "copy-diagnostic",
+                                self.local_diagnostic
+                                    .diagnostic
+                                    .message
+                                    .as_shared_string()
+                                    .clone(),
+                            )
+                            .tooltip_label("Copy Diagnostic"),
+                        ),
+                    ),
             );
         SurfaceMotion::TOOLTIP.present_when_ready(
             ("diagnostic-popover-motion", self.markdown.entity_id()),
@@ -3498,6 +3569,118 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn hover_popover_stays_while_mouse_crosses_the_gap(cx: &mut gpui::TestAppContext) {
+        init_test(cx, |_| {});
+        update_test_editor_settings(cx, &|settings| {
+            settings.hover_popover_enabled = Some(true);
+        });
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|settings, cx| {
+                settings.update_user_settings(cx, |settings| {
+                    settings.editor.hover_popover_sticky = Some(true);
+                    settings.editor.hover_popover_hiding_delay = Some(DelayMs(10));
+                });
+            });
+        });
+
+        let mut cx = EditorLspTestContext::new_rust(
+            lsp::ServerCapabilities {
+                hover_provider: Some(lsp::HoverProviderCapability::Simple(true)),
+                ..Default::default()
+            },
+            cx,
+        )
+        .await;
+        cx.set_state(indoc! {"
+            fn ˇtest() { println!(); }
+        "});
+        let hover_point = cx.display_point(indoc! {"
+            fn test() { printˇln!(); }
+        "});
+        let symbol_range = cx.lsp_range(indoc! {"
+            fn test() { «println!»(); }
+        "});
+        let mut requests =
+            cx.set_request_handler::<lsp::request::HoverRequest, _, _>(move |_, _, _| async move {
+                Ok(Some(lsp::Hover {
+                    contents: lsp::HoverContents::Markup(lsp::MarkupContent {
+                        kind: lsp::MarkupKind::Markdown,
+                        value: "some basic docs".to_string(),
+                    }),
+                    range: Some(symbol_range),
+                }))
+            });
+        cx.update_editor(|editor, window, cx| {
+            let snapshot = editor.snapshot(window, cx);
+            let anchor = snapshot
+                .buffer_snapshot()
+                .anchor_before(hover_point.to_offset(&snapshot, Bias::Left));
+            hover_at(editor, Some(anchor), None, window, cx)
+        });
+        cx.background_executor
+            .advance_clock(Duration::from_millis(get_hover_popover_delay(&cx) + 100));
+        requests.next().await;
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+
+        let (editor_bounds, popover_bounds) = cx.update_editor(|editor, _, _| {
+            let editor_bounds = editor.last_bounds.expect("editor is laid out");
+            let text_bottom = editor
+                .last_position_map
+                .as_ref()
+                .expect("editor position map")
+                .text_hitbox
+                .bounds
+                .bottom();
+            let popover_bounds = Bounds::new(
+                gpui::point(editor_bounds.left() + px(40.), text_bottom + px(20.)),
+                gpui::size(px(120.), px(40.)),
+            );
+            editor
+                .hover_state
+                .info_popovers
+                .first()
+                .unwrap()
+                .last_bounds
+                .set(Some(popover_bounds));
+            (editor_bounds, popover_bounds)
+        });
+        assert!(editor_bounds.bottom() > popover_bounds.bottom() + px(20.));
+
+        let word_point = gpui::point(
+            popover_bounds.left() + px(20.),
+            popover_bounds.bottom() + px(10.),
+        );
+        let gap_point = gpui::point(
+            popover_bounds.left() + px(20.),
+            popover_bounds.bottom() + px(2.),
+        );
+        cx.simulate_mouse_move(word_point, None, gpui::Modifiers::none());
+        cx.simulate_mouse_move(gap_point, None, gpui::Modifiers::none());
+        cx.background_executor
+            .advance_clock(Duration::from_millis(50));
+        cx.background_executor.run_until_parked();
+        cx.editor(|editor, _, _| {
+            assert!(
+                editor.hover_state.visible(),
+                "the popover stays while the mouse crosses the 4 px gap"
+            );
+        });
+
+        cx.simulate_mouse_move(popover_bounds.center(), None, gpui::Modifiers::none());
+        cx.background_executor
+            .advance_clock(Duration::from_millis(50));
+        cx.background_executor.run_until_parked();
+        cx.editor(|editor, _, _| {
+            assert!(
+                editor.hover_state.visible(),
+                "the popover stays once the mouse is on it"
+            );
+        });
+    }
+
+    #[gpui::test]
     async fn test_hover_popover_cancel_hide_on_rehover(cx: &mut gpui::TestAppContext) {
         init_test(cx, |_| {});
         update_test_editor_settings(cx, &|settings| {
@@ -3695,6 +3878,23 @@ mod tests {
         assert_eq!(insert_hover_type_separator(markdown.clone()), markdown);
         let code_only = "```rust\nfn sample() {}\n```\n".to_string();
         assert_eq!(insert_hover_type_separator(code_only.clone()), code_only);
+    }
+
+    #[test]
+    fn test_hover_type_separator_skips_all_leading_fences() {
+        let markdown =
+            "```typescript\nsrc/app.ts\n```\n\n```typescript\nfunction f(): void\n```\n\nDocs."
+                .to_string();
+        assert_eq!(
+            insert_hover_type_separator(markdown),
+            "```typescript\nsrc/app.ts\n```\n\n```typescript\nfunction f(): void\n```\n\n---\n\nDocs."
+        );
+    }
+
+    #[test]
+    fn test_hover_type_separator_keeps_an_existing_rule() {
+        let markdown = "```rust\nfn a() {}\n```\n\n---\n\nDocs.".to_string();
+        assert_eq!(insert_hover_type_separator(markdown.clone()), markdown);
     }
 }
 

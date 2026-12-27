@@ -34,6 +34,51 @@ pub(crate) fn render_wrap_code_block_button(
         })
 }
 
+pub(crate) fn render_code_block_fold_row(
+    id: usize,
+    line_count: usize,
+    visible_lines: usize,
+    folded: bool,
+    markdown: Entity<Markdown>,
+) -> impl IntoElement {
+    let (icon, label) = if folded {
+        (
+            IconName::ChevronDown,
+            format!(
+                "Show {} more lines",
+                line_count.saturating_sub(visible_lines)
+            ),
+        )
+    } else {
+        (IconName::ChevronUp, "Show less".to_string())
+    };
+
+    h_flex()
+        .id(("code-block-fold", id))
+        .debug_selector(move || format!("markdown-code-block-fold-{id}"))
+        .h(px(28.))
+        .gap(px(6.))
+        .items_center()
+        .line_height(relative(18. / 12.))
+        .cursor_pointer()
+        .child(
+            Icon::new(icon)
+                .size(IconSize::Medium)
+                .color(Color::Placeholder),
+        )
+        .child(
+            Label::new(label)
+                .size(LabelSize::Custom(rems(12. / 15.)))
+                .color(Color::Placeholder),
+        )
+        .on_click(move |_, _window, cx| {
+            markdown.update(cx, |markdown, cx| {
+                markdown.toggle_code_block_expanded(id);
+                cx.notify();
+            });
+        })
+}
+
 pub(crate) fn render_copy_code_block_button(
     id: usize,
     code: String,

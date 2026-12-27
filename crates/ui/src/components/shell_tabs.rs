@@ -1,13 +1,11 @@
-use gpui::{
-    AnyElement, Hsla, Interactivity, MouseButton, Rgba, Role, Stateful, linear_color_stop,
-    linear_gradient,
-};
+use gpui::{AnyElement, Hsla, Interactivity, MouseButton, Rgba, Role, Stateful};
 use smallvec::SmallVec;
 
 use crate::prelude::*;
 use crate::{
     CloseButtonSize, GLASS_RADIUS_XSMALL, IconButton, IconButtonShape, PILL_TAB_HEIGHT,
-    PILL_TAB_PADDING, PILL_TAB_RADIUS, strong_text, window_fills,
+    PILL_TAB_PADDING, PILL_TAB_RADIUS, PRESSED_FILL_OPACITY, keyboard_focus_ring, light_fill,
+    strong_text, window_fills,
 };
 
 const SIDE_TAB_HEIGHT: Pixels = px(24.);
@@ -20,8 +18,6 @@ const PILL_TAB_GROUP: &str = "pill-tab";
 /// How far a button in the [`TabCloseSlot`] reaches beyond the room it takes, on each side. The
 /// gap to the name and the padding of the tab absorb it, at every icon scale.
 const CLOSE_SLOT_OVERHANG: Pixels = px(3.);
-/// Over how far the name fades out before the cross that lies on it.
-const CLOSE_FADE_WIDTH: Pixels = px(12.);
 /// How far past the middle of a tab the cross that lies over its name starts at the least, so
 /// that a click in the middle opens the tab.
 const CROSS_CLEARANCE: Pixels = px(4.);
@@ -83,11 +79,13 @@ impl RenderOnce for SideTab {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus_color = cx.theme().colors().border_focused;
         let color = side_tab_label_color(self.selected, cx);
+        let hover_color = Color::Muted.color(cx);
         let count = (self.count > 0).then(|| {
             Label::new(self.count.to_string())
                 .size(LabelSize::Small)
                 .color(self.count_color)
         });
+        let padding = SIDE_TAB_OUTLINE_PADDING + TAB_FOCUS_BORDER;
 
         self.base
             .flex()
@@ -95,17 +93,19 @@ impl RenderOnce for SideTab {
             .items_center()
             .h(SIDE_TAB_HEIGHT)
             .gap(SIDE_TAB_COUNT_GAP)
-            .px(SIDE_TAB_OUTLINE_PADDING)
-            .mx(-(SIDE_TAB_OUTLINE_PADDING + TAB_FOCUS_BORDER))
-            .border_1()
-            .border_color(gpui::transparent_black())
+            .px(padding)
+            .mx(-padding)
             .rounded(GLASS_RADIUS_XSMALL)
+            .text_color(color.color(cx))
+            .when(!self.selected, |this| {
+                this.hover(move |style| style.text_color(hover_color))
+            })
             .cursor_pointer()
-            .focus_visible(move |style| style.border_color(focus_color))
+            .focus_visible(move |style| style.shadow(vec![keyboard_focus_ring(focus_color)]))
             .role(Role::Tab)
             .aria_label(self.label.clone())
             .aria_selected(self.selected)
-            .child(Label::new(self.label).color(color))
+            .child(self.label)
             .children(count)
     }
 }
@@ -201,33 +201,18 @@ impl TabCloseSlot {
     }
 
     /// The content over the end of the name, as far from the edge as in a slot with room of its
-    /// own. `fill` is the opaque colour of the hovered tab.
-    fn into_overlay(self, fill: Hsla) -> Option<Div> {
+    /// own.
+    fn into_overlay(self) -> Option<Div> {
         let side = self.side();
         let at_start = self.at_start;
         let content = self.content?;
-        let edge = PILL_TAB_PADDING - CLOSE_SLOT_OVERHANG - TAB_FOCUS_BORDER;
-        let (from, to) = if at_start {
-            (fill, fill.opacity(0.))
-        } else {
-            (fill.opacity(0.), fill)
-        };
-        let fade = div()
-            .flex_none()
-            .w(CLOSE_FADE_WIDTH)
-            .h(side)
-            .bg(linear_gradient(
-                90.,
-                linear_color_stop(from, 0.),
-                linear_color_stop(to, 1.),
-            ));
+        let edge = PILL_TAB_PADDING - CLOSE_SLOT_OVERHANG;
         let button = div()
             .flex_none()
             .size(side)
             .flex()
             .items_center()
             .justify_center()
-            .bg(fill)
             .child(content);
         let overlay = div()
             .absolute()
@@ -237,9 +222,9 @@ impl TabCloseSlot {
             .items_center()
             .visible_on_hover(PILL_TAB_GROUP);
         Some(if at_start {
-            overlay.left(edge).child(button).child(fade)
+            overlay.left(edge).child(button)
         } else {
-            overlay.right(edge).child(fade).child(button)
+            overlay.right(edge).child(button)
         })
     }
 }
@@ -255,7 +240,6 @@ pub struct PillTab {
     base: Stateful<Div>,
     selected: bool,
     tint: Option<Hsla>,
-    backdrop: Option<Hsla>,
     shrinkable: bool,
     end_slot: Option<AnyElement>,
     close_slot: Option<TabCloseSlot>,
@@ -268,7 +252,6 @@ impl PillTab {
             base: focusable_tab(id.into()),
             selected: false,
             tint: None,
-            backdrop: None,
             shrinkable: false,
             end_slot: None,
             close_slot: None,
@@ -279,12 +262,6 @@ impl PillTab {
     /// A colour the tab keeps also while it isn't open, such as the green of a test file.
     pub fn tint(mut self, tint: impl Into<Option<Hsla>>) -> Self {
         self.tint = tint.into();
-        self
-    }
-
-    /// What is behind the row of tabs, if it isn't the background of a tab bar.
-    pub fn backdrop(mut self, backdrop: Hsla) -> Self {
-        self.backdrop = Some(backdrop);
         self
     }
 
@@ -371,31 +348,24 @@ impl RenderOnce for PillTab {
             let hover = window_fills(cx).hover;
             Some(self.tint.map_or(hover, |tint| layered(tint, hover)))
         };
-        let backdrop = self
-            .backdrop
-            .unwrap_or(cx.theme().colors().tab_bar_background);
-        let under_cross = hovered.map_or(backdrop, |fill| layered(backdrop, fill));
-        let min_width = slot_under_mouse.as_ref().map(TabCloseSlot::min_tab_width);
-        let overlay = slot_under_mouse.and_then(|slot| slot.into_overlay(under_cross));
+        let min_width = slot_under_mouse
+            .as_ref()
+            .filter(|_| !self.shrinkable)
+            .map(TabCloseSlot::min_tab_width);
+        let overlay = slot_under_mouse.and_then(|slot| slot.into_overlay());
 
         self.base
             .group(PILL_TAB_GROUP)
             .flex()
             .map(|this| match self.shrinkable {
-                true => this
-                    .flex_grow_1()
-                    .flex_shrink_1()
-                    .min_w_0()
-                    .justify_center(),
+                true => this.flex_shrink_1().min_w(px(120.)).justify_center(),
                 false => this.flex_none(),
             })
             .when_some(min_width, |this, width| this.min_w(width).justify_center())
             .items_center()
             .h(PILL_TAB_HEIGHT)
-            .px(PILL_TAB_PADDING - TAB_FOCUS_BORDER)
+            .px(PILL_TAB_PADDING)
             .gap(TAB_CONTENT_GAP)
-            .border_1()
-            .border_color(gpui::transparent_black())
             .rounded(PILL_TAB_RADIUS)
             .cursor_pointer()
             .fade_hover_within(std::time::Duration::ZERO)
@@ -404,7 +374,7 @@ impl RenderOnce for PillTab {
                 Some(fill) => style.bg(fill),
                 None => style,
             })
-            .focus_visible(move |style| style.border_color(focus_color))
+            .focus_visible(move |style| style.shadow(vec![keyboard_focus_ring(focus_color)]))
             .role(Role::Tab)
             .aria_selected(self.selected)
             .children(leading_slot)
@@ -425,9 +395,9 @@ pub fn tab_row_button(button: IconButton, cx: &App) -> IconButton {
         .box_size(PILL_TAB_HEIGHT)
         .corner_radius(PILL_TAB_RADIUS)
         .icon_color(Color::Muted)
-        .selected_icon_color(Color::Default)
+        .selected_icon_color(Color::Custom(strong_text(cx)))
         .hover_background(fills.hover)
-        .active_background(fills.open)
+        .active_background(light_fill(PRESSED_FILL_OPACITY, cx))
 }
 
 /// A tab the keyboard can reach. A click on it leaves the focus where it was.

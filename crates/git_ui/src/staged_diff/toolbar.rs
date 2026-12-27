@@ -1,4 +1,5 @@
 use super::StagedDiff;
+use crate::diff_hunk_toolbar::{ToolbarWidth, more_actions_popover};
 use editor::actions::{GoToHunk, GoToPreviousHunk};
 use git::{Commit, UnstageAll, UnstageAndNext};
 use gpui::{
@@ -6,15 +7,20 @@ use gpui::{
     Window,
 };
 use ui::{DiffStat, KeyBinding, Tooltip, prelude::*};
-use workspace::{ItemHandle, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, Workspace};
+use util::ResultExt as _;
+use workspace::{ItemHandle, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView};
 
 pub struct StagedDiffToolbar {
     staged_diff: Option<WeakEntity<StagedDiff>>,
+    width: ToolbarWidth,
 }
 
 impl StagedDiffToolbar {
-    pub fn new(_: &Workspace, _: &mut Context<Self>) -> Self {
-        Self { staged_diff: None }
+    pub fn new(_: &mut Context<Self>) -> Self {
+        Self {
+            staged_diff: None,
+            width: ToolbarWidth::new(),
+        }
     }
 
     fn staged_diff(&self, _: &App) -> Option<Entity<StagedDiff>> {
@@ -79,10 +85,21 @@ impl ToolbarItemView for StagedDiffToolbar {
         _cx: &mut Context<Self>,
     ) {
     }
+
+    fn toolbar_width_changed(
+        &mut self,
+        width: gpui::Pixels,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.width.update(width) {
+            cx.notify();
+        }
+    }
 }
 
 impl Render for StagedDiffToolbar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(staged_diff) = self.staged_diff(cx) else {
             return div();
         };
@@ -92,10 +109,28 @@ impl Render for StagedDiffToolbar {
         let diff = staged_diff.read(cx).diff.read(cx);
         let (additions, deletions) = diff.calculate_changed_lines(cx);
         let is_multibuffer_empty = diff.multibuffer().read(cx).is_empty();
+        let is_narrow = self.width.is_narrow();
+        let menu_toolbar = cx.entity().downgrade();
+        let menu_unstage_all = button_states.unstage_all;
+        let more_actions = more_actions_popover("staged-diff-more-actions", move |mut menu| {
+            if menu_unstage_all {
+                let menu_toolbar = menu_toolbar.clone();
+                menu = menu.entry("Unstage All", None, move |_, cx| {
+                    menu_toolbar
+                        .update(cx, |this, cx| this.unstage_all(cx))
+                        .log_err();
+                });
+            }
+            let menu_toolbar = menu_toolbar.clone();
+            menu.entry("Commit", None, move |window, cx| {
+                menu_toolbar
+                    .update(cx, |this, cx| this.dispatch_action(&Commit, window, cx))
+                    .log_err();
+            })
+        });
 
         h_flex()
             .gap(px(16.))
-            .flex_wrap()
             .justify_between()
             .when(!is_multibuffer_empty, |this| {
                 this.child(DiffStat::new(
@@ -162,28 +197,32 @@ impl Render for StagedDiffToolbar {
                         )
                     }),
             )
-            .child(
-                Button::new("unstage-all", "Unstage All")
-                    .width(px(80.))
-                    .disabled(!button_states.unstage_all)
-                    .tooltip(Tooltip::for_action_title_in(
-                        "Unstage All Changes",
-                        &UnstageAll,
-                        &focus_handle,
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| this.unstage_all(cx))),
-            )
-            .child(
-                Button::new("commit", "Commit")
-                    .key_binding(KeyBinding::for_action_in(&Commit, &focus_handle, cx))
-                    .tooltip(Tooltip::for_action_title_in(
-                        "Commit",
-                        &Commit,
-                        &focus_handle,
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.dispatch_action(&Commit, window, cx);
-                    })),
-            )
+            .when(!is_narrow, |this| {
+                this.debug_selector(|| "staged-diff-wide-actions".into())
+                    .child(
+                        Button::new("unstage-all", "Unstage All")
+                            .width(px(84.))
+                            .disabled(!button_states.unstage_all)
+                            .tooltip(Tooltip::for_action_title_in(
+                                "Unstage All Changes",
+                                &UnstageAll,
+                                &focus_handle,
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| this.unstage_all(cx))),
+                    )
+                    .child(
+                        Button::new("commit", "Commit")
+                            .key_binding(KeyBinding::for_action_in(&Commit, &focus_handle, cx))
+                            .tooltip(Tooltip::for_action_title_in(
+                                "Commit",
+                                &Commit,
+                                &focus_handle,
+                            ))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.dispatch_action(&Commit, window, cx);
+                            })),
+                    )
+            })
+            .when(is_narrow, |this| this.child(more_actions))
     }
 }

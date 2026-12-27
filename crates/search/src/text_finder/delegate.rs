@@ -33,11 +33,10 @@ use std::{ops::Range, time::Duration};
 
 use collections::{HashMap, HashSet};
 use editor::{Editor, MultiBufferSnapshot, PathKey, multibuffer_context_lines};
-use file_icons::FileIcons;
 use futures::StreamExt;
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, DismissEvent, EntityId, HighlightStyle, Modifiers,
-    StyledText, Task, TextStyle, prelude::*,
+    AnyElement, App, AppContext, AsyncApp, DismissEvent, EntityId, HighlightStyle, StyledText,
+    Task, TextStyle, prelude::*,
 };
 use gpui::{Entity, FocusHandle, WeakEntity};
 use language::{Buffer, Language, LanguageAwareStyling};
@@ -48,14 +47,13 @@ use settings::Settings;
 use smol::future::yield_now;
 use text::Anchor;
 use theme_settings::ThemeSettings;
-use ui::{Divider, ListItem, Tooltip, prelude::*, text_for_keystroke};
+use ui::{Divider, Tooltip, prelude::*};
 use util::ResultExt;
 use workspace::SplitDirection;
 use workspace::Workspace;
-use workspace::item::ItemSettings;
 use workspace::pane::Pane;
 
-use super::{Fold, SearchMatch, Unfold};
+use super::SearchMatch;
 use crate::project_search::{ActiveSettings, ProjectSearch};
 use crate::{ProjectSearchView, SearchOption, SearchOptions};
 
@@ -83,7 +81,6 @@ pub struct Delegate {
     /// When `is_ready` there is not a search in progress
     pub(crate) in_progress_search: InProgressSearch,
     pub(crate) unique_files: HashSet<ProjectPath>,
-    pub(crate) match_counts: HashMap<ProjectPath, usize>,
     /// Largest line number across [`Self::matches`], used to size the line-number
     /// column so every row's number right-aligns to the widest one. Recomputed in
     /// [`Delegate::rebuild_entries`].
@@ -112,8 +109,12 @@ impl PartialEq<SearchMatch> for SelectedMatch {
     }
 }
 
+#[derive(Debug)]
 pub(crate) enum Entry {
-    Header(ProjectPath),
+    Header {
+        path: ProjectPath,
+        match_count: usize,
+    },
     Match(usize),
     Separator,
 }
@@ -328,7 +329,6 @@ impl Delegate {
                 imported_from_project_search,
                 in_progress_search,
                 unique_files: HashSet::default(),
-                match_counts: HashMap::default(),
                 max_line_number: 0,
                 selected_matches: Vec::new(),
                 collapsed_paths: HashSet::default(),
@@ -378,26 +378,37 @@ impl Delegate {
 
         let mut entries = Vec::with_capacity(self.matches.len());
         let mut last_path: Option<&ProjectPath> = None;
+        let mut current_header = None;
+        let mut current_count = 0usize;
         for (match_index, search_match) in self.matches.iter().enumerate() {
             if last_path != Some(&search_match.path) {
+                if let Some(header_index) = current_header
+                    && let Entry::Header { match_count, .. } = &mut entries[header_index]
+                {
+                    *match_count = current_count;
+                }
                 if last_path.is_some() {
                     entries.push(Entry::Separator);
                 }
-                entries.push(Entry::Header(search_match.path.clone()));
+                current_header = Some(entries.len());
+                entries.push(Entry::Header {
+                    path: search_match.path.clone(),
+                    match_count: 0,
+                });
                 last_path = Some(&search_match.path);
+                current_count = 0;
             }
             if !self.collapsed_paths.contains(&search_match.path) {
                 entries.push(Entry::Match(match_index));
             }
+            current_count += 1;
+        }
+        if let Some(header_index) = current_header
+            && let Entry::Header { match_count, .. } = &mut entries[header_index]
+        {
+            *match_count = current_count;
         }
         self.entries = entries;
-        self.match_counts.clear();
-        for search_match in &self.matches {
-            *self
-                .match_counts
-                .entry(search_match.path.clone())
-                .or_default() += 1;
-        }
         self.max_line_number = self
             .matches
             .iter()
@@ -438,7 +449,7 @@ impl Delegate {
                 .matches
                 .get(*match_index)
                 .map(|search_match| search_match.path.clone()),
-            Some(Entry::Header(path)) => Some(path.clone()),
+            Some(Entry::Header { path, .. }) => Some(path.clone()),
             Some(Entry::Separator) | None => None,
         };
         let Some(path) = path else {
@@ -451,7 +462,9 @@ impl Delegate {
         self.toggle_group_collapsed(&path);
 
         if let Some(index) = self.entries.iter().position(|entry| match entry {
-            Entry::Header(header_path) => collapsed && *header_path == path,
+            Entry::Header {
+                path: header_path, ..
+            } => collapsed && *header_path == path,
             Entry::Match(match_index) => {
                 !collapsed
                     && self
@@ -487,7 +500,7 @@ impl Delegate {
     fn search_match_for_entry(&self, ix: usize) -> Option<&SearchMatch> {
         match self.entries.get(ix)? {
             Entry::Match(match_index) => self.matches.get(*match_index),
-            Entry::Header(_) | Entry::Separator => None,
+            Entry::Header { .. } | Entry::Separator => None,
         }
     }
 
@@ -740,6 +753,18 @@ impl PickerDelegate for Delegate {
         "Search all files…".into()
     }
 
+    fn no_matches_text(&self, _window: &mut Window, cx: &mut App) -> Option<SharedString> {
+        let empty = self
+            .query_editor
+            .as_ref()
+            .is_none_or(|editor| editor.read(cx).text(cx).is_empty());
+        Some(if empty {
+            SharedString::new_static("Type to search in all files")
+        } else {
+            SharedString::new_static("No matches")
+        })
+    }
+
     fn searchbar_trailer(
         &self,
         _window: &mut Window,
@@ -814,7 +839,7 @@ impl PickerDelegate for Delegate {
             picker::PickerAction::separator(),
             picker::PickerAction::button(
                 if self.selected_matches.len() > 1 {
-                    "Open Multiple"
+                    "Open multiple"
                 } else {
                     "Open File"
                 },
@@ -831,7 +856,7 @@ impl PickerDelegate for Delegate {
     fn can_select(&self, ix: usize, _window: &mut Window, _cx: &mut Context<Picker<Self>>) -> bool {
         match self.entries.get(ix) {
             Some(Entry::Match(_)) => true,
-            Some(Entry::Header(path)) => self.collapsed_paths.contains(path),
+            Some(Entry::Header { path, .. }) => self.collapsed_paths.contains(path),
             Some(Entry::Separator) | None => false,
         }
     }
@@ -1074,136 +1099,9 @@ impl PickerDelegate for Delegate {
     }
 }
 
-impl Delegate {
-    fn render_match_impl(
-        &self,
-        ix: usize,
-        selected: bool,
-        checkbox: Option<AnyElement>,
-        _: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) -> Option<AnyElement> {
-        match self.entries.get(ix)? {
-            Entry::Separator => Some(div().into_any_element()),
-            Entry::Header(path) => {
-                let path_style = self.project(cx).read(cx).path_style(cx);
-                let file_name = path
-                    .path
-                    .file_name()
-                    .map(|name| name.to_string())
-                    .unwrap_or_default();
-                let directory = path
-                    .path
-                    .parent()
-                    .map(|parent| parent.display(path_style))
-                    .map(SharedString::new)
-                    .unwrap_or_default();
-                let file_icon = ItemSettings::get_global(cx)
-                    .file_icons
-                    .then(|| FileIcons::get_icon(path.path.as_std_path(), cx))
-                    .flatten()
-                    .map(|icon| {
-                        Icon::from_path(icon)
-                            .color(Color::Muted)
-                            .size(IconSize::Medium)
-                    });
-                let is_collapsed = self.collapsed_paths.contains(path);
-                let match_count = self.match_counts.get(path).copied().unwrap_or(0);
-                let picker = cx.entity();
-                let toggle_path = path.clone();
-                let tooltip_focus_handle = self.focus_handle.clone();
-
-                Some(
-                    ListItem::new(ix)
-                        .rounded()
-                        .horizontal_padding(px(8.), px(8.))
-                        .toggle_state(selected)
-                        .toggle(!is_collapsed)
-                        .on_toggle(move |event, _window, cx| {
-                            picker.update(cx, |picker, cx| {
-                                if event.modifiers().alt {
-                                    picker.delegate.toggle_all_collapsed(cx);
-                                } else {
-                                    picker.delegate.toggle_group_collapsed(&toggle_path);
-                                    cx.notify();
-                                }
-                            });
-                        })
-                        .tooltip(move |_window, cx| {
-                            let (label, action): (_, &dyn gpui::Action) = if is_collapsed {
-                                ("Unfold", &Unfold)
-                            } else {
-                                ("Fold", &Fold)
-                            };
-                            Tooltip::with_meta_in(
-                                label,
-                                Some(action),
-                                format!(
-                                    "{} to toggle all",
-                                    text_for_keystroke(&Modifiers::alt(), "click", cx)
-                                ),
-                                &tooltip_focus_handle,
-                                cx,
-                            )
-                        })
-                        .when_some(file_icon, |this, icon| this.start_slot(icon))
-                        .child(Label::new(file_name))
-                        .when(!directory.is_empty(), |this| {
-                            this.child(
-                                Label::new(directory)
-                                    .size(LabelSize::Small)
-                                    .color(Color::Placeholder)
-                                    .truncate_start(),
-                            )
-                        })
-                        .end_slot(
-                            Label::new(match_count.to_string())
-                                .size(LabelSize::Small)
-                                .color(Color::Placeholder),
-                        )
-                        .into_any_element(),
-                )
-            }
-            Entry::Match(match_index) => {
-                let search_match = self.matches.get(*match_index)?;
-                let line_number_width =
-                    px(32.).max(px((self.max_line_number.max(1).ilog10() + 1) as f32 * 7.));
-                Some(
-                    ListItem::new(ix)
-                        .rounded()
-                        .horizontal_padding(px(8.), px(8.))
-                        .toggle_state(selected)
-                        .when_some(checkbox, |this, checkbox| this.start_slot(checkbox))
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .min_w_0()
-                                .gap(px(12.))
-                                .text_ui(cx)
-                                .child(
-                                    h_flex()
-                                        .w(line_number_width)
-                                        .flex_none()
-                                        .justify_end()
-                                        .child(
-                                            Label::new(search_match.line_number.to_string())
-                                                .color(Color::Placeholder),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(render_matched_line(search_match, cx)),
-                                ),
-                        )
-                        .into_any_element(),
-                )
-            }
-        }
-    }
-}
+#[cfg(test)]
+mod fold_tests;
+mod rows;
 
 enum ImportedMatches {
     No,
@@ -1495,7 +1393,7 @@ mod tests {
     use util::path;
     use util::paths::PathMatcher;
 
-    fn init_test(cx: &mut TestAppContext) {
+    pub(super) fn init_test(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let settings = SettingsStore::test(cx);
             cx.set_global(settings);
@@ -1505,7 +1403,10 @@ mod tests {
         });
     }
 
-    async fn project_with_file(cx: &mut TestAppContext, contents: String) -> Entity<Project> {
+    pub(super) async fn project_with_file(
+        cx: &mut TestAppContext,
+        contents: String,
+    ) -> Entity<Project> {
         let fs = FakeFs::new(cx.background_executor.clone());
         fs.insert_tree(path!("/dir"), json!({ "sample.js": contents }))
             .await;

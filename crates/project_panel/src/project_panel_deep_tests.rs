@@ -1,6 +1,7 @@
 use super::*;
+use crate::project_panel_tests::init_test;
 use git::status::TrackedSummary;
-use gpui::hsla;
+use gpui::{TestAppContext, hsla};
 use settings::ProjectPanelEntrySpacing;
 use theme::UiDensity;
 use ui::Color;
@@ -687,9 +688,12 @@ fn excluding_from_empty_vector_returns_false() {
 
 macro_rules! git_indicator_case {
     ($name:ident, $summary:expr, $expected:expr) => {
-        #[test]
-        fn $name() {
-            assert_eq!(git_status_indicator($summary), $expected);
+        #[gpui::test]
+        async fn $name(cx: &mut TestAppContext) {
+            init_test(cx);
+            cx.update(|cx| {
+                assert_eq!(git_status_indicator($summary, cx), ($expected)(cx));
+            });
         }
     };
 }
@@ -697,75 +701,75 @@ macro_rules! git_indicator_case {
 git_indicator_case!(
     git_indicator_clean,
     summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 0, 0),
-    None
+    |_| None
 );
 git_indicator_case!(
     git_indicator_conflict,
     summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 1, 0),
-    Some(("!", Color::Conflict))
+    |cx| Some(("!", ui::waiting_color(cx)))
 );
 git_indicator_case!(
     git_indicator_conflict_wins,
     summary(tracked(1, 1, 1), tracked(1, 1, 1), 1, 1),
-    Some(("!", Color::Conflict))
+    |cx| Some(("!", ui::waiting_color(cx)))
 );
 git_indicator_case!(
     git_indicator_untracked,
     summary(TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED, 0, 1),
-    Some(("U", Color::Created))
+    |_| Some(("U", Color::Created))
 );
 git_indicator_case!(
     git_indicator_untracked_wins_over_deleted,
     summary(TrackedSummary::UNCHANGED, tracked(0, 0, 1), 0, 1),
-    Some(("U", Color::Created))
+    |_| Some(("U", Color::Created))
 );
 git_indicator_case!(
     git_indicator_worktree_deleted,
     summary(TrackedSummary::UNCHANGED, tracked(0, 0, 1), 0, 0),
-    Some(("D", Color::Deleted))
+    |_| Some(("D", Color::Deleted))
 );
 git_indicator_case!(
     git_indicator_worktree_modified,
     summary(TrackedSummary::UNCHANGED, tracked(0, 1, 0), 0, 0),
-    Some(("M", Color::Modified))
+    |_| Some(("M", Color::Modified))
 );
 git_indicator_case!(
     git_indicator_worktree_deleted_wins_over_modified,
     summary(TrackedSummary::UNCHANGED, tracked(0, 1, 1), 0, 0),
-    Some(("D", Color::Deleted))
+    |_| Some(("D", Color::Deleted))
 );
 git_indicator_case!(
     git_indicator_worktree_modified_wins_over_index_deleted,
     summary(tracked(0, 0, 1), tracked(0, 1, 0), 0, 0),
-    Some(("M", Color::Modified))
+    |_| Some(("M", Color::Modified))
 );
 git_indicator_case!(
     git_indicator_index_deleted,
     summary(tracked(0, 0, 1), TrackedSummary::UNCHANGED, 0, 0),
-    Some(("D", Color::Deleted))
+    |_| Some(("D", Color::Deleted))
 );
 git_indicator_case!(
     git_indicator_index_modified,
     summary(tracked(0, 1, 0), TrackedSummary::UNCHANGED, 0, 0),
-    Some(("M", Color::Modified))
+    |_| Some(("M", Color::Modified))
 );
 git_indicator_case!(
     git_indicator_index_deleted_wins_over_modified,
     summary(tracked(0, 1, 1), TrackedSummary::UNCHANGED, 0, 0),
-    Some(("D", Color::Deleted))
+    |_| Some(("D", Color::Deleted))
 );
 git_indicator_case!(
     git_indicator_index_added,
     summary(tracked(1, 0, 0), TrackedSummary::UNCHANGED, 0, 0),
-    Some(("A", Color::Created))
+    |_| Some(("A", Color::Created))
 );
 git_indicator_case!(
     git_indicator_index_modified_wins_over_added,
     summary(tracked(1, 1, 0), TrackedSummary::UNCHANGED, 0, 0),
-    Some(("M", Color::Modified))
+    |_| Some(("M", Color::Modified))
 );
 git_indicator_case!(
     git_indicator_worktree_added_not_reported,
     summary(TrackedSummary::UNCHANGED, tracked(1, 0, 0), 0, 0),
-    None
+    |_| None
 );

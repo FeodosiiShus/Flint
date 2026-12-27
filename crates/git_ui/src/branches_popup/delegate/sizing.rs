@@ -51,15 +51,17 @@ impl BranchesDelegate {
             let font_size = if small { small_size } else { default_size };
             text_width(text, font_size, &text_style, window)
         };
-        let metrics = ui::PopupRowMetrics::for_style(ui::PopupRowStyle::List);
+        let metrics = ui::PopupRowMetrics::for_style(ui::PopupRowStyle::Picker);
         let chrome = (metrics.pill_inset_x + metrics.content_padding_x) * 2.;
         let start_gap = DynamicSpacing::Base06.px(cx);
         let slot = px(ICON_SLOT_PX);
         let slot_gap = px(HEADER_ICON_GAP_PX);
         let arrow = px(ARROW_BOX_SIDE_PX);
         let counter_icon = px(COUNTER_ICON_SIDE_PX);
-        let repository_color = px(REPOSITORY_COLOR_SIDE_PX);
-        let tree_prefix = |depth: usize| px(INDENT_STEP_PX * depth as f32) + slot + slot_gap + slot;
+        let end_gap = px(4.);
+        let tree_prefix = |depth: usize| {
+            px(INDENT_STEP_PX * depth.saturating_sub(1) as f32) + slot + slot_gap + slot
+        };
         let mut widest = px(0.);
         for row in &self.rows {
             let content = match row {
@@ -75,7 +77,7 @@ impl BranchesDelegate {
                             )
                             .keyboard_shortcut_text(window, cx)
                         })
-                        .map(|text| px(4.) + measure(&text, false, window))
+                        .map(|text| px(4.) + measure(&text, false, window) + end_gap)
                         .unwrap_or(px(0.));
                     slot + start_gap + measure(&action.label, false, window) + shortcut
                 }
@@ -88,11 +90,11 @@ impl BranchesDelegate {
                             px(SECONDARY_TEXT_MARGIN_LEFT_PX) + measure(branch, false, window)
                         })
                         .unwrap_or(px(0.));
-                    repository_color
-                        + start_gap
+                    slot + start_gap
                         + measure(&repository_row.choice.name, false, window)
                         + branch
                         + arrow
+                        + end_gap
                 }
                 PopupRow::Section(section) => {
                     let title = section.kind.title(self.section_repository_name.as_deref());
@@ -135,6 +137,7 @@ impl BranchesDelegate {
                         + outgoing
                         + tracked
                         + arrow
+                        + end_gap
                 }
             };
             widest = widest.max(content + chrome);

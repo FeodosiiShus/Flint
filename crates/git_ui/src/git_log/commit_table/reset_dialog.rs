@@ -10,7 +10,7 @@ use gpui::{
 use menu::{Cancel, Confirm};
 use ui::{
     ChoiceCard, DIALOG_METRICS, DialogButton, DialogWidth, Modal, ModalFooter, ModalHeader,
-    prelude::*,
+    prelude::*, strong_text,
 };
 use util::ResultExt as _;
 use workspace::ModalView;
@@ -612,7 +612,9 @@ impl GitResetDialog {
         let label = Label::new(segment.text.clone());
         match segment.style {
             SegmentStyle::Plain => label,
-            SegmentStyle::Bold => label.weight(FontWeight::BOLD),
+            SegmentStyle::Bold => label
+                .weight(FontWeight::SEMIBOLD)
+                .color(Color::Custom(strong_text(cx))),
             SegmentStyle::Code => label.buffer_font(cx),
         }
     }

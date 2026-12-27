@@ -147,7 +147,7 @@ async fn force_create_branch(cx: &mut TestAppContext, name: &str, overwrite: boo
         overwrite,
         peel_start: true,
     };
-    fixture.start(|context, window, cx| create_branch_from(context, request, window, cx));
+    fixture.start(|context, window, cx| create_branch_from(context, request, window, cx, None));
 
     force_checkout(
         &mut fixture,

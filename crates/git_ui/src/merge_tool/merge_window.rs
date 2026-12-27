@@ -48,7 +48,7 @@ const TITLE_ROW_HEIGHT: f32 = 40.0;
 const TITLE_ROW_LEFT_INSET: f32 = 16.0;
 const TITLE_ROW_RIGHT_INSET: f32 = 10.0;
 const TITLE_ROW_GAP: f32 = 8.0;
-const ISLAND_INSET: f32 = 6.0;
+pub(crate) const ISLAND_INSET: f32 = 6.0;
 const ISLAND_GAP: f32 = 6.0;
 const BUTTON_ROW_HORIZONTAL_INSET: f32 = 6.0;
 const BUTTON_ROW_TOP_INSET: f32 = 0.0;
@@ -558,7 +558,7 @@ impl DialogWindowContent for MergeWindow {
 }
 
 impl Render for MergeWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let button_row = self.render_button_row(cx).into_any_element();
         let confirmation = self.confirmation.as_ref().map(|confirmation| {
             let accept_listener = cx.listener(|merge_window, _: &menu::Confirm, window, cx| {
@@ -598,13 +598,21 @@ impl Render for MergeWindow {
             .on_action(dismiss_listener)
         });
         let island_radius = IslandMetrics::current(cx).corner_radius;
+        let title_left_inset = if PlatformStyle::platform() == PlatformStyle::Mac
+            && !window.is_fullscreen()
+            && !window.is_simple_fullscreen()
+        {
+            px(ui::utils::TRAFFIC_LIGHT_PADDING)
+        } else {
+            px(TITLE_ROW_LEFT_INSET)
+        };
         let title_row = attach_window_drag(
             h_flex()
                 .id("merge-title-row")
                 .w_full()
                 .flex_none()
                 .h(px(TITLE_ROW_HEIGHT))
-                .pl(px(TITLE_ROW_LEFT_INSET))
+                .pl(title_left_inset)
                 .pr(px(TITLE_ROW_RIGHT_INSET))
                 .gap(px(TITLE_ROW_GAP))
                 .items_center()

@@ -17,6 +17,10 @@ impl CompletionsMenu {
         self.placeholder == Some(CompletionMenuPlaceholder::Loading)
     }
 
+    pub(crate) fn is_placeholder(&self) -> bool {
+        self.placeholder.is_some()
+    }
+
     pub(crate) fn reveal_placeholder(&mut self) {
         self.placeholder_visible = true;
     }
@@ -45,9 +49,17 @@ impl CompletionsMenu {
                 .child(Spinner::new("completion-loading").size(IconSize::Small))
                 .into_any_element()
         });
-        let row = ListItem::dense(0usize)
-            .start_slot::<AnyElement>(lead)
-            .child(Label::new(label).color(Color::Placeholder));
+        let row = ListItem::new(0usize)
+            .spacing(ListItemSpacing::ExtraDense)
+            .rounded()
+            .horizontal_padding(px(8.), px(8.))
+            .child(
+                h_flex()
+                    .flex_grow_1()
+                    .gap(px(8.))
+                    .when_some(lead, |this, lead| this.child(lead))
+                    .child(Label::new(label).color(Color::Placeholder)),
+            );
         v_flex()
             .id("completion-placeholder")
             .debug_selector(move || selector.into())

@@ -1,10 +1,11 @@
 use editor::{Editor, EditorEvent};
 use gpui::{
-    App, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
+    App, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     Keystroke, MouseDownEvent, Pixels, Point, SharedString, Subscription, Window, anchored, px,
 };
 use ui::{
-    ButtonLike, ButtonSize, ButtonStyle, Icon, IconName, exact_icon_size, prelude::*, waiting_color,
+    ButtonLike, ButtonSize, ButtonStyle, Icon, IconName, exact_icon_size, link_color, prelude::*,
+    waiting_color,
 };
 use workspace::ModalView;
 
@@ -16,16 +17,6 @@ const VERTICAL_PADDING: Pixels = px(7.);
 const LINE_GAP: Pixels = px(4.);
 const LINK_GAP: Pixels = px(6.);
 const FIND_OPTIONS_LABEL: &str = "Find Options…";
-const DARK_LINK_LIGHTENING: f32 = 0.25;
-
-fn link_color(cx: &App) -> Hsla {
-    let accent = cx.theme().colors().text_accent;
-    if cx.theme().appearance().is_light() {
-        accent
-    } else {
-        accent.blend(gpui::white().opacity(DARK_LINK_LIGHTENING))
-    }
-}
 
 pub(crate) struct HintContent {
     pub(crate) message: SharedString,

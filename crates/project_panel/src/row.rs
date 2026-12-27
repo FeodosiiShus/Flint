@@ -29,9 +29,12 @@ pub(super) fn describe(
         })
 }
 
-pub(super) fn git_status_indicator(git_status: GitSummary) -> Option<(&'static str, Color)> {
+pub(super) fn git_status_indicator(
+    git_status: GitSummary,
+    cx: &App,
+) -> Option<(&'static str, Color)> {
     if git_status.conflict > 0 {
-        return Some(("!", Color::Conflict));
+        return Some(("!", ui::waiting_color(cx)));
     }
     if git_status.untracked > 0 {
         return Some(("U", Color::Created));

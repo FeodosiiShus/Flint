@@ -20,7 +20,7 @@ use picker::{Picker, PickerDelegate};
 use project::Project;
 use settings::Settings;
 use std::{ops::Not as _, path::Path, sync::Arc};
-use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
+use ui::{HighlightedLabel, ListItem, ListItemSpacing, PopupRowStyle, prelude::*};
 use util::ResultExt;
 use workspace::{ModalView, Workspace};
 
@@ -332,7 +332,8 @@ impl PickerDelegate for LanguageSelectorDelegate {
         Some(
             ListItem::new(ix)
                 .inset(true)
-                .spacing(ListItemSpacing::Sparse)
+                .popup_row_style(PopupRowStyle::Picker)
+                .spacing(ListItemSpacing::Dense)
                 .toggle_state(selected)
                 .start_slot(start_slot)
                 .child(
@@ -341,6 +342,11 @@ impl PickerDelegate for LanguageSelectorDelegate {
                         .gap(px(6.))
                         .child(
                             HighlightedLabel::new(label, mat.positions.clone())
+                                .color(if selected {
+                                    Color::Custom(ui::strong_text(cx))
+                                } else {
+                                    Color::Default
+                                })
                                 .highlight_style(search_match_style(cx)),
                         )
                         .when(is_current, |this| {

@@ -12,7 +12,8 @@ use agent_client_protocol_schema::v1::PlanEntryStatus;
 use editor::{Editor, EditorEvent};
 use gpui::{AnyElement, App, Context, Entity, Focusable as _, SharedString, Stateful, Window};
 use ui::{
-    ContextMenu, ListItem, Tooltip, prelude::*, right_click_menu, separator_color, window_fills,
+    ButtonLink, ContextMenu, GLASS_RADIUS_MEDIUM, ListItem, Tooltip, prelude::*, right_click_menu,
+    separator_color, window_fills,
 };
 use workspace::AppState;
 
@@ -22,8 +23,9 @@ use super::{
     attachments::{hide_image_markers, images_still_marked, shown_text},
     child_session_view::{ListedSubagent, SubagentState, listed_subagents},
     composer::{ComposerArea, ComposerDraft, ComposerEvent},
-    format::{KnownCounts, change_name, line_counts, total_counts_if_known},
+    format::{KnownCounts, change_name, line_counts, relative_path, total_counts_if_known},
     named,
+    timeline::state_icon,
 };
 use crate::{
     composer_card, design,
@@ -35,6 +37,7 @@ use crate::{
     },
 };
 
+pub(super) mod harness_status;
 mod plan_item;
 mod queue;
 
@@ -262,10 +265,24 @@ impl ComposerArea {
             .iter()
             .filter(|item| item.status == PlanEntryStatus::Completed)
             .count();
-        let current = thread
+        let current_index = thread
             .plan
             .iter()
-            .find(|item| item.status == PlanEntryStatus::InProgress)
+            .position(|item| item.status == PlanEntryStatus::InProgress);
+        if !is_open {
+            self.plan_in_view.set(None);
+        } else if current_index != self.plan_in_view.get() {
+            self.plan_in_view.set(current_index);
+            if let Some(index) = current_index {
+                self.section_scrolls
+                    .borrow_mut()
+                    .entry(ActivitySection::Plan)
+                    .or_default()
+                    .scroll_to_item(index);
+            }
+        }
+        let current = current_index
+            .and_then(|index| thread.plan.get(index))
             .filter(|_| !is_open);
         let detail = h_flex()
             .flex_1()
@@ -301,13 +318,9 @@ impl ComposerArea {
                     this.child(
                         self.section_rows(ActivitySection::Plan, "thread-plan-items")
                             .px(px(15.))
-                            .children(
-                                thread
-                                    .plan
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(index, item)| render_plan_item((index, item), cx)),
-                            ),
+                            .children(thread.plan.iter().enumerate().map(|(index, item)| {
+                                render_plan_item((index, item), &self.pulses, cx)
+                            })),
                     )
                 })
                 .into_any_element(),
@@ -354,14 +367,14 @@ impl ComposerArea {
             .when(waits_for_answer && !is_open, |this| {
                 this.child(
                     Icon::new(IconName::Warning)
-                        .size(IconSize::Small)
-                        .color(Color::Warning),
+                        .size(IconSize::Medium)
+                        .color(ui::waiting_color(cx)),
                 )
             })
             .child(
                 Label::new(format!("{done} of {} done", subagents.len()))
                     .size(LabelSize::Small)
-                    .color(Color::Muted),
+                    .color(design::plan_count_color(cx)),
             )
             .into_any_element();
         let header = SectionHeader {
@@ -411,7 +424,11 @@ impl ComposerArea {
             numbers,
         } = subagent;
         let is_shown = self.opened_subagent.as_ref() == Some(&key);
-        let (icon, icon_color) = state.icon();
+        let name_color = if is_shown {
+            Color::Custom(ui::strong_text(cx))
+        } else {
+            Color::Default
+        };
         let muted = |text: SharedString| {
             div().min_w_0().child(
                 Label::new(text)
@@ -424,6 +441,7 @@ impl ComposerArea {
         let open_selector = format!("thread-subagent-row-open-{id}");
         let item = ListItem::new(("thread-subagent-row", index))
             .rounded()
+            .corner_radius(GLASS_RADIUS_MEDIUM)
             .toggle_state(is_shown)
             .horizontal_padding(px(8.), px(8.))
             .indent_level(depth)
@@ -436,8 +454,12 @@ impl ComposerArea {
                     .w_full()
                     .min_w_0()
                     .gap(px(8.))
-                    .child(Icon::new(icon).size(IconSize::Medium).color(icon_color))
-                    .child(div().min_w_0().child(Label::new(name).truncate()))
+                    .child(state_icon(state, &self.pulses, cx))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(Label::new(name).color(name_color).truncate()),
+                    )
                     .children(role.map(muted))
                     .children(model.map(muted))
                     .child(div().flex_1().min_w_0().children(doing.map(|doing| {
@@ -473,13 +495,19 @@ impl ComposerArea {
     }
 
     pub(super) fn render_strip(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let status = self.render_status(cx);
+        let harness = self.render_harness_status(cx);
+        let harness_status = harness
+            .as_ref()
+            .map(|status| self.render_harness_status_text(status, cx));
+        let harness_action = harness.and_then(|status| status.action);
+        let status = harness_status.or_else(|| self.render_status(cx));
         let background = self.render_background(cx);
         let edits = self.render_edits(cx);
         if status.is_none() && background.is_none() && edits.is_none() {
             return None;
         }
         let has_changes = edits.is_some();
+        let pushes_end = harness_action.is_some() || has_changes;
         Some(
             h_flex()
                 .debug_selector(|| "thread-strip".into())
@@ -494,10 +522,9 @@ impl ComposerArea {
                 .children(status)
                 .children(background)
                 .children(edits)
-                .when(has_changes, |this| {
-                    this.child(div().flex_1().min_w(px(16.)))
-                        .child(self.render_review(cx))
-                })
+                .when(pushes_end, |this| this.child(div().flex_1().min_w(px(16.))))
+                .children(harness_action.map(|action| self.render_harness_action(action, cx)))
+                .when(has_changes, |this| this.child(self.render_review(cx)))
                 .into_any_element(),
         )
     }
@@ -520,9 +547,16 @@ impl ComposerArea {
             h_flex()
                 .debug_selector(move || selector.into())
                 .items_center()
-                .gap(px(6.))
+                .gap(px(8.))
                 .when(shows_spinner, |this| {
-                    this.child(self.pulses.spinner(IconSize::Small, Color::Muted, cx))
+                    this.child(
+                        h_flex()
+                            .w(px(16.))
+                            .h(px(16.))
+                            .flex_none()
+                            .justify_center()
+                            .child(self.pulses.spinner(IconSize::Small, Color::Muted, cx)),
+                    )
                 })
                 .child(Label::new(text).size(LabelSize::Small).color(color))
                 .into_any_element(),
@@ -572,20 +606,19 @@ impl ComposerArea {
     }
 
     fn render_review(&self, cx: &Context<Self>) -> AnyElement {
+        let view = cx.weak_entity();
         named(
             "review-changes",
-            Button::new("review-changes", "Review")
-                .size(ButtonSize::Compact)
-                .label_size(LabelSize::Small)
-                .color(Color::Custom(crate::design::link_color(cx)))
-                .tooltip(Tooltip::for_action_title(
-                    "Review Changes",
-                    &crate::ToggleReview,
-                ))
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.stop_propagation();
-                    cx.emit(ComposerEvent::ShowChanges(None));
-                })),
+            ButtonLink::action("review-changes", "Review", move |_, _window, cx| {
+                cx.stop_propagation();
+                view.update(cx, |_, cx| cx.emit(ComposerEvent::ShowChanges(None)))
+                    .ok();
+            })
+            .label_size(LabelSize::Small)
+            .tooltip(Tooltip::for_action_title(
+                "Review Changes",
+                &crate::ToggleReview,
+            )),
         )
         .into_any_element()
     }
@@ -609,6 +642,25 @@ impl ComposerArea {
                     let path = diff.file.path.clone();
                     let menu_path = path.clone();
                     let menu_area = composer_area.clone();
+                    let name = if diff.renamed_from.is_some() {
+                        change_name(
+                            &diff.file.path,
+                            diff.renamed_from.as_deref(),
+                            &thread.directory,
+                        )
+                    } else {
+                        diff.file
+                            .path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| relative_path(&diff.file.path, &thread.directory))
+                    };
+                    let folder = diff
+                        .file
+                        .path
+                        .parent()
+                        .map(|parent| relative_path(parent, &thread.directory))
+                        .filter(|folder| !folder.is_empty());
                     let row = ListItem::new(("thread-edit", index))
                         .rounded()
                         .horizontal_padding(px(8.), px(8.))
@@ -622,13 +674,21 @@ impl ComposerArea {
                                 .gap(px(8.))
                                 .child(file_icon(&diff.file.path, cx))
                                 .child(
-                                    Label::new(change_name(
-                                        &diff.file.path,
-                                        diff.renamed_from.as_deref(),
-                                        &thread.directory,
-                                    ))
-                                    .truncate(),
+                                    div()
+                                        .min_w_0()
+                                        .flex_shrink(1.)
+                                        .child(Label::new(name).truncate()),
                                 )
+                                .when_some(folder, |this, folder| {
+                                    this.child(
+                                        div().min_w_0().flex_shrink(1000.).child(
+                                            Label::new(folder)
+                                                .size(LabelSize::Small)
+                                                .color(Color::Placeholder)
+                                                .truncate(),
+                                        ),
+                                    )
+                                })
                                 .child(div().flex_1().min_w_0())
                                 .children(
                                     KnownCounts::of(diff)

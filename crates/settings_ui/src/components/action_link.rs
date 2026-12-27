@@ -73,7 +73,8 @@ impl RenderOnce for SettingsActionLink {
             .aria_label(self.aria_label.unwrap_or(self.label))
             .style(ButtonStyle::Transparent)
             .size(ButtonSize::None)
-            .height(px(28.).into())
+            .horizontal_padding(px(6.), px(6.))
+            .height(px(32.).into())
             .child(link);
         if let Some(tab_index) = self.tab_index {
             button = button.tab_index(tab_index);
@@ -84,6 +85,10 @@ impl RenderOnce for SettingsActionLink {
         if let Some(tooltip) = self.tooltip {
             button = button.tooltip(move |window, cx| tooltip(window, cx));
         }
-        button
+        div()
+            .mx(px(-6.))
+            .my(px(-6.))
+            .child(button)
+            .into_any_element()
     }
 }

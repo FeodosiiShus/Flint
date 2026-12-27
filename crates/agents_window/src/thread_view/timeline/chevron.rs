@@ -1,4 +1,4 @@
-use gpui::{AnyElement, Hsla, SharedString, div, px};
+use gpui::{AnyElement, Hsla, SharedString, px, svg};
 use ui::prelude::*;
 
 pub(super) fn step_chevron(
@@ -7,27 +7,11 @@ pub(super) fn step_chevron(
     muted: Hsla,
     active: Hsla,
 ) -> AnyElement {
-    div()
-        .relative()
-        .flex_none()
+    svg()
+        .path(icon.path())
         .size(px(16.))
-        .child(
-            Icon::new(icon)
-                .size(IconSize::Medium)
-                .color(Color::Custom(muted)),
-        )
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .opacity(0.)
-                .group_hover(group, |style| style.opacity(1.))
-                .child(
-                    Icon::new(icon)
-                        .size(IconSize::Medium)
-                        .color(Color::Custom(active)),
-                ),
-        )
+        .flex_none()
+        .text_color(muted)
+        .group_hover(group, |style| style.text_color(active))
         .into_any_element()
 }

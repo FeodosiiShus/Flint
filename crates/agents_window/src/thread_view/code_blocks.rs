@@ -1,7 +1,7 @@
 //! Diffs, output and code as the conversation, the permission cards and the inspector show them.
 //! What is drawn is prepared once, and of a diff only the lines on screen become elements.
 
-use std::{borrow::Cow, collections::HashSet, rc::Rc, sync::Arc};
+use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, ClipboardItem, ElementId, Hsla, IntoElement, Pixels, RenderOnce, SharedString,
@@ -18,9 +18,11 @@ use crate::{
 
 mod diff;
 mod output;
+mod prepare;
 pub(crate) use diff::render_diff;
 pub(super) use diff::render_diff_card;
 use output::OutputScrollArea;
+use prepare::{expand_tabs, fill_word_ranges, line_width};
 
 /// Long tool output and diffs are cut here in the conversation; the rest is in the file itself
 /// and in the review.
@@ -91,6 +93,8 @@ pub(crate) struct PreparedDiff {
     /// The width of the longest shown line, in characters.
     longest_line: usize,
     file: Option<Arc<FileDiff>>,
+    /// How many rows before each row are gaps, for finding rows without walking them.
+    prefix_gaps: Arc<[u32]>,
 }
 
 /// One row of a drawn diff: a line with its number in the file, or the gap between two hunks.
@@ -102,6 +106,7 @@ struct DiffRow {
     gap_index: usize,
     file_start: usize,
     local_start: Option<usize>,
+    word_range: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +142,20 @@ impl DiffSide {
     }
 }
 
+fn first_row_where(count: usize, reached: impl Fn(usize) -> bool) -> usize {
+    let mut first = 0;
+    let mut end = count;
+    while first < end {
+        let middle = first + (end - first) / 2;
+        if reached(middle) {
+            end = middle;
+        } else {
+            first = middle + 1;
+        }
+    }
+    first
+}
+
 fn hunk_range(header: &str, side: DiffSide) -> Option<(usize, usize)> {
     let range = header.strip_prefix("@@ ")?.split(' ').nth(match side {
         DiffSide::New => 1,
@@ -162,6 +181,7 @@ fn paired_rows(lines: &[DiffLine], numbers: &[Option<usize>], side: DiffSide) ->
         gap_index: 0,
         file_start: 0,
         local_start: None,
+        word_range: None,
     };
     let mut rows: Vec<DiffRow> = Vec::with_capacity(numbers.len());
     let mut index = 0;
@@ -182,6 +202,7 @@ fn paired_rows(lines: &[DiffLine], numbers: &[Option<usize>], side: DiffSide) ->
                         gap_index: 0,
                         file_start,
                         local_start: None,
+                        word_range: None,
                     });
                 }
                 if let Some((start, count)) = range {
@@ -248,18 +269,12 @@ impl PreparedDiff {
     }
 
     pub(crate) fn whole_with_file(lines: Arc<[DiffLine]>, file: Option<Arc<FileDiff>>) -> Rc<Self> {
-        let rows = diff_line_numbers(&lines)
-            .into_iter()
-            .enumerate()
-            .map(|(line, number)| DiffRow {
-                line: Some(line),
-                number,
-                skipped: 0,
-                gap_index: 0,
-                file_start: 0,
-                local_start: None,
-            })
-            .collect();
+        let side = file
+            .as_deref()
+            .and_then(DiffSide::of)
+            .unwrap_or(DiffSide::New);
+        let numbers = diff_line_numbers(&lines);
+        let rows = paired_rows(&lines, &numbers, side);
         Self::of(lines, rows, usize::MAX, file)
     }
 
@@ -269,36 +284,50 @@ impl PreparedDiff {
         max_lines: usize,
         file: Option<Arc<FileDiff>>,
     ) -> Rc<Self> {
-        let mut rows: Vec<DiffRow> = rows
-            .into_iter()
-            .enumerate()
-            .map(|(index, mut row)| {
-                row.gap_index = index;
-                row
-            })
-            .collect();
+        let hidden = lines.len().saturating_sub(max_lines);
+        Rc::new(Self::assemble(lines, rows, hidden, file))
+    }
+
+    fn assemble(
+        lines: Arc<[DiffLine]>,
+        mut rows: Vec<DiffRow>,
+        hidden: usize,
+        file: Option<Arc<FileDiff>>,
+    ) -> Self {
+        let mut prefix_gaps = Vec::with_capacity(rows.len() + 1);
+        let mut gaps = 0u32;
+        prefix_gaps.push(0);
+        let mut longest_line = 0usize;
+        for (index, row) in rows.iter_mut().enumerate() {
+            row.gap_index = index;
+            if row.skipped > 0 {
+                gaps += 1;
+            }
+            prefix_gaps.push(gaps);
+            let width = row
+                .line
+                .and_then(|line| lines.get(line))
+                .map(|line| match line {
+                    DiffLine::Hunk(text) => line_width(text),
+                    DiffLine::Context(text) | DiffLine::Added(text) | DiffLine::Removed(text) => {
+                        line_width(text) + 2
+                    }
+                })
+                .unwrap_or(0);
+            longest_line = longest_line.max(width);
+        }
         if let Some(file) = &file {
             prepare_gap_sources(&lines, &mut rows, file);
         }
-        let longest_line = rows
-            .iter()
-            .filter_map(|row| lines.get(row.line?))
-            .map(|line| match line {
-                DiffLine::Hunk(text) => line_width(text),
-                DiffLine::Context(text) | DiffLine::Added(text) | DiffLine::Removed(text) => {
-                    line_width(text) + 2
-                }
-            })
-            .max()
-            .unwrap_or(0);
-        let hidden = lines.len().saturating_sub(max_lines);
-        Rc::new(Self {
+        fill_word_ranges(&lines, &mut rows);
+        Self {
             lines,
             rows: rows.into(),
             hidden,
             longest_line,
             file,
-        })
+            prefix_gaps: prefix_gaps.into(),
+        }
     }
 
     fn unchanged(&self) -> Rc<Self> {
@@ -308,6 +337,7 @@ impl PreparedDiff {
             hidden: self.hidden,
             longest_line: self.longest_line,
             file: self.file.clone(),
+            prefix_gaps: self.prefix_gaps.clone(),
         })
     }
 
@@ -324,7 +354,6 @@ impl PreparedDiff {
         let source_lines = source.lines().collect::<Vec<_>>();
         let mut lines = self.lines.iter().cloned().collect::<Vec<_>>();
         let mut rows = Vec::with_capacity(self.rows.len());
-        let mut longest_line = self.longest_line;
         for row in self.rows.iter() {
             let local_start = row
                 .local_start
@@ -337,7 +366,6 @@ impl PreparedDiff {
                 let source_index = local_start + offset;
                 let text = source_lines[source_index];
                 lines.push(DiffLine::Context(text.to_string()));
-                longest_line = longest_line.max(line_width(text) + 2);
                 rows.push(DiffRow {
                     line: Some(lines.len() - 1),
                     number: Some(row.file_start + offset + 1),
@@ -345,16 +373,47 @@ impl PreparedDiff {
                     gap_index: 0,
                     file_start: 0,
                     local_start: None,
+                    word_range: None,
                 });
             }
         }
-        Rc::new(Self {
-            lines: lines.into(),
-            rows: rows.into(),
-            hidden: self.hidden,
-            longest_line,
-            file: None,
-        })
+        Rc::new(Self::assemble(lines.into(), rows, self.hidden, None))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub(super) fn row_top(&self, index: usize, row_height: Pixels) -> Pixels {
+        let index = index.min(self.rows.len());
+        let gaps = self.prefix_gaps.get(index).copied().unwrap_or_default() as f32;
+        row_height * (index as f32 - gaps) + DIFF_GAP_HEIGHT * gaps
+    }
+
+    pub(super) fn total_height(&self, row_height: Pixels) -> Pixels {
+        self.row_top(self.rows.len(), row_height)
+    }
+
+    pub(super) fn visible_rows(
+        &self,
+        row_height: Pixels,
+        top: Pixels,
+        mask: Range<Pixels>,
+    ) -> Range<usize> {
+        let count = self.rows.len();
+        let visible_top = mask.start - top;
+        let visible_bottom = mask.end - top;
+        let first = first_row_where(count, |index| {
+            self.row_top(index + 1, row_height) > visible_top
+        });
+        let end = first_row_where(count, |index| {
+            self.row_top(index, row_height) >= visible_bottom
+        });
+        if first >= end {
+            return first..first;
+        }
+        first..end
     }
 
     pub(crate) fn is_of(&self, lines: &Arc<[DiffLine]>) -> bool {
@@ -392,43 +451,6 @@ impl PreparedDiff {
         }
         text
     }
-}
-
-/// How many columns a line takes: letters outside ASCII may be drawn twice as wide.
-fn line_width(line: &str) -> usize {
-    line.chars().fold(0, |column, character| {
-        column + column_advance(character, column)
-    })
-}
-
-fn column_advance(character: char, column: usize) -> usize {
-    if character == '\t' {
-        TAB_WIDTH - column % TAB_WIDTH
-    } else if character.is_ascii() {
-        1
-    } else {
-        2
-    }
-}
-
-fn expand_tabs(line: &str) -> Cow<'_, str> {
-    if !line.contains('\t') {
-        return Cow::Borrowed(line);
-    }
-    let mut expanded = String::with_capacity(line.len());
-    let mut column = 0;
-    for character in line.chars() {
-        let width = column_advance(character, column);
-        if character == '\t' {
-            for _ in 0..width {
-                expanded.push(' ');
-            }
-        } else {
-            expanded.push(character);
-        }
-        column += width;
-    }
-    Cow::Owned(expanded)
 }
 
 /// The line number each diff line has in the file: the new file's for context and added lines,
@@ -566,13 +588,14 @@ fn hidden_note(text: String, cx: &App) -> Div {
 /// The panel output and code are shown in.
 fn code_panel(cx: &App) -> Div {
     ui::flat_card(GLASS_RADIUS_MEDIUM, cx)
+        .border_0()
         .v_flex()
         .w_full()
         .min_w_0()
         .px(OUTPUT_PANEL_PADDING_X)
         .py(OUTPUT_PANEL_PADDING_Y)
         .gap(px(0.))
-        .agent_text(AgentText::Output, cx)
+        .agent_text(AgentText::Code, cx)
 }
 
 fn output_panel(cx: &App) -> Div {
@@ -801,12 +824,13 @@ pub(super) fn render_lines(
                     .w_full()
                     .min_w_0()
                     .items_start()
-                    .gap(px(8.))
                     .when_some(*number, |this, number| {
-                        this.child(
-                            div()
+                        this.gap(px(16.)).child(
+                            h_flex()
+                                .w(px(40.))
                                 .flex_none()
-                                .text_color(colors.text_placeholder)
+                                .justify_end()
+                                .text_color(colors.editor_line_number)
                                 .child(format!("{number:>gutter$}")),
                         )
                     })
@@ -815,7 +839,7 @@ pub(super) fn render_lines(
                             .flex_1()
                             .min_w_0()
                             .whitespace_normal()
-                            .text_color(colors.text_muted)
+                            .text_color(colors.text)
                             .child(line.clone()),
                     )
             }))

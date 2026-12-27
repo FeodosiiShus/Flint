@@ -112,6 +112,20 @@ impl Component for ContextMenu {
                 })
         });
         let aside = menu("aside", window, cx, |menu, _, _| with_aside(menu));
+        let second_text = menu("second-text", window, cx, |menu, _, _| {
+            menu.item(
+                ContextMenuEntry::new("Opus 5.6")
+                    .detail("Max")
+                    .handler(|_, _| {}),
+            )
+            .item(
+                ContextMenuEntry::new("Fable 5.2")
+                    .detail("High")
+                    .handler(|_, _| {}),
+            )
+            .separator()
+            .item(ContextMenuEntry::new("Delete…").danger().handler(|_, _| {}))
+        });
         v_flex()
             .child(
                 example_group_with_title(
@@ -146,6 +160,13 @@ impl Component for ContextMenu {
                 vec![single_example(
                     "Shows while the row is chosen",
                     aside.into_any_element(),
+                )],
+            ))
+            .child(example_group_with_title(
+                "A second text and a danger act",
+                vec![single_example(
+                    "Detail behind a label",
+                    second_text.into_any_element(),
                 )],
             ))
             .into_any_element()

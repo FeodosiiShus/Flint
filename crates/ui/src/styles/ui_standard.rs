@@ -144,11 +144,10 @@ pub struct CloseButtonMetrics {
     pub hover_radius: Pixels,
 }
 
-/// IntelliJ's `closeSmallHovered` circle is #F0F1F2 at 13% on dark and #313547 at 10% on light;
-/// Flint lays the theme's text colour over the surface at the dark-theme strength.
-pub const CLOSE_BUTTON_HOVER_ALPHA: f32 = 0.13;
+pub const CLOSE_BUTTON_HOVER_ALPHA: f32 = 0.14;
 
 const CLOSE_ICON_SIDE: Pixels = px(16.);
+const INLINE_CLOSE_ICON_SIDE: Pixels = px(14.);
 
 impl CloseButtonSize {
     pub const fn metrics(self) -> CloseButtonMetrics {
@@ -160,7 +159,7 @@ impl CloseButtonSize {
             },
             CloseButtonSize::Inline => CloseButtonMetrics {
                 box_side: px(16.),
-                icon_side: CLOSE_ICON_SIDE,
+                icon_side: INLINE_CLOSE_ICON_SIDE,
                 hover_radius: px(8.),
             },
         }
@@ -239,7 +238,7 @@ mod tests {
         let row = PopupRowMetrics::for_style(PopupRowStyle::Menu);
         assert_eq!(
             row.pill_radius,
-            concentric_radius(popup.corner_radius, row.pill_inset_x),
+            concentric_radius(popup.corner_radius, row.pill_inset_x + popup.border_width),
             "selection pill inside the {:?} popup",
             popup.corner_radius
         );

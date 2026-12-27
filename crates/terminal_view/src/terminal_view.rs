@@ -51,7 +51,7 @@ use terminal_panel::TerminalPanel;
 use terminal_path_like_target::{hover_path_like_target, open_path_like_target};
 use terminal_scrollbar::TerminalScrollHandle;
 use ui::{
-    ActivityIndicatorKind, ContextMenu, Divider, ScrollAxes, Scrollbars, Tooltip, WithScrollbar,
+    ActivityIndicatorKind, ContextMenu, ScrollAxes, Scrollbars, Tooltip, WithScrollbar,
     prelude::*,
     scrollbars::{self, ScrollbarVisibility},
 };
@@ -1541,7 +1541,6 @@ impl Item for TerminalView {
                 v_flex()
                     .gap(px(2.))
                     .child(Label::new(title.clone()))
-                    .child(h_flex().flex_grow_1().child(Divider::horizontal()))
                     .child(
                         Label::new(format!("Process ID (PID): {}", pid))
                             .color(Color::Placeholder)
@@ -1568,7 +1567,7 @@ impl Item for TerminalView {
         let self_handle = self.self_handle.clone();
         h_flex()
             .min_w_0()
-            .overflow_hidden()
+            .when(!self.is_renaming(), |this| this.overflow_hidden())
             .when(!params.selected, |this| {
                 this.track_focus(&self.focus_handle)
             })
@@ -1596,8 +1595,11 @@ impl Item for TerminalView {
                             ui::field(cx)
                                 .absolute()
                                 .top(px(-4.))
-                                .left(px(-8.))
-                                .right(px(-8.))
+                                .left(px(-10.))
+                                .right(px(-10.))
+                                .shadow(vec![ui::keyboard_focus_ring(
+                                    cx.theme().colors().border_focused,
+                                )])
                                 .child(div().flex_1().min_w_0().child(editor))
                                 .on_action(move |_: &menu::Confirm, window, cx| {
                                     self_handle

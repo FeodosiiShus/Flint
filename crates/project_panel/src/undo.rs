@@ -134,7 +134,7 @@
 
 //! List of "tainted files" that the user may not operate on
 
-use crate::{ProjectPanel, RemovalKind};
+use crate::{ProjectPanel, prompts::RemovalKind};
 use anyhow::{Context, Result, anyhow};
 use fs::{TrashId, TrashRestoreError};
 use futures::{StreamExt as _, channel::mpsc};
@@ -1025,9 +1025,9 @@ impl Inner {
             .panel
             .update_in(cx, |_panel, window, cx| {
                 window.prompt(
-                    PromptLevel::Info,
+                    PromptLevel::Warning,
                     &prompt.message,
-                    prompt.detail,
+                    prompt.detail.as_deref(),
                     &[prompt.confirmation_label, "Cancel"],
                     cx,
                 )

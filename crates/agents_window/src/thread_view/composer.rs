@@ -15,8 +15,8 @@ pub(crate) use keyword_paint::paint_keywords;
 mod usage_table;
 
 use column_edges::{footer_room, transcript_edge};
-pub(crate) use option_triggers::option_trigger_colored;
-use option_triggers::{model_trigger, option_trigger};
+use option_triggers::option_trigger;
+pub(crate) use option_triggers::{model_trigger, option_trigger_colored};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap, HashSet},
@@ -25,7 +25,7 @@ use std::{
     rc::Rc,
     time::Duration,
 };
-use usage_table::usage_details_table;
+use usage_table::UsageCard;
 
 use agent_client_protocol_schema::v1::PlanEntryStatus;
 use chrono::Utc;
@@ -35,11 +35,12 @@ use gpui::{
     Focusable, HighlightStyle, Hsla, Pixels, Point, Rems, ScrollHandle, SharedString, Subscription,
     Task, TextRun, WeakEntity, Window, deferred, px, rems,
 };
-use picker::Picker;
+use picker::{Picker, RelativeHeight, RelativeWidth};
 use theme::ActiveTheme as _;
 use ui::{
-    CircularProgress, ContextMenu, ContextMenuEntry, GatedSurface as _, LoadingGate, PopoverMenu,
-    PopoverMenuHandle, ReadyGate, RoundButton, SurfaceMotion, SurfacePresence, Tooltip, prelude::*,
+    ButtonLike, CircularProgress, ContextMenu, ContextMenuEntry, GatedSurface as _, LoadingGate,
+    PopoverMenu, PopoverMenuHandle, ReadyGate, RoundButton, SurfaceMotion, SurfacePresence,
+    Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 use zed_actions::editor::{MoveDown, MoveUp};
@@ -68,8 +69,7 @@ use super::{
     session_controls::{SessionPickerDelegate, history_entry_label},
     suggestions::{Completes, Completion, EarlyKey, SuggestionKind},
     timeline::EntryKey,
-    tool_body::ToolSection,
-    tool_body::{ToolCache, ToolLook, render_sections, tool_running},
+    tool_body::{ToolCache, ToolLook, ToolSection, render_sections, tool_running},
 };
 use crate::{
     SendMessage, StopTurn, composer_card, design,
@@ -106,7 +106,7 @@ const FOOTER_ICON_SIDE: Pixels = px(16.);
 const FOOTER_ICON_GAP: Pixels = px(6.);
 const FOOTER_BRANCH_WIDTH: Pixels = px(90.);
 /// From here on the agent soon has to forget something.
-const NEARLY_FULL_CONTEXT_PERCENT: f32 = 85.;
+const NEARLY_FULL_CONTEXT_PERCENT: f32 = 80.;
 
 /// While text only streams into the transcript, the numbers under the composer are drawn again this often.
 const STREAMING_REFRESH: Duration = Duration::from_millis(250);
@@ -208,8 +208,6 @@ enum ComposerCard {
     Permissions,
     Elicitation(EntityId),
     Activity,
-    KiroStatus,
-    OmpStatus,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -276,6 +274,8 @@ pub(crate) struct ComposerArea {
     pub(super) permission_prompts: Entity<PermissionPrompts>,
     /// The parts of the activity bar shown the other way than at first.
     pub(super) toggled_sections: HashSet<ActivitySection>,
+    pub(super) plan_in_view: Cell<Option<usize>>,
+    usage_menu: PopoverMenuHandle<UsageCard>,
     pub(super) sections_opened_beside_question: HashSet<ActivitySection>,
     pub(super) section_scrolls: RefCell<HashMap<ActivitySection, ScrollHandle>>,
     pub(super) subagent_clocks: SubagentClocks,
@@ -398,6 +398,8 @@ impl ComposerArea {
             cards: None,
             permission_prompts,
             toggled_sections: HashSet::default(),
+            plan_in_view: Cell::new(None),
+            usage_menu: PopoverMenuHandle::default(),
             sections_opened_beside_question: HashSet::default(),
             section_scrolls: RefCell::default(),
             subagent_clocks,
@@ -730,7 +732,7 @@ impl ComposerArea {
                             .cloned();
                         if let Some(card) = card {
                             card.update(cx, |card, cx| {
-                                card.error = Some(error.into());
+                                card.set_error(error.into(), cx);
                                 cx.notify();
                             });
                         }
@@ -856,7 +858,7 @@ impl ComposerArea {
                     command_box(permission.title.clone(), cx)
                         .debug_selector(move || format!("permission-title-{index}"))
                 });
-                design::question_card(cx)
+                design::approval_card(cx)
                     .debug_selector(move || format!("permission-card-{index}"))
                     .child(question_header(
                         question_title(thread, permission),
@@ -907,10 +909,23 @@ impl ComposerArea {
                 ToolSection::Command { .. } | ToolSection::Diff { .. }
             )
         });
+        let has_own_surface = sections.iter().any(|section| {
+            matches!(
+                section,
+                ToolSection::Command { .. }
+                    | ToolSection::Diff { .. }
+                    | ToolSection::Output(_)
+                    | ToolSection::Lines { .. }
+            )
+        });
         let scroll = self.permission_prompts.read(cx).details_scroll(permission);
+        let mut inset = request_inset(("permission-details", index), &scroll, cx)
+            .debug_selector(move || format!("permission-details-{index}"));
+        if has_own_surface {
+            inset = inset.px(px(0.)).py(px(0.)).bg(gpui::transparent_black());
+        }
         Some((
-            request_inset(("permission-details", index), &scroll, cx)
-                .debug_selector(move || format!("permission-details-{index}"))
+            inset
                 .children(
                     render_sections(
                         &format!("permission-{}", permission.request_id),
@@ -1113,8 +1128,8 @@ impl ComposerArea {
                         Some(cx.new(|cx| {
                             Picker::list(delegate, window, cx)
                                 .popover()
-                                .initial_width(rems_from_px(416.0_f32))
-                                .max_height(rems_from_px(448.0_f32))
+                                .initial_width(RelativeWidth::pixels(px(416.)))
+                                .max_height(RelativeHeight::pixels(px(448.)))
                         }))
                     })
                     .trigger_with_tooltip(
@@ -1150,7 +1165,7 @@ impl ComposerArea {
         } else {
             (IconName::ArrowUp, "Send")
         };
-        let can_send_now = self.can_send(cx) && has_text;
+        let can_send_now = self.can_send(cx) && has_text && !self.holds_refused_pictures(cx);
         h_flex()
             .flex_none()
             .items_center()
@@ -1219,7 +1234,7 @@ impl ComposerArea {
                         .stroke_width(px(2.))
                         .bg_color(context_ring_track(cx))
                         .progress_color(if is_nearly_full {
-                            cx.theme().status().warning
+                            ui::waiting_color(cx).color(cx)
                         } else {
                             cx.theme().colors().icon_muted
                         }),
@@ -1307,7 +1322,7 @@ impl ComposerArea {
             .children(edits)
             .children(
                 attached_images_strip(&self.pasted_images, &self.composer, cx)
-                    .map(|strip| strip.pt(px(12.)).px(px(12.))),
+                    .map(|strip| strip.pt(px(11.)).px(px(11.))),
             )
             .children(self.refused_pictures_note(cx))
             .child(
@@ -1886,18 +1901,32 @@ impl ComposerArea {
                 tooltip: None,
             });
         }
-        let tooltip_rows = details.clone();
-        let right = h_flex()
-            .id("session-footer-right")
-            .min_w_0()
-            .items_center()
-            .when(!details.is_empty(), |this| {
-                this.tooltip(move |_, cx| {
-                    let rows = tooltip_rows.clone();
-                    cx.new(|_| UsageCard { rows }).into()
-                })
-            })
-            .child(footer_parts_row(right, true));
+        let right_row = footer_parts_row(right, true);
+        let right = match self.usage_card(&details, cx) {
+            Some(card) => {
+                let hover_card = card.clone();
+                let trigger = ButtonLike::new("footer-usage-trigger")
+                    .aria_label("Usage")
+                    .style(ButtonStyle::Transparent)
+                    .height(px(30.).into())
+                    .horizontal_padding(px(0.), px(0.))
+                    .child(right_row);
+                PopoverMenu::new("footer-usage-menu")
+                    .with_handle(self.usage_menu.clone())
+                    .menu(move |_, cx| Some(cx.new(|cx| UsageCard::new(card.clone(), cx))))
+                    .anchor(gpui::Anchor::BottomRight)
+                    .trigger_with_tooltip(trigger, move |_, cx| {
+                        cx.new(|cx| UsageCard::new(hover_card.clone(), cx)).into()
+                    })
+                    .into_any_element()
+            }
+            None => h_flex()
+                .id("session-footer-right")
+                .flex_none()
+                .items_center()
+                .child(right_row)
+                .into_any_element(),
+        };
         h_flex()
             .id("session-footer")
             .debug_selector(|| "session-footer".into())
@@ -1909,8 +1938,8 @@ impl ComposerArea {
             .items_center()
             .overflow_hidden()
             .justify_between()
-            .child(footer_parts_row(left, false).flex_none())
-            .child(right)
+            .child(footer_parts_row(left, false).min_w_0().flex_1())
+            .child(div().flex_none().child(right))
             .into_any_element()
     }
 }
@@ -2043,14 +2072,6 @@ impl Render for ComposerArea {
                 self.render_activity_bar(cx)
                     .map(with_key(ComposerCard::Activity)),
             )
-            .chain(
-                self.render_kiro_status(cx)
-                    .map(with_key(ComposerCard::KiroStatus)),
-            )
-            .chain(
-                self.render_omp_status(cx)
-                    .map(with_key(ComposerCard::OmpStatus)),
-            )
             .collect::<Vec<_>>();
         let cards = self.present_cards(cards, cx);
         let mut shown_panel = None;
@@ -2062,6 +2083,7 @@ impl Render for ComposerArea {
                 leaving_panel = Some(panel);
             }
         }
+        let has_shown_panel = shown_panel.is_some();
         let is_searching = self
             .completion
             .suggestions
@@ -2070,7 +2092,7 @@ impl Render for ComposerArea {
         self.completion
             .suggestions_loading
             .set_loading(is_searching, cx);
-        let suggestions = self.render_suggestions(cx);
+        let suggestions = self.render_suggestions(window, cx);
         let model_hub = self.render_model_hub(cx);
         self.fit_placeholder(window, cx);
         let composer = self.render_composer(window, cx);
@@ -2108,6 +2130,7 @@ impl Render for ComposerArea {
                                     .when(self.harness_panel_presence.is_shown(), |this| {
                                         this.occlude()
                                     })
+                                    .when(has_shown_panel, |this| this.mb(px(-4.)))
                                     .gap(px(8.))
                                     .children(cards.into_iter().map(|card| {
                                         div().flex_none().w_full().min_w_0().child(card)
@@ -2131,7 +2154,7 @@ impl Render for ComposerArea {
                                             .left_0()
                                             .bottom(relative(1.))
                                             .w_full()
-                                            .pb(px(8.))
+                                            .pb(px(4.))
                                             .child(panel),
                                     )
                                 }))
@@ -2211,13 +2234,13 @@ pub(crate) fn choices_menu(
             }
             let on_pick = on_pick.clone();
             let is_current = choice.value == option.current;
-            menu = menu.toggleable_entry(
-                choice.name,
-                is_current,
-                ui::IconPosition::Start,
-                None,
-                move |_, cx| on_pick(choice.value.clone(), cx),
-            );
+            let mut entry = ContextMenuEntry::new(choice.name)
+                .toggle(ui::IconPosition::Start, is_current)
+                .handler(move |_, cx| on_pick(choice.value.clone(), cx));
+            if let Some(description) = choice.description {
+                entry = entry.detail(description);
+            }
+            menu = menu.item(entry);
         }
         menu
     })
@@ -2261,14 +2284,19 @@ fn footer_parts_row(parts: Vec<FooterPart>, with_separators: bool) -> Div {
     for part in parts {
         let is_pending = part.selector == USAGE_PENDING_SELECTOR;
         let selector = part.selector;
+        let is_place = matches!(part.rank, FooterRank::Folder | FooterRank::Branch);
         let item = h_flex()
             .debug_selector(move || selector.into())
             .px(FOOTER_ITEM_PADDING)
             .items_center()
             .gap(FOOTER_ICON_GAP)
-            .when(part.rank == FooterRank::Branch, |item| item.min_w_0())
+            .when(is_place, |item| item.min_w_0())
+            .when(part.rank == FooterRank::Branch, |item| {
+                item.flex_shrink(1000.)
+            })
+            .when(part.rank == FooterRank::Folder, |item| item.flex_shrink(1.))
             .when(is_pending, |item| item.invisible())
-            .when(!is_pending, |item| item.flex_none())
+            .when(!is_pending && !is_place, |item| item.flex_none())
             .children(
                 part.icon
                     .map(|icon| Icon::new(icon).size(IconSize::Medium).color(part.color)),
@@ -2304,28 +2332,6 @@ fn footer_parts_row(parts: Vec<FooterPart>, with_separators: bool) -> Div {
         .items_center()
         .gap(FOOTER_ITEM_GAP)
         .children(elements)
-}
-
-/// The card has room to spell out the short names of the line under the message field.
-fn limit_name(label: &SharedString) -> SharedString {
-    match label.as_ref() {
-        "5h" => "5 hours".into(),
-        "7d" => "7 days".into(),
-        _ => label.clone(),
-    }
-}
-
-/// The card of the limits. A plain tooltip stops at the width of a sentence, which cuts it off.
-struct UsageCard {
-    rows: Vec<(SharedString, SharedString)>,
-}
-
-impl Render for UsageCard {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        ui::tooltip_container(cx, |container, _| {
-            container.child(usage_details_table(&self.rows))
-        })
-    }
 }
 
 #[cfg(test)]

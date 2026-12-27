@@ -2,6 +2,8 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1762 lines")
 )]
+mod branch_creation;
+
 use crate::branch_refs::remote_names;
 use anyhow::Result;
 use git::Oid;
@@ -17,7 +19,7 @@ use super::context_menu::MenuCommit;
 use crate::branch_operations::integrate::{
     is_protected_remote_reference, protected_branch_patterns,
 };
-use crate::branch_operations::new_branch_dialog::{self, NewBranchDialogOptions, NewBranchRequest};
+use crate::branch_operations::new_branch_dialog::{self, NewBranchDialogOptions};
 use crate::branch_operations::ongoing::forget_stash_of_previous_operation;
 use crate::branch_operations::{BranchContext, BranchNotice};
 use crate::commit_modal::{CommitModal, ForceMode};
@@ -801,42 +803,19 @@ pub(crate) fn new_branch_from_commit(
     new_branch_dialog::open(
         &context,
         options,
-        move |request, window, cx| create_branch(submit_context, request, start_point, window, cx),
+        move |request, window, cx, completion| {
+            branch_creation::create_branch(
+                submit_context,
+                request,
+                start_point,
+                window,
+                cx,
+                completion,
+            )
+        },
         window,
         cx,
     );
-}
-
-fn create_branch(
-    context: BranchContext,
-    request: NewBranchRequest,
-    start_point: String,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let short = short_hash(&start_point);
-    let NewBranchRequest {
-        name,
-        checkout,
-        overwrite,
-    } = request;
-    let receiver = context.repository.update(cx, |repository, _| {
-        repository.create_branch_at(name.clone(), start_point, checkout, overwrite)
-    });
-    window
-        .spawn(cx, async move |cx| {
-            let notice = match receiver.await {
-                Ok(Ok(())) if checkout => {
-                    BranchNotice::info(format!("Checked out new branch {name} from {short}"))
-                }
-                Ok(Ok(())) => BranchNotice::info(format!("Branch {name} was created")),
-                Ok(Err(error)) => BranchNotice::error(error_output(&error))
-                    .title(format!("Could not create new branch {name}")),
-                Err(_) => return,
-            };
-            notify(&context, notice, cx);
-        })
-        .detach();
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@
 )]
 use super::*;
 use crate::project_panel_tests::init_test;
+use crate::prompts::{RemovalKind, RemovalPrompt};
 use collections::HashMap;
 use git::status::TrackedSummary;
 use gpui::{TestAppContext, VisualTestContext, hsla};
@@ -721,31 +722,34 @@ fn status_summary(
 macro_rules! git_indicator_cases {
     ($($name:ident: $status:expr, $expected:expr;)*) => {
         $(
-            #[test]
-            fn $name() {
-                assert_eq!(git_status_indicator($status), $expected);
+            #[gpui::test]
+            async fn $name(cx: &mut TestAppContext) {
+                init_test(cx);
+                cx.update(|cx| {
+                    assert_eq!(git_status_indicator($status, cx), ($expected)(cx));
+                });
             }
         )*
     };
 }
 
 git_indicator_cases! {
-    git_indicator_empty_is_none: GitSummary::UNCHANGED, None;
-    git_indicator_conflict_only: status_summary(0, 1, TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED), Some(("!", Color::Conflict));
-    git_indicator_untracked_only: status_summary(1, 0, TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED), Some(("U", Color::Created));
-    git_indicator_worktree_added_is_none: status_summary(0, 0, TrackedSummary::ADDED, TrackedSummary::UNCHANGED), None;
-    git_indicator_worktree_modified: status_summary(0, 0, TrackedSummary::MODIFIED, TrackedSummary::UNCHANGED), Some(("M", Color::Modified));
-    git_indicator_worktree_deleted: status_summary(0, 0, TrackedSummary::DELETED, TrackedSummary::UNCHANGED), Some(("D", Color::Deleted));
-    git_indicator_index_added: status_summary(0, 0, TrackedSummary::UNCHANGED, TrackedSummary::ADDED), Some(("A", Color::Created));
-    git_indicator_index_modified: status_summary(0, 0, TrackedSummary::UNCHANGED, TrackedSummary::MODIFIED), Some(("M", Color::Modified));
-    git_indicator_index_deleted: status_summary(0, 0, TrackedSummary::UNCHANGED, TrackedSummary::DELETED), Some(("D", Color::Deleted));
-    git_indicator_conflict_beats_untracked: status_summary(2, 2, TrackedSummary::MODIFIED, TrackedSummary::ADDED), Some(("!", Color::Conflict));
-    git_indicator_untracked_beats_worktree_deleted: status_summary(1, 0, TrackedSummary::DELETED, TrackedSummary::ADDED), Some(("U", Color::Created));
-    git_indicator_worktree_deleted_beats_modified: status_summary(0, 0, TrackedSummary { added: 1, modified: 3, deleted: 1 }, TrackedSummary::ADDED), Some(("D", Color::Deleted));
-    git_indicator_worktree_modified_beats_index_deleted: status_summary(0, 0, TrackedSummary::MODIFIED, TrackedSummary::DELETED), Some(("M", Color::Modified));
-    git_indicator_index_deleted_beats_index_modified: status_summary(0, 0, TrackedSummary::UNCHANGED, TrackedSummary { added: 1, modified: 2, deleted: 1 }), Some(("D", Color::Deleted));
-    git_indicator_index_modified_beats_index_added: status_summary(0, 0, TrackedSummary::UNCHANGED, TrackedSummary { added: 3, modified: 1, deleted: 0 }), Some(("M", Color::Modified));
-    git_indicator_worktree_deleted_ignores_index_added: status_summary(0, 0, TrackedSummary::DELETED, TrackedSummary::ADDED), Some(("D", Color::Deleted));
+    git_indicator_empty_is_none: GitSummary::UNCHANGED, |_| None;
+    git_indicator_conflict_only: status_summary(0, 1, TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED), |cx| Some(("!", ui::waiting_color(cx)));
+    git_indicator_untracked_only: status_summary(1, 0, TrackedSummary::UNCHANGED, TrackedSummary::UNCHANGED), |_| Some(("U", Color::Created));
+    git_indicator_worktree_added_is_none: status_summary(0, 0, TrackedSummary::ADDED, TrackedSummary::UNCHANGED), |_| None;
+    git_indicator_worktree_modified: status_summary(0, 0, TrackedSummary::MODIFIED, TrackedSummary::UNCHANGED), |_| Some(("M", Color::Modified));
+    git_indicator_worktree_deleted: status_summary(0, 0, TrackedSummary::DELETED, TrackedSummary::UNCHANGED), |_| Some(("D", Color::Deleted));
+    git_indicator_index_added: status_summary(0, 0, TrackedSummary::UNCHANGED, TrackedSummary::ADDED), |_| Some(("A", Color::Created));
+    git_indicator_index_modified: status_summary(0, 0, TrackedSummary::UNCHANGED, TrackedSummary::MODIFIED), |_| Some(("M", Color::Modified));
+    git_indicator_index_deleted: status_summary(0, 0, TrackedSummary::UNCHANGED, TrackedSummary::DELETED), |_| Some(("D", Color::Deleted));
+    git_indicator_conflict_beats_untracked: status_summary(2, 2, TrackedSummary::MODIFIED, TrackedSummary::ADDED), |cx| Some(("!", ui::waiting_color(cx)));
+    git_indicator_untracked_beats_worktree_deleted: status_summary(1, 0, TrackedSummary::DELETED, TrackedSummary::ADDED), |_| Some(("U", Color::Created));
+    git_indicator_worktree_deleted_beats_modified: status_summary(0, 0, TrackedSummary { added: 1, modified: 3, deleted: 1 }, TrackedSummary::ADDED), |_| Some(("D", Color::Deleted));
+    git_indicator_worktree_modified_beats_index_deleted: status_summary(0, 0, TrackedSummary::MODIFIED, TrackedSummary::DELETED), |_| Some(("M", Color::Modified));
+    git_indicator_index_deleted_beats_index_modified: status_summary(0, 0, TrackedSummary::UNCHANGED, TrackedSummary { added: 1, modified: 2, deleted: 1 }), |_| Some(("D", Color::Deleted));
+    git_indicator_index_modified_beats_index_added: status_summary(0, 0, TrackedSummary::UNCHANGED, TrackedSummary { added: 3, modified: 1, deleted: 0 }), |_| Some(("M", Color::Modified));
+    git_indicator_worktree_deleted_ignores_index_added: status_summary(0, 0, TrackedSummary::DELETED, TrackedSummary::ADDED), |_| Some(("D", Color::Deleted));
 }
 
 fn sort_entry(path: &str, kind: EntryKind) -> Entry {
@@ -1048,7 +1052,7 @@ fn prompt_message(kind: RemovalKind, names: &[&str], dirty: usize) -> RemovalPro
 #[test]
 fn removal_prompt_single_trash_message_and_metadata() {
     let prompt = prompt_message(RemovalKind::Trash, &["notes.txt"], 0);
-    assert_eq!(prompt.message, "Do you want to trash `notes.txt`?");
+    assert_eq!(prompt.message, "Do you want to trash “notes.txt”?");
     assert_eq!(prompt.detail, None);
     assert_eq!(prompt.confirmation_label, "Trash");
 }
@@ -1058,9 +1062,9 @@ fn removal_prompt_single_delete_message_and_metadata() {
     let prompt = prompt_message(RemovalKind::Delete, &["notes.txt"], 0);
     assert_eq!(
         prompt.message,
-        "Are you sure you want to permanently delete `notes.txt`?"
+        "Are you sure you want to permanently delete “notes.txt”?"
     );
-    assert_eq!(prompt.detail, Some("This cannot be undone."));
+    assert_eq!(prompt.detail.as_deref(), Some("This cannot be undone."));
     assert_eq!(prompt.confirmation_label, "Delete");
 }
 
@@ -1069,7 +1073,11 @@ fn removal_prompt_two_files_lists_both() {
     let prompt = prompt_message(RemovalKind::Delete, &["a.txt", "b.txt"], 0);
     assert_eq!(
         prompt.message,
-        "Are you sure you want to permanently delete the following 2 files?\n`a.txt`\n`b.txt`"
+        "Are you sure you want to permanently delete the following 2 files?"
+    );
+    assert_eq!(
+        prompt.detail.as_deref(),
+        Some("```text\na.txt\nb.txt\n```\n\nThis cannot be undone.")
     );
     assert_eq!(prompt.confirmation_label, "Delete");
 }
@@ -1081,9 +1089,10 @@ fn removal_prompt_ten_files_does_not_truncate() {
         "f10.txt",
     ];
     let prompt = prompt_message(RemovalKind::Trash, &names, 0);
-    assert!(prompt.message.contains("`f10.txt`"));
-    assert!(!prompt.message.contains("file not shown"));
-    assert!(!prompt.message.contains("files not shown"));
+    let detail = prompt.detail.as_deref().expect("the names show");
+    assert!(detail.contains("f10.txt"));
+    assert!(!detail.contains("file not shown"));
+    assert!(!detail.contains("files not shown"));
 }
 
 #[test]
@@ -1093,8 +1102,9 @@ fn removal_prompt_eleven_files_truncates_one() {
         "f10.txt", "f11.txt",
     ];
     let prompt = prompt_message(RemovalKind::Trash, &names, 0);
-    assert!(prompt.message.ends_with(".. 1 file not shown"));
-    assert!(!prompt.message.contains("`f11.txt`"));
+    let detail = prompt.detail.as_deref().expect("the names show");
+    assert!(detail.contains(".. 1 file not shown\n```"));
+    assert!(!detail.contains("f11.txt"));
 }
 
 #[test]
@@ -1104,67 +1114,75 @@ fn removal_prompt_twelve_files_truncates_multiple() {
         "f10.txt", "f11.txt", "f12.txt",
     ];
     let prompt = prompt_message(RemovalKind::Delete, &names, 0);
-    assert!(prompt.message.ends_with(".. 2 files not shown"));
-    assert!(prompt.message.contains("the following 12 files?"));
+    assert_eq!(
+        prompt.message,
+        "Are you sure you want to permanently delete the following 12 files?"
+    );
+    let detail = prompt.detail.as_deref().expect("the names show");
+    assert!(detail.contains(".. 2 files not shown\n```"));
 }
 
 #[test]
 fn removal_prompt_single_dirty_file_explains_lost_changes() {
     let prompt = prompt_message(RemovalKind::Trash, &["dirty.rs"], 1);
+    assert_eq!(prompt.message, "Do you want to trash “dirty.rs”?");
     assert_eq!(
-        prompt.message,
-        "Do you want to trash `dirty.rs`?\n\nIt has unsaved changes, which will be lost."
+        prompt.detail.as_deref(),
+        Some("It has unsaved changes, which will be lost.")
     );
 }
 
 #[test]
 fn removal_prompt_multiple_files_one_dirty_uses_plural_wording() {
     let prompt = prompt_message(RemovalKind::Trash, &["a.rs", "b.rs"], 1);
-    assert!(
-        prompt
-            .message
-            .ends_with("\n\n1 of these has unsaved changes, which will be lost.")
+    assert_eq!(
+        prompt.detail.as_deref(),
+        Some("```text\na.rs\nb.rs\n```\n\n1 of these has unsaved changes, which will be lost.")
     );
 }
 
 #[test]
 fn removal_prompt_multiple_files_many_dirty_counts_them() {
     let prompt = prompt_message(RemovalKind::Trash, &["a.rs", "b.rs", "c.rs"], 3);
-    assert!(
-        prompt
-            .message
-            .ends_with("\n\n3 of these have unsaved changes, which will be lost.")
+    assert_eq!(
+        prompt.detail.as_deref(),
+        Some(
+            "```text\na.rs\nb.rs\nc.rs\n```\n\n3 of these have unsaved changes, which will be lost."
+        )
     );
 }
 
 #[test]
 fn removal_prompt_single_file_with_two_dirty_count_uses_generic_wording() {
     let prompt = prompt_message(RemovalKind::Trash, &["a.rs"], 2);
-    assert!(
-        prompt
-            .message
-            .ends_with("\n\n2 of these have unsaved changes, which will be lost.")
+    assert_eq!(
+        prompt.detail.as_deref(),
+        Some("2 of these have unsaved changes, which will be lost.")
     );
 }
 
 #[test]
-fn removal_prompt_single_name_preserves_multiple_spaces_in_code() {
+fn removal_prompt_single_name_preserves_multiple_spaces() {
     let prompt = prompt_message(RemovalKind::Trash, &["two  words.txt"], 0);
-    assert_eq!(prompt.message, "Do you want to trash `two  words.txt`?");
+    assert_eq!(prompt.message, "Do you want to trash “two  words.txt”?");
 }
 
 #[test]
 fn removal_prompt_delete_keeps_detail_even_with_multiple_files() {
     let prompt = prompt_message(RemovalKind::Delete, &["a", "b", "c"], 2);
-    assert_eq!(prompt.detail, Some("This cannot be undone."));
+    assert_eq!(
+        prompt.detail.as_deref(),
+        Some(
+            "```text\na\nb\nc\n```\n\nThis cannot be undone.\n\n2 of these have unsaved changes, which will be lost."
+        )
+    );
     assert_eq!(prompt.confirmation_label, "Delete");
-    assert!(prompt.message.contains("2 of these have unsaved changes"));
 }
 
 #[test]
-fn removal_prompt_trash_has_no_detail_for_many_files() {
+fn removal_prompt_trash_lists_many_files_on_a_card() {
     let prompt = prompt_message(RemovalKind::Trash, &["a", "b", "c", "d"], 0);
-    assert_eq!(prompt.detail, None);
+    assert_eq!(prompt.detail.as_deref(), Some("```text\na\nb\nc\nd\n```"));
     assert_eq!(prompt.confirmation_label, "Trash");
 }
 
@@ -1173,8 +1191,9 @@ fn removal_prompt_zero_names_lists_empty_group() {
     let prompt = prompt_message(RemovalKind::Trash, &[] as &[&str], 0);
     assert_eq!(
         prompt.message,
-        "Do you want to trash the following 0 files?\n"
+        "Do you want to trash the following 0 files?"
     );
+    assert_eq!(prompt.detail, None);
 }
 
 async fn open_panel_with_tree(
@@ -2806,10 +2825,10 @@ async fn deleting_a_folder_warns_about_unsaved_files_inside_it(cx: &mut TestAppC
     panel.update_in(cx, |panel, window, cx| {
         panel.delete(&Delete { skip_prompt: false }, window, cx)
     });
-    let (message, _) = cx.pending_prompt().expect("delete prompt");
+    let (message, detail) = cx.pending_prompt().expect("delete prompt");
+    assert_eq!(message, "Are you sure you want to permanently delete “b”?");
     assert_eq!(
-        message,
-        "Are you sure you want to permanently delete `b`?\n\n\
-         It has unsaved changes, which will be lost."
+        detail,
+        "This cannot be undone.\n\nIt has unsaved changes, which will be lost."
     );
 }

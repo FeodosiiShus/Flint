@@ -1,4 +1,4 @@
-use gpui::{WeakEntity, Window};
+use gpui::{Hsla, WeakEntity, Window};
 use ui::{
     ButtonLike, ButtonSize, ButtonStyle, ChromeRegion, GLASS_RADIUS_MEDIUM, Icon, IconName, Label,
     TITLE_ROW_BUTTON_SIDE, Tooltip, exact_icon_size, prelude::*, waiting_color,
@@ -6,11 +6,22 @@ use ui::{
 use util::ResultExt as _;
 use workspace::{ToggleWorktreeSecurity, Workspace};
 
-const RESTRICTED_MODE_PADDING: Pixels = px(8.);
+const RESTRICTED_MODE_PADDING: Pixels = px(7.);
 const RESTRICTED_MODE_GAP: Pixels = px(6.);
 const RESTRICTED_MODE_ICON_SIDE: Pixels = px(16.);
 const WARNING_FILL_OPACITY: f32 = 0.10;
+const LIGHT_WARNING_FILL_OPACITY: f32 = 0.12;
 const AMBER_LINE_OPACITY: f32 = 0.4;
+const LIGHT_AMBER_LINE_OPACITY: f32 = 0.5;
+const LIGHT_WARNING_HUE: u32 = 0xa48819;
+
+fn warning_line_color(cx: &App) -> Hsla {
+    if cx.theme().appearance().is_light() {
+        gpui::rgb(LIGHT_WARNING_HUE).into()
+    } else {
+        ui::amber()
+    }
+}
 
 pub(crate) fn restricted_mode_button(
     workspace: WeakEntity<Workspace>,
@@ -18,14 +29,24 @@ pub(crate) fn restricted_mode_button(
     cx: &App,
 ) -> AnyElement {
     let warning = waiting_color(cx);
-    let fill = warning.color(cx).opacity(WARNING_FILL_OPACITY);
-    let outline = ui::amber().opacity(AMBER_LINE_OPACITY);
+    let line = warning_line_color(cx);
+    let fill = if cx.theme().appearance().is_light() {
+        line.opacity(LIGHT_WARNING_FILL_OPACITY)
+    } else {
+        line.opacity(WARNING_FILL_OPACITY)
+    };
+    let outline = if cx.theme().appearance().is_light() {
+        line.opacity(LIGHT_AMBER_LINE_OPACITY)
+    } else {
+        line.opacity(AMBER_LINE_OPACITY)
+    };
     ButtonLike::new("restricted_mode_trigger")
         .style(ButtonStyle::Transparent)
         .size(ButtonSize::Medium)
         .hug_content()
         .height(TITLE_ROW_BUTTON_SIDE.into())
         .chrome_region(ChromeRegion::TitleBar)
+        .tab_index(0_isize)
         .aria_label("Restricted Mode")
         .tooltip(|_, cx| {
             Tooltip::with_meta(

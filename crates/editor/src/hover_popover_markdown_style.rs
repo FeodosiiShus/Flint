@@ -2,7 +2,7 @@ use super::*;
 use gpui::{FontWeight, StyleRefinement, TextStyleRefinement};
 use markdown::MarkdownStyle;
 use theme_settings::ThemeSettings;
-use ui::{TextSize, separator_color};
+use ui::{TextSize, link_color, separator_color};
 
 pub fn hover_markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
     let settings = ThemeSettings::get_global(cx);
@@ -50,10 +50,10 @@ pub fn hover_markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
             ..Default::default()
         },
         link: TextStyleRefinement {
-            color: Some(cx.theme().colors().text_accent),
+            color: Some(link_color(cx)),
             underline: Some(gpui::UnderlineStyle {
                 thickness: px(1.),
-                color: Some(cx.theme().colors().text_accent),
+                color: Some(link_color(cx)),
                 wavy: false,
             }),
             ..Default::default()
@@ -84,6 +84,8 @@ pub fn diagnostics_markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
         font_family: Some(ui_font_family),
         font_features: Some(ui_font_features),
         font_fallbacks: ui_font_fallbacks,
+        font_size: Some(TextSize::Default.pixels(cx).into()),
+        line_height: Some(px(20.).into()),
         color: Some(cx.theme().colors().text),
         ..Default::default()
     });
@@ -104,10 +106,10 @@ pub fn diagnostics_markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
             ..Default::default()
         },
         link: TextStyleRefinement {
-            color: Some(cx.theme().colors().text_accent),
+            color: Some(link_color(cx)),
             underline: Some(gpui::UnderlineStyle {
                 thickness: px(1.),
-                color: Some(cx.theme().colors().text_accent),
+                color: Some(link_color(cx)),
                 wavy: false,
             }),
             ..Default::default()

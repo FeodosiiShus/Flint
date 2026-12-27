@@ -96,10 +96,7 @@ impl SessionNotifications {
                     .iter()
                     .rev()
                     .find_map(|entry| match entry {
-                        ThreadEntry::Notice {
-                            text,
-                            is_error: true,
-                        } => Some(short(text)),
+                        ThreadEntry::Notice { text, kind } if kind.is_error() => Some(short(text)),
                         _ => None,
                     });
                 match reason {

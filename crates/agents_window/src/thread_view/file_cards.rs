@@ -281,6 +281,7 @@ struct Preview {
     detail: SharedString,
     thumbnail: Option<Thumbnail>,
     is_missing: bool,
+    is_folder: bool,
 }
 
 impl Preview {
@@ -289,6 +290,7 @@ impl Preview {
             detail: reason.into(),
             thumbnail: None,
             is_missing: true,
+            is_folder: false,
         }
     }
 
@@ -297,6 +299,7 @@ impl Preview {
             detail: spaced_size(size).into(),
             thumbnail: None,
             is_missing: false,
+            is_folder: false,
         }
     }
 }
@@ -340,6 +343,7 @@ async fn preview_of(file: AgentFile, fs: Arc<dyn Fs>) -> Preview {
             if metadata.is_dir {
                 return Preview {
                     detail: "Folder".into(),
+                    is_folder: true,
                     ..Preview::default()
                 };
             }
@@ -606,13 +610,23 @@ fn row_of_text(
     file: &AgentFile,
     detail: SharedString,
     is_missing: bool,
+    is_folder: bool,
     cx: &App,
 ) -> (Div, Option<SharedString>) {
     let kind = file.kind();
-    let icon = match kind {
-        FileKind::Image => IconName::Image,
-        FileKind::Video => IconName::PlayOutlined,
-        FileKind::Audio | FileKind::Other => IconName::File,
+    let icon = if is_folder {
+        IconName::Folder
+    } else {
+        match kind {
+            FileKind::Image => IconName::Image,
+            FileKind::Video => IconName::PlayOutlined,
+            FileKind::Audio | FileKind::Other => IconName::File,
+        }
+    };
+    let icon_color = if is_missing {
+        Color::Disabled
+    } else {
+        Color::Muted
     };
     // A video that was read and has no frame is as little to be seen as a missing file.
     let is_muted = is_missing || (kind == FileKind::Video && !detail.is_empty());
@@ -632,7 +646,7 @@ fn row_of_text(
                     .flex_1()
                     .min_w_0()
                     .gap(px(8.))
-                    .child(Icon::new(icon).size(IconSize::Medium).color(Color::Muted))
+                    .child(Icon::new(icon).size(IconSize::Medium).color(icon_color))
                     .child(
                         div()
                             .min_w_0()
@@ -685,10 +699,11 @@ impl RenderOnce for FileCard {
             CardState::new(file.clone(), is_typing, cx)
         });
         let preview = &state.read(cx).preview;
-        let (detail, thumbnail, is_missing) = (
+        let (detail, thumbnail, is_missing, is_folder) = (
             preview.detail.clone(),
             preview.thumbnail.clone(),
             preview.is_missing,
+            preview.is_folder,
         );
         let remembered = detail
             .is_empty()
@@ -697,7 +712,7 @@ impl RenderOnce for FileCard {
         let shown = match (thumbnail, remembered) {
             (Some((frame, shown)), _) => picture(&selector, &file, detail, Some(frame), shown),
             (None, Some(shown)) => picture(&selector, &file, detail, None, shown),
-            (None, None) => row_of_text(&selector, &file, detail, is_missing, cx),
+            (None, None) => row_of_text(&selector, &file, detail, is_missing, is_folder, cx),
         };
         let (shown, tooltip) = shown;
         let is_row = tooltip.is_none();

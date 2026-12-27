@@ -9,7 +9,7 @@ use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::SharedString;
 
 use super::format::{KnownCounts, format_duration, relative_path, sum_of_counts};
-use crate::thread::{ThreadEntry, ToolEntry, ToolFailure};
+use crate::thread::{NoticeKind, ThreadEntry, ToolEntry, ToolFailure};
 
 const BACKGROUND_JOB_PREFIX: &str = "Background job ";
 const FAILED_SEPARATOR: &str = ", ";
@@ -84,9 +84,9 @@ pub(super) fn step_kind(
             }
         }
         ThreadEntry::Thought { .. } => Some(StepKind::Quiet),
-        ThreadEntry::Notice { text, is_error } => {
-            (!is_error && text.starts_with(BACKGROUND_JOB_PREFIX)).then_some(StepKind::Quiet)
-        }
+        ThreadEntry::Notice { text, kind } => (*kind == NoticeKind::Info
+            && text.starts_with(BACKGROUND_JOB_PREFIX))
+        .then_some(StepKind::Quiet),
         ThreadEntry::User { .. }
         | ThreadEntry::Assistant { .. }
         | ThreadEntry::TurnEnd(_)
@@ -481,7 +481,7 @@ mod tests {
     fn background_notice() -> ThreadEntry {
         ThreadEntry::Notice {
             text: "Background job x finished".into(),
-            is_error: false,
+            kind: NoticeKind::Info,
         }
     }
 
@@ -515,7 +515,7 @@ mod tests {
             thread_entry_thought(),
             ThreadEntry::Notice {
                 text: "Problem".into(),
-                is_error: true,
+                kind: NoticeKind::Error,
             },
             command("three"),
             ThreadEntry::User { text: "hi".into() },
@@ -710,11 +710,11 @@ mod tests {
             background_notice(),
             ThreadEntry::Notice {
                 text: "Background job y finished".into(),
-                is_error: false,
+                kind: NoticeKind::Info,
             },
             ThreadEntry::Notice {
                 text: "Background job z finished".into(),
-                is_error: false,
+                kind: NoticeKind::Info,
             },
         ];
         assert_eq!(

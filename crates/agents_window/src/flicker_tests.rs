@@ -336,8 +336,8 @@ fn line_counts_stay_while_an_edit_goes_on() {
         update(&window, edit("edit", &lines(0..4), &lines(0..6)));
         settle(&mut window);
         let before = Frame::take(&mut window.cx);
-        assert!(before.text_in("thread-tool-header-1").contains("+2−0"));
-        assert!(before.text_in("thread-edits-header").contains("+2−0"));
+        assert!(before.text_in("thread-tool-header-1").contains("+2"));
+        assert!(before.text_in("thread-edits-header").contains("+2"));
 
         let recording = record(&mut window.cx, LONG_QUIET, |_| {
             window
@@ -346,11 +346,11 @@ fn line_counts_stay_while_an_edit_goes_on() {
                 .update("s", edit("edit", &lines(0..4), &lines(0..8)));
         });
         for name in ["thread-tool-header-1", "thread-edits-header"] {
-            assert_stays(&recording, name, "−0");
+            assert_stays(&recording, name, "+");
         }
         recording.assert_steady("the same tool edits on");
         let last = recording.0.last().expect("a frame");
-        assert!(last.text_in("thread-tool-header-1").contains("+4−0"));
+        assert!(last.text_in("thread-tool-header-1").contains("+4"));
     });
 }
 
@@ -365,7 +365,7 @@ fn line_counts_stay_while_another_file_is_compared() {
             other["content"][0]["path"] = json!("/code/app/src/lib.rs");
             window.launcher.agent().update("s", other);
         });
-        assert_stays(&recording, "thread-edits-header", "−0");
+        assert_stays(&recording, "thread-edits-header", "+");
         recording.assert_steady("an edit of another file");
     });
 }
@@ -386,7 +386,7 @@ fn line_counts_stay_while_edits_of_one_file_are_joined() {
                     .agent()
                     .update("s", edit(id, old_text, new_text));
             });
-            assert_stays(&recording, "thread-edits-header", "−0");
+            assert_stays(&recording, "thread-edits-header", "+");
             recording.assert_steady(id);
         }
     });
@@ -410,7 +410,12 @@ fn the_changes_panel_keeps_its_counts_while_an_edit_goes_on() {
         let counts = recording
             .0
             .iter()
-            .map(|frame| frame.text_in("review-slot").matches("−0").count())
+            .map(|frame| {
+                frame
+                    .text_in("inspector-changes-header")
+                    .matches('+')
+                    .count()
+            })
             .collect::<Vec<_>>();
         assert!(
             counts.first().is_some_and(|count| *count > 0)

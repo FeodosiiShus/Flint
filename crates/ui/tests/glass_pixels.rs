@@ -22,8 +22,8 @@ use settings::SettingsStore;
 use std::sync::Arc;
 use theme::LoadThemes;
 use ui::{
-    ActiveTheme, BackgroundImageAlignment, BackgroundImageLayers, BackgroundImageMode,
-    BackgroundImagePaintLayer, DialogWidth, GLASS_RADIUS_MEDIUM, GLASS_TINT, StyledSurface,
+    ActiveTheme, BAR_TINT, BackgroundImageAlignment, BackgroundImageLayers, BackgroundImageMode,
+    BackgroundImagePaintLayer, DialogWidth, GLASS_RADIUS_MEDIUM, StyledSurface,
     ToolbarWidgetColors, WindowBackgroundImages, frame_control_layer, frame_glass_layer,
     frame_image_layer, frame_image_opacity, island, island_cover_layer,
 };
@@ -593,7 +593,7 @@ fn pixels_static_frame_glass_shows_the_blurred_tinted_picture_without_a_backdrop
 
     let mean = [STRIPE_MEAN as f32 / 255.; 3];
     let frame = mix(mean, background, frame_image_opacity(PICTURE_OPACITY));
-    let expected = mix(surface, frame, GLASS_TINT);
+    let expected = mix(surface, frame, BAR_TINT);
     for position in [DARK_STRIPE_POINT, LIGHT_STRIPE_POINT] {
         let actual = pixel_of_window(&image, position);
         assert!(

@@ -6,7 +6,7 @@ use git::Oid;
 use git::stash::StashEntry;
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ModifiersChangedEvent, ParentElement, Render, Styled, Subscription, Task, TaskExt,
+    IntoElement, ModifiersChangedEvent, ParentElement, Render, Subscription, Task, TaskExt,
     WeakEntity, Window, actions,
 };
 use picker::{Picker, PickerDelegate};
@@ -97,13 +97,11 @@ pub fn open(
     let repository = workspace.project().read(cx).active_repository(cx);
     let weak_workspace = workspace.weak_handle();
     workspace.toggle_modal(window, cx, |window, cx| {
-        let width = Rems::from_pixels(px(540.), window);
-        StashList::new(repository, weak_workspace, width, window, cx)
+        StashList::new(repository, weak_workspace, window, cx)
     })
 }
 
 pub struct StashList {
-    width: Rems,
     pub picker: Entity<Picker<StashListDelegate>>,
     picker_focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -113,11 +111,10 @@ impl StashList {
     fn new(
         repository: Option<Entity<Repository>>,
         workspace: WeakEntity<Workspace>,
-        width: Rems,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut this = Self::new_inner(repository, workspace, width, window, cx);
+        let mut this = Self::new_inner(repository, workspace, window, cx);
         this._subscriptions
             .push(cx.subscribe(&this.picker, |_, _, _, cx| {
                 cx.emit(DismissEvent);
@@ -128,7 +125,6 @@ impl StashList {
     fn new_inner(
         repository: Option<Entity<Repository>>,
         workspace: WeakEntity<Workspace>,
-        width: Rems,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -176,7 +172,7 @@ impl StashList {
         let delegate = StashListDelegate::new(repository, workspace, window, cx);
         let picker = cx.new(|cx| {
             Picker::uniform_list(delegate, window, cx)
-                .initial_width(width)
+                .initial_width(picker::DEFAULT_MODAL_WIDTH)
                 .show_scrollbar(true)
         });
         let picker_focus_handle = picker.focus_handle(cx);
@@ -187,7 +183,6 @@ impl StashList {
         Self {
             picker,
             picker_focus_handle,
-            width,
             _subscriptions,
         }
     }
@@ -244,7 +239,6 @@ impl Render for StashList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .key_context("StashList")
-            .w(self.width)
             .on_modifiers_changed(cx.listener(Self::handle_modifiers_changed))
             .on_action(cx.listener(Self::handle_drop_stash))
             .on_action(cx.listener(Self::handle_show_stash))
@@ -309,8 +303,7 @@ mod tests {
             let weak_workspace = workspace.weak_handle();
 
             workspace.toggle_modal(window, cx, move |window, cx| {
-                let width = Rems::from_pixels(px(540.), window);
-                StashList::new(None, weak_workspace, width, window, cx)
+                StashList::new(None, weak_workspace, window, cx)
             });
 
             assert!(workspace.active_modal::<StashList>(cx).is_some());

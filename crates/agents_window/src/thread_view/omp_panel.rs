@@ -6,15 +6,17 @@
 use std::rc::Rc;
 
 use gpui::{AnyElement, Focusable as _, WeakEntity};
-use picker::Picker;
+use picker::{Picker, RelativeHeight, RelativeWidth};
 use ui::{
-    ButtonLike, CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, GLASS_RADIUS_LARGE,
+    ButtonLike, CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, DocumentationSide,
     GLASS_RADIUS_SMALL, PopoverMenu, SideTab, Spinner, Switch, ToggleState, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 
 use super::{
+    activity_bar::harness_status::{HarnessStatus, HarnessStatusAction},
     composer::{ComposerArea, ComposerDraft},
+    kiro_panel::muted,
     model_picker::{ModelButtonLabel, ModelPickerDelegate, model_button_label},
     named,
 };
@@ -125,10 +127,12 @@ fn add_more_omp_entries(
             .log_err();
     });
     let terminal_thread = weak_thread.clone();
-    menu.entry(
-        "Continue in omp's terminal (tree, branch, settings…)",
-        None,
-        move |_, cx| continue_in_terminal(&terminal_thread, cx),
+    menu.item(
+        ContextMenuEntry::new("Continue in omp's terminal…")
+            .documentation_aside(DocumentationSide::Right, |_| {
+                Label::new("Tree, branch, settings").into_any_element()
+            })
+            .handler(move |_, cx| continue_in_terminal(&terminal_thread, cx)),
     )
 }
 
@@ -203,54 +207,34 @@ impl ComposerArea {
 
     /// While the session goes on in omp's terminal, the way back; and the
     /// way there after a command only the terminal runs.
-    pub(super) fn render_omp_status(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_omp_status(&self, cx: &Context<Self>) -> Option<HarnessStatus> {
         let thread = self.thread.read(cx);
-        let (message, name, button) =
-            if thread.omp.in_terminal {
-                (
-                    SharedString::new_static("This session goes on in omp's terminal."),
-                    "omp-pick-up",
-                    Button::new("omp-pick-up", "Pick it up here").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.thread
-                                .update(cx, |thread, cx| thread.pick_up_from_terminal(cx));
-                        },
-                    )),
-                )
-            } else if let Some(command) = thread.omp.wants_terminal.clone() {
-                (
-                    SharedString::from(format!("/{command} runs in omp's own terminal.")),
-                    "omp-open-terminal",
-                    Button::new("omp-open-terminal", "Open omp's terminal").on_click(cx.listener(
-                        |this, _, _, cx| continue_in_terminal(&this.thread.downgrade(), cx),
-                    )),
-                )
-            } else {
-                return None;
-            };
-        Some(
-            ui::raised_card(GLASS_RADIUS_LARGE, cx)
-                .w_full()
-                .min_w_0()
-                .h_flex()
-                .h(px(44.))
-                .px(px(12.))
-                .gap(px(8.))
-                .child(
-                    Icon::new(IconName::Terminal)
-                        .size(IconSize::Medium)
-                        .color(Color::Muted),
-                )
-                .child(Label::new(message).color(Color::Muted).truncate())
-                .child(div().flex_1())
-                .child(named(
-                    name,
-                    button
-                        .style(ButtonStyle::Secondary)
-                        .size(ButtonSize::Medium),
-                ))
-                .into_any_element(),
-        )
+        if thread.omp.in_terminal {
+            let weak = self.thread.downgrade();
+            return Some(HarnessStatus {
+                text: SharedString::new_static("This session goes on in omp's terminal."),
+                working: false,
+                action: Some(HarnessStatusAction {
+                    id: "omp-pick-up",
+                    label: "Pick it up here".into(),
+                    on_click: Box::new(move |_, cx| {
+                        weak.update(cx, |thread, cx| thread.pick_up_from_terminal(cx))
+                            .log_err();
+                    }),
+                }),
+            });
+        }
+        let command = thread.omp.wants_terminal.clone()?;
+        let weak = self.thread.downgrade();
+        Some(HarnessStatus {
+            text: SharedString::from(format!("/{command} runs in omp's own terminal.")),
+            working: false,
+            action: Some(HarnessStatusAction {
+                id: "omp-open-terminal",
+                label: "Open omp's terminal".into(),
+                on_click: Box::new(move |_, cx| continue_in_terminal(&weak, cx)),
+            }),
+        })
     }
 
     pub(super) fn render_omp_panel(
@@ -280,29 +264,44 @@ impl ComposerArea {
         let notice = if thread.omp.loading && thread.omp.config.is_none() {
             self.harness_panel_loading.placeholder_visible().then(|| {
                 h_flex()
-                    .h(px(24.))
+                    .w_full()
+                    .min_w_0()
+                    .h(px(28.))
                     .px(px(8.))
                     .gap(px(8.))
                     .child(
-                        Spinner::new("omp-panel-loading")
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
+                        div()
+                            .size(px(16.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Spinner::new("omp-panel-loading")
+                                    .size(IconSize::Small)
+                                    .color(Color::Muted),
+                            ),
                     )
                     .child(
                         Label::new("Reading omp's settings…")
                             .size(LabelSize::Small)
-                            .color(Color::Placeholder),
+                            .color(Color::Placeholder)
+                            .truncate(),
                     )
                     .into_any_element()
             })
         } else {
             thread.omp.error.clone().map(|error| {
-                div()
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .h(px(28.))
                     .px(px(8.))
                     .child(
                         Label::new(error)
                             .size(LabelSize::Small)
-                            .color(Color::Custom(ui::danger_color(cx))),
+                            .color(Color::Custom(ui::danger_color(cx)))
+                            .truncate(),
                     )
                     .into_any_element()
             })
@@ -324,7 +323,7 @@ impl ComposerArea {
                     h_flex()
                         .flex_none()
                         .h(px(40.))
-                        .px(px(14.))
+                        .px(px(13.))
                         .gap(px(8.))
                         .child(h_flex().flex_1().min_w_0().gap(px(14.)).children(tabs))
                         .child(named(
@@ -354,7 +353,6 @@ impl ComposerArea {
                                 })),
                         )),
                 )
-                .children(notice.map(|notice| div().flex_none().px(px(8.)).child(notice)))
                 .child(
                     v_flex()
                         .id("omp-panel-body")
@@ -363,9 +361,9 @@ impl ComposerArea {
                         .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&self.harness_panel_scroll)
-                        .px(px(6.))
-                        .pb(px(6.))
-                        .gap(px(8.))
+                        .px(px(5.))
+                        .pb(px(5.))
+                        .children(notice)
                         .child(body),
                 )
                 .into_any_element(),
@@ -440,7 +438,6 @@ impl ComposerArea {
                 // Image, speech and search models are not in the session's
                 // list; omp's terminal or `omp config` sets them.
                 _ => Label::new(model_label.name)
-                    .size(LabelSize::Small)
                     .color(Color::Muted)
                     .into_any_element(),
             };
@@ -484,12 +481,12 @@ impl ComposerArea {
                             )
                             .style(ButtonStyle::Ghost)
                             .size(ButtonSize::Default)
-                            .label_size(LabelSize::Small)
+                            .label_size(LabelSize::Default)
                             .color(Color::Muted)
                             .end_icon(
                                 Icon::new(IconName::ChevronDown)
-                                    .size(IconSize::XSmall)
-                                    .color(Color::Muted),
+                                    .size(IconSize::Small)
+                                    .color(Color::Placeholder),
                             ),
                             Tooltip::text("Thinking level for this role"),
                         );
@@ -512,6 +509,7 @@ impl ComposerArea {
                             .ok();
                     }),
                 )
+                .into_any_element()
             });
             h_flex()
                 .w_full()
@@ -543,23 +541,30 @@ impl ComposerArea {
                             this.debug_selector(move || format!("omp-role-{id}-follows-main"))
                         }),
                 )
-                .children(thinking)
-                .children(clear)
+                .children(thinking.map(|thinking| {
+                    h_flex()
+                        .w(px(92.))
+                        .flex_none()
+                        .justify_end()
+                        .child(thinking)
+                }))
+                .child(eraser_slot(clear))
         });
         v_flex()
             .w_full()
-            .gap(px(2.))
             .child(
-                div()
+                h_flex()
                     .w_full()
-                    .min_h(px(28.))
+                    .min_w_0()
+                    .h(px(28.))
                     .px(px(8.))
                     .child(
                         Label::new(
                             "Saved to omp's settings. Subagents pick a change up when they start; the default role also switches this session.",
                         )
                         .size(LabelSize::Small)
-                        .color(Color::Placeholder),
+                        .color(Color::Placeholder)
+                        .truncate(),
                     ),
             )
             .children(rows)
@@ -577,24 +582,12 @@ impl ComposerArea {
         };
         let weak_thread = self.thread.downgrade();
         if config.agents.is_empty() {
-            return div()
-                .h(px(24.))
-                .px(px(8.))
-                .child(
-                    Label::new("omp lists no task agents.")
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                )
-                .into_any_element();
+            return muted("omp lists no task agents.");
         }
         let rows = config.agents.iter().enumerate().map(|(index, agent)| {
             Self::render_agent_row(index, &config, agent, model_option.as_ref(), &weak_thread)
         });
-        v_flex()
-            .w_full()
-            .gap(px(8.))
-            .children(rows)
-            .into_any_element()
+        v_flex().w_full().children(rows).into_any_element()
     }
 
     fn render_agent_row(
@@ -667,6 +660,7 @@ impl ComposerArea {
                         .ok();
                 }),
             )
+            .into_any_element()
         });
         let toggle = {
             let weak_thread = weak_thread.clone();
@@ -691,50 +685,52 @@ impl ComposerArea {
                 }),
             )
         };
-        v_flex()
+        h_flex()
             .w_full()
             .min_w_0()
-            .gap(px(4.))
-            .py(px(4.))
+            .items_start()
+            .px(px(8.))
+            .py(px(6.))
+            .gap(px(8.))
+            .child(toggle)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .gap(px(6.))
+                            .child(Label::new(name))
+                            .child(
+                                Label::new(source)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder),
+                            ),
+                    )
+                    .child(
+                        Label::new(agent_asking_line(agent, &asked, &runs_on))
+                            .size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .truncate(),
+                    )
+                    .when_some(agent.description.clone(), |this, description| {
+                        this.child(
+                            Label::new(description)
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder)
+                                .truncate(),
+                        )
+                    }),
+            )
             .child(
                 h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .min_h(px(28.))
-                    .px(px(8.))
+                    .flex_none()
+                    .items_center()
                     .gap(px(8.))
-                    .rounded(GLASS_RADIUS_SMALL)
-                    .child(toggle)
-                    .child(Label::new(name))
-                    .child(
-                        Label::new(source)
-                            .size(LabelSize::Small)
-                            .color(Color::Placeholder),
-                    )
-                    .child(div().flex_1())
                     .children(picker)
-                    .children(clear),
+                    .child(eraser_slot(clear)),
             )
-            .child(
-                Label::new(format!(
-                    "Asks for {asked}{} · runs on {runs_on}",
-                    agent
-                        .thinking
-                        .as_ref()
-                        .map(|thinking| format!(", thinking {thinking}"))
-                        .unwrap_or_default()
-                ))
-                .size(LabelSize::Small)
-                .color(Color::Muted),
-            )
-            .when_some(agent.description.clone(), |this, description| {
-                this.child(
-                    Label::new(description)
-                        .size(LabelSize::Small)
-                        .color(Color::Placeholder)
-                        .truncate(),
-                )
-            })
     }
 }
 
@@ -742,18 +738,29 @@ impl ComposerArea {
     fn render_extensions(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(extensions) = self.thread.read(cx).omp.extensions.clone() else {
             return h_flex()
-                .h(px(24.))
+                .w_full()
+                .min_w_0()
+                .h(px(28.))
                 .px(px(8.))
                 .gap(px(8.))
                 .child(
-                    Spinner::new("omp-extensions-spinner")
-                        .size(IconSize::Small)
-                        .color(Color::Muted),
+                    div()
+                        .size(px(16.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Spinner::new("omp-extensions-spinner")
+                                .size(IconSize::Small)
+                                .color(Color::Muted),
+                        ),
                 )
                 .child(
                     Label::new("Listing omp's extensions…")
                         .size(LabelSize::Small)
-                        .color(Color::Placeholder),
+                        .color(Color::Placeholder)
+                        .truncate(),
                 )
                 .into_any_element();
         };
@@ -802,17 +809,17 @@ impl ComposerArea {
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .gap(px(2.))
                     .child(
                         h_flex()
                             .w_full()
                             .min_w_0()
-                            .h(px(28.))
+                            .h(px(24.))
                             .px(px(8.))
                             .gap(px(8.))
                             .rounded(GLASS_RADIUS_SMALL)
                             .child(toggle)
                             .child(Label::new(name))
+                            .child(div().flex_1())
                             .child(
                                 Label::new(format!("{}", items.len()))
                                     .size(LabelSize::Small)
@@ -824,7 +831,7 @@ impl ComposerArea {
                             .w_full()
                             .min_w_0()
                             .h(px(24.))
-                            .pl(px(24.))
+                            .pl(px(42.))
                             .pr(px(8.))
                             .gap(px(8.))
                             .rounded(GLASS_RADIUS_SMALL)
@@ -835,15 +842,13 @@ impl ComposerArea {
                                         .color(Color::Placeholder),
                                 ),
                             )
-                            .child(
-                                Label::new(extension.name.clone())
-                                    .size(LabelSize::Small)
-                                    .color(if extension.state == "active" {
-                                        Color::Default
-                                    } else {
-                                        Color::Muted
-                                    }),
-                            )
+                            .child(Label::new(extension.name.clone()).color(
+                                if extension.state == "active" {
+                                    Color::Default
+                                } else {
+                                    Color::Muted
+                                },
+                            ))
                             .when(extension.state != "active", |this| {
                                 this.child(
                                     Label::new(extension.state.clone())
@@ -855,18 +860,36 @@ impl ComposerArea {
                                 this.child(
                                     Label::new(description)
                                         .size(LabelSize::Small)
-                                        .color(Color::Muted)
+                                        .color(Color::Placeholder)
                                         .truncate(),
                                 )
                             })
                     }))
             });
-        v_flex()
-            .w_full()
-            .gap(px(8.))
-            .children(groups)
-            .into_any_element()
+        v_flex().w_full().children(groups).into_any_element()
     }
+}
+
+fn eraser_slot(clear: Option<AnyElement>) -> AnyElement {
+    h_flex()
+        .w(px(16.))
+        .h(px(16.))
+        .flex_none()
+        .justify_center()
+        .items_center()
+        .children(clear)
+        .into_any_element()
+}
+
+fn agent_asking_line(agent: &TaskAgent, asked: &str, runs_on: &str) -> String {
+    format!(
+        "Asks for {asked}{} · runs on {runs_on}",
+        agent
+            .thinking
+            .as_ref()
+            .map(|thinking| format!(", thinking {thinking}"))
+            .unwrap_or_default()
+    )
 }
 
 fn model_button(
@@ -888,21 +911,21 @@ fn model_button(
                 .min_w_0()
                 .overflow_hidden()
                 .gap(px(4.))
-                .child(Label::new(name).size(LabelSize::Small).truncate())
+                .child(Label::new(name).size(LabelSize::Default).truncate())
                 .when_some(provider, move |this, provider| {
                     this.child(
                         div().debug_selector(move || provider_selector).child(
                             Label::new(provider)
                                 .size(LabelSize::Small)
-                                .color(Color::Muted)
+                                .color(Color::Placeholder)
                                 .truncate(),
                         ),
                     )
                 })
                 .child(
                     Icon::new(IconName::ChevronDown)
-                        .size(IconSize::XSmall)
-                        .color(Color::Muted),
+                        .size(IconSize::Small)
+                        .color(Color::Placeholder),
                 ),
         );
     let menu = PopoverMenu::new(id.clone())
@@ -911,8 +934,8 @@ fn model_button(
             Some(cx.new(|cx| {
                 Picker::list(delegate, window, cx)
                     .popover()
-                    .initial_width(rems_from_px(390_f32))
-                    .max_height(rems_from_px(360_f32))
+                    .initial_width(RelativeWidth::pixels(px(416.)))
+                    .max_height(RelativeHeight::pixels(px(448.)))
             }))
         })
         .trigger(trigger)

@@ -5,11 +5,12 @@ use gpui::{
     Action, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     Pixels, Render, SharedString, Subscription, WeakEntity, Window, actions, px, uniform_list,
 };
+use menu::{Confirm, SelectNext, SelectPrevious};
 use project::{
     Project, ProjectPath,
     git_store::{GitStoreEvent, Repository, RepositoryEvent, StatusEntry},
 };
-use ui::{EmptyState, ListItem, Tooltip, prelude::*};
+use ui::{EmptyState, ListItem, Spinner, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     Workspace,
@@ -115,6 +116,8 @@ pub struct ChangesPanel {
     added: u32,
     deleted: u32,
     selected: Option<RepoPath>,
+    loading: bool,
+    scan_error: Option<SharedString>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -154,11 +157,15 @@ impl ChangesPanel {
                     | GitStoreEvent::ActiveRepositoryChanged(_) => this.refresh(cx),
                     GitStoreEvent::RepositoryUpdated(_, _, _)
                     | GitStoreEvent::GlobalConfigurationUpdated
-                    | GitStoreEvent::IndexWriteError(_)
                     | GitStoreEvent::JobsUpdated
                     | GitStoreEvent::ConflictsUpdated
                     | GitStoreEvent::DiffBaseChanged(_)
                     | GitStoreEvent::ConsoleUpdated => {}
+                    GitStoreEvent::IndexWriteError(error) => {
+                        this.scan_error = Some(error.to_string().into());
+                        this.loading = false;
+                        cx.notify();
+                    }
                 },
             );
             let active_item_subscription = cx.subscribe_in(
@@ -184,6 +191,8 @@ impl ChangesPanel {
                 added: 0,
                 deleted: 0,
                 selected: None,
+                loading: false,
+                scan_error: None,
                 focus_handle,
                 _subscriptions: vec![subscription, active_item_subscription],
             };
@@ -194,6 +203,11 @@ impl ChangesPanel {
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.repository = self.project.read(cx).active_repository(cx);
+        self.loading = self.scan_error.is_none()
+            && self
+                .repository
+                .as_ref()
+                .is_some_and(|repository| repository.read(cx).scan_id < 2);
         self.entries = self
             .repository
             .as_ref()
@@ -245,6 +259,71 @@ impl ChangesPanel {
         self.entries.len()
     }
 
+    fn select_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(entry) = self.entries.get(index) {
+            self.selected = Some(entry.repo_path.clone());
+            cx.notify();
+        }
+    }
+
+    fn move_selection(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let current = self.selected.as_ref().and_then(|selected| {
+            self.entries
+                .iter()
+                .position(|entry| &entry.repo_path == selected)
+        });
+        let next = match (current, forward) {
+            (None, true) => 0,
+            (None, false) => self.entries.len() - 1,
+            (Some(index), true) => (index + 1).min(self.entries.len() - 1),
+            (Some(index), false) => index.saturating_sub(1),
+        };
+        self.select_row(next, cx);
+    }
+
+    fn confirm_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(repo_path) = self.selected.clone() else {
+            return;
+        };
+        let project_path = self.repository.as_ref().and_then(|repository| {
+            repository
+                .read(cx)
+                .repo_path_to_project_path(&repo_path, cx)
+        });
+        let Some(project_path) = project_path else {
+            return;
+        };
+        self.workspace
+            .update(cx, |workspace, cx| {
+                crate::project_diff::ProjectDiff::deploy_at_project_path(
+                    workspace,
+                    project_path,
+                    window,
+                    cx,
+                );
+            })
+            .log_err();
+    }
+
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        let Some(repository) = self.repository.clone() else {
+            return;
+        };
+        self.scan_error = None;
+        self.loading = true;
+        repository.update(cx, |repository, cx| repository.rescan(cx));
+        cx.spawn(async move |this, cx| {
+            let barrier = repository.update(cx, |repository, _| repository.barrier());
+            barrier.await.ok();
+            this.update(cx, |this, cx| this.refresh(cx)).ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn render_summary(&self, cx: &App) -> impl IntoElement {
         // Quieter than the rows below it in dark themes.
         let count_color = if cx.theme().appearance().is_light() {
@@ -271,7 +350,12 @@ impl ChangesPanel {
             .child(deleted_label(self.deleted))
     }
 
-    fn render_change_row(&self, entry: &StatusEntry, cx: &mut Context<Self>) -> AnyElement {
+    fn render_change_row(
+        &self,
+        entry: &StatusEntry,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let full_path = entry.repo_path.as_unix_str();
         let (parent, file_name) = full_path.rsplit_once('/').unwrap_or(("", full_path));
         let folder = folder_label(parent).to_string();
@@ -293,7 +377,9 @@ impl ChangesPanel {
         let workspace = self.workspace.clone();
         let row_id = SharedString::from(format!("git-change-{full_path}"));
         let row = ListItem::dense(row_id)
+            .gap(px(6.))
             .toggle_state(is_selected)
+            .focused(is_selected && self.focus_handle.is_focused(window))
             .tooltip(Tooltip::text(full_path))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.selected = Some(repo_path.clone());
@@ -375,7 +461,25 @@ impl EventEmitter<PanelEvent> for ChangesPanel {}
 
 impl Render for ChangesPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if self.entries.is_empty() {
+        let body = if let Some(error) = self.scan_error.clone() {
+            let panel = cx.entity().downgrade();
+            EmptyState::new(IconName::Warning, "Couldn\u{2019}t read the changes")
+                .detail(error)
+                .error(move |_, _, cx| {
+                    panel.update(cx, |panel, cx| panel.retry(cx)).ok();
+                })
+                .into_any_element()
+        } else if self.loading {
+            v_flex()
+                .flex_1()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .child(Spinner::new("git-changes-loading"))
+                .child(Label::new("Loading changes\u{2026}").color(Color::Placeholder))
+                .into_any_element()
+        } else if self.entries.is_empty() {
             let empty = if self.repository.is_none() {
                 EmptyState::new(IconName::GitBranch, "No Git repository")
                     .detail("This project isn\u{2019}t under version control.")
@@ -400,12 +504,12 @@ impl Render for ChangesPanel {
                     uniform_list(
                         "git-changes-body",
                         self.entries.len(),
-                        cx.processor(|this, range: Range<usize>, _window, cx| {
+                        cx.processor(|this, range: Range<usize>, window, cx| {
                             this.entries
                                 .get(range)
                                 .unwrap_or_default()
                                 .iter()
-                                .map(|entry| this.render_change_row(entry, cx))
+                                .map(|entry| this.render_change_row(entry, window, cx))
                                 .collect::<Vec<_>>()
                         }),
                     )
@@ -417,6 +521,13 @@ impl Render for ChangesPanel {
         v_flex()
             .key_context("GitChangesPanel")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.move_selection(true, cx)))
+            .on_action(
+                cx.listener(|this, _: &SelectPrevious, _, cx| this.move_selection(false, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &Confirm, window, cx| this.confirm_selected(window, cx)),
+            )
             .size_full()
             .child(body)
     }

@@ -1,4 +1,4 @@
-use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc};
+use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Element, ElementId, Entity, GlobalElementId,
@@ -68,10 +68,88 @@ fn diff_row_height(row: &DiffRow, row_height: Pixels) -> Pixels {
     }
 }
 
-fn diff_rows_height(rows: &[DiffRow], row_height: Pixels) -> Pixels {
-    rows.iter().fold(px(0.), |height, row| {
-        height + diff_row_height(row, row_height)
-    })
+struct DiffLineFills {
+    diff: Rc<PreparedDiff>,
+    row_height: Pixels,
+}
+
+impl IntoElement for DiffLineFills {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for DiffLineFills {
+    type RequestLayoutState = ();
+    type PrepaintState = Vec<AnyElement>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style {
+            flex_shrink: 0.,
+            ..Default::default()
+        };
+        style.size.width = relative(1.).into();
+        style.size.height = Length::from(self.diff.total_height(self.row_height));
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        let diff = self.diff.clone();
+        let row_height = self.row_height;
+        prepaint_rows(&diff, row_height, bounds, window, cx, |_, row, _, cx| {
+            let line = diff.lines.get(row.line?)?;
+            let colors = cx.theme().colors();
+            let fill = match line {
+                DiffLine::Added(_) => colors.version_control_added.opacity(0.13),
+                DiffLine::Removed(_) => colors.version_control_deleted.opacity(0.13),
+                _ => return None,
+            };
+            Some(
+                div()
+                    .w_full()
+                    .h(diff_row_height(row, row_height))
+                    .bg(fill)
+                    .into_any_element(),
+            )
+        })
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        rows: &mut Vec<AnyElement>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        paint_rows(rows, window, cx);
+    }
 }
 
 #[derive(IntoElement)]
@@ -134,10 +212,9 @@ impl RenderOnce for DiffView {
         let handle = scroll_handle.unwrap_or_else(|| stored_handle.read(cx).clone());
         let character_width = AgentText::Code.character_width(window, cx);
         let row_height = AgentText::Code.row_height(cx);
-        let content_width =
-            DIFF_GUTTER_WIDTH + character_width * diff.longest_line as f32 + px(24.);
+        let content_width = character_width * diff.longest_line as f32 + px(24.);
         let rows = diff.rows.clone();
-        let total_height = diff_rows_height(&rows, row_height);
+        let total_height = diff.total_height(row_height);
         let hidden = diff.hidden;
         let scroll_selector = SharedString::from(format!("diff-scroll-{id}"));
         let view = v_flex()
@@ -155,9 +232,21 @@ impl RenderOnce for DiffView {
                         .h(total_height)
                         .child(
                             div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .w_full()
+                                .h(total_height)
+                                .child(DiffLineFills {
+                                    diff: diff.clone(),
+                                    row_height,
+                                }),
+                        )
+                        .child(
+                            div()
                                 .id(scroll_selector)
                                 .debug_selector(|| "diff-scroll".into())
-                                .w_full()
+                                .ml(DIFF_GUTTER_WIDTH)
                                 .min_w_0()
                                 .h(total_height)
                                 .overflow_x_scroll()
@@ -211,46 +300,6 @@ struct DiffRows {
     content_width: Pixels,
 }
 
-fn paired_line_text(rows: &[DiffRow], lines: &[DiffLine], index: usize) -> Option<String> {
-    let current = rows.get(index)?;
-    let line = lines.get(current.line?)?;
-    let other_row = match line {
-        DiffLine::Added(_) => rows.get(index.checked_sub(1)?)?,
-        DiffLine::Removed(_) => rows.get(index + 1)?,
-        _ => return None,
-    };
-    let other = lines.get(other_row.line?)?;
-    match (line, other) {
-        (DiffLine::Added(_), DiffLine::Removed(text))
-        | (DiffLine::Removed(_), DiffLine::Added(text)) => Some(text.clone()),
-        _ => None,
-    }
-}
-
-fn changed_word_range(other: &str, current: &str) -> Option<Range<usize>> {
-    let prefix = other
-        .chars()
-        .zip(current.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(character, _)| character.len_utf8())
-        .sum::<usize>();
-    let suffix = other
-        .chars()
-        .rev()
-        .zip(current.chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(character, _)| character.len_utf8())
-        .sum::<usize>();
-    let prefix = prefix.min(current.len());
-    let suffix = suffix.min(current.len() - prefix);
-    if prefix == 0 && suffix == 0 {
-        return None;
-    }
-    let start = prefix;
-    let end = current.len() - suffix;
-    (start < end).then_some(start..end)
-}
-
 impl DiffRows {
     fn render_row(&self, index: usize, cx: &App) -> Option<AnyElement> {
         let colors = cx.theme().colors();
@@ -260,37 +309,30 @@ impl DiffRows {
             return Some(div().w_full().h(height).into_any_element());
         };
         let line_value = self.diff.lines.get(line)?;
-        let (text, background, color, word_fill) = match line_value {
-            DiffLine::Hunk(text) => (text.as_str(), None, colors.text_muted, None),
-            DiffLine::Context(text) => (text.as_str(), None, colors.text, None),
+        let (text, color, word_fill) = match line_value {
+            DiffLine::Hunk(text) => (text.as_str(), colors.text_muted, None),
+            DiffLine::Context(text) => (text.as_str(), colors.text, None),
             DiffLine::Added(text) => (
                 text.as_str(),
-                Some(colors.version_control_added.opacity(0.13)),
                 colors.text,
                 Some(colors.version_control_word_added),
             ),
             DiffLine::Removed(text) => (
                 text.as_str(),
-                Some(colors.version_control_deleted.opacity(0.13)),
                 colors.text,
                 Some(colors.version_control_word_deleted),
             ),
         };
         let text = expand_tabs(text).into_owned();
         let mut highlights = Vec::new();
-        if let Some(word_fill) = word_fill
-            && let Some(other) = paired_line_text(&self.rows, &self.diff.lines, index)
-        {
-            let other = expand_tabs(&other).into_owned();
-            if let Some(range) = changed_word_range(&other, &text) {
-                highlights.push((
-                    range,
-                    HighlightStyle {
-                        background_color: Some(word_fill),
-                        ..HighlightStyle::default()
-                    },
-                ));
-            }
+        if let (Some(word_fill), Some((start, end))) = (word_fill, row.word_range) {
+            highlights.push((
+                start..end,
+                HighlightStyle {
+                    background_color: Some(word_fill),
+                    ..HighlightStyle::default()
+                },
+            ));
         }
         Some(
             h_flex()
@@ -300,9 +342,7 @@ impl DiffRows {
                 .flex_none()
                 .line_height(self.row_height)
                 .text_color(color)
-                .when_some(background, |this, background| this.bg(background))
                 .whitespace_nowrap()
-                .child(div().w(DIFF_GUTTER_WIDTH).flex_none())
                 .child(
                     div()
                         .flex_1()
@@ -316,7 +356,7 @@ impl DiffRows {
 }
 
 fn prepaint_rows(
-    rows: &[DiffRow],
+    diff: &PreparedDiff,
     row_height: Pixels,
     bounds: Bounds<Pixels>,
     window: &mut Window,
@@ -324,15 +364,15 @@ fn prepaint_rows(
     mut render: impl FnMut(usize, &DiffRow, &mut Window, &mut App) -> Option<AnyElement>,
 ) -> Vec<AnyElement> {
     let mask = window.content_mask().bounds;
-    let mut top = bounds.top();
-    let mut painted = Vec::new();
-    for (index, row) in rows.iter().enumerate() {
+    let range = diff.visible_rows(row_height, bounds.top(), mask.top()..mask.bottom());
+    let mut painted = Vec::with_capacity(range.len());
+    for index in range {
+        let Some(row) = diff.rows.get(index) else {
+            continue;
+        };
         let height = diff_row_height(row, row_height);
-        let bottom = top + height;
-        if bottom > mask.top()
-            && top < mask.bottom()
-            && let Some(mut element) = render(index, row, window, cx)
-        {
+        let top = bounds.top() + diff.row_top(index, row_height);
+        if let Some(mut element) = render(index, row, window, cx) {
             let row_size = size(
                 AvailableSpace::Definite(bounds.size.width),
                 AvailableSpace::Definite(height),
@@ -341,7 +381,6 @@ fn prepaint_rows(
             element.prepaint_at(point(bounds.left(), top), window, cx);
             painted.push(element);
         }
-        top = bottom;
     }
     painted
 }
@@ -384,7 +423,7 @@ impl Element for DiffRows {
             ..Default::default()
         };
         style.size.width = relative(1.).into();
-        style.size.height = Length::from(diff_rows_height(&self.rows, self.row_height));
+        style.size.height = Length::from(self.diff.total_height(self.row_height));
         style.min_size.width = Length::from(self.content_width);
         (window.request_layout(style, None, cx), ())
     }
@@ -398,11 +437,15 @@ impl Element for DiffRows {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
-        let rows = self.rows.clone();
         let row_height = self.row_height;
-        prepaint_rows(&rows, row_height, bounds, window, cx, |index, _, _, cx| {
-            self.render_row(index, cx)
-        })
+        prepaint_rows(
+            &self.diff,
+            row_height,
+            bounds,
+            window,
+            cx,
+            |index, _, _, cx| self.render_row(index, cx),
+        )
     }
 
     fn paint(
@@ -557,7 +600,7 @@ impl Element for DiffGutter {
             ..Default::default()
         };
         style.size.width = relative(1.).into();
-        style.size.height = Length::from(diff_rows_height(&self.rows, self.row_height));
+        style.size.height = Length::from(self.diff.total_height(self.row_height));
         (window.request_layout(style, None, cx), ())
     }
 
@@ -570,11 +613,15 @@ impl Element for DiffGutter {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
-        let rows = self.rows.clone();
         let row_height = self.row_height;
-        prepaint_rows(&rows, row_height, bounds, window, cx, |index, _, _, cx| {
-            self.render_row(index, cx)
-        })
+        prepaint_rows(
+            &self.diff,
+            row_height,
+            bounds,
+            window,
+            cx,
+            |index, _, _, cx| self.render_row(index, cx),
+        )
     }
 
     fn paint(

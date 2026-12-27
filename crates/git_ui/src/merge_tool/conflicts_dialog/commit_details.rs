@@ -1,12 +1,14 @@
 use std::collections::HashMap;
+use std::ops::Range;
 
 use anyhow::Result;
 use git::repository::{CommitFileStatus, CommitSummary, RepoPath};
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, Render, SharedString, Task, Window, px, size,
+    App, Context, Entity, FocusHandle, Focusable, Render, SharedString, Task,
+    UniformListScrollHandle, Window, px, size, uniform_list,
 };
 use project::git_store::{CommitDiff, Repository};
-use ui::{Banner, Checkbox, DialogWidth, Divider, ListItem, ModalHeader, Spinner, prelude::*};
+use ui::{Banner, Checkbox, DIALOG_METRICS, Divider, ListItem, ModalHeader, Spinner, prelude::*};
 use util::ResultExt as _;
 
 use super::messages;
@@ -24,6 +26,7 @@ const MIN_WIDTH: f32 = 480.;
 const MIN_HEIGHT: f32 = 220.;
 const SHORT_HASH_LENGTH: usize = 8;
 const DIALOG_TITLE: &str = "Commit details";
+const ROW_HEIGHT: f32 = 28.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChangeKind {
@@ -144,6 +147,8 @@ struct CommitDetailsDialog {
     loading: bool,
     error: Option<SharedString>,
     focus_handle: FocusHandle,
+    commits_scroll: UniformListScrollHandle,
+    files_scroll: UniformListScrollHandle,
     _tasks: Vec<Task<()>>,
 }
 
@@ -166,6 +171,8 @@ impl CommitDetailsDialog {
             loading: true,
             error: None,
             focus_handle: cx.focus_handle(),
+            commits_scroll: UniformListScrollHandle::new(),
+            files_scroll: UniformListScrollHandle::new(),
             _tasks: Vec::new(),
         };
         let load = dialog.load_commits(details, cx);
@@ -275,6 +282,7 @@ impl CommitDetailsDialog {
         ListItem::new(("commit-details-row", index))
             .toggle_state(selected)
             .rounded()
+            .height(px(ROW_HEIGHT))
             .horizontal_padding(px(8.), px(8.))
             .child(
                 Label::new(short_hash(&commit.sha).to_string())
@@ -299,23 +307,38 @@ impl CommitDetailsDialog {
             .and_then(|sha| self.changes.get(sha))
             .cloned()
             .unwrap_or_default();
-        v_flex()
-            .w_full()
-            .children(files.into_iter().enumerate().map(|(index, changed)| {
-                let is_conflicted_file = changed.path == self.file;
-                ListItem::new(("commit-details-file", index))
-                    .toggle_state(is_conflicted_file)
-                    .rounded()
-                    .horizontal_padding(px(8.), px(8.))
-                    .child(
-                        Label::new(changed.kind.label())
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    )
-                    .child(Label::new(changed.path.as_unix_str().to_string()).truncate())
-                    .into_any_element()
-            }))
-            .into_any_element()
+        let conflicted_file = self.file.clone();
+        uniform_list(
+            "commit-details-files",
+            files.len(),
+            move |range: Range<usize>, _window, _cx| {
+                range
+                    .filter_map(|index| {
+                        let changed = files.get(index)?;
+                        let is_conflicted_file = changed.path == conflicted_file;
+                        Some(
+                            ListItem::new(("commit-details-file", index))
+                                .toggle_state(is_conflicted_file)
+                                .rounded()
+                                .height(px(ROW_HEIGHT))
+                                .horizontal_padding(px(8.), px(8.))
+                                .child(
+                                    Label::new(changed.kind.label())
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                )
+                                .child(
+                                    Label::new(changed.path.as_unix_str().to_string()).truncate(),
+                                )
+                                .into_any_element(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            },
+        )
+        .size_full()
+        .track_scroll(&self.files_scroll)
+        .into_any_element()
     }
 }
 
@@ -340,10 +363,21 @@ impl Render for CommitDetailsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let visible = self.visible();
         let selection = effective_selection(&self.commits, &visible, self.selected.as_ref());
-        let rows: Vec<AnyElement> = visible
-            .into_iter()
-            .map(|index| self.render_commit_row(index, selection.as_ref(), cx))
-            .collect();
+        let commit_selection = selection.clone();
+        let commits = uniform_list(
+            "commit-details-commits",
+            visible.len(),
+            cx.processor(move |this, range: Range<usize>, _window, cx| {
+                range
+                    .filter_map(|row| {
+                        let index = *visible.get(row)?;
+                        Some(this.render_commit_row(index, commit_selection.as_ref(), cx))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .size_full()
+        .track_scroll(&self.commits_scroll);
         let body = if self.loading {
             v_flex().flex_1().min_h_0().child(
                 h_flex()
@@ -364,22 +398,20 @@ impl Render for CommitDetailsDialog {
                 .min_h_0()
                 .gap(px(12.))
                 .child(
-                    v_flex()
-                        .id("commit-details-commits")
+                    div()
+                        .relative()
                         .w_full()
                         .flex_1()
                         .min_h(px(48.))
-                        .overflow_y_scroll()
-                        .children(rows),
+                        .child(commits),
                 )
                 .child(Divider::horizontal())
                 .child(
-                    v_flex()
-                        .id("commit-details-files")
+                    div()
+                        .relative()
                         .w_full()
                         .flex_1()
                         .min_h(px(48.))
-                        .overflow_y_scroll()
                         .child(self.render_files(selection.as_ref())),
                 )
         };
@@ -391,11 +423,18 @@ impl Render for CommitDetailsDialog {
                     cx.notify();
                 }))
         });
+        let title_inset = if PlatformStyle::platform() == PlatformStyle::Mac
+            && !window.is_fullscreen()
+            && !window.is_simple_fullscreen()
+        {
+            px((ui::utils::TRAFFIC_LIGHT_PADDING - f32::from(DIALOG_METRICS.padding_x)).max(0.))
+        } else {
+            px(0.)
+        };
         v_flex()
             .id("commit-details-dialog")
             .key_context("CommitDetailsDialog")
             .track_focus(&self.focus_handle)
-            .dialog_surface(DialogWidth::Medium, window, cx)
             .size_full()
             .max_h_full()
             .child(attach_window_drag(
@@ -403,6 +442,7 @@ impl Render for CommitDetailsDialog {
                     .id("commit-details-title-row")
                     .w_full()
                     .flex_none()
+                    .pl(title_inset)
                     .child(
                         ModalHeader::new()
                             .headline(DIALOG_TITLE)

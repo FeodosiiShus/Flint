@@ -1,6 +1,6 @@
 use collections::HashSet;
-use gpui::{AnyElement, ClickEvent};
-use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
+use gpui::{AnyElement, ClickEvent, HighlightStyle};
+use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*, strong_text};
 
 use crate::branches_popup::tree::match_query;
 
@@ -149,7 +149,10 @@ pub fn render_suggestion_list<V: 'static>(
                         suggestion.text.clone(),
                         suggestion.highlight_offsets.clone(),
                     )
-                    .size(LabelSize::Small)
+                    .highlight_style(HighlightStyle {
+                        color: Some(strong_text(cx)),
+                        ..Default::default()
+                    })
                     .single_line(),
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {

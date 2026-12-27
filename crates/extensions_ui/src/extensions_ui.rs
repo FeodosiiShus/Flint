@@ -265,7 +265,7 @@ pub fn init(cx: &mut App) {
                     _ => {
                         workspace.toggle_modal(window, cx, |window, cx| {
                             let delegate = DevExtensionRebuildPickerDelegate::new(dev_extensions);
-                            Picker::uniform_list(delegate, window, cx)
+                            Picker::uniform_list(delegate, window, cx).head_height(px(36.))
                         });
                     }
                 }
@@ -317,7 +317,7 @@ impl ExtensionsPage {
             ];
 
             let query_input = cx.new(|cx| {
-                let input = InputField::new(window, cx, "Search extensions...").search();
+                let input = InputField::new(window, cx, "Search extensions…").search();
                 if let Some(id) = focus_extension_id {
                     input.set_text(&format!("id:{id}"), window, cx);
                 }
@@ -714,6 +714,7 @@ impl PickerDelegate for DevExtensionRebuildPickerDelegate {
         let entry = self.entries.get(mat.candidate_id)?;
 
         let item = ListItem::new(("dev-extension-list-item", mat.candidate_id))
+            .popup_row_style(ui::PopupRowStyle::Picker)
             .inset(true)
             .toggle_state(selected)
             .child(

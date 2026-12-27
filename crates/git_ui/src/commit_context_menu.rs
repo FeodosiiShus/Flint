@@ -20,7 +20,7 @@ actions!(
     ]
 );
 
-const COMMIT_TAG_LIST_WIDTH: Pixels = px(150.);
+const COMMIT_TAG_LIST_WIDTH: Pixels = px(180.);
 
 pub(crate) struct CommitContextMenuData {
     pub(crate) sha: Oid,

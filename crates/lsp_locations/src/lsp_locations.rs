@@ -38,7 +38,7 @@ use workspace::notifications::NotificationId;
 use workspace::pane::NavigationEntry;
 use workspace::{ModalView, Toast, Workspace};
 
-const ROW_METRICS: PopupRowMetrics = PopupRowMetrics::for_style(PopupRowStyle::Menu);
+const ROW_METRICS: PopupRowMetrics = PopupRowMetrics::for_style(PopupRowStyle::Picker);
 const ROW_PADDING: Pixels = ROW_METRICS.content_padding_x;
 
 pub fn init(cx: &mut App) {
@@ -820,7 +820,7 @@ impl PickerDelegate for LspLocationsDelegate {
                             h_flex()
                                 .w_full()
                                 .min_w_0()
-                                .gap(px(4.))
+                                .gap(px(8.))
                                 .child(Label::new(file_name).single_line().truncate())
                                 .when(!directory.is_empty(), |this| {
                                     this.child(

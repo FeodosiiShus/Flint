@@ -42,6 +42,17 @@ pub(crate) fn apply_heading_style(
     heading
 }
 
+pub(crate) fn heading_level_index(level: pulldown_cmark::HeadingLevel) -> usize {
+    match level {
+        pulldown_cmark::HeadingLevel::H1 => 0,
+        pulldown_cmark::HeadingLevel::H2 => 1,
+        pulldown_cmark::HeadingLevel::H3 => 2,
+        pulldown_cmark::HeadingLevel::H4 => 3,
+        pulldown_cmark::HeadingLevel::H5 => 4,
+        pulldown_cmark::HeadingLevel::H6 => 5,
+    }
+}
+
 pub(crate) fn heading_level_style(
     level: pulldown_cmark::HeadingLevel,
     custom_styles: Option<&HeadingLevelStyles>,

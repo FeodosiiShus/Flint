@@ -18,9 +18,9 @@ use git::{
 };
 use gpui::{
     AnyElement, App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, Entity,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement,
-    PromptButton, PromptLevel, Render, ScrollHandle, StatefulInteractiveElement as _, Styled, Task,
-    WeakEntity, Window, actions,
+    EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, PromptButton, PromptLevel, Render, ScrollHandle,
+    StatefulInteractiveElement as _, Styled, Task, WeakEntity, Window, actions,
 };
 use language::{
     Buffer, Capability, DiskState, File, LanguageRegistry, LineEnding, OffsetRangeExt as _,
@@ -40,7 +40,9 @@ use std::{
     sync::Arc,
 };
 use theme::ActiveTheme;
-use ui::{ContextMenu, DiffStat, Disclosure, Tooltip, WithScrollbar, prelude::*, strong_text};
+use ui::{
+    ContextMenu, DiffStat, Disclosure, EmptyState, Tooltip, WithScrollbar, prelude::*, strong_text,
+};
 use util::{ResultExt, paths::PathStyle, rel_path::RelPath, truncate_and_trailoff};
 use workspace::item::TabTooltipContent;
 use workspace::{
@@ -405,14 +407,12 @@ impl CommitView {
             multibuffer
         });
 
-        let message = cx.new(|cx| {
-            Markdown::new(
-                commit.message.clone(),
-                Some(language_registry.clone()),
-                None,
-                cx,
-            )
-        });
+        let body = match commit.message.trim().split_once('\n') {
+            Some((_, body)) => body.trim_start_matches('\n').to_string(),
+            None => String::new(),
+        };
+        let message =
+            cx.new(|cx| Markdown::new(body.into(), Some(language_registry.clone()), None, cx));
 
         let editor = cx.new(|cx| {
             let editor = SplittableEditor::new(
@@ -633,111 +633,85 @@ impl CommitView {
         let workspace = self.workspace.clone();
         let stash = self.stash;
         let file_filter = self.file_filter.clone();
+        let fetch_commit_sha = commit_sha.clone();
+        let fetch_repository = repository.clone();
+        let fetch_workspace = workspace.clone();
+        let fetch_file_filter = file_filter.clone();
         let unshallow_state = self.repository.read(cx).unshallow_state();
         let can_fetch = !self.project.read(cx).is_via_collab()
             && unshallow_state != UnshallowState::Unshallowed;
         let fetch_in_flight = unshallow_state == UnshallowState::InProgress;
-        v_flex()
-            .flex_grow(1.)
-            .items_center()
-            .justify_center()
-            .gap(px(4.))
-            .child(
-                h_flex().pb(px(8.)).child(
-                    Icon::new(IconName::GitCommit)
-                        .size(IconSize::Custom(rems_from_px(24_f32)))
-                        .color(Color::Placeholder),
-                ),
-            )
-            .child(div().text_center().child(Label::new(
-                "This commit is at the boundary of a shallow clone.",
-            )))
-            .child(div().max_w(px(360.)).text_center().child(
-                Label::new(
-                    "Its parent history was not fetched, so the changes it introduced cannot be shown.",
-                )
-                .size(LabelSize::Small)
-                .color(Color::Placeholder),
+        let fetch_button = Button::new("fetch-unshallow", "Fetch Missing History")
+            .size(ButtonSize::Medium)
+            .style(ButtonStyle::Primary)
+            .loading(fetch_in_flight)
+            .disabled(fetch_in_flight)
+            .tooltip(Tooltip::text(
+                "Run `git fetch --unshallow` to download the full history, then show this commit's changes.",
             ))
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .pt(px(12.))
-                    .when(can_fetch, |this| {
-                        let commit_sha = commit_sha.clone();
-                        let repository = repository.clone();
-                        let workspace = workspace.clone();
-                        let file_filter = file_filter.clone();
-                        this.child(
-                            Button::new("fetch-unshallow", "Fetch Missing History")
-                                .size(ButtonSize::Medium)
-                                .style(ButtonStyle::Primary)
-                                .loading(fetch_in_flight)
-                                .disabled(fetch_in_flight)
-                                .tooltip(Tooltip::text(
-                                    "Run `git fetch --unshallow` to download the full history, then show this commit's changes.",
-                                ))
-                                .on_click(move |_, window, cx| {
-                                    let fetch = crate::commit_tooltip::fetch_unshallow(
-                                        repository.clone(),
-                                        workspace.clone(),
-                                        window,
-                                        cx,
-                                    );
-                                    let commit_sha = commit_sha.clone();
-                                    let repository = repository.downgrade();
-                                    let workspace = workspace.clone();
-                                    let file_filter = file_filter.clone();
-                                    window
-                                        .spawn(cx, async move |cx| {
-                                            fetch.await?;
-                                            cx.update(|window, cx| {
-                                                Self::open_with_options(
-                                                    commit_sha,
-                                                    repository,
-                                                    workspace,
-                                                    stash,
-                                                    file_filter,
-                                                    false,
-                                                    window,
-                                                    cx,
-                                                )
-                                            })
-                                        })
-                                        .detach_and_log_err(cx);
-                                }),
-                        )
+            .on_click(move |_, window, cx| {
+                let fetch = crate::commit_tooltip::fetch_unshallow(
+                    fetch_repository.clone(),
+                    fetch_workspace.clone(),
+                    window,
+                    cx,
+                );
+                let commit_sha = fetch_commit_sha.clone();
+                let repository = fetch_repository.downgrade();
+                let workspace = fetch_workspace.clone();
+                let file_filter = fetch_file_filter.clone();
+                window
+                    .spawn(cx, async move |cx| {
+                        fetch.await?;
+                        cx.update(|window, cx| {
+                            Self::open_with_options(
+                                commit_sha,
+                                repository,
+                                workspace,
+                                stash,
+                                file_filter,
+                                false,
+                                window,
+                                cx,
+                            )
+                        })
                     })
-                    .child(
-                        Button::new(
-                            "load-shallow-snapshot",
-                            if file_filter.is_some() {
-                                "Load File Snapshot"
-                            } else {
-                                "Load Full Snapshot"
-                            },
-                        )
-                            .size(ButtonSize::Medium)
-                            .style(ButtonStyle::Secondary)
-                            .tooltip(Tooltip::text(if file_filter.is_some() {
-                                "Show this file's full contents at this commit as added."
-                            } else {
-                                "Show every file at this commit as added. This can be slow in large repositories."
-                            }))
-                            .on_click(move |_, window, cx| {
-                                Self::open_with_options(
-                                    commit_sha.clone(),
-                                    repository.downgrade(),
-                                    workspace.clone(),
-                                    stash,
-                                    file_filter.clone(),
-                                    true,
-                                    window,
-                                    cx,
-                                );
-                            }),
-                    ),
-            )
+                    .detach_and_log_err(cx);
+            });
+        let snapshot_button = Button::new(
+            "load-shallow-snapshot",
+            if file_filter.is_some() {
+                "Load File Snapshot"
+            } else {
+                "Load Full Snapshot"
+            },
+        )
+        .size(ButtonSize::Medium)
+        .style(ButtonStyle::Secondary)
+        .tooltip(Tooltip::text(if file_filter.is_some() {
+            "Show this file's full contents at this commit as added."
+        } else {
+            "Show every file at this commit as added. This can be slow in large repositories."
+        }))
+        .on_click(move |_, window, cx| {
+            Self::open_with_options(
+                commit_sha.clone(),
+                repository.downgrade(),
+                workspace.clone(),
+                stash,
+                file_filter.clone(),
+                true,
+                window,
+                cx,
+            );
+        });
+        EmptyState::new(
+            IconName::GitCommit,
+            "This commit is at the boundary of a shallow clone.",
+        )
+        .detail("Its parent history was not fetched, so the changes it introduced cannot be shown.")
+        .when(can_fetch, |this| this.action(fetch_button))
+        .action(snapshot_button)
     }
 
     fn render_commit_avatar(
@@ -828,10 +802,10 @@ impl CommitView {
                 clipboard_text.trim() == commit_sha.as_ref()
             });
 
-        let (copy_icon, copy_icon_color) = if clipboard_has_sha {
-            (IconName::Check, Color::Success)
+        let copy_icon = if clipboard_has_sha {
+            IconName::Check
         } else {
-            (IconName::Copy, Color::Muted)
+            IconName::Copy
         };
 
         let has_more = self.commit.message.trim().contains('\n');
@@ -902,8 +876,8 @@ impl CommitView {
                                 .color(Color::Muted)
                                 .start_icon(
                                     Icon::new(copy_icon)
-                                        .size(IconSize::Small)
-                                        .color(copy_icon_color),
+                                        .size(IconSize::Medium)
+                                        .color(Color::Muted),
                                 )
                                 .tooltip({
                                     let commit_sha = commit_sha.clone();
@@ -937,34 +911,49 @@ impl CommitView {
         if message.is_empty() {
             return None;
         }
-
-        let markdown_style = hover_markdown_style(window, cx);
-
+        let (subject, body) = match message.split_once('\n') {
+            Some((subject, body)) => (subject.trim_end(), body.trim_start_matches('\n')),
+            None => (message, ""),
+        };
         let is_expanded = self.message_expanded;
-
-        let has_more = message.contains('\n');
-        let collapsed = has_more && !is_expanded;
-        let collapsed_height = window.line_height();
+        let has_more = !body.is_empty();
+        let text_color = cx.theme().colors().text;
+        let mut markdown_style = hover_markdown_style(window, cx);
+        markdown_style.base_text_style.color = text_color;
         let max_expanded_height = window.line_height() * 12.;
 
         Some(
-            div()
-                .relative()
+            v_flex()
+                .flex_none()
                 .w_full()
+                .gap(px(4.))
                 .child(
-                    div()
-                        .id("commit-message")
-                        .w_full()
-                        .text_ui(cx)
-                        .when(collapsed, |this| this.h(collapsed_height).overflow_hidden())
-                        .when(!collapsed, |this| {
-                            this.max_h(max_expanded_height)
-                                .overflow_y_scroll()
-                                .track_scroll(&self.message_scroll_handle)
-                        })
-                        .child(MarkdownElement::new(self.message.clone(), markdown_style)),
+                    Label::new(subject.to_string())
+                        .weight(FontWeight::SEMIBOLD)
+                        .color(Color::Custom(strong_text(cx)))
+                        .truncate(),
                 )
-                .vertical_scrollbar_for(&self.message_scroll_handle, window, cx),
+                .when(is_expanded && has_more, |this| {
+                    this.child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .child(
+                                div()
+                                    .id("commit-message")
+                                    .w_full()
+                                    .text_ui(cx)
+                                    .max_h(max_expanded_height)
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.message_scroll_handle)
+                                    .child(MarkdownElement::new(
+                                        self.message.clone(),
+                                        markdown_style,
+                                    )),
+                            )
+                            .vertical_scrollbar_for(&self.message_scroll_handle, window, cx),
+                    )
+                }),
         )
     }
 
@@ -1214,12 +1203,6 @@ async fn build_buffer_diff(
     .await;
 
     Ok(diff)
-}
-
-impl CommitView {
-    pub(crate) fn editor(&self) -> Entity<SplittableEditor> {
-        self.editor.clone()
-    }
 }
 
 impl EventEmitter<EditorEvent> for CommitView {}

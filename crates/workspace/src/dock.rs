@@ -41,41 +41,8 @@ pub enum PanelEvent {
     Close,
 }
 
-pub use proto::PanelId;
-
-pub struct PanelHeaderAction {
-    pub id: &'static str,
-    pub icon: ui::IconName,
-    pub tooltip: &'static str,
-    pub action: Box<dyn Action>,
-}
-
-impl PanelHeaderAction {
-    pub fn new(
-        id: &'static str,
-        icon: ui::IconName,
-        tooltip: &'static str,
-        action: Box<dyn Action>,
-    ) -> Self {
-        Self {
-            id,
-            icon,
-            tooltip,
-            action,
-        }
-    }
-}
-
-impl Clone for PanelHeaderAction {
-    fn clone(&self) -> Self {
-        Self {
-            id: self.id,
-            icon: self.icon,
-            tooltip: self.tooltip,
-            action: self.action.boxed_clone(),
-        }
-    }
-}
+mod panel_action;
+pub use panel_action::PanelHeaderAction;
 
 pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
     fn persistent_name() -> &'static str;
@@ -249,7 +216,7 @@ where
         self.read(cx).pane()
     }
 
-    fn remote_id(&self) -> Option<PanelId> {
+    fn remote_id(&self) -> Option<proto::PanelId> {
         T::remote_id()
     }
 
@@ -641,7 +608,7 @@ impl Dock {
             .position(|entry| entry.panel.persistent_name() == ui_name)
     }
 
-    pub fn panel_index_for_proto_id(&self, panel_id: PanelId) -> Option<usize> {
+    pub fn panel_index_for_proto_id(&self, panel_id: proto::PanelId) -> Option<usize> {
         self.panel_entries
             .iter()
             .position(|entry| entry.panel.remote_id() == Some(panel_id))

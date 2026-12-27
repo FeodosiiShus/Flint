@@ -737,7 +737,7 @@ async fn test_keyboard_space_activates_cancel_and_replace(cx: &mut TestAppContex
     draw(cx);
     assert!(has_focus_ring(cx, "open-path-replace-cancel"));
     press_space(cx);
-    assert!(chosen.try_recv().is_err());
+    assert_eq!(chosen.try_recv(), Ok(None));
     let picker = workspace
         .read_with(cx, |workspace, cx| {
             workspace.active_modal::<Picker<OpenPathDelegate>>(cx)
@@ -787,7 +787,7 @@ async fn test_keyboard_escape_cancels_replace_and_returns_to_the_query(cx: &mut 
             "Escape cancels the replace confirmation"
         );
     });
-    assert!(chosen.try_recv().is_err());
+    assert_eq!(chosen.try_recv(), Ok(None));
     cx.simulate_input("s");
     cx.run_until_parked();
     assert_eq!(

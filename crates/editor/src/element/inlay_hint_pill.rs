@@ -3,23 +3,14 @@ use project::InlayId;
 use std::ops::Range;
 
 const MARGIN: Pixels = px(2.);
-const PADDING: Pixels = px(6.);
-const VERTICAL_GAP: Pixels = px(1.);
+const PADDING: Pixels = px(4.);
+const VERTICAL_GAP: Pixels = px(2.);
 const BASELINE_RAISE: Pixels = px(1.);
 const FONT_SIZE_DELTA: Pixels = px(-1.);
 const MINIMUM_FONT_SIZE: Pixels = px(1.);
-const CORNER_ARC_AT_DEFAULT_SYSTEM_FONT_SIZE: f32 = 8.;
-const DEFAULT_SYSTEM_FONT_SIZE: f32 = 13.;
 
 pub(crate) fn inlay_hint_font_size(buffer_font_size: Pixels) -> Pixels {
     (buffer_font_size + FONT_SIZE_DELTA).max(MINIMUM_FONT_SIZE)
-}
-
-pub(super) fn inlay_hint_corner_radius(hint_font_size: Pixels) -> Pixels {
-    let arc = (CORNER_ARC_AT_DEFAULT_SYSTEM_FONT_SIZE * hint_font_size.as_f32()
-        / DEFAULT_SYSTEM_FONT_SIZE)
-        .round();
-    px(arc / 2.)
 }
 
 pub(super) fn inlay_hint_text_offset_y(
@@ -274,21 +265,12 @@ mod tests {
     fn inlay_hint_pill_matches_the_webstorm_title_hint() {
         let pill = InlayHintPill::new("title:", px(24.));
 
-        assert_eq!(
-            pill.pill_width(),
-            px(36.),
-            "the pill is the text plus 6 px of padding on each side"
-        );
-        assert_eq!(
-            pill.width(),
-            px(40.),
-            "the inlay adds a 2 px margin on each side, both ending up right of the pill"
-        );
-        assert_eq!(pill.text_x(), px(6.), "the text starts after the padding");
+        assert_eq!(pill.pill_width(), px(32.));
+        assert_eq!(pill.width(), px(36.));
+        assert_eq!(pill.text_x(), px(4.));
         assert_eq!(
             pill.pill_bounds(point(px(100.), px(44.)), WEBSTORM_LINE_HEIGHT),
-            Bounds::new(point(px(100.), px(45.)), size(px(36.), px(20.))),
-            "the pill starts at the inlay start, 1 px below the line top, and leaves 1 px at the bottom"
+            Bounds::new(point(px(100.), px(46.)), size(px(32.), px(18.))),
         );
     }
 
@@ -302,17 +284,9 @@ mod tests {
             7,
             "the padding stays part of the inlay text"
         );
-        assert_eq!(
-            padded_right.width(),
-            px(40.),
-            "a trailing LSP padding space adds no width"
-        );
+        assert_eq!(padded_right.width(), px(36.));
         assert_eq!(InlayHintPill::content_range(" : string"), 1..9);
-        assert_eq!(
-            padded_left.width(),
-            px(55.),
-            "a leading LSP padding space adds no width"
-        );
+        assert_eq!(padded_left.width(), px(51.));
     }
 
     #[test]
@@ -337,17 +311,13 @@ mod tests {
             Pixels::ZERO,
             "a cursor before the hint stays at the pill start"
         );
-        assert_eq!(pill.x_for_index(1, monospace_x_for_index), px(10.));
+        assert_eq!(pill.x_for_index(1, monospace_x_for_index), px(8.));
 
         let padded = monospace_pill(" ab ");
         assert_eq!(padded.x_for_index(0, monospace_x_for_index), Pixels::ZERO);
-        assert_eq!(padded.x_for_index(1, monospace_x_for_index), px(6.));
-        assert_eq!(padded.x_for_index(2, monospace_x_for_index), px(10.));
-        assert_eq!(
-            padded.x_for_index(3, monospace_x_for_index),
-            px(14.),
-            "a trailing padding space starts at the end of the text"
-        );
+        assert_eq!(padded.x_for_index(1, monospace_x_for_index), px(4.));
+        assert_eq!(padded.x_for_index(2, monospace_x_for_index), px(8.));
+        assert_eq!(padded.x_for_index(3, monospace_x_for_index), px(12.));
     }
 
     #[test]
@@ -356,27 +326,19 @@ mod tests {
         let index_for_x = monospace_index_for_x(3);
 
         assert_eq!(pill.index_for_x(px(0.), &index_for_x), 0);
-        assert_eq!(
-            pill.index_for_x(px(5.9), &index_for_x),
-            0,
-            "the left padding belongs to the first character"
-        );
-        assert_eq!(pill.index_for_x(px(6.), &index_for_x), 0);
-        assert_eq!(pill.index_for_x(px(10.), &index_for_x), 1);
-        assert_eq!(pill.index_for_x(px(17.9), &index_for_x), 2);
-        assert_eq!(
-            pill.index_for_x(px(18.), &index_for_x),
-            2,
-            "the right padding and margins belong to the last character"
-        );
+        assert_eq!(pill.index_for_x(px(3.9), &index_for_x), 0);
+        assert_eq!(pill.index_for_x(px(4.), &index_for_x), 0);
+        assert_eq!(pill.index_for_x(px(8.), &index_for_x), 1);
+        assert_eq!(pill.index_for_x(px(15.9), &index_for_x), 2);
+        assert_eq!(pill.index_for_x(px(16.), &index_for_x), 2);
         assert_eq!(pill.index_for_x(pill.width() - px(0.1), &index_for_x), 2);
 
         let padded = monospace_pill(" ab ");
         let padded_index_for_x = monospace_index_for_x(2);
-        assert_eq!(padded.index_for_x(px(3.), &padded_index_for_x), 0);
-        assert_eq!(padded.index_for_x(px(7.), &padded_index_for_x), 1);
-        assert_eq!(padded.index_for_x(px(11.), &padded_index_for_x), 2);
-        assert_eq!(padded.index_for_x(px(15.), &padded_index_for_x), 3);
+        assert_eq!(padded.index_for_x(px(1.), &padded_index_for_x), 0);
+        assert_eq!(padded.index_for_x(px(5.), &padded_index_for_x), 1);
+        assert_eq!(padded.index_for_x(px(9.), &padded_index_for_x), 2);
+        assert_eq!(padded.index_for_x(px(13.), &padded_index_for_x), 3);
     }
 
     #[test]
@@ -399,7 +361,7 @@ mod tests {
         let pill = InlayHintPill::new("é→", px(8.));
 
         assert_eq!(
-            pill.index_for_x(px(15.), |_| None),
+            pill.index_for_x(px(13.), |_| None),
             2,
             "the right edge resolves to the start byte of the last character"
         );
@@ -413,24 +375,12 @@ mod tests {
         let glyphs = [(0, px(0.)), (1, MONOSPACE_ADVANCE)];
         let closest = |x: f32| pill.closest_index_for_x(px(x), glyphs);
 
-        assert_eq!(
-            closest(2.9),
-            0,
-            "the left padding belongs to the hint start"
-        );
-        assert_eq!(closest(3.1), 1);
-        assert_eq!(closest(8.1), 2);
-        assert_eq!(
-            closest(12.1),
-            3,
-            "the trailing LSP padding sits at the end of the text"
-        );
-        assert_eq!(closest(18.9), 3);
-        assert_eq!(
-            closest(19.1),
-            4,
-            "the right padding and margins snap to the end of the hint"
-        );
+        assert_eq!(closest(1.9), 0);
+        assert_eq!(closest(2.1), 1);
+        assert_eq!(closest(6.1), 2);
+        assert_eq!(closest(10.1), 3);
+        assert_eq!(closest(15.9), 3);
+        assert_eq!(closest(16.1), 4);
         for index in 1..4 {
             assert_eq!(
                 closest(pill.x_for_index(index, monospace_x_for_index).as_f32()),
@@ -448,16 +398,6 @@ mod tests {
             px(1.),
             "the hint font never shrinks below 1 px"
         );
-    }
-
-    #[test]
-    fn inlay_hint_pill_corner_radius_scales_with_the_hint_font() {
-        assert_eq!(
-            inlay_hint_corner_radius(px(12.)),
-            px(3.5),
-            "a 12 px hint font gives IntelliJ's 7 px arc on macOS"
-        );
-        assert_eq!(inlay_hint_corner_radius(px(13.)), px(4.));
     }
 
     #[test]

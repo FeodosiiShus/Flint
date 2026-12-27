@@ -16,7 +16,7 @@ impl BufferHeaderGeometry {
     pub(crate) fn new(is_diff: bool, line_height: Pixels) -> Self {
         if is_diff {
             Self {
-                height: px(40.),
+                height: px(40.).min(FILE_HEADER_HEIGHT as f32 * line_height),
                 padding_y: px(4.),
                 lock_size: IconSize::Medium,
             }

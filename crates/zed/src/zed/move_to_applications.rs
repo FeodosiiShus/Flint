@@ -8,8 +8,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use ui::{
-    Color, DialogWidth, IconSize, IntoElement, Label, LabelCommon, LabelSize, Modal, ModalHeader,
-    ParentElement, Section, Spinner, Styled, StyledSurface, h_flex, v_flex,
+    Color, DIALOG_METRICS, DialogWidth, IconSize, IntoElement, Label, LabelCommon, LabelSize,
+    Modal, ModalHeader, ParentElement, Section, Spinner, Styled, StyledSurface, h_flex, v_flex,
 };
 use util::ResultExt;
 use util::command::new_command;
@@ -177,6 +177,7 @@ impl Render for InstallingZedModal {
                                 .w_full()
                                 .items_start()
                                 .gap(px(8.))
+                                .pb(DIALOG_METRICS.footer_padding_bottom)
                                 .child(h_flex().flex_none().pt(px(2.)).child(
                                     Spinner::new("installing-flint-spinner").size(IconSize::Medium),
                                 ))

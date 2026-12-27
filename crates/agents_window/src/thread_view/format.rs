@@ -14,17 +14,21 @@ const MAX_THOUGHT_PREVIEW_CHARS: usize = 200;
 
 pub(crate) fn line_counts(added: usize, removed: usize) -> AnyElement {
     h_flex()
-        .gap_1()
-        .child(
-            Label::new(format!("+{added}"))
-                .size(LabelSize::Small)
-                .color(Color::Created),
-        )
-        .child(
-            Label::new(format!("−{removed}"))
-                .size(LabelSize::Small)
-                .color(Color::Deleted),
-        )
+        .gap(px(6.))
+        .when(added > 0, |this| {
+            this.child(
+                Label::new(format!("+{added}"))
+                    .size(LabelSize::Small)
+                    .color(Color::Created),
+            )
+        })
+        .when(removed > 0, |this| {
+            this.child(
+                Label::new(format!("−{removed}"))
+                    .size(LabelSize::Small)
+                    .color(Color::Deleted),
+            )
+        })
         .into_any_element()
 }
 

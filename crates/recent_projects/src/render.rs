@@ -5,7 +5,7 @@ use picker::highlighted_match_with_paths::{
 use picker::{Picker, PickerDelegate};
 use ui::{
     CloseButton, CloseButtonSize, ContextMenu, Divider, HighlightedLabel, KeyBinding, ListItem,
-    ListItemSpacing, PopoverMenu, Tooltip, prelude::*,
+    ListItemSpacing, PopoverMenu, PopupRowStyle, Tooltip, prelude::*,
 };
 use util::paths::PathExt;
 use workspace::PathList;
@@ -55,7 +55,7 @@ fn render_header(ix: usize, title: &SharedString) -> AnyElement {
             h_flex()
                 .w_full()
                 .h(px(13.))
-                .px(px(14.))
+                .px(px(13.))
                 .items_center()
                 .child(Divider::horizontal()),
         );
@@ -65,7 +65,7 @@ fn render_header(ix: usize, title: &SharedString) -> AnyElement {
             h_flex()
                 .w_full()
                 .h(px(24.))
-                .px(px(14.))
+                .px(px(13.))
                 .items_center()
                 .child(
                     Label::new(title.clone())
@@ -120,6 +120,7 @@ fn render_open_folder(
     let item = ListItem::new(ix)
         .toggle_state(selected)
         .inset(true)
+        .popup_row_style(PopupRowStyle::Picker)
         .spacing(ListItemSpacing::Dense)
         .height(px(44.))
         .child(
@@ -138,6 +139,11 @@ fn render_open_folder(
                                 .gap(px(6.))
                                 .child(
                                     HighlightedLabel::new(name, positions)
+                                        .color(if selected {
+                                            Color::Custom(ui::strong_text(cx))
+                                        } else {
+                                            Color::Default
+                                        })
                                         .highlight_style(search_match_style(cx)),
                                 )
                                 .when_some(branch, |this, branch| {
@@ -185,8 +191,13 @@ fn render_open_project(
 ) -> Option<AnyElement> {
     let open_project = delegate.open_projects.get(candidate_id)?;
     let is_active = delegate.is_active_open_project(open_project);
-    let (highlighted_match, tooltip_path) =
+    let (mut highlighted_match, tooltip_path) =
         highlighted_match_and_tooltip(&open_project.paths, positions, is_active);
+    if selected {
+        highlighted_match.match_label = highlighted_match
+            .match_label
+            .color(Color::Custom(ui::strong_text(cx)));
+    }
 
     let project_workspace = open_project.workspace.clone();
     let has_several_projects = delegate.open_projects.len() >= 2;
@@ -237,6 +248,7 @@ fn render_open_project(
 
     let item = ListItem::new(ix)
         .inset(true)
+        .popup_row_style(PopupRowStyle::Picker)
         .toggle_state(selected)
         .spacing(ListItemSpacing::Dense)
         .height(px(44.))
@@ -269,8 +281,13 @@ fn render_recent_project(
     cx: &mut Context<Picker<RecentProjectsDelegate>>,
 ) -> Option<AnyElement> {
     let workspace = delegate.workspaces.get(candidate_id)?;
-    let (highlighted_match, tooltip_path, paths_len) =
+    let (mut highlighted_match, tooltip_path, paths_len) =
         highlighted_match_and_tooltip_with_length(&workspace.identity_paths, positions);
+    if selected {
+        highlighted_match.match_label = highlighted_match
+            .match_label
+            .color(Color::Custom(ui::strong_text(cx)));
+    }
     let primary_confirm_tooltip = if delegate.create_new_window {
         "Open Project in New Window"
     } else {
@@ -288,6 +305,7 @@ fn render_recent_project(
     let item = ListItem::new(ix)
         .toggle_state(selected)
         .inset(true)
+        .popup_row_style(PopupRowStyle::Picker)
         .spacing(ListItemSpacing::Dense)
         .height(px(44.))
         .child(
@@ -686,10 +704,6 @@ fn render_actions_menu(
     PopoverMenu::new("actions-menu-popover")
         .with_handle(delegate.actions_menu_handle.clone())
         .anchor(gpui::Anchor::BottomRight)
-        .offset(gpui::Point {
-            x: px(0.0),
-            y: px(-4.0),
-        })
         .trigger(
             Button::new("actions-trigger", "Actions")
                 .style(ButtonStyle::Ghost)

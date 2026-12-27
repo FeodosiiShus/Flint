@@ -3,6 +3,7 @@
     expect(file_too_long, reason = "at most 2757 lines")
 )]
 mod agent_activity;
+mod picture;
 
 use std::{cell::Cell, collections::BTreeSet, path::Path, rc::Rc, sync::Arc, time::Duration};
 
@@ -1979,12 +1980,16 @@ mod design_pixels {
     }
 
     fn check_surfaces(project: &mut Project, picture: Option<[u8; 3]>, name: &str) {
-        let (background, editor_background) = project.cx.update(|_, cx| {
+        let (background, editor_background, is_light) = project.cx.update(|_, cx| {
             let colors = cx.theme().colors();
-            (rgb(colors.background), rgb(colors.editor_background))
+            let is_light = cx.theme().appearance().is_light();
+            (
+                rgb(colors.background),
+                rgb(colors.editor_background),
+                is_light,
+            )
         });
-        let picture =
-            picture.map(|[red, green, blue]| [f32::from(red), f32::from(green), f32::from(blue)]);
+        let picture = picture.map(|picture| super::picture::limited_picture(picture, is_light));
         let frame = picture.map_or(background, |picture| {
             mix(
                 background,
@@ -1997,9 +2002,6 @@ mod design_pixels {
         });
         // The search field has the light fill of the design: white 6 % on a dark theme, and
         // a black shade on a light one.
-        let is_light = project
-            .cx
-            .update(|_, cx| cx.theme().appearance().is_light());
         let search_fill = if is_light {
             mix(frame, [0.; 3], 0.04)
         } else {
@@ -2209,15 +2211,16 @@ mod design_pixels {
 
     fn check_agents_surfaces(agents: &mut VisualTestContext, picture: Option<[u8; 3]>, name: &str) {
         settle_window(agents);
-        let (background, editor_background, scale) = agents.update(|window, cx| {
+        let (background, editor_background, scale, is_light) = agents.update(|window, cx| {
             let colors = cx.theme().colors();
             (
                 rgb(colors.background),
                 rgb(colors.editor_background),
                 window.scale_factor(),
+                cx.theme().appearance().is_light(),
             )
         });
-        let picture = picture.map(|picture| picture.map(f32::from));
+        let picture = picture.map(|picture| super::picture::limited_picture(picture, is_light));
         let picture_opacity = PICTURE_OPACITY * workspace::PICTURE_STRENGTH_UNDER_TEXT;
         let frame = picture.map_or(background, |picture| {
             mix(

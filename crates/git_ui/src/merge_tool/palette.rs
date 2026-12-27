@@ -59,9 +59,8 @@ fn base_color(theme: &Theme, kind: ChangeKind) -> Hsla {
     let colors = theme.colors();
     match kind {
         ChangeKind::Inserted => colors.version_control_added,
-        ChangeKind::Deleted => colors.version_control_deleted,
+        ChangeKind::Deleted | ChangeKind::Conflict => colors.version_control_deleted,
         ChangeKind::Modified => colors.version_control_modified,
-        ChangeKind::Conflict => colors.version_control_conflict,
     }
 }
 
@@ -69,9 +68,8 @@ fn word_color(theme: &Theme, kind: ChangeKind) -> Hsla {
     let colors = theme.colors();
     match kind {
         ChangeKind::Inserted => colors.version_control_word_added,
-        ChangeKind::Deleted => colors.version_control_word_deleted,
+        ChangeKind::Deleted | ChangeKind::Conflict => colors.version_control_word_deleted,
         ChangeKind::Modified => colors.version_control_modified.opacity(WORD_FILL_OPACITY),
-        ChangeKind::Conflict => colors.version_control_conflict.opacity(WORD_FILL_OPACITY),
     }
 }
 
@@ -144,7 +142,12 @@ mod tests {
             );
 
             let conflict = change_colors(cx, ChangeKind::Conflict, false);
-            assert_eq!(conflict.solid, colors.version_control_conflict);
+            assert_eq!(conflict.solid, colors.version_control_deleted);
+            assert_eq!(
+                conflict.faded,
+                colors.version_control_deleted.opacity(LINE_FILL_OPACITY)
+            );
+            assert_eq!(conflict.stripe, colors.version_control_word_deleted);
         });
     }
 

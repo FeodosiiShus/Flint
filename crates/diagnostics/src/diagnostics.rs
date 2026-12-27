@@ -7,6 +7,7 @@ mod project_diagnostics_panel;
 mod toolbar_controls;
 
 mod buffer_diagnostics;
+mod diagnostic_header_counts;
 mod diagnostic_renderer;
 
 #[cfg(test)]
@@ -21,6 +22,7 @@ mod diagnostics_extra_tests;
 use anyhow::Result;
 use buffer_diagnostics::BufferDiagnosticsEditor;
 use collections::{BTreeSet, HashMap, HashSet};
+use diagnostic_header_counts::DiagnosticHeaderCounts;
 use diagnostic_renderer::DiagnosticBlock;
 use editor::{
     Anchor, Editor, EditorEvent, ExcerptRange, MultiBuffer, PathKey,
@@ -52,7 +54,6 @@ use std::{
 };
 use text::{BufferId, OffsetRangeExt};
 use theme::ActiveTheme;
-pub use toolbar_controls::ToolbarControls;
 use toolbar_controls::render_controls;
 use ui::{Icon, IconName, Label, danger_color, h_flex, prelude::*, waiting_color};
 use util::ResultExt;
@@ -157,8 +158,6 @@ impl Render for ProjectDiagnosticsEditor {
                 v_flex()
                     .key_context("EmptyPane")
                     .size_full()
-                    .px(px(16.))
-                    .py(px(16.))
                     .bg(background)
                     .child(ui::background_image_layer(
                         ui::BackgroundImageTarget::EditorAndTools,
@@ -257,6 +256,8 @@ impl ProjectDiagnosticsEditor {
             editor.set_all_diagnostics_active(cx);
             editor
         });
+        let header_counts = DiagnosticHeaderCounts::new(cx.weak_entity());
+        editor.update(cx, |editor, _| editor.register_addon(header_counts));
         cx.subscribe_in(
             &editor,
             window,
@@ -448,6 +449,7 @@ impl ProjectDiagnosticsEditor {
     pub(crate) fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.diagnostics.clear();
         self.editor.update(cx, |editor, cx| {
+            cx.notify();
             for (_, block_ids) in self.blocks.drain() {
                 editor.display_map.update(cx, |display_map, cx| {
                     display_map.remove_blocks(block_ids.into_iter().collect(), cx)
@@ -512,7 +514,7 @@ impl ProjectDiagnosticsEditor {
                 )
                 .collect::<Vec<_>>();
 
-            let unchanged = this.update(cx, |this, _| {
+            let unchanged = this.update(cx, |this, cx| {
                 if this.diagnostics.get(&buffer_id).is_some_and(|existing| {
                     this.diagnostics_are_unchanged(existing, &diagnostics, &buffer_snapshot)
                 }) {
@@ -525,6 +527,7 @@ impl ProjectDiagnosticsEditor {
                         .map(DiagnosticEntryRef::to_owned)
                         .collect(),
                 );
+                this.editor.update(cx, |_, cx| cx.notify());
                 false
             })?;
             if unchanged {
@@ -674,7 +677,7 @@ impl ProjectDiagnosticsEditor {
                         let block = block?;
                         let editor = this.editor.downgrade();
                         Some(BlockProperties {
-                            placement: BlockPlacement::Near(anchor.start),
+                            placement: BlockPlacement::Below(anchor.start),
                             height: Some(1),
                             style: BlockStyle::Flex,
                             render: Arc::new(move |bcx| block.render_block(editor.clone(), bcx)),
@@ -767,7 +770,7 @@ impl Item for ProjectDiagnosticsEditor {
                 |then| {
                     then.child(
                         h_flex()
-                            .gap(px(4.))
+                            .gap(px(6.))
                             .child(Icon::new(IconName::Check).color(Color::Created))
                             .child(Label::new("No problems").color(params.text_color())),
                     )

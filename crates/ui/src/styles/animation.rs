@@ -222,8 +222,8 @@ impl SurfaceMotion {
     /// Dialogs, palettes and pickers drop in a little from the title bar, like a macOS sheet, and
     /// fade out when they are dismissed.
     pub const DIALOG: Self = Self {
-        enter: Duration::from_millis(120),
-        exit: Duration::from_millis(80),
+        enter: Duration::from_millis(130),
+        exit: Duration::from_millis(100),
         offset: point(px(0.), px(-6.)),
     };
 
@@ -236,7 +236,7 @@ impl SurfaceMotion {
     };
 
     pub const TOOLTIP: Self = Self {
-        enter: Duration::from_millis(80),
+        enter: Duration::from_millis(100),
         exit: Duration::ZERO,
         offset: point(px(0.), px(0.)),
     };
@@ -591,7 +591,7 @@ fn assert_outline_does_not_pop_in(cx: &mut gpui::VisualTestContext, color: gpui:
             window.refresh();
             window.draw(cx).clear(cx);
             let quads = window.painted_quads();
-            quads
+            let border_alpha: f32 = quads
                 .iter()
                 .enumerate()
                 .filter(|(index, quad)| {
@@ -606,7 +606,24 @@ fn assert_outline_does_not_pop_in(cx: &mut gpui::VisualTestContext, color: gpui:
                         && (border.h, border.s, border.l) == (color.h, color.s, color.l)
                 })
                 .map(|(_, quad)| quad.border_color.a)
-                .sum()
+                .sum();
+            let shadows = window.painted_shadows();
+            let shadow_alpha: f32 = shadows
+                .iter()
+                .enumerate()
+                .filter(|(index, shadow)| {
+                    let shadow_color = shadow.color;
+                    let covered = shadows.iter().skip(index + 1).any(|above| {
+                        above.bounds == shadow.bounds && above.inset > 0 && above.color.a > 0.
+                    });
+                    !covered
+                        && shadow.inset > 0
+                        && (shadow_color.h, shadow_color.s, shadow_color.l)
+                            == (color.h, color.s, color.l)
+                })
+                .map(|(_, shadow)| shadow.color.a)
+                .sum();
+            border_alpha + shadow_alpha
         })
     }
 

@@ -8,14 +8,36 @@
 )]
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
-    App, AppContext as _, Context, Entity, Focusable as _, IntoElement, Modifiers,
-    ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, px,
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
+    Modifiers, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, Window,
+    div, px,
 };
 use settings::SettingsStore;
+use ui::KeyBinding;
 use ui_input::InputField;
 
 const CROSS: &str = "CLOSE_BUTTON-clear-search";
+
+fn key_hint(source: &str) -> KeyBinding {
+    let keystrokes = gpui::Keystroke::parse(source)
+        .ok()
+        .map(gpui::KeybindingKeystroke::from_keystroke)
+        .into_iter()
+        .collect::<Vec<_>>();
+    KeyBinding::from_keystrokes(keystrokes.into(), false)
+}
+
+fn focus(cx: &mut VisualTestContext, field: &Entity<InputField>) {
+    cx.update(|window, cx| {
+        let focus = field.focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+}
 
 struct Probe {
     field: Entity<InputField>,
@@ -125,4 +147,89 @@ fn a_sidebar_search_field_is_30_px_high_with_the_same_insets(cx: &mut TestAppCon
     assert_eq!(magnifier.top() - field.top(), px(7.));
     assert_eq!(text.left() - field.left(), px(32.));
     assert_eq!(text.top() - field.top(), px(5.));
+}
+
+#[gpui::test]
+fn the_end_slot_stands_before_the_cross(cx: &mut TestAppContext) {
+    let (field, cx) = open_with(cx, |window, cx| {
+        InputField::new(window, cx, "Search…")
+            .search()
+            .end_slot(|_, _| {
+                div()
+                    .debug_selector(|| "END_SLOT".into())
+                    .w(px(22.))
+                    .h(px(22.))
+                    .into_any_element()
+            })
+    });
+    focus(cx, &field);
+    cx.simulate_input("button");
+
+    let bounds = cx.debug_bounds("SEARCH_FIELD").expect("the search field");
+    let text = cx.debug_bounds("SEARCH_TEXT").expect("the text");
+    let end_slot = cx.debug_bounds("END_SLOT").expect("the end slot");
+    let cross = cx.debug_bounds(CROSS).expect("the cross");
+    assert_eq!(end_slot.left() - text.right(), px(8.));
+    assert_eq!(cross.left() - end_slot.right(), px(8.));
+    assert_eq!(bounds.right() - cross.right(), px(8.));
+    assert_eq!(end_slot.size.width, px(22.));
+    assert_eq!(end_slot.size.height, px(22.));
+}
+
+#[gpui::test]
+fn the_key_hint_shows_while_empty_and_gives_its_place_to_the_cross(cx: &mut TestAppContext) {
+    let (field, cx) = open_with(cx, |window, cx| {
+        InputField::new(window, cx, "Search…")
+            .search()
+            .key_hint(key_hint("cmd-f"))
+    });
+    focus(cx, &field);
+    assert_eq!(cx.debug_bounds_with_prefix("KEY_BINDING-").len(), 1);
+    assert!(cx.debug_bounds(CROSS).is_none());
+
+    cx.simulate_input("x");
+    assert!(cx.debug_bounds_with_prefix("KEY_BINDING-").is_empty());
+    let bounds = cx.debug_bounds("SEARCH_FIELD").expect("the search field");
+    let cross = cx.debug_bounds(CROSS).expect("the cross");
+    assert_eq!(bounds.right() - cross.right(), px(8.));
+}
+
+#[gpui::test]
+fn on_clear_runs_only_for_the_cross(cx: &mut TestAppContext) {
+    let clears = Rc::new(Cell::new(0));
+    let cleared = clears.clone();
+    let (field, cx) = open_with(cx, move |window, cx| {
+        InputField::new(window, cx, "Search…")
+            .search()
+            .on_clear(move |_, _| cleared.set(cleared.get() + 1))
+    });
+    focus(cx, &field);
+    cx.simulate_input("pascal");
+    assert_eq!(clears.get(), 0);
+
+    let cross = cx.debug_bounds(CROSS).expect("the cross");
+    cx.simulate_click(cross.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(clears.get(), 1);
+    assert_eq!(field.read_with(cx, |field, cx| field.text(cx)), "");
+}
+
+#[gpui::test]
+fn clearable_false_leaves_the_cross_out(cx: &mut TestAppContext) {
+    let (field, cx) = open_with(cx, |window, cx| {
+        InputField::new(window, cx, "Search…")
+            .search()
+            .clearable(false)
+            .end_slot(|_, _| {
+                div()
+                    .debug_selector(|| "END_SLOT".into())
+                    .w(px(22.))
+                    .h(px(22.))
+                    .into_any_element()
+            })
+    });
+    focus(cx, &field);
+    cx.simulate_input("pascal");
+    assert!(cx.debug_bounds(CROSS).is_none());
+    assert!(cx.debug_bounds("END_SLOT").is_some());
 }

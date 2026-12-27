@@ -4,7 +4,7 @@ use crate::{ToggleCaseSensitive, ToggleRegex, ToggleReplace, ToggleWholeWord};
 use editor::EditorSettings;
 use gpui::{AnyElement, App, IntoElement};
 use settings::Settings as _;
-use ui::{EmptyState, IconName, Label, Spinner, prelude::*};
+use ui::{EmptyState, IconName, Label, prelude::*, waiting_color};
 
 impl ProjectSearchView {
     pub(super) fn render_heading(&self, search_state: SearchState, cx: &App) -> AnyElement {
@@ -50,25 +50,24 @@ impl ProjectSearchView {
         if is_loading {
             return div()
                 .debug_selector(|| "project-search-heading".into())
-                .child(
-                    h_flex()
-                        .gap(px(8.))
-                        .child(Spinner::new("project-search-loading").color(Color::Accent))
-                        .child(Label::new(heading_text)),
-                )
+                .child(Label::new(heading_text).color(Color::Muted))
                 .into_any_element();
         }
-        let icon = if matches!(
+        let limit_reached = matches!(
             search_state,
             SearchState::Completed(SearchCompletion::Results {
                 limit_reached: true
             })
-        ) {
+        );
+        let icon = if limit_reached {
             IconName::Warning
         } else {
             IconName::MagnifyingGlass
         };
         let mut empty_state = EmptyState::new(icon, heading_text);
+        if limit_reached {
+            empty_state = empty_state.icon_color(waiting_color(cx));
+        }
         if let Some(detail) = detail {
             empty_state = empty_state.detail(detail);
         }

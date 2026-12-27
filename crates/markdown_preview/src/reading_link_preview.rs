@@ -3,10 +3,22 @@ use ui::utils::WithRemSize;
 use ui::{Label, LabelCommon as _, LabelSize, StyledSurface as _, TOOLTIP_METRICS, relative, rems};
 
 const LINK_PREVIEW_EDGE: Pixels = px(8.);
-const LINK_PREVIEW_MAX_WIDTH: Pixels = px(274.);
+const LINK_PREVIEW_MAX_CHARS: usize = 500;
+
+pub(crate) fn link_preview_label(url: &str) -> SharedString {
+    let mut label = String::new();
+    for (index, ch) in url.chars().enumerate() {
+        if index == LINK_PREVIEW_MAX_CHARS {
+            label.push('…');
+            break;
+        }
+        label.push(ch);
+    }
+    label.into()
+}
 
 pub(crate) fn reading_link_preview(
-    url: SharedString,
+    label: SharedString,
     preview_font_size: Pixels,
     cx: &App,
 ) -> impl IntoElement {
@@ -14,16 +26,22 @@ pub(crate) fn reading_link_preview(
         .absolute()
         .bottom(LINK_PREVIEW_EDGE)
         .left(LINK_PREVIEW_EDGE)
-        .max_w(LINK_PREVIEW_MAX_WIDTH)
-        .min_w_0()
+        .right(LINK_PREVIEW_EDGE)
+        .flex()
+        .items_start()
         .child(
             div()
                 .tooltip_surface(cx)
                 .max_w_full()
+                .min_w_0()
                 .pt(TOOLTIP_METRICS.padding_top)
                 .pb(TOOLTIP_METRICS.padding_bottom)
                 .px(TOOLTIP_METRICS.padding_x)
                 .line_height(relative(20. / 13.))
-                .child(Label::new(url).size(LabelSize::Custom(rems(13. / 15.)))),
+                .child(
+                    Label::new(label)
+                        .size(LabelSize::Custom(rems(13. / 15.)))
+                        .truncate(),
+                ),
         )
 }

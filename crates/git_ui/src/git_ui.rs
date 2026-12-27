@@ -86,6 +86,7 @@ mod commit_modal;
 pub mod commit_tooltip;
 pub mod commit_view;
 mod conflict_view;
+pub mod diff_hunk_toolbar;
 mod diff_multibuffer;
 pub mod git_graph;
 mod git_log;
@@ -746,7 +747,7 @@ impl Render for RefPickerModal {
         let not_found = matches!(self.lookup, RefLookup::NotFound);
         let body = v_flex()
             .w_full()
-            .px(px(12.))
+            .px(ui::DIALOG_METRICS.padding_x)
             .gap(px(8.))
             .child(self.input.clone())
             .when_some(commit_preview, |this, row| this.child(row))
@@ -803,6 +804,7 @@ fn render_remote_button(
     show_fetch_button: bool,
     in_progress_operation: Option<RemoteOperationKind>,
     menu_handle: PopoverMenuHandle<ContextMenu>,
+    cx: &App,
 ) -> Option<impl IntoElement> {
     let id = id.into();
     let upstream = branch.upstream.as_ref();
@@ -816,6 +818,7 @@ fn render_remote_button(
                 id,
                 in_progress_operation,
                 menu_handle,
+                cx,
             )),
             (0, 0) => None,
             (ahead, 0) => Some(remote_button::render_push_button(
@@ -824,6 +827,7 @@ fn render_remote_button(
                 ahead,
                 in_progress_operation,
                 menu_handle,
+                cx,
             )),
             (ahead, behind) => Some(remote_button::render_pull_button(
                 keybinding_target,
@@ -832,6 +836,7 @@ fn render_remote_button(
                 behind,
                 in_progress_operation,
                 menu_handle,
+                cx,
             )),
         },
         Some(Upstream {
@@ -842,12 +847,14 @@ fn render_remote_button(
             id,
             in_progress_operation,
             menu_handle,
+            cx,
         )),
         None => Some(remote_button::render_publish_button(
             keybinding_target,
             id,
             in_progress_operation,
             menu_handle,
+            cx,
         )),
     }
 }
@@ -857,7 +864,7 @@ mod remote_button {
     use gpui::{Action, Anchor, AnyView, ClickEvent, FocusHandle};
     use ui::{
         ButtonLike, ContextMenu, PopoverMenu, PopoverMenuHandle, Spinner, SplitButton, Tooltip,
-        prelude::*,
+        prelude::*, strong_text,
     };
 
     pub fn render_fetch_button(
@@ -865,6 +872,7 @@ mod remote_button {
         id: SharedString,
         in_progress_operation: Option<RemoteOperationKind>,
         menu_handle: PopoverMenuHandle<ContextMenu>,
+        cx: &App,
     ) -> SplitButton {
         split_button(
             id,
@@ -885,6 +893,7 @@ mod remote_button {
                     cx,
                 )
             },
+            cx,
         )
     }
 
@@ -894,6 +903,7 @@ mod remote_button {
         ahead: u32,
         in_progress_operation: Option<RemoteOperationKind>,
         menu_handle: PopoverMenuHandle<ContextMenu>,
+        cx: &App,
     ) -> SplitButton {
         split_button(
             id,
@@ -914,6 +924,7 @@ mod remote_button {
                     cx,
                 )
             },
+            cx,
         )
     }
 
@@ -924,6 +935,7 @@ mod remote_button {
         behind: u32,
         in_progress_operation: Option<RemoteOperationKind>,
         menu_handle: PopoverMenuHandle<ContextMenu>,
+        cx: &App,
     ) -> SplitButton {
         split_button(
             id,
@@ -944,6 +956,7 @@ mod remote_button {
                     cx,
                 )
             },
+            cx,
         )
     }
 
@@ -952,6 +965,7 @@ mod remote_button {
         id: SharedString,
         in_progress_operation: Option<RemoteOperationKind>,
         menu_handle: PopoverMenuHandle<ContextMenu>,
+        cx: &App,
     ) -> SplitButton {
         split_button(
             id,
@@ -972,6 +986,7 @@ mod remote_button {
                     cx,
                 )
             },
+            cx,
         )
     }
 
@@ -980,6 +995,7 @@ mod remote_button {
         id: SharedString,
         in_progress_operation: Option<RemoteOperationKind>,
         menu_handle: PopoverMenuHandle<ContextMenu>,
+        cx: &App,
     ) -> SplitButton {
         split_button(
             id,
@@ -1000,6 +1016,7 @@ mod remote_button {
                     cx,
                 )
             },
+            cx,
         )
     }
 
@@ -1033,12 +1050,9 @@ mod remote_button {
         keybinding_target: Option<FocusHandle>,
         menu_handle: PopoverMenuHandle<ContextMenu>,
     ) -> impl IntoElement {
-        let menu_open = menu_handle.is_deployed();
-
         PopoverMenu::new(id.into())
             .trigger(crate::render_split_button_chevron_trigger(
                 "split-button-right",
-                menu_open,
             ))
             .with_handle(menu_handle)
             .menu(move |window, cx| {
@@ -1058,10 +1072,6 @@ mod remote_button {
                 }))
             })
             .anchor(Anchor::TopRight)
-            .offset(gpui::Point {
-                x: px(0.),
-                y: px(4.),
-            })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1076,6 +1086,7 @@ mod remote_button {
         menu_handle: PopoverMenuHandle<ContextMenu>,
         left_on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
+        cx: &App,
     ) -> SplitButton {
         let left_label: SharedString = left_label.into();
         let label_selector = left_label.clone();
@@ -1132,6 +1143,7 @@ mod remote_button {
                             .debug_selector(move || format!("remote-button-{label_selector}"))
                             .child(
                                 Label::new(left_label)
+                                    .color(Color::Custom(strong_text(cx)))
                                     .when(is_in_progress, |this| this.color(Color::Disabled)),
                             ),
                     ),
@@ -1156,21 +1168,12 @@ mod remote_button {
     }
 }
 
-pub(crate) fn render_split_button_chevron_trigger(
-    id: impl Into<ElementId>,
-    menu_open: bool,
-) -> ButtonLike {
-    let chevron_icon = if menu_open {
-        IconName::ChevronUp
-    } else {
-        IconName::ChevronDown
-    };
-
+pub(crate) fn render_split_button_chevron_trigger(id: impl Into<ElementId>) -> ButtonLike {
     ButtonLike::new_rounded_right(id)
         .size(ButtonSize::Default)
         .width(DefiniteLength::from(px(22.)))
         .height(DefiniteLength::from(px(22.)))
-        .child(Icon::new(chevron_icon).color(Color::Muted))
+        .child(Icon::new(IconName::ChevronDown).color(Color::Muted))
 }
 
 /// A visual representation of a file's Git status.
@@ -1258,6 +1261,18 @@ impl Component for GitStatusIcon {
     }
 }
 
+fn clone_address_problem(address: &str) -> Option<&'static str> {
+    let address = address.trim();
+    if address.is_empty() {
+        return None;
+    }
+    let has_separator = ["://", "@", ":", "/", "\\"]
+        .iter()
+        .any(|separator| address.contains(separator));
+    let has_whitespace = address.chars().any(char::is_whitespace);
+    (!has_separator || has_whitespace).then_some("This isn\u{2019}t the address of a repository.")
+}
+
 struct GitCloneModal {
     panel: Entity<GitPanel>,
     input: Entity<InputField>,
@@ -1266,13 +1281,33 @@ struct GitCloneModal {
 impl GitCloneModal {
     pub fn show(panel: Entity<GitPanel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputField::new(window, cx, "Enter repository URL…"));
-        notify_on_input(cx, &input, window, |_, _, _| {});
+        notify_on_input(cx, &input, window, |this, _window, cx| {
+            this.refresh_address_error(cx)
+        });
         let focus_handle = input.read(cx).focus_handle(cx);
         window.focus(&focus_handle, cx);
         Self { panel, input }
     }
 
+    fn address_problem(&self, cx: &App) -> Option<&'static str> {
+        clone_address_problem(&self.input.read(cx).text(cx))
+    }
+
+    fn refresh_address_error(&mut self, cx: &mut Context<Self>) {
+        let problem = self.address_problem(cx);
+        self.input
+            .update(cx, |input, cx| input.set_error(problem, cx));
+        cx.notify();
+    }
+
+    fn can_clone(&self, cx: &App) -> bool {
+        !self.input.read(cx).is_empty(cx) && self.address_problem(cx).is_none()
+    }
+
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_clone(cx) {
+            return;
+        }
         let repo = self.input.read(cx).text(cx);
         self.panel
             .update(cx, |panel, cx| panel.git_clone(repo, window, cx));
@@ -1288,7 +1323,7 @@ impl Focusable for GitCloneModal {
 
 impl Render for GitCloneModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let clone_disabled = self.input.read(cx).is_empty(cx);
+        let clone_disabled = !self.can_clone(cx);
         let help = h_flex()
             .flex_none()
             .mt(px(4.))

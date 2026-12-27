@@ -1,0 +1,167 @@
+use super::tests::{init_multibuffer_test, init_test};
+use super::*;
+use gpui::{Modifiers, TestAppContext, VisualTestContext};
+
+fn draw_until_layout_settles(cx: &mut VisualTestContext) {
+    for _ in 0..6 {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let scheduled = cx.update(|window, cx| window.simulate_next_frame(cx));
+        if scheduled == 0 {
+            break;
+        }
+    }
+}
+
+#[gpui::test]
+async fn the_find_bar_uses_two_rows_below_560_px(cx: &mut TestAppContext) {
+    let (_, search_bar, cx) = init_test(cx);
+    search_bar
+        .update_in(cx, |search_bar, window, cx| {
+            search_bar.search("us", None, true, window, cx)
+        })
+        .await
+        .unwrap();
+    search_bar.update_in(cx, |search_bar, window, cx| {
+        search_bar.toggle_replace(&ToggleReplace, window, cx)
+    });
+
+    for width in [360., 559., 560., 1200.] {
+        cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(600.)));
+        draw_until_layout_settles(cx);
+        let field = cx
+            .debug_bounds("buffer-search-query")
+            .expect("query field is drawn");
+        let nav = cx
+            .debug_bounds("ICON-ChevronLeft")
+            .expect("navigation is drawn");
+        let close = cx.debug_bounds("ICON-Close").expect("close is drawn");
+        let replace_field = cx
+            .debug_bounds("INPUT_FIELD")
+            .expect("replace field is drawn");
+        if width < 560. {
+            assert!(
+                nav.top() >= field.bottom(),
+                "at {width} px the other buttons and the count take a row of their own: field {field:?}, nav {nav:?}"
+            );
+            assert!(
+                close.top() < nav.top(),
+                "at {width} px replace and close stay beside the field"
+            );
+            assert_eq!(
+                replace_field.size.width, field.size.width,
+                "at {width} px both fields stay equally wide"
+            );
+        } else {
+            assert!(
+                nav.top() < field.bottom(),
+                "from 560 px the buttons stay beside the field: at {width} px field {field:?}, nav {nav:?}"
+            );
+        }
+        assert!(field.left() >= gpui::px(0.));
+        assert!(
+            close.right() <= gpui::px(width),
+            "at {width} px the close button stays inside the bar"
+        );
+        assert!(
+            replace_field.right() <= gpui::px(width),
+            "at {width} px the replace field stays inside the bar"
+        );
+    }
+}
+
+#[gpui::test]
+async fn select_all_matches_is_disabled_without_a_match(cx: &mut TestAppContext) {
+    let (editor, search_bar, cx) = init_test(cx);
+    draw_until_layout_settles(cx);
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+
+    let select_all = cx
+        .debug_bounds("ICON-SelectAll")
+        .expect("Select All Matches is drawn");
+    cx.simulate_click(select_all.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        cx.update(|window, cx| editor.read(cx).is_focused(window)),
+        "a disabled Select All Matches leaves the focus where it was"
+    );
+
+    search_bar
+        .update_in(cx, |search_bar, window, cx| {
+            search_bar.search("us", None, true, window, cx)
+        })
+        .await
+        .unwrap();
+    search_bar.update_in(cx, |search_bar, window, cx| {
+        let handle = search_bar.query_editor.focus_handle(cx);
+        window.focus(&handle, cx);
+        search_bar.activate_current_match(window, cx);
+    });
+    draw_until_layout_settles(cx);
+    cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
+    let select_all = cx
+        .debug_bounds("ICON-SelectAll")
+        .expect("Select All Matches is drawn");
+    cx.simulate_click(select_all.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| search_bar.read(cx).query_editor_focused()),
+        "with matches the button is enabled and takes the query focus"
+    );
+}
+
+#[gpui::test]
+async fn a_wrong_expression_puts_its_reason_under_the_text_of_the_field(cx: &mut TestAppContext) {
+    let (_, search_bar, cx) = init_test(cx);
+    search_bar
+        .update_in(cx, |search_bar, window, cx| {
+            search_bar.search("(", Some(SearchOptions::REGEX), true, window, cx)
+        })
+        .await
+        .unwrap();
+    draw_until_layout_settles(cx);
+    let field = cx
+        .debug_bounds("buffer-search-query")
+        .expect("query field is drawn");
+    let error = cx
+        .debug_bounds("buffer-search-error")
+        .expect("the reason is drawn");
+    assert_eq!(
+        error.left() - field.left(),
+        gpui::px(8.),
+        "without a button before the field the reason starts at its text"
+    );
+    assert!(
+        error.top() >= field.bottom(),
+        "the reason stands below the row"
+    );
+}
+
+#[gpui::test]
+async fn a_wrong_expression_with_a_collapse_button_starts_at_the_text(cx: &mut TestAppContext) {
+    let (_, search_bar, cx) = init_multibuffer_test(cx);
+    search_bar
+        .update_in(cx, |search_bar, window, cx| {
+            search_bar.search("(", Some(SearchOptions::REGEX), true, window, cx)
+        })
+        .await
+        .unwrap();
+    draw_until_layout_settles(cx);
+    let field = cx
+        .debug_bounds("buffer-search-query")
+        .expect("query field is drawn");
+    assert!(
+        field.left() > gpui::px(0.),
+        "the collapse button comes before the field"
+    );
+    let error = cx
+        .debug_bounds("buffer-search-error")
+        .expect("the reason is drawn");
+    assert_eq!(
+        error.left() - field.left(),
+        gpui::px(8.),
+        "the reason starts at the text of the field, not at the edge of the bar"
+    );
+}

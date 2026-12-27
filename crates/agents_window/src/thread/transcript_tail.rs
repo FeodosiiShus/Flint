@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{
-    ComputedDiff, DiffLine, FileDiff, ThreadEntry, ToolEntry, ToolFailure, ToolOutput,
+    ComputedDiff, DiffLine, FileDiff, NoticeKind, ThreadEntry, ToolEntry, ToolFailure, ToolOutput,
     ToolReadings, TurnStats,
 };
 
@@ -195,7 +195,14 @@ impl TranscriptTail {
                     duration: Some(duration),
                 },
                 TailEntry::Tool(tool) => ThreadEntry::Tool(tool.into_entry()),
-                TailEntry::Notice { text, is_error } => ThreadEntry::Notice { text, is_error },
+                TailEntry::Notice { text, is_error } => ThreadEntry::Notice {
+                    text,
+                    kind: if is_error {
+                        NoticeKind::Error
+                    } else {
+                        NoticeKind::Info
+                    },
+                },
                 TailEntry::TurnEnd(stats) => ThreadEntry::TurnEnd(stats),
             })
             .collect()
@@ -216,9 +223,9 @@ impl TailEntry {
                 duration: duration.unwrap_or_default(),
             },
             ThreadEntry::Tool(tool) => Self::Tool(Box::new(TailTool::of(tool))),
-            ThreadEntry::Notice { text, is_error } => Self::Notice {
+            ThreadEntry::Notice { text, kind } => Self::Notice {
                 text: text.clone(),
-                is_error: *is_error,
+                is_error: kind.is_error(),
             },
             ThreadEntry::TurnEnd(stats) => Self::TurnEnd(stats.clone()),
             // What it shows is in the session it runs as, which only the agent has.
@@ -467,7 +474,7 @@ mod tests {
                 ThreadEntry::TurnEnd(stats.clone()),
                 ThreadEntry::Notice {
                     text: "Stopped.".into(),
-                    is_error: false,
+                    kind: NoticeKind::Info,
                 },
             ]
         });
@@ -490,7 +497,7 @@ mod tests {
         assert!(matches!(
             &entries[6],
             ThreadEntry::Notice {
-                is_error: false,
+                kind: NoticeKind::Info,
                 ..
             }
         ));

@@ -62,11 +62,16 @@ impl ExtensionCard {
         kind: LocalExtensionKind,
     ) -> Self {
         let actions = Self::actions_for_manifest_extension(&extension, &status, kind);
+        let authors = extension.authors.join(", ");
         let details = ExtensionCardDetails {
             name: extension.name.clone().into(),
             version: extension.version.clone(),
             description: extension.description.clone().map(Into::into),
-            authors: extension.authors.join(", ").into(),
+            authors: if authors.is_empty() {
+                SharedString::from("—")
+            } else {
+                SharedString::from(authors)
+            },
             repository_url: extension.repository.clone().map(Into::into),
             repository_icon: IconName::Link,
             provided_features: provided_feature_labels(extension.provides()),
@@ -126,6 +131,7 @@ impl ExtensionCard {
             )
             .size(ButtonSize::Medium)
             .style(ButtonStyle::Secondary)
+            .loading(matches!(status, ExtensionStatus::Upgrading))
             .disabled(Self::disables_actions(status))
             .on_click({
                 let extension_id = extension.id.clone();
@@ -272,6 +278,7 @@ impl RenderOnce for ExtensionCard {
         };
 
         raised_card(GLASS_RADIUS_LARGE, cx)
+            .border_color(gpui::transparent_black())
             .w_full()
             .h(px(102.))
             .p(px(11.))
@@ -305,9 +312,16 @@ impl RenderOnce for ExtensionCard {
                             .when(!provided_features.is_empty(), |parent| {
                                 parent.child(
                                     h_flex()
-                                        .flex_none()
+                                        .flex_shrink_1()
+                                        .min_w_0()
+                                        .h(px(18.))
+                                        .content_start()
+                                        .flex_wrap()
                                         .gap(px(8.))
-                                        .children(provided_features.into_iter().map(Chip::new)),
+                                        .overflow_hidden()
+                                        .children(provided_features.into_iter().map(|label| {
+                                            Chip::new(label).label_color(Color::Muted)
+                                        })),
                                 )
                             }),
                     )

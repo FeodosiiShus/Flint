@@ -30,8 +30,6 @@ mod preview;
 mod render;
 mod shape;
 
-use crate::shape::RelativeHeight;
-use crate::shape::RelativeWidth;
 pub use footer::PickerAction;
 pub use language::{HighlightedText, HighlightedTextBuilder};
 pub use preview::Layout as PreviewLayout;
@@ -41,6 +39,7 @@ pub use preview::Preview;
 pub use preview::PreviewBackend;
 pub use preview::PreviewSource;
 pub use preview::Update as PreviewUpdate;
+pub use shape::{RelativeHeight, RelativeWidth};
 pub use ui_input::ErasedEditor;
 
 pub const DEFAULT_MODAL_WIDTH: Rems = Rems(538.0 / 15.0);
@@ -134,17 +133,6 @@ enum Presentation {
     Panel,
 }
 
-/// The default size for a given preview layout. With the preview hidden the
-/// picker uses its standard size; showing a preview expands it to the larger
-/// "telescope" size so the results pane isn't cramped beside the preview.
-fn default_shape_for_layout(hidden: shape::Centered, layout: preview::Layout) -> shape::Centered {
-    match layout {
-        preview::Layout::Hidden => hidden,
-        preview::Layout::Right => shape::Centered::right(),
-        preview::Layout::Below => shape::Centered::below(),
-    }
-}
-
 pub struct Picker<D: PickerDelegate> {
     pub delegate: D,
     element_container: ElementContainer,
@@ -157,6 +145,9 @@ pub struct Picker<D: PickerDelegate> {
     /// The size the picker opens at (and resets to). Defaults depend on whether
     /// the picker has a preview; see [`Picker::initial_width`] / [`Picker::max_height`].
     default_shape: shape::Centered,
+    preview_right_shape: shape::Centered,
+    preview_below_shape: shape::Centered,
+    head_height: Pixels,
     size_bounds: shape::SizeBounds,
     /// An external control to display a scrollbar in the `Picker`.
     show_scrollbar: bool,
@@ -173,6 +164,7 @@ pub struct Picker<D: PickerDelegate> {
     reopenable: bool,
     panel_preview_position: PanelPreviewPosition,
     shell_style: bool,
+    without_list_padding: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -638,10 +630,17 @@ impl<D: PickerDelegate> Picker<D> {
         // Showing a preview expands it to the larger "telescope" size (see
         // `default_shape_for_layout`).
         let default_shape = shape::Centered::simple();
+        let preview_right_shape = shape::Centered::right();
+        let preview_below_shape = shape::Centered::below();
         let initial_layout = preview
             .as_ref()
             .map(|p| p.layout)
             .unwrap_or(preview::Layout::Hidden);
+        let initial_shape = match initial_layout {
+            preview::Layout::Hidden => default_shape,
+            preview::Layout::Right => preview_right_shape,
+            preview::Layout::Below => preview_below_shape,
+        };
         let mut size_bounds = shape::SizeBounds::default();
         // For a plain picker the whole-picker minimum is just its opening width,
         // so it can't be resized/clamped narrower than it opens. Preview pickers
@@ -658,13 +657,12 @@ impl<D: PickerDelegate> Picker<D> {
             select_instead_of_open: false,
             preview,
             shape_loaded_from_persistence: persisted_shape.is_some(),
-            shape: persisted_shape.unwrap_or_else(|| {
-                shape::Shape::HorizontallyCentered(default_shape_for_layout(
-                    default_shape,
-                    initial_layout,
-                ))
-            }),
+            shape: persisted_shape
+                .unwrap_or_else(|| shape::Shape::HorizontallyCentered(initial_shape)),
             default_shape,
+            preview_right_shape,
+            preview_below_shape,
+            head_height: PICKER_HEAD_HEIGHT,
             show_scrollbar: false,
             presentation: Presentation::Modal {
                 resizable: has_preview,
@@ -676,6 +674,7 @@ impl<D: PickerDelegate> Picker<D> {
             reopenable: true,
             panel_preview_position: PanelPreviewPosition::default(),
             shell_style: false,
+            without_list_padding: false,
         };
         // give delegate the initial preview layout
         this.delegate
@@ -726,6 +725,46 @@ impl<D: PickerDelegate> Picker<D> {
     /// the list's edges and a footer that is one quiet line. The delegate draws rows of 30 px.
     pub fn shell_style(mut self) -> Self {
         self.shell_style = true;
+        self.preview_right_shape = shape::Centered::shell_right();
+        self.preview_below_shape = shape::Centered::shell_below();
+        if !self.shape_loaded_from_persistence {
+            let layout = self.preview_layout().unwrap_or(preview::Layout::Hidden);
+            self.shape = shape::Shape::HorizontallyCentered(self.default_shape_for_layout(layout));
+        }
+        self
+    }
+
+    pub fn head_height(mut self, height: Pixels) -> Self {
+        self.head_height = height;
+        self
+    }
+
+    fn default_shape_for_layout(&self, layout: preview::Layout) -> shape::Centered {
+        match layout {
+            preview::Layout::Hidden => self.default_shape,
+            preview::Layout::Right => self.preview_right_shape,
+            preview::Layout::Below => self.preview_below_shape,
+        }
+    }
+
+    pub(crate) fn shape_for_rendered_layout(
+        &self,
+        layout: Option<preview::Layout>,
+    ) -> shape::Shape {
+        if self.preview_layout() == Some(preview::Layout::Right)
+            && layout == Some(preview::Layout::Below)
+            && matches!(self.shape, shape::Shape::HorizontallyCentered(_))
+        {
+            shape::Shape::HorizontallyCentered(
+                self.default_shape_for_layout(preview::Layout::Below),
+            )
+        } else {
+            self.shape
+        }
+    }
+
+    pub fn without_list_padding(mut self) -> Self {
+        self.without_list_padding = true;
         self
     }
 
@@ -1468,11 +1507,16 @@ impl<D: PickerDelegate> Picker<D> {
         self.preview.as_ref().map(|p| p.layout)
     }
     fn is_auto_vertical(&self, window: &Window) -> bool {
+        let right_default_width = self
+            .default_shape_for_layout(preview::Layout::Right)
+            .width
+            .as_pixels(window)
+            + self.surface_border() * 2.;
         !self.is_panel()
             && self.preview_layout() == Some(preview::Layout::Right)
             && self
                 .size_bounds
-                .would_clamp_width_if_horizontal(&self.shape, window)
+                .would_clamp_width_if_horizontal(right_default_width, window)
     }
     /// To check whether we're rendering vertically instead of
     /// horizontally due to the auto override
@@ -1544,10 +1588,7 @@ impl<D: PickerDelegate> Picker<D> {
             .log_err()
             .flatten()
             .unwrap_or_else(|| {
-                shape::Shape::HorizontallyCentered(default_shape_for_layout(
-                    self.default_shape,
-                    layout,
-                ))
+                shape::Shape::HorizontallyCentered(self.default_shape_for_layout(layout))
             });
         self.delegate
             .preview_layout_changed(matches!(layout, preview::Layout::Right));
@@ -1557,6 +1598,9 @@ impl<D: PickerDelegate> Picker<D> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod preview_tests;
 
 impl<D: PickerDelegate> EventEmitter<DismissEvent> for Picker<D> {}
 impl<D: PickerDelegate> ModalView for Picker<D> {}

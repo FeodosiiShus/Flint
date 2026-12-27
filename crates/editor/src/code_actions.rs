@@ -192,7 +192,7 @@ impl Editor {
         IconButton::new("inline_code_actions", ui::IconName::BoltFilled)
             .icon_size(icon_size)
             .shape(ui::IconButtonShape::Square)
-            .icon_color(ui::Color::Hidden)
+            .icon_color(ui::waiting_color(cx))
             .toggle_state(is_active)
             .when(show_tooltip, |this| {
                 this.tooltip({

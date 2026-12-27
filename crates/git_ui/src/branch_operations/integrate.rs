@@ -11,7 +11,7 @@ use git::repository::{
 };
 use git::repository::{RepoPath, split_remote_branch};
 use git::status::{DiffTreeType, FileStatus, StatusCode, TreeDiff, TreeDiffStatus};
-use gpui::{App, AsyncWindowContext, PromptLevel, SharedString, Window};
+use gpui::{App, AsyncWindowContext, PromptButton, PromptLevel, SharedString, Window};
 use project::project_settings::ProjectSettings;
 use regex::Regex;
 use settings::Settings as _;
@@ -375,8 +375,22 @@ pub(super) fn notify_failure(
 pub(super) fn untracked_files_message(operation: &str, files: &[String]) -> String {
     format!(
         "Move or commit them before {operation}\n{}",
-        files.join("\n")
+        listed_files(files)
     )
+}
+
+pub(super) fn listed_files(files: &[String]) -> String {
+    const MAX_LISTED_FILES: usize = 5;
+    let mut listed = files
+        .iter()
+        .take(MAX_LISTED_FILES)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if files.len() > MAX_LISTED_FILES {
+        listed.push_str(&format!("\nand {} more", files.len() - MAX_LISTED_FILES));
+    }
+    listed
 }
 
 pub(super) fn unmerged_files_error_notice(
@@ -763,9 +777,12 @@ pub(super) async fn confirm_published_rebase(
         PromptLevel::Warning,
         "Rebasing Published Commit",
         Some(PUBLISHED_COMMIT_DETAIL),
-        &["Rebase Anyway", "Cancel"],
+        &[
+            PromptButton::cancel("Cancel"),
+            PromptButton::new("Rebase Anyway"),
+        ],
     );
-    Ok(matches!(answer.await, Ok(0)))
+    Ok(matches!(answer.await, Ok(1)))
 }
 
 async fn fetch(
@@ -1696,9 +1713,9 @@ async fn reset_flow(context: &BranchContext, cx: &mut AsyncWindowContext) -> Res
         PromptLevel::Warning,
         "Reset to the Remote Branch",
         Some(detail.as_str()),
-        &["Reset", "Cancel"],
+        &[PromptButton::cancel("Cancel"), PromptButton::new("Reset")],
     );
-    if !matches!(answer.await, Ok(0)) {
+    if !matches!(answer.await, Ok(1)) {
         return Ok(());
     }
 
@@ -2057,10 +2074,18 @@ mod tests {
     }
 
     #[test]
-    fn untracked_files_message_lists_every_file_on_its_own_line() {
+    fn untracked_files_message_lists_at_most_five_files_on_their_own_lines() {
         let message =
             untracked_files_message("merge", &["a.txt".to_string(), "b/c.txt".to_string()]);
         assert_eq!(message, "Move or commit them before merge\na.txt\nb/c.txt");
+
+        let many = (0..8)
+            .map(|index| format!("f{index}.txt"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            untracked_files_message("rebase", &many),
+            "Move or commit them before rebase\nf0.txt\nf1.txt\nf2.txt\nf3.txt\nf4.txt\nand 3 more"
+        );
     }
 
     #[test]

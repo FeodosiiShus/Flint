@@ -1,9 +1,9 @@
 use super::*;
 use gpui::{AnyElement, ClickEvent, Context, IntoElement, Render, Window};
 use ui::{
-    Button, ButtonSize, ButtonStyle, DropdownMenu, GLASS_RADIUS_MEDIUM, ToggleButtonGroup,
-    ToggleButtonGroupSize, ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip, danger_color,
-    flat_card_fill,
+    Button, ButtonLink, ButtonSize, ButtonStyle, DropdownMenu, GLASS_RADIUS_MEDIUM, Spinner,
+    ToggleButtonGroup, ToggleButtonGroupSize, ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip,
+    danger_color, flat_card_fill,
 };
 
 impl NewWorktreeForm {
@@ -64,18 +64,23 @@ impl NewWorktreeForm {
     }
 
     fn render_branch_list(&self, cx: &mut Context<Self>) -> AnyElement {
-        let status: Option<(SharedString, Color)> = match &self.refs {
-            RefsState::Loading => self
-                .loading
-                .placeholder_visible()
-                .then(|| (SharedString::new_static("Loading branches…"), Color::Muted)),
+        let status: Option<(SharedString, Color, bool)> = match &self.refs {
+            RefsState::Loading => self.loading.placeholder_visible().then(|| {
+                (
+                    SharedString::new_static("Loading branches…"),
+                    Color::Muted,
+                    true,
+                )
+            }),
             RefsState::Failed(error) => Some((
                 format!("Cannot read the branches: {error}").into(),
                 Color::Custom(danger_color(cx)),
+                false,
             )),
             RefsState::NoRepository => Some((
                 SharedString::new_static("Choose a repository"),
                 Color::Muted,
+                false,
             )),
             RefsState::Loaded(_) => None,
         };
@@ -89,11 +94,18 @@ impl NewWorktreeForm {
             .bg(flat_card_fill(cx))
             .overflow_hidden();
         match status {
-            Some((status, color)) => well.child(
-                div()
+            Some((status, color, loading)) => well.child(
+                h_flex()
                     .debug_selector(|| "worktree-branches-status".into())
+                    .w_full()
+                    .h(px(28.))
                     .px(px(8.))
-                    .child(Label::new(status).size(LabelSize::Small).color(color)),
+                    .gap(px(8.))
+                    .min_w_0()
+                    .when(loading, |this| {
+                        this.child(Spinner::new("worktree-branches-loading"))
+                    })
+                    .child(Label::new(status).color(color).truncate()),
             ),
             None => well.child(self.branch_list.clone()),
         }
@@ -126,16 +138,12 @@ impl NewWorktreeForm {
                     )
                     .when(open_worktree.is_some(), |this| {
                         this.child(
-                            Button::new("new-worktree-open-existing", "Open Worktree")
-                                .style(ButtonStyle::Ghost)
-                                .size(ButtonSize::Medium)
-                                .color(Color::Accent)
-                                .label_size(LabelSize::Small)
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.open_checked_out_worktree(cx)
-                                    }),
-                                ),
+                            ButtonLink::action(
+                                "new-worktree-open-existing",
+                                "Open Worktree",
+                                cx.listener(|this, _, _, cx| this.open_checked_out_worktree(cx)),
+                            )
+                            .label_size(LabelSize::Small),
                         )
                     })
                     .into_any_element(),

@@ -17,8 +17,8 @@ use gpui::{
 use picker::{Picker, PickerDelegate, PickerEditorPosition};
 use project::{Project, git_store::RepositoryEvent, repo_identity_path_if_local};
 use ui::{
-    CloseButton, CloseButtonSize, Divider, HighlightedLabel, IconButton, ListItem, ListItemSpacing,
-    ListSubHeader, Spinner, Tooltip, prelude::*,
+    Divider, HighlightedLabel, IconButton, ListItem, ListItemSpacing, ListSubHeader, Spinner,
+    Tooltip, prelude::*,
 };
 use util::{ResultExt as _, paths::PathExt};
 use workspace::{ModalView, MultiWorkspace, RemovalIntent, Workspace, dock::DockPosition};
@@ -992,15 +992,19 @@ impl PickerDelegate for WorktreePickerDelegate {
         let entry = self.matches.get(ix)?;
 
         match entry {
-            WorktreeEntry::Separator => Some(
-                div()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .child(Divider::horizontal())
-                    .into_any_element(),
-            ),
+            WorktreeEntry::Separator => {
+                let metrics = ui::PopupRowMetrics::for_style(ui::PopupRowStyle::Picker);
+                Some(
+                    div()
+                        .px(metrics.pill_inset_x + metrics.content_padding_x)
+                        .py(px(6.))
+                        .child(Divider::horizontal())
+                        .into_any_element(),
+                )
+            }
             WorktreeEntry::SectionHeader(label) => Some(
                 ListSubHeader::new(label.clone())
+                    .popup_row_style(ui::PopupRowStyle::Picker)
                     .inset(true)
                     .into_any_element(),
             ),
@@ -1069,6 +1073,7 @@ impl PickerDelegate for WorktreePickerDelegate {
 
                 Some(
                     ListItem::new(SharedString::from(format!("worktree-{ix}")))
+                        .popup_row_style(ui::PopupRowStyle::Picker)
                         .inset(true)
                         .spacing(ListItemSpacing::Sparse)
                         .toggle_state(selected)
@@ -1083,7 +1088,7 @@ impl PickerDelegate for WorktreePickerDelegate {
                                         } else {
                                             Color::Muted
                                         })
-                                        .size(IconSize::Small),
+                                        .size(IconSize::Medium),
                                 )
                                 .child(
                                     v_flex()
@@ -1104,12 +1109,11 @@ impl PickerDelegate for WorktreePickerDelegate {
                                                         this.child(
                                                             Label::new(branch)
                                                                 .size(LabelSize::Small)
-                                                                .color(Color::Muted),
+                                                                .color(Color::Placeholder),
                                                         )
                                                         .child(
-                                                            Label::new("\u{2022}")
-                                                                .alpha(0.5)
-                                                                .color(Color::Muted)
+                                                            Label::new("·")
+                                                                .color(Color::Placeholder)
                                                                 .size(LabelSize::Small),
                                                         )
                                                     },
@@ -1118,19 +1122,18 @@ impl PickerDelegate for WorktreePickerDelegate {
                                                     this.child(
                                                         Label::new(sha)
                                                             .size(LabelSize::Small)
-                                                            .color(Color::Muted),
+                                                            .color(Color::Placeholder),
                                                     )
                                                     .child(
-                                                        Label::new("\u{2022}")
-                                                            .alpha(0.5)
-                                                            .color(Color::Muted)
+                                                        Label::new("·")
+                                                            .color(Color::Placeholder)
                                                             .size(LabelSize::Small),
                                                     )
                                                 })
                                                 .child(
                                                     Label::new(path)
                                                         .truncate_start()
-                                                        .color(Color::Muted)
+                                                        .color(Color::Placeholder)
                                                         .size(LabelSize::Small)
                                                         .flex_1(),
                                                 ),
@@ -1216,9 +1219,9 @@ impl PickerDelegate for WorktreePickerDelegate {
                                     .when(can_remove_from_window, |this| {
                                         let worktree_path = worktree.path.clone();
                                         this.child(
-                                            CloseButton::new(
+                                            IconButton::new(
                                                 ("remove-worktree-from-window", ix),
-                                                CloseButtonSize::Inline,
+                                                IconName::Close,
                                             )
                                             .tooltip(Tooltip::text("Remove Worktree from Window"))
                                             .on_click(
@@ -1414,18 +1417,22 @@ mod tests {
             "fatal: '/w/feature' contains modified or untracked files, use --force to delete it"
         );
         assert_eq!(
-            force_delete_prompt_for_worktree_remove_error(&dirty, "feature").as_deref(),
-            Some("Worktree \"feature\" contains modified or untracked files. Force delete it?")
+            force_delete_prompt_for_worktree_remove_error(&dirty, "feature"),
+            Some((
+                "Worktree \"feature\" contains modified or untracked files".to_string(),
+                "Force delete it?"
+            ))
         );
         let shouting = anyhow::anyhow!(
             "FATAL: '/w/x' CONTAINS MODIFIED OR UNTRACKED FILES, USE --FORCE TO DELETE IT"
         );
         assert!(force_delete_prompt_for_worktree_remove_error(&shouting, "x").is_some());
         assert_eq!(
-            force_delete_prompt_for_worktree_remove_error(&dirty, "мой \"проект\"").as_deref(),
-            Some(
-                "Worktree \"мой \"проект\"\" contains modified or untracked files. Force delete it?"
-            )
+            force_delete_prompt_for_worktree_remove_error(&dirty, "мой \"проект\""),
+            Some((
+                "Worktree \"мой \"проект\"\" contains modified or untracked files".to_string(),
+                "Force delete it?"
+            ))
         );
     }
 

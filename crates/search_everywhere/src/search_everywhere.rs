@@ -21,7 +21,7 @@ use gpui::{
     Action, App, AppContext, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, ParentElement, Render, SharedString, Styled, Task, WeakEntity, Window,
 };
-use picker::{Direction, PanelPreviewPosition, Picker};
+use picker::{Direction, PanelPreviewPosition, Picker, RelativeHeight};
 use project::Project;
 use ui::{FluentBuilder, IntoElement, rems, v_flex};
 use workspace::{ModalView, Workspace};
@@ -125,13 +125,15 @@ impl SearchEverywhere {
             recent_files,
             commands,
             tab,
+            presentation,
             cx.focus_handle(),
         );
         let preview = picker_preview::editor_preview(project, window, cx);
         let picker = cx.new(|cx| {
             let picker = Picker::uniform_list_with_preview(delegate, preview, window, cx)
                 .shell_style()
-                .initial_width(rems(MODAL_WIDTH_REMS));
+                .initial_width(rems(MODAL_WIDTH_REMS))
+                .max_height(RelativeHeight::viewport(0.6));
             match presentation {
                 Presentation::Modal => picker,
                 Presentation::Panel => picker.fill_container().reopenable(false, cx),

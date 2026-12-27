@@ -1,12 +1,15 @@
 use super::*;
 
 #[test]
-fn glass_highlight_is_an_eight_percent_white_inset() {
-    let highlight = glass_highlight();
-    assert_eq!(highlight, hsla(0., 0., 1., 0.08));
-    assert_eq!(highlight.s, 0.);
-    assert_eq!(highlight.l, 1.);
-    assert_eq!(highlight.a, GLASS_HIGHLIGHT_OPACITY);
+fn glass_highlight_is_sixteen_percent_white_in_dark_and_seventy_percent_in_light() {
+    let dark = glass_highlight_for(false);
+    assert_eq!(dark, hsla(0., 0., 1., 0.16));
+    assert_eq!(dark.a, GLASS_HIGHLIGHT_DARK);
+    let light = glass_highlight_for(true);
+    assert_eq!(light, hsla(0., 0., 1., 0.7));
+    assert_eq!(light.a, GLASS_HIGHLIGHT_LIGHT);
+    assert_eq!(dark.s, 0.);
+    assert_eq!(dark.l, 1.);
 }
 
 macro_rules! glass_radius_case {
@@ -23,8 +26,18 @@ glass_radius_case!(glass_radius_small_is_six, GLASS_RADIUS_SMALL, 6.);
 glass_radius_case!(glass_radius_medium_is_eight, GLASS_RADIUS_MEDIUM, 8.);
 glass_radius_case!(glass_radius_large_is_twelve, GLASS_RADIUS_LARGE, 12.);
 glass_radius_case!(glass_radius_xlarge_is_sixteen, GLASS_RADIUS_XLARGE, 16.);
-glass_radius_case!(glass_bar_blur_is_twenty, GLASS_BLUR_RADIUS, 20.);
+glass_radius_case!(glass_blur_is_forty, GLASS_BLUR_RADIUS, 40.);
+glass_radius_case!(glass_bar_blur_is_twenty, BAR_BLUR_RADIUS, 20.);
 glass_radius_case!(glass_text_size_is_fifteen, GLASS_TEXT_SIZE, 15.);
+
+#[test]
+fn glass_tints_follow_the_surface_kind() {
+    assert_eq!(POPUP_TINT_DARK, 0.42);
+    assert_eq!(POPUP_TINT_LIGHT, 0.5);
+    assert_eq!(DIALOG_TINT_DARK, 0.5);
+    assert_eq!(DIALOG_TINT_LIGHT, 0.6);
+    assert_eq!(BAR_TINT, 0.6);
+}
 
 #[test]
 fn glass_radii_are_strictly_ordered() {

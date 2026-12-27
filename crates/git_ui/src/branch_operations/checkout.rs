@@ -2,9 +2,15 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1775 lines")
 )]
+mod dialogs;
 mod force;
 
+use self::dialogs::CompletionSender;
+pub(crate) use self::dialogs::{create_branch_from, rebase_remote_into_local};
+
+use std::cell::RefCell;
 use std::pin::pin;
+use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -171,9 +177,9 @@ pub fn new_branch_from(
     new_branch_dialog::open(
         &context,
         options,
-        move |request, window, cx| {
+        move |request, window, cx, completion| {
             let request = CreateBranchRequest::from_dialog(request, start_point, true);
-            create_branch_from(submit_context, request, window, cx);
+            create_branch_from(submit_context, request, window, cx, Some(completion));
         },
         window,
         cx,
@@ -198,10 +204,10 @@ pub fn new_branch(context: BranchContext, window: &mut Window, cx: &mut App) {
     new_branch_dialog::open(
         &context,
         options,
-        move |request, window, cx| {
+        move |request, window, cx, completion| {
             let request =
                 CreateBranchRequest::from_dialog(request, HEAD_REFERENCE.to_string(), true);
-            create_branch_from(submit_context, request, window, cx);
+            create_branch_from(submit_context, request, window, cx, Some(completion));
         },
         window,
         cx,
@@ -212,8 +218,13 @@ pub fn checkout_tag_or_revision(context: BranchContext, window: &mut Window, cx:
     let submit_context = context.clone();
     checkout_revision_dialog::open(
         &context,
-        move |revision, window, cx| {
-            spawn_step(submit_context, StepRun::detach(&revision), window, cx);
+        move |revision, window, cx, completion| {
+            spawn_step(
+                submit_context,
+                StepRun::detach(&revision).with_completion(Some(completion)),
+                window,
+                cx,
+            );
         },
         window,
         cx,
@@ -221,7 +232,7 @@ pub fn checkout_tag_or_revision(context: BranchContext, window: &mut Window, cx:
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct CreateBranchRequest {
+pub(crate) struct CreateBranchRequest {
     name: String,
     start: String,
     checkout: bool,
@@ -328,13 +339,14 @@ enum StepOutcome {
     RebaseHalted { output: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 struct StepRun {
     step: CheckoutStep,
     completion: Completion,
     failure_title: String,
     operation: SmartOperation,
     ref_name: String,
+    result_completion: Option<Rc<RefCell<Option<CompletionSender>>>>,
 }
 
 impl StepRun {
@@ -350,6 +362,7 @@ impl StepRun {
             failure_title: format!("Could not checkout {name}"),
             operation: SmartOperation::Checkout,
             ref_name: name.to_string(),
+            result_completion: None,
         }
     }
 
@@ -364,6 +377,7 @@ impl StepRun {
             failure_title: format!("Could not checkout {revision}"),
             operation: SmartOperation::Checkout,
             ref_name: revision.to_string(),
+            result_completion: None,
         }
     }
 
@@ -394,6 +408,7 @@ impl StepRun {
             },
             operation: SmartOperation::Checkout,
             ref_name: request.name.clone(),
+            result_completion: None,
         }
     }
 
@@ -441,6 +456,7 @@ impl StepRun {
             failure_title: CHECKOUT_AND_REBASE_FAILED.to_string(),
             operation: SmartOperation::Rebase,
             ref_name: name.to_string(),
+            result_completion: None,
         }
     }
 
@@ -457,6 +473,29 @@ impl StepRun {
             failure_title: failure_title.to_string(),
             operation: SmartOperation::Rebase,
             ref_name: branch.to_string(),
+            result_completion: None,
+        }
+    }
+
+    fn with_completion(mut self, completion: Option<CompletionSender>) -> Self {
+        self.result_completion = completion.map(|sender| Rc::new(RefCell::new(Some(sender))));
+        self
+    }
+
+    fn complete_ok(&self) {
+        if let Some(slot) = &self.result_completion
+            && let Some(sender) = slot.borrow_mut().take()
+        {
+            sender.send(Ok(())).ok();
+        }
+    }
+
+    fn complete_err(&self, message: impl Into<String>) {
+        if let Some(slot) = &self.result_completion
+            && let Some(sender) = slot.borrow_mut().take()
+        {
+            let message: String = message.into();
+            sender.send(Err(anyhow::anyhow!(message))).ok();
         }
     }
 }
@@ -484,9 +523,9 @@ impl LocalCommitsPrompt {
                  '{local}' onto '{start}', or drop local commits?"
             ),
             answers: vec![
+                ("Cancel", LocalCommitsAnswer::Cancel),
                 ("Rebase onto Remote", LocalCommitsAnswer::Rebase),
                 ("Drop Local Commits", LocalCommitsAnswer::Drop),
-                ("Cancel", LocalCommitsAnswer::Cancel),
             ],
         }
     }
@@ -499,8 +538,8 @@ impl LocalCommitsPrompt {
                  to drop local commits?"
             ),
             answers: vec![
-                ("Drop Local Commits", LocalCommitsAnswer::Drop),
                 ("Cancel", LocalCommitsAnswer::Cancel),
+                ("Drop Local Commits", LocalCommitsAnswer::Drop),
             ],
         }
     }
@@ -560,9 +599,9 @@ fn checkout_remote(context: BranchContext, target: RefTarget, window: &mut Windo
         new_branch_dialog::open(
             &context,
             options,
-            move |request, window, cx| {
+            move |request, window, cx, completion| {
                 let request = CreateBranchRequest::from_dialog(request, remote, false);
-                create_branch_from(submit_context, request, window, cx);
+                create_branch_from(submit_context, request, window, cx, Some(completion));
             },
             window,
             cx,
@@ -575,7 +614,7 @@ fn checkout_remote(context: BranchContext, target: RefTarget, window: &mut Windo
             overwrite: existing.is_some(),
             peel_start: false,
         };
-        create_branch_from(context, request, window, cx);
+        create_branch_from(context, request, window, cx, None);
     }
 }
 
@@ -603,7 +642,7 @@ fn checkout_and_rebase_remote(
         new_branch_dialog::open(
             &context,
             options,
-            move |request, window, cx| {
+            move |request, window, cx, completion| {
                 rebase_remote_into_local(
                     submit_context,
                     remote,
@@ -611,135 +650,23 @@ fn checkout_and_rebase_remote(
                     request.overwrite,
                     window,
                     cx,
+                    Some(completion),
                 );
             },
             window,
             cx,
         );
     } else {
-        rebase_remote_into_local(context, remote, local_name, existing.is_some(), window, cx);
+        rebase_remote_into_local(
+            context,
+            remote,
+            local_name,
+            existing.is_some(),
+            window,
+            cx,
+            None,
+        );
     }
-}
-
-fn rebase_remote_into_local(
-    context: BranchContext,
-    remote: String,
-    local: String,
-    reset: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let saving = context.save_documents(cx);
-    let progress = context.start_progress(rebasing_progress_title(&local), cx);
-    window
-        .spawn(cx, async move |cx| {
-            saving.await;
-            rebase_remote_flow(context, remote, local, reset, cx).await;
-            drop(progress);
-        })
-        .detach();
-}
-
-async fn rebase_remote_flow(
-    context: BranchContext,
-    remote: String,
-    local: String,
-    reset: bool,
-    cx: &mut AsyncWindowContext,
-) {
-    let is_current = cx
-        .update(|_, cx| is_current_branch(&context, &local, cx))
-        .unwrap_or(false);
-    if is_current {
-        let notice = BranchNotice::error(format!("Cannot overwrite current branch {local}"))
-            .title(CHECKOUT_AND_REBASE_FAILED);
-        cx.update(|_, cx| context.notify(notice, cx)).log_err();
-        return;
-    }
-    if reset {
-        match local_commits_missing_from(&context, &local, &remote, cx).await {
-            Ok(false) => {}
-            Ok(true) => {
-                let prompt =
-                    LocalCommitsPrompt::drop_only(format!("Checkout {remote}"), &local, &remote);
-                if ask_local_commits(&prompt, cx).await != LocalCommitsAnswer::Drop {
-                    return;
-                }
-            }
-            Err(error) => {
-                integrate::notify_failure(&context, CHECKOUT_AND_REBASE_FAILED, &error, cx);
-                return;
-            }
-        }
-    }
-    let base = cx
-        .update(|_, cx| current_base_label(&context, cx))
-        .unwrap_or_else(|_| HEAD_REFERENCE.to_string());
-    let created = run_step_async(
-        context.clone(),
-        StepRun::create_branch_before_rebase(&local, &remote, reset),
-        cx,
-    )
-    .await;
-    if !created || !rebase_may_start(&context, &local, cx).await {
-        return;
-    }
-    let run = StepRun::rebase(&local, HEAD_REFERENCE, &base, CHECKOUT_AND_REBASE_FAILED);
-    run_step_async(context, run, cx).await;
-}
-
-fn create_branch_from(
-    context: BranchContext,
-    request: CreateBranchRequest,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let local_exists = local_branch(&context, &request.name, cx).is_some();
-    let saving = context.save_documents(cx);
-    let progress = context.start_progress(request.progress_title(), cx);
-    window
-        .spawn(cx, async move |cx| {
-            saving.await;
-            create_branch_flow(context, request, local_exists, cx).await;
-            drop(progress);
-        })
-        .detach();
-}
-
-async fn create_branch_flow(
-    context: BranchContext,
-    request: CreateBranchRequest,
-    local_exists: bool,
-    cx: &mut AsyncWindowContext,
-) {
-    if local_exists && request.overwrite {
-        match local_commits_missing_from(&context, &request.name, &request.start, cx).await {
-            Ok(false) => {}
-            Ok(true) => {
-                let prompt = LocalCommitsPrompt::for_new_branch(&request);
-                match ask_local_commits(&prompt, cx).await {
-                    LocalCommitsAnswer::Cancel => return,
-                    LocalCommitsAnswer::Drop => {}
-                    LocalCommitsAnswer::Rebase => {
-                        let run = StepRun::rebase(
-                            &request.name,
-                            &request.start,
-                            request.start_label(),
-                            REBASE_FAILED,
-                        );
-                        run_step_async(context, run, cx).await;
-                        return;
-                    }
-                }
-            }
-            Err(error) => {
-                let failure_title = StepRun::create_branch(&request).failure_title;
-                integrate::notify_failure(&context, failure_title, &error, cx);
-                return;
-            }
-        }
-    }
-    run_step_async(context, StepRun::create_branch(&request), cx).await;
 }
 
 async fn local_commits_missing_from(
@@ -801,7 +728,8 @@ async fn run_step_async(context: BranchContext, run: StepRun, cx: &mut AsyncWind
             .flatten(),
         None => None,
     };
-    let completed = run_step(context.clone(), run, cx).await;
+    let completed = run_step(context.clone(), run.clone(), cx).await;
+    run.complete_ok();
     if completed && let Some(reference) = checked_out {
         if let Some(head_before) = head_before {
             cx.update(|_, cx| remember_previous_branch(&context, head_before, cx))
@@ -1066,8 +994,8 @@ fn worktree_conflict_message(branch: &str, path: &str) -> String {
 
 fn worktree_conflict_answer(index: Option<usize>) -> WorktreeConflictAnswer {
     match index {
-        Some(0) => WorktreeConflictAnswer::CheckoutAnyway,
         Some(1) => WorktreeConflictAnswer::OpenExistingWorktree,
+        Some(2) => WorktreeConflictAnswer::CheckoutAnyway,
         _ => WorktreeConflictAnswer::Cancel,
     }
 }
@@ -1086,13 +1014,13 @@ async fn resolve_worktree_conflict(
         .into_owned();
     let message = worktree_conflict_message(&run.ref_name, &presentable_path);
     let answer = cx.prompt(
-        PromptLevel::Info,
+        PromptLevel::Warning,
         WORKTREE_CONFLICT_TITLE,
         Some(message.as_str()),
         &[
-            PromptButton::new(CHECKOUT_ANYWAY_LABEL),
-            PromptButton::new(OPEN_EXISTING_WORKTREE_LABEL),
             PromptButton::cancel(CANCEL_LABEL),
+            PromptButton::new(OPEN_EXISTING_WORKTREE_LABEL),
+            PromptButton::new(CHECKOUT_ANYWAY_LABEL),
         ],
     );
     match worktree_conflict_answer(answer.await.ok()) {
@@ -1122,6 +1050,7 @@ async fn stash_and_retry(
     let stash = match stashing.await {
         Ok(stash) => stash,
         Err(error) => {
+            run.complete_err(failure_message(&error));
             integrate::notify_failure(context, stash_failure_title(run.operation), &error, cx);
             return false;
         }
@@ -1190,6 +1119,7 @@ fn report_failure(
     error: &anyhow::Error,
     cx: &mut AsyncWindowContext,
 ) {
+    run.complete_err(failure_message(error));
     cx.update(|_, cx| {
         let notice = failure_notice(
             run,
@@ -1222,13 +1152,16 @@ fn failure_notice(
     let verb = run.operation.verb();
     match git_failure(error).map(|failure| &failure.kind) {
         Some(GitFailureKind::UnmergedFiles) => unmerged_files_error_notice(verb, resolve_conflicts),
-        Some(GitFailureKind::UntrackedFilesWouldBeOverwritten { files }) => BranchNotice::error(
-            format!("Move or commit them before {verb}\n{}", files.join("\n")),
-        )
-        .title(format!(
-            "Untracked Files Prevent {}",
-            run.operation.title_case()
-        )),
+        Some(GitFailureKind::UntrackedFilesWouldBeOverwritten { files }) => {
+            BranchNotice::error(format!(
+                "Move or commit them before {verb}\n{}",
+                integrate::listed_files(&files)
+            ))
+            .title(format!(
+                "Untracked Files Prevent {}",
+                run.operation.title_case()
+            ))
+        }
         Some(GitFailureKind::BranchCheckedOutInWorktree { path }) => BranchNotice::error(format!(
             "Branch '{}' is already checked out in a worktree at:\n{path}",
             run.ref_name
@@ -1565,7 +1498,7 @@ mod tests {
         );
         assert_eq!(
             worktree_conflict_answer(Some(0)),
-            WorktreeConflictAnswer::CheckoutAnyway
+            WorktreeConflictAnswer::Cancel
         );
         assert_eq!(
             worktree_conflict_answer(Some(1)),
@@ -1573,7 +1506,7 @@ mod tests {
         );
         assert_eq!(
             worktree_conflict_answer(Some(2)),
-            WorktreeConflictAnswer::Cancel
+            WorktreeConflictAnswer::CheckoutAnyway
         );
         assert_eq!(
             worktree_conflict_answer(None),
@@ -1726,9 +1659,9 @@ mod tests {
         assert_eq!(
             prompt.answers,
             vec![
+                ("Cancel", LocalCommitsAnswer::Cancel),
                 ("Rebase onto Remote", LocalCommitsAnswer::Rebase),
                 ("Drop Local Commits", LocalCommitsAnswer::Drop),
-                ("Cancel", LocalCommitsAnswer::Cancel),
             ]
         );
     }
@@ -1752,8 +1685,8 @@ mod tests {
         assert_eq!(
             prompt.answers,
             vec![
-                ("Drop Local Commits", LocalCommitsAnswer::Drop),
                 ("Cancel", LocalCommitsAnswer::Cancel),
+                ("Drop Local Commits", LocalCommitsAnswer::Drop),
             ]
         );
     }
@@ -1769,6 +1702,6 @@ mod tests {
         };
         let prompt = LocalCommitsPrompt::for_new_branch(&request);
         assert_eq!(prompt.answers.len(), 3);
-        assert_eq!(prompt.answers[0].1, LocalCommitsAnswer::Rebase);
+        assert_eq!(prompt.answers[1].1, LocalCommitsAnswer::Rebase);
     }
 }

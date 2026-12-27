@@ -20,6 +20,7 @@ pub struct Avatar {
     size: Option<AbsoluteLength>,
     border_color: Option<Hsla>,
     indicator: Option<AnyElement>,
+    initials: Option<SharedString>,
 }
 
 impl Avatar {
@@ -30,6 +31,7 @@ impl Avatar {
             size: None,
             border_color: None,
             indicator: None,
+            initials: None,
         }
     }
 
@@ -68,6 +70,30 @@ impl Avatar {
         self.indicator = indicator.into().map(IntoElement::into_any_element);
         self
     }
+
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        let name: SharedString = name.into();
+        self.initials = Some(initials_of(&name));
+        self
+    }
+}
+
+fn initials_of(name: &str) -> SharedString {
+    let mut words = name.split_whitespace();
+    let Some(first_word) = words.next() else {
+        return SharedString::new_static("?");
+    };
+    let last_word = words.last();
+    let mut initials = String::with_capacity(8);
+    if let Some(letter) = first_word.chars().next() {
+        initials.extend(letter.to_uppercase());
+    }
+    if let Some(last_word) = last_word
+        && let Some(letter) = last_word.chars().next()
+    {
+        initials.extend(letter.to_uppercase());
+    }
+    SharedString::from(initials)
 }
 
 impl RenderOnce for Avatar {
@@ -80,6 +106,8 @@ impl RenderOnce for Avatar {
 
         let image_size = self.size.unwrap_or_else(|| rems(1.).into());
         let container_size = image_size.to_pixels(window.rem_size()) + border_width * 2.;
+        let initials = self.initials;
+        let accent = cx.theme().accents().color_for_index(3);
 
         div()
             .size(container_size)
@@ -92,8 +120,20 @@ impl RenderOnce for Avatar {
                     .size_full()
                     .rounded_full()
                     .bg(cx.theme().colors().element_disabled)
-                    .with_fallback(|| {
-                        h_flex()
+                    .with_fallback(move || match initials.clone() {
+                        Some(initials) => h_flex()
+                            .size_full()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(accent)
+                            .child(
+                                Label::new(initials)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Custom(gpui::white()))
+                                    .weight(gpui::FontWeight::SEMIBOLD),
+                            )
+                            .into_any_element(),
+                        None => h_flex()
                             .size_full()
                             .justify_center()
                             .child(
@@ -101,7 +141,7 @@ impl RenderOnce for Avatar {
                                     .color(Color::Muted)
                                     .size(IconSize::Small),
                             )
-                            .into_any_element()
+                            .into_any_element(),
                     }),
             )
             .children(self.indicator.map(|indicator| div().child(indicator)))
@@ -260,6 +300,32 @@ impl Component for Avatar {
         v_flex()
                 .gap_6()
                 .children(vec![
+                    example_group_with_title(
+                        "Sizes",
+                        vec![
+                            single_example(
+                                "16 px",
+                                Avatar::new("author.png")
+                                    .name("Oleg")
+                                    .size(px(16.))
+                                    .into_any_element(),
+                            ),
+                            single_example(
+                                "20 px",
+                                Avatar::new("author.png")
+                                    .name("Oleg")
+                                    .size(px(20.))
+                                    .into_any_element(),
+                            ),
+                            single_example(
+                                "32 px",
+                                Avatar::new("author.png")
+                                    .name("Oleg Kaplan")
+                                    .size(px(32.))
+                                    .into_any_element(),
+                            ),
+                        ],
+                    ),
                     example_group(vec![
                         single_example("Default", Avatar::new(example_avatar).into_any_element()),
                         single_example(

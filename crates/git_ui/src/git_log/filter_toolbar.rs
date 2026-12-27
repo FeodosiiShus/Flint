@@ -24,8 +24,8 @@ use project::git_store::Repository;
 use time::OffsetDateTime;
 use ui::{
     CloseButton, CloseButtonSize, ContextMenu, GLASS_RADIUS_SMALL, IconButton, IconButtonShape,
-    Indicator, PopoverMenu, Spinner, Tooltip, keyboard_focus_ring, prelude::*, strong_text,
-    text_for_keystroke, window_fills,
+    PRESSED_FILL_OPACITY, PopoverMenu, Spinner, Tooltip, keyboard_focus_ring, light_fill,
+    prelude::*, strong_text, text_for_keystroke, window_fills,
 };
 use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt as _;
@@ -104,6 +104,7 @@ const MY_COMMITS_TEXT: &str = "My Commits";
 
 const TEXT_FIELD_WIDTH: Pixels = px(232.);
 const TEXT_FIELD_MINIMUM_WIDTH: Pixels = px(120.);
+const TEXT_FIELD_SHRINK: f32 = 0.5;
 const FILTER_CHIP_HEIGHT: Pixels = px(22.);
 const HISTORY_ICON_HIT_WIDTH: Pixels = px(32.);
 const BRANCH_POPUP_MINIMUM_WIDTH: f32 = 250.;
@@ -111,6 +112,62 @@ const POPUP_MINIMUM_WIDTH: f32 = 200.;
 
 fn toolbar_height() -> Pixels {
     px(model::TOOLBAR_HEIGHT)
+}
+
+fn render_text_options(toolbar: &WeakEntity<LogFilterToolbar>, cx: &mut App) -> AnyElement {
+    let Some(toolbar_entity) = toolbar.upgrade() else {
+        return div().into_any_element();
+    };
+    let (regex, match_case) = {
+        let toolbar = toolbar_entity.read(cx);
+        (
+            toolbar.tab_properties.text_filter_regex,
+            toolbar.tab_properties.text_filter_match_case,
+        )
+    };
+    let regex_toolbar = toolbar.clone();
+    let match_case_toolbar = toolbar.clone();
+    h_flex()
+        .gap(px(2.))
+        .child(
+            div()
+                .debug_selector(|| "git-log-text-filter-regex".into())
+                .flex_none()
+                .child(
+                    IconButton::new("git-log-text-filter-regex", IconName::InlineRegex)
+                        .shape(IconButtonShape::Square)
+                        .icon_size(IconSize::Medium)
+                        .icon_color(Color::Muted)
+                        .selected_icon_color(Color::Default)
+                        .toggle_state(regex)
+                        .tooltip(Tooltip::text(REGEX_TEXT))
+                        .on_click(move |_, _, cx| {
+                            regex_toolbar
+                                .update(cx, |this, cx| this.toggle_regex(cx))
+                                .ok();
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .debug_selector(|| "git-log-text-filter-match-case".into())
+                .flex_none()
+                .child(
+                    IconButton::new("git-log-text-filter-match-case", IconName::InlineMatchCase)
+                        .shape(IconButtonShape::Square)
+                        .icon_size(IconSize::Medium)
+                        .icon_color(Color::Muted)
+                        .selected_icon_color(Color::Default)
+                        .toggle_state(match_case)
+                        .tooltip(Tooltip::text(MATCH_CASE_TEXT))
+                        .on_click(move |_, _, cx| {
+                            match_case_toolbar
+                                .update(cx, |this, cx| this.toggle_match_case(cx))
+                                .ok();
+                        }),
+                ),
+        )
+        .into_any_element()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -202,6 +259,7 @@ struct OpenPopup {
     entity_id: EntityId,
     view: AnyView,
     anchor: Point<Pixels>,
+    filter_kind: Option<FilterKind>,
     popup_focus: FocusHandle,
     restore_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -245,14 +303,22 @@ impl LogFilterToolbar {
         cx: &mut Context<Self>,
     ) -> Self {
         let text = tab_properties.filters.text.clone();
+        let toolbar = cx.entity().downgrade();
+        let clear_toolbar = toolbar.clone();
+        let end_slot_toolbar = toolbar.clone();
         let text_input = cx.new(|cx| {
             let field = InputField::new(window, cx, TEXT_FILTER_PLACEHOLDER)
                 .search()
-                .label_min_width(px(0.));
+                .label_min_width(px(0.))
+                .on_clear(move |_window, cx| {
+                    clear_toolbar
+                        .update(cx, |this, cx| this.clear_text_filter(cx))
+                        .ok();
+                })
+                .end_slot(move |_window, cx| render_text_options(&end_slot_toolbar, cx));
             field.set_text(&text, window, cx);
             field
         });
-        let toolbar = cx.entity().downgrade();
         let editor = text_input.read(cx).editor().clone();
         let editor_subscription = editor.subscribe(
             Box::new(move |event, _window, cx| match event {
@@ -260,17 +326,7 @@ impl LogFilterToolbar {
                     toolbar.update(cx, |this, cx| this.text_focus_lost(cx)).ok();
                 }
                 ErasedEditorEvent::BufferEdited => {
-                    toolbar
-                        .update(cx, |this, cx| {
-                            if this.field_text(cx).is_empty()
-                                && !this.tab_properties.filters.text.is_empty()
-                            {
-                                this.update_tab(cx, |tab| tab.filters.text.clear());
-                            } else {
-                                cx.notify();
-                            }
-                        })
-                        .ok();
+                    toolbar.update(cx, |_, cx| cx.notify()).ok();
                 }
             }),
             window,
@@ -623,6 +679,10 @@ impl LogFilterToolbar {
         });
     }
 
+    fn clear_text_filter(&mut self, cx: &mut Context<Self>) {
+        self.update_tab(cx, |tab| tab.filters.text.clear());
+    }
+
     fn apply_text_filter(&mut self, add_to_history: bool, cx: &mut Context<Self>) {
         let text = model::text_filter_value(&self.field_text(cx));
         self.update_tab(cx, |tab| tab.filters.text = text);
@@ -717,7 +777,7 @@ impl LogFilterToolbar {
             .map(|bounds| bounds.bottom_left())
             .unwrap_or_default();
         let restore_focus = self.text_input.read(cx).focus_handle(cx);
-        self.open_popup(menu, anchor, restore_focus, Vec::new(), window, cx);
+        self.open_popup(menu, anchor, None, restore_focus, Vec::new(), window, cx);
     }
 
     fn toggle_regex(&mut self, cx: &mut Context<Self>) {
@@ -815,6 +875,7 @@ impl LogFilterToolbar {
         &mut self,
         view: Entity<V>,
         anchor: Point<Pixels>,
+        filter_kind: Option<FilterKind>,
         restore_focus: FocusHandle,
         mut subscriptions: Vec<Subscription>,
         window: &mut Window,
@@ -833,6 +894,7 @@ impl LogFilterToolbar {
             entity_id,
             view: view.into(),
             anchor,
+            filter_kind,
             popup_focus: popup_focus.clone(),
             restore_focus,
             _subscriptions: subscriptions,
@@ -1200,7 +1262,15 @@ impl LogFilterToolbar {
         });
         let anchor = self.chip_anchor(kind);
         let restore_focus = self.chip_focus_handles[kind.index()].clone();
-        self.open_popup(popup, anchor, restore_focus, Vec::new(), window, cx);
+        self.open_popup(
+            popup,
+            anchor,
+            Some(kind),
+            restore_focus,
+            Vec::new(),
+            window,
+            cx,
+        );
     }
 
     fn open_values_popup(&mut self, kind: FilterKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -1263,7 +1333,15 @@ impl LogFilterToolbar {
         );
         let anchor = self.chip_anchor(kind);
         let restore_focus = self.chip_focus_handles[kind.index()].clone();
-        self.open_popup(popup, anchor, restore_focus, vec![subscription], window, cx);
+        self.open_popup(
+            popup,
+            anchor,
+            Some(kind),
+            restore_focus,
+            vec![subscription],
+            window,
+            cx,
+        );
     }
 
     fn values_confirmed(&mut self, kind: FilterKind, values: Vec<String>, cx: &mut Context<Self>) {
@@ -1369,28 +1447,6 @@ impl LogFilterToolbar {
             .ok();
     }
 
-    fn render_text_option(
-        &self,
-        id: &'static str,
-        icon: IconName,
-        title: &'static str,
-        selected: bool,
-        toggle: fn(&mut Self, &mut Context<Self>),
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        div()
-            .debug_selector(move || id.to_string())
-            .flex_none()
-            .child(
-                IconButton::new(id, icon)
-                    .shape(IconButtonShape::Square)
-                    .icon_size(IconSize::Medium)
-                    .toggle_state(selected)
-                    .tooltip(Tooltip::text(title))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| toggle(this, cx))),
-            )
-    }
-
     fn render_text_field(
         &self,
         _window: &mut Window,
@@ -1398,30 +1454,11 @@ impl LogFilterToolbar {
     ) -> impl IntoElement + use<> {
         let has_history = !self.text_history.is_empty();
         let bounds_cell = self.text_field_bounds.clone();
-        let regex = self.tab_properties.text_filter_regex;
-        let match_case = self.tab_properties.text_filter_match_case;
-        let regex_option = self.render_text_option(
-            "git-log-text-filter-regex",
-            IconName::InlineRegex,
-            REGEX_TEXT,
-            regex,
-            Self::toggle_regex,
-            cx,
-        );
-        let match_case_option = self.render_text_option(
-            "git-log-text-filter-match-case",
-            IconName::InlineMatchCase,
-            MATCH_CASE_TEXT,
-            match_case,
-            Self::toggle_match_case,
-            cx,
-        );
         h_flex()
             .id("git-log-text-filter")
             .key_context(TEXT_FIELD_KEY_CONTEXT)
-            .flex_none()
+            .flex_shrink(TEXT_FIELD_SHRINK)
             .min_w(TEXT_FIELD_MINIMUM_WIDTH)
-            .gap(px(2.))
             .on_action(cx.listener(Self::confirm_text))
             .on_action(cx.listener(Self::cancel_text))
             .on_action(cx.listener(|this, _: &ShowSearchHistory, window, cx| {
@@ -1470,23 +1507,21 @@ impl LogFilterToolbar {
                         .size_full(),
                     ),
             )
-            .child(regex_option)
-            .child(match_case_option)
     }
 
-    fn render_chip(
-        &self,
-        kind: FilterKind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_chip(&self, kind: FilterKind, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors();
+        let focus_ring_color = colors.border_focused;
         let fills = window_fills(cx);
+        let pressed_fill = light_fill(PRESSED_FILL_OPACITY, cx);
         let value = self.chip_value(kind);
         let selected = value.is_some();
         let hovered = self.hovered_chip == Some(kind);
         let focus_handle = self.chip_focus_handles[kind.index()].clone();
-        let focused = focus_handle.is_focused(window);
+        let popup_open = self
+            .open_popup
+            .as_ref()
+            .is_some_and(|popup| popup.filter_kind == Some(kind));
         let name_color = if hovered {
             colors.text
         } else {
@@ -1509,6 +1544,7 @@ impl LogFilterToolbar {
         } else {
             Icon::new(IconName::GeneralChevronDown)
                 .size(IconSize::Medium)
+                .color(Color::Muted)
                 .into_any_element()
         };
         h_flex()
@@ -1516,18 +1552,18 @@ impl LogFilterToolbar {
             .track_focus(&focus_handle)
             .key_context(CHIP_KEY_CONTEXT)
             .relative()
-            .flex_none()
-            .min_w_0()
+            .when(selected, |this| this.flex_shrink_1().min_w_0())
+            .when(!selected, |this| this.flex_none().min_w_0())
             .max_w(px(180.))
             .h(FILTER_CHIP_HEIGHT)
             .px(px(6.))
             .gap(px(4.))
             .rounded(GLASS_RADIUS_SMALL)
             .cursor_pointer()
-            .when(focused, |this| {
-                this.shadow(vec![keyboard_focus_ring(colors.border_focused)])
-            })
+            .when(popup_open, |this| this.bg(fills.open))
+            .focus_visible(move |style| style.shadow(vec![keyboard_focus_ring(focus_ring_color)]))
             .hover(|style| style.bg(fills.hover))
+            .active(move |style| style.bg(pressed_fill))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered {
                     this.hovered_chip = Some(kind);
@@ -1555,6 +1591,7 @@ impl LogFilterToolbar {
             })
             .child(
                 Label::new(model::chip_name(kind.display_name(), selected))
+                    .flex_none()
                     .color(Color::Custom(name_color))
                     .truncate(),
             )
@@ -1582,26 +1619,48 @@ impl LogFilterToolbar {
     fn render_graph_options(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let toolbar = cx.weak_entity();
         let non_default = self.tab_properties.graph_options != GraphOptions::default();
-        PopoverMenu::new("git-log-graph-options")
-            .trigger_with_tooltip(
-                IconButton::new("git-log-graph-options-button", IconName::IntelliSort)
-                    .shape(IconButtonShape::Square)
-                    .icon_size(IconSize::Medium)
-                    .when(non_default, |this| {
-                        this.indicator(Indicator::dot().color(Color::Success))
-                    }),
-                |_, cx| Tooltip::with_meta(GRAPH_OPTIONS_TEXT, None, GRAPH_OPTIONS_DESCRIPTION, cx),
+        div()
+            .relative()
+            .flex_none()
+            .child(
+                PopoverMenu::new("git-log-graph-options")
+                    .trigger_with_tooltip(
+                        IconButton::new("git-log-graph-options-button", IconName::IntelliSort)
+                            .shape(IconButtonShape::Square)
+                            .icon_size(IconSize::Medium)
+                            .icon_color(Color::Muted)
+                            .selected_icon_color(Color::Default),
+                        |_, cx| {
+                            Tooltip::with_meta(
+                                GRAPH_OPTIONS_TEXT,
+                                None,
+                                GRAPH_OPTIONS_DESCRIPTION,
+                                cx,
+                            )
+                        },
+                    )
+                    .menu(move |window, cx| {
+                        let toolbar = toolbar.clone();
+                        Some(ContextMenu::build_persistent(
+                            window,
+                            cx,
+                            move |menu, _, cx| graph_options_menu(menu, &toolbar, cx),
+                        ))
+                    })
+                    .anchor(Anchor::TopLeft)
+                    .attach(Anchor::BottomLeft),
             )
-            .menu(move |window, cx| {
-                let toolbar = toolbar.clone();
-                Some(ContextMenu::build_persistent(
-                    window,
-                    cx,
-                    move |menu, _, cx| graph_options_menu(menu, &toolbar, cx),
-                ))
+            .when(non_default, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(px(3.))
+                        .right(px(3.))
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(cx.theme().status().success),
+                )
             })
-            .anchor(Anchor::TopLeft)
-            .attach(Anchor::BottomLeft)
     }
 
     fn render_right_corner(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1617,7 +1676,9 @@ impl LogFilterToolbar {
                     .trigger_with_tooltip(
                         IconButton::new("git-log-view-options-button", IconName::GeneralShow)
                             .shape(IconButtonShape::Square)
-                            .icon_size(IconSize::Medium),
+                            .icon_size(IconSize::Medium)
+                            .icon_color(Color::Muted)
+                            .selected_icon_color(Color::Default),
                         |_, cx| {
                             Tooltip::with_meta(
                                 VIEW_OPTIONS_TEXT,
@@ -1642,6 +1703,8 @@ impl LogFilterToolbar {
                 IconButton::new("git-log-cherry-pick", IconName::CherryPick)
                     .shape(IconButtonShape::Square)
                     .icon_size(IconSize::Medium)
+                    .icon_color(Color::Muted)
+                    .selected_icon_color(Color::Default)
                     .disabled(!self.cherry_pick_enabled)
                     .tooltip(Tooltip::text(CHERRY_PICK_TEXT))
                     .on_click(
@@ -1652,6 +1715,8 @@ impl LogFilterToolbar {
                 IconButton::new("git-log-go-to", IconName::GeneralSearch)
                     .shape(IconButtonShape::Square)
                     .icon_size(IconSize::Medium)
+                    .icon_color(Color::Muted)
+                    .selected_icon_color(Color::Default)
                     .tooltip(|_, cx| {
                         Tooltip::with_meta(
                             GO_TO_TEXT,
@@ -1663,18 +1728,29 @@ impl LogFilterToolbar {
                     .on_click(cx.listener(|this, _, window, cx| this.show_go_to_popup(window, cx))),
             )
             .child(if self.is_loading {
-                div()
+                h_flex()
+                    .id("git-log-refresh")
                     .size(px(22.))
-                    .flex()
                     .flex_none()
                     .items_center()
                     .justify_center()
+                    .tooltip(|_, cx| {
+                        Tooltip::with_meta(
+                            REFRESH_TEXT,
+                            Some(&Refresh as &dyn Action),
+                            REFRESH_DESCRIPTION,
+                            cx,
+                        )
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
                     .child(Spinner::new("git-log-refresh-spinner").size(IconSize::Medium))
                     .into_any_element()
             } else {
                 IconButton::new("git-log-refresh", IconName::GeneralRefresh)
                     .shape(IconButtonShape::Square)
                     .icon_size(IconSize::Medium)
+                    .icon_color(Color::Muted)
+                    .selected_icon_color(Color::Default)
                     .tooltip(|_, cx| {
                         Tooltip::with_meta(
                             REFRESH_TEXT,
@@ -1743,6 +1819,7 @@ fn graph_options_menu(
             None,
             select(topologically),
         )
+        .separator()
         .header(OPTIONS_SEPARATOR)
         .toggleable_entry(
             FIRST_PARENT_TEXT,
@@ -1893,7 +1970,7 @@ impl Render for LogFilterToolbar {
         let text_field = self.render_text_field(window, cx);
         let chips: Vec<AnyElement> = FilterKind::ALL
             .iter()
-            .map(|kind| self.render_chip(*kind, window, cx))
+            .map(|kind| self.render_chip(*kind, cx))
             .collect();
         let right_corner = self.render_right_corner(cx);
         let popup = self.open_popup.as_ref().map(|popup| {
@@ -1924,7 +2001,6 @@ impl Render for LogFilterToolbar {
             .child(text_field)
             .child(
                 h_flex()
-                    .flex_none()
                     .min_w_0()
                     .items_center()
                     .gap(px(2.))

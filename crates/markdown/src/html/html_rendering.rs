@@ -12,7 +12,9 @@ use crate::html::html_parser::{
     ParsedHtmlElement, ParsedHtmlList, ParsedHtmlListItemType, ParsedHtmlTable,
     ParsedHtmlTableColumn, ParsedHtmlTableRow, ParsedHtmlText,
 };
-use crate::{MarkdownElement, MarkdownElementBuilder, ReadingTable};
+use crate::{
+    LinkUnderline, MarkdownElement, MarkdownElementBuilder, ReadingBlockKind, ReadingTable,
+};
 
 pub(crate) struct HtmlSourceAllocator {
     source_range: Range<usize>,
@@ -137,7 +139,15 @@ impl MarkdownElement {
                 self.render_html_table(table, source_allocator, builder, markdown_end, cx);
             }
             ParsedHtmlElement::Image(image) => {
+                if let Some(reading) = self.style.reading.as_ref() {
+                    builder.pending_image_top_margin = builder.reading_gap_before(
+                        ReadingBlockKind::Image,
+                        reading,
+                        self.style.paragraph_spacing,
+                    );
+                }
                 self.render_html_image(image, builder, cx);
+                builder.pending_image_top_margin = None;
             }
         }
     }
@@ -150,11 +160,27 @@ impl MarkdownElement {
         markdown_end: usize,
         cx: &mut App,
     ) {
+        let is_nested = !builder.list_stack.is_empty();
+        let reading_gap = self.style.reading.as_ref().and_then(|reading| {
+            builder.reading_gap_before(
+                ReadingBlockKind::List,
+                reading,
+                self.style.paragraph_spacing,
+            )
+        });
         let list_div = if let Some(reading) = self.style.reading.as_ref() {
-            div().pl(reading.list_indent)
+            div()
+                .pl(reading.list_indent)
+                .when(!is_nested && reading_gap.is_some(), |this| {
+                    this.mt(reading_gap.unwrap_or(px(0.))).mb(px(0.))
+                })
+                .when(is_nested, |this| {
+                    this.mt(reading.list_item_spacing).mb(px(0.))
+                })
         } else {
-            div().pl_2p5()
+            div().pl(self.style.list_indent)
         };
+        builder.push_list(None);
         builder.push_div(list_div, &list.source_range, markdown_end);
 
         for list_item in &list.items {
@@ -168,16 +194,26 @@ impl MarkdownElement {
                     html_list_item_prefix(1, false, list.depth.saturating_sub(1) as usize)
                 }
             };
-            let bullet = if let Some(reading) = self.style.reading.as_ref() {
-                div()
-                    .w(reading.list_marker_width)
-                    .flex_none()
-                    .text_color(cx.theme().colors().text_muted)
-                    .child(bullet)
-                    .into_any_element()
-            } else {
-                div().child(bullet).into_any_element()
-            };
+            let marker_width = self
+                .style
+                .reading
+                .as_ref()
+                .map(|reading| reading.list_marker_width)
+                .or(self.style.list_marker_width);
+            let marker_color = self
+                .style
+                .reading
+                .as_ref()
+                .map(|_| cx.theme().colors().text_muted)
+                .or(self.style.list_marker_color);
+            let mut bullet_div = div();
+            if let Some(width) = marker_width {
+                bullet_div = bullet_div.w(width).flex_none();
+            }
+            if let Some(color) = marker_color {
+                bullet_div = bullet_div.text_color(color);
+            }
+            let bullet = bullet_div.child(bullet).into_any_element();
 
             self.push_markdown_list_item(builder, bullet, &list_item.source_range, markdown_end);
             self.render_html_elements(
@@ -191,6 +227,7 @@ impl MarkdownElement {
         }
 
         builder.pop_div();
+        builder.pop_list();
     }
 
     fn render_html_table(
@@ -201,7 +238,22 @@ impl MarkdownElement {
         markdown_end: usize,
         cx: &mut App,
     ) {
-        self.render_html_table_caption(table, source_allocator, builder, cx, markdown_end);
+        let table_gap = self.style.reading.as_ref().and_then(|reading| {
+            builder.reading_gap_before(
+                ReadingBlockKind::Table,
+                reading,
+                self.style.paragraph_spacing,
+            )
+        });
+        let has_caption = table.caption.is_some();
+        self.render_html_table_caption(
+            table,
+            source_allocator,
+            builder,
+            cx,
+            markdown_end,
+            table_gap,
+        );
 
         let actual_header_column_count = html_table_columns_count(&table.header);
         let actual_body_column_count = html_table_columns_count(&table.body);
@@ -215,7 +267,15 @@ impl MarkdownElement {
         let mut grid_occupied = vec![vec![false; max_column_count]; total_rows];
         let layout = self.html_table_layout(table, total_rows, max_column_count, cx);
 
-        builder.push_div(div().flex(), &table.source_range, markdown_end);
+        builder.push_div(
+            div()
+                .flex()
+                .when(!has_caption && table_gap.is_some(), |this| {
+                    this.mt(table_gap.unwrap_or(px(0.)))
+                }),
+            &table.source_range,
+            markdown_end,
+        );
         let table_div = self.html_table_grid_div(&layout);
         builder.push_div(table_div, &table.source_range, markdown_end);
 
@@ -243,13 +303,16 @@ impl MarkdownElement {
         builder: &mut MarkdownElementBuilder,
         cx: &mut App,
         markdown_end: usize,
+        gap: Option<Pixels>,
     ) {
         let Some(caption) = &table.caption else {
             return;
         };
         builder.push_div(
             div().when(!self.style.height_is_multiple_of_line_height, |el| {
-                el.mb_2().line_height(rems(1.3))
+                el.mb_2()
+                    .line_height(rems(1.3))
+                    .when_some(gap, |el, gap| el.mt(gap))
             }),
             &table.source_range,
             markdown_end,
@@ -465,7 +528,7 @@ impl MarkdownElement {
                     .when(column_index > 0, |this| this.border_l_1())
                     .when(row_index > 0, |this| this.border_t_1())
                     .border_color(layout.border)
-                    .when(row_index % 2 == 1, |this| {
+                    .when(layout.reading.is_none() && row_index % 2 == 1, |this| {
                         this.bg(cx.theme().colors().panel_background)
                     }),
                 layout.source_range,
@@ -553,13 +616,19 @@ impl MarkdownElement {
             });
 
             if let Some(link) = link.as_ref() {
-                builder.push_link(link.clone(), source_start..source_end);
-                let link_style = self
+                let link_range = source_start..source_end;
+                builder.push_link(link.clone(), link_range.clone());
+                let mut link_style = self
                     .style
                     .link_callback
                     .as_ref()
                     .and_then(|callback| callback(link.as_ref(), cx))
                     .unwrap_or_else(|| self.style.link.clone());
+                if self.style.link_underline == LinkUnderline::OnHover
+                    && builder.hovered_link_range.as_ref() != Some(&link_range)
+                {
+                    link_style.underline = None;
+                }
                 builder.push_text_style(link_style);
             }
 

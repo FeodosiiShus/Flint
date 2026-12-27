@@ -11,7 +11,7 @@ use git::repository::{CommitDetails, GitFailure, GitFailureKind};
 use git::stash::StashEntry;
 use gpui::{
     Action as _, App, AsyncApp, AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter,
-    FocusHandle, Focusable, ScrollHandle, SharedString, Task, Window,
+    FocusHandle, Focusable, SharedString, Task, Window, uniform_list,
 };
 use menu::{Cancel, Confirm};
 use project::git_store::{MissingStash, Repository, RepositoryEvent};
@@ -19,7 +19,7 @@ use release_channel::ReleaseChannel;
 use time::OffsetDateTime;
 use ui::{
     Button, ButtonSize, ButtonStyle, DIALOG_METRICS, DialogWidth, GLASS_RADIUS_MEDIUM, ListItem,
-    ListItemSpacing, Modal, ModalFooter, ModalHeader, WithScrollbar, flat_card_fill, prelude::*,
+    ListItemSpacing, Modal, ModalFooter, ModalHeader, flat_card_fill, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::ModalView;
@@ -466,14 +466,18 @@ async fn wait_for_stash(
     found
 }
 
+struct ListedFile {
+    name: SharedString,
+    folder: Option<SharedString>,
+}
+
 pub(crate) struct SmartOperationDialog {
     operation: SmartOperation,
-    files: Vec<SharedString>,
+    files: Vec<ListedFile>,
     offers_force: bool,
     explanation: SharedString,
     sender: Option<oneshot::Sender<SmartChoice>>,
     focus_handle: FocusHandle,
-    files_scroll_handle: ScrollHandle,
 }
 
 impl SmartOperationDialog {
@@ -487,12 +491,23 @@ impl SmartOperationDialog {
     ) -> Self {
         Self {
             operation,
-            files: files.into_iter().map(SharedString::from).collect(),
+            files: files
+                .into_iter()
+                .map(|file| match file.rsplit_once('/') {
+                    Some((folder, name)) => ListedFile {
+                        name: SharedString::from(name.to_owned()),
+                        folder: Some(SharedString::from(folder.to_owned())),
+                    },
+                    None => ListedFile {
+                        name: SharedString::from(file),
+                        folder: None,
+                    },
+                })
+                .collect(),
             offers_force,
             explanation: operation.explanation(product_name).into(),
             sender: Some(sender),
             focus_handle: cx.focus_handle(),
-            files_scroll_handle: ScrollHandle::new(),
         }
     }
 
@@ -570,57 +585,59 @@ impl Render for SmartOperationDialog {
                                     .bg(flat_card_fill(cx))
                                     .overflow_hidden()
                                     .child(
-                                        v_flex()
-                                            .id("smart-operation-files")
-                                            .w_full()
-                                            .max_h(px(204.))
-                                            .px(px(4.))
-                                            .py(px(4.))
-                                            .overflow_y_scroll()
-                                            .track_scroll(&self.files_scroll_handle)
-                                            .children(self.files.iter().enumerate().map(
-                                                |(index, file)| {
-                                                    let (name, folder) = match file.rsplit_once('/')
-                                                    {
-                                                        Some((folder, name)) => (
-                                                            name.to_string(),
-                                                            Some(folder.to_string()),
-                                                        ),
-                                                        None => (file.to_string(), None),
-                                                    };
-                                                    ListItem::new(("smart-operation-file", index))
-                                                        .spacing(ListItemSpacing::Dense)
-                                                        .selectable(false)
-                                                        .horizontal_padding(px(8.), px(8.))
-                                                        .child(
-                                                            h_flex()
-                                                                .w_full()
-                                                                .min_w_0()
-                                                                .gap(px(6.))
-                                                                .child(Label::new(name).truncate())
-                                                                .when_some(
-                                                                    folder,
-                                                                    |this, folder| {
-                                                                        this.child(
-                                                                    Label::new("·")
-                                                                        .color(Color::Placeholder),
+                                        uniform_list(
+                                            "smart-operation-files",
+                                            self.files.len(),
+                                            cx.processor(
+                                                |this, range: std::ops::Range<usize>, _window, _cx| {
+                                                    range
+                                                        .filter_map(|index| {
+                                                            this.files.get(index).map(|file| {
+                                                                ListItem::new((
+                                                                    "smart-operation-file",
+                                                                    index,
+                                                                ))
+                                                                .spacing(ListItemSpacing::Dense)
+                                                                .selectable(false)
+                                                                .horizontal_padding(px(8.), px(8.))
+                                                                .start_slot(
+                                                                    Icon::new(IconName::File)
+                                                                        .size(IconSize::Medium)
+                                                                        .color(Color::Muted),
                                                                 )
                                                                 .child(
-                                                                    Label::new(folder)
-                                                                        .size(LabelSize::Small)
-                                                                        .color(Color::Muted)
-                                                                        .truncate(),
+                                                                    h_flex()
+                                                                        .w_full()
+                                                                        .min_w_0()
+                                                                        .gap(px(6.))
+                                                                        .child(
+                                                                            Label::new(
+                                                                                file.name.clone(),
+                                                                            )
+                                                                            .truncate(),
+                                                                        )
+                                                                        .when_some(
+                                                                            file.folder.clone(),
+                                                                            |this, folder| {
+                                                                                this.child(
+                                                                                    Label::new(folder)
+                                                                                        .size(LabelSize::Small)
+                                                                                        .color(Color::Placeholder)
+                                                                                        .truncate(),
+                                                                                )
+                                                                            },
+                                                                        ),
                                                                 )
-                                                                    },
-                                                                ),
-                                                        )
+                                                            })
+                                                        })
+                                                        .collect::<Vec<_>>()
                                                 },
-                                            ))
-                                            .vertical_scrollbar_for(
-                                                &self.files_scroll_handle,
-                                                window,
-                                                cx,
                                             ),
+                                        )
+                                        .w_full()
+                                        .max_h(px(204.))
+                                        .px(px(4.))
+                                        .py(px(4.)),
                                     ),
                             ),
                     )

@@ -158,7 +158,6 @@ impl Render for BranchDiffToolbar {
                             cx,
                         ))
                     })
-                    .offset(gpui::point(px(0.), px(4.)))
                     .trigger_with_tooltip(
                         Button::new("branch-diff-base-branch", base_ref_label)
                             .style(ButtonStyle::Ghost)
@@ -167,7 +166,7 @@ impl Render for BranchDiffToolbar {
                             .selected_label_color(selected_label_color)
                             .end_icon(
                                 Icon::new(IconName::ChevronDown)
-                                    .size(IconSize::XSmall)
+                                    .size(IconSize::Medium)
                                     .color(base_label_color),
                             ),
                         Tooltip::text("Select Base Branch"),

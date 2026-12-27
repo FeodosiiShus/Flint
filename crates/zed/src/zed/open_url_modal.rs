@@ -1,10 +1,12 @@
-use gpui::{AppContext as _, DismissEvent, Entity, EventEmitter, Focusable, ReadGlobal};
+use gpui::{
+    AppContext as _, DismissEvent, Entity, EventEmitter, Focusable, ReadGlobal, Subscription,
+};
 use ui::{
     App, Color, Context, DIALOG_METRICS, DialogWidth, FIELD_LABEL_GAP, FluentBuilder,
     InteractiveElement, IntoElement, Label, LabelCommon, LabelSize, Modal, ModalHeader,
     ParentElement, Render, SharedString, Styled, StyledSurface, Window, v_flex,
 };
-use ui_input::InputField;
+use ui_input::{ErasedEditorEvent, InputField};
 use workspace::ModalView;
 
 use super::{OpenListener, RawOpenRequest};
@@ -12,6 +14,7 @@ use super::{OpenListener, RawOpenRequest};
 pub struct OpenUrlModal {
     input: Entity<InputField>,
     last_error: Option<SharedString>,
+    _editor_subscription: Subscription,
 }
 
 impl EventEmitter<DismissEvent> for OpenUrlModal {}
@@ -26,10 +29,29 @@ impl Focusable for OpenUrlModal {
 impl OpenUrlModal {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputField::new(window, cx, "flint://..."));
+        let this = cx.weak_entity();
+        let editor = input.read(cx).editor().clone();
+        let subscription = editor.subscribe(
+            Box::new(move |event, _window, cx| {
+                if event == ErasedEditorEvent::BufferEdited {
+                    this.update(cx, |this, cx| {
+                        if this.last_error.take().is_some() {
+                            this.input
+                                .update(cx, |input, cx| input.set_error(None::<SharedString>, cx));
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }
+            }),
+            window,
+            cx,
+        );
 
         Self {
             input,
             last_error: None,
+            _editor_subscription: subscription,
         }
     }
 
@@ -39,7 +61,6 @@ impl OpenUrlModal {
 
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
         let url = self.input.read(cx).text(cx).trim().to_string();
-        self.input.update(cx, |input, cx| input.clear(window, cx));
 
         if url.is_empty() {
             cx.emit(DismissEvent);
@@ -49,6 +70,7 @@ impl OpenUrlModal {
         // Handle flint:// and legacy zed:// URLs internally.
         if url.starts_with("flint://") || url.starts_with("zed://") || url.starts_with("zed-cli://")
         {
+            self.input.update(cx, |input, cx| input.clear(window, cx));
             OpenListener::global(cx).open(RawOpenRequest {
                 urls: vec![url],
                 ..Default::default()
@@ -59,6 +81,7 @@ impl OpenUrlModal {
 
         match url::Url::parse(&url) {
             Ok(parsed_url) => {
+                self.input.update(cx, |input, cx| input.clear(window, cx));
                 cx.open_url(parsed_url.as_str());
                 cx.emit(DismissEvent);
             }

@@ -1,10 +1,13 @@
 use git::Oid;
 use gpui::{
-    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
-    Subscription, Window,
+    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    SharedString, Subscription, Window,
 };
 use menu::{Cancel, Confirm};
-use ui::{DIALOG_METRICS, DialogButton, DialogWidth, Modal, ModalFooter, ModalHeader, prelude::*};
+use ui::{
+    DIALOG_METRICS, DialogButton, DialogWidth, Modal, ModalFooter, ModalHeader, Tooltip,
+    prelude::*, strong_text,
+};
 use ui_input::{ErasedEditorEvent, InputField};
 use workspace::ModalView;
 
@@ -127,7 +130,18 @@ impl Render for NewTagDialog {
                 Modal::new("new-tag-dialog", None)
                     .header(
                         ModalHeader::new()
-                            .headline(self.title.clone())
+                            .child(
+                                div()
+                                    .id("new-tag-dialog-title")
+                                    .min_w_0()
+                                    .tooltip(Tooltip::text(self.title.clone()))
+                                    .child(
+                                        Label::new(self.title.clone())
+                                            .color(Color::Custom(strong_text(cx)))
+                                            .weight(FontWeight::SEMIBOLD)
+                                            .truncate(),
+                                    ),
+                            )
                             .show_dismiss_button(true),
                     )
                     .child(

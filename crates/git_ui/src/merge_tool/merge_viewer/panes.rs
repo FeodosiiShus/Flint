@@ -6,7 +6,7 @@ use gpui::{
     Stateful, Window, point, px,
 };
 use merge_diff::{Side, ThreeSide};
-use ui::{Balloon, Banner, Tooltip, prelude::*};
+use ui::{Balloon, Banner, ButtonLink, Tooltip, prelude::*, strong_text};
 use util::ResultExt as _;
 
 use super::{
@@ -27,12 +27,13 @@ use crate::merge_tool::{
     merge_gutter::{
         MergeGutter,
         borders::{FoldInteraction, MergeEditorOverlay},
+        geometry::FOLDING_AREA_WIDTH,
         gutter_width, max_icons_per_line,
     },
     merge_model::line_separator::separators_to_display,
     merge_ribbons::{DIVIDER_WIDTH, DividerInteraction, MergeRibbons},
     merge_window::{
-        MergePaneTitle,
+        ISLAND_INSET, MergePaneTitle,
         layout::{ComponentWidths, calc_component_widths},
     },
     palette::editor_background,
@@ -79,7 +80,9 @@ fn icon_namespace(side: ThreeSide) -> &'static str {
 
 impl MergeViewer {
     pub(super) fn window_width(window: &Window) -> i32 {
-        f32::from(window.viewport_size().width).floor() as i32
+        (f32::from(window.viewport_size().width) - 2.0 * ISLAND_INSET)
+            .max(0.0)
+            .floor() as i32
     }
 
     fn drag_divider(
@@ -89,10 +92,9 @@ impl MergeViewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let total_width = f32::from(window.viewport_size().width);
-        self.proportions = self
-            .proportions
-            .dragged_to(side, f32::from(pointer_x), total_width);
+        let total_width = (f32::from(window.viewport_size().width) - 2.0 * ISLAND_INSET).max(0.0);
+        let pointer_x = f32::from(pointer_x) - ISLAND_INSET;
+        self.proportions = self.proportions.dragged_to(side, pointer_x, total_width);
         cx.notify();
     }
 
@@ -174,7 +176,9 @@ impl MergeViewer {
                         let label = Label::new(text.clone());
                         Some(match style {
                             RichStyle::Plain => label,
-                            RichStyle::Bold => label.weight(FontWeight::BOLD),
+                            RichStyle::Bold => label
+                                .weight(FontWeight::SEMIBOLD)
+                                .color(Color::Custom(strong_text(cx))),
                             RichStyle::Code => label.buffer_font(cx),
                         })
                     }
@@ -219,15 +223,11 @@ impl MergeViewer {
             .child(segments)
             .when_some(secondary, |row, secondary| row.child(secondary))
             .when_some(show_details, |row, show_details| {
-                row.child(
-                    h_flex().ml_auto().flex_none().child(
-                        Button::new(("merge-title-show-details", index), SHOW_DETAILS_LABEL)
-                            .style(ButtonStyle::Ghost)
-                            .color(Color::Accent)
-                            .natural_width()
-                            .on_click(move |_, window, cx| show_details(window, cx)),
-                    ),
-                )
+                row.child(h_flex().ml_auto().flex_none().child(ButtonLink::action(
+                    ("merge-title-show-details", index),
+                    SHOW_DETAILS_LABEL,
+                    move |_, window, cx| show_details(window, cx),
+                )))
             });
         h_flex()
             .w(px(width as f32))
@@ -274,7 +274,16 @@ impl MergeViewer {
         let show_line_numbers = self.appearance.line_numbers;
         let icon_columns = max_icons_per_line(&icons).max(self.retained_icon_columns[index]);
         self.retained_icon_columns[index] = icon_columns;
-        let gutter_pixels = gutter_width(window, cx, line_count, icon_columns, show_line_numbers);
+        let reserve_wand = side == ThreeSide::Base;
+        let gutter_pixels = gutter_width(
+            window,
+            cx,
+            line_count,
+            icon_columns,
+            show_line_numbers,
+            mirrored,
+            reserve_wand,
+        );
         let fold_interaction = self.fold_interaction(side, cx);
         let gutter = MergeGutter::new(
             ("merge-gutter", index),
@@ -287,13 +296,13 @@ impl MergeViewer {
         )
         .icon_columns(icon_columns)
         .line_numbers_visible(show_line_numbers)
-        .fold_expand(fold_interaction.on_expand.clone())
+        .reserve_wand(reserve_wand)
         .folded_lines(folded_lines.clone());
         let overlay = MergeEditorOverlay::new(
             ("merge-overlay", index),
             editor.clone(),
             mirrored,
-            gutter_pixels,
+            gutter_pixels + FOLDING_AREA_WIDTH,
             changes,
         )
         .folded_lines(folded_lines)
@@ -305,7 +314,7 @@ impl MergeViewer {
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(editor)
+            .child(div().size_full().pl(px(FOLDING_AREA_WIDTH)).child(editor))
             .child(overlay);
         let pane = h_flex()
             .relative()
@@ -363,7 +372,7 @@ impl MergeViewer {
         &self,
         severity: Severity,
         message: &'static str,
-        action: Button,
+        action: impl IntoElement,
     ) -> AnyElement {
         h_flex()
             .w_full()
@@ -381,12 +390,12 @@ impl MergeViewer {
 
     fn render_notification(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let notification = self.visible_notification()?;
-        let action = Button::new("merge-notification-hide", HIDE_NOTIFICATION_LABEL)
-            .style(ButtonStyle::Ghost)
-            .color(Color::Accent)
-            .natural_width()
-            .tooltip(Tooltip::text(HIDE_NOTIFICATION_TOOLTIP))
-            .on_click(cx.listener(|viewer, _, _, cx| viewer.hide_notification(cx)));
+        let action = ButtonLink::action(
+            "merge-notification-hide",
+            HIDE_NOTIFICATION_LABEL,
+            cx.listener(|viewer, _, _, cx| viewer.hide_notification(cx)),
+        )
+        .tooltip(Tooltip::text(HIDE_NOTIFICATION_TOOLTIP));
         Some(self.render_banner_place(notification.severity(), notification.text(), action))
     }
 
@@ -394,11 +403,11 @@ impl MergeViewer {
         if !self.conflict_invalid {
             return None;
         }
-        let action = Button::new("merge-notification-abort-resolve", ABORT_RESOLVE_LABEL)
-            .style(ButtonStyle::Ghost)
-            .color(Color::Accent)
-            .natural_width()
-            .on_click(cx.listener(|viewer, _, _, cx| viewer.abort_resolve(cx)));
+        let action = ButtonLink::action(
+            "merge-notification-abort-resolve",
+            ABORT_RESOLVE_LABEL,
+            cx.listener(|viewer, _, _, cx| viewer.abort_resolve(cx)),
+        );
         Some(self.render_banner_place(invalid_conflict_severity(), CONFLICT_INVALID_TEXT, action))
     }
 

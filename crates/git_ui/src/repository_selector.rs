@@ -4,8 +4,7 @@ use gpui::{App, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Task
 use picker::{Picker, PickerDelegate};
 use project::{Project, git_store::Repository};
 use std::sync::Arc;
-use ui::{Divider, ListItem, prelude::*};
-use ui_input::ErasedEditor;
+use ui::{ListItem, prelude::*};
 use workspace::{ModalView, Workspace};
 
 pub fn register(workspace: &mut Workspace) {
@@ -62,10 +61,9 @@ impl RepositorySelector {
             selected_index,
         };
 
-        let width = Rems::from_pixels(px(540.), window);
         let picker = cx.new(|cx| {
             Picker::uniform_list(delegate, window, cx)
-                .initial_width(width)
+                .initial_width(picker::DEFAULT_MODAL_WIDTH)
                 .show_scrollbar(true)
         });
 
@@ -175,34 +173,6 @@ impl PickerDelegate for RepositorySelectorDelegate {
         "Select a repository...".into()
     }
 
-    fn render_editor(
-        &self,
-        editor: &Arc<dyn ErasedEditor>,
-        window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) -> Option<Div> {
-        Some(
-            v_flex()
-                .w_full()
-                .child(
-                    h_flex()
-                        .h(px(40.))
-                        .pl(px(14.))
-                        .pr(px(10.))
-                        .gap(px(8.))
-                        .flex_none()
-                        .overflow_hidden()
-                        .child(
-                            Icon::new(IconName::MagnifyingGlass)
-                                .size(IconSize::Medium)
-                                .color(Color::Muted),
-                        )
-                        .child(div().flex_1().min_w_0().child(editor.render(window, cx))),
-                )
-                .child(Divider::horizontal()),
-        )
-    }
-
     fn update_matches(
         &mut self,
         query: String,
@@ -299,6 +269,7 @@ impl PickerDelegate for RepositorySelectorDelegate {
                     )
                 });
         let mut item = ListItem::new(ix)
+            .popup_row_style(ui::PopupRowStyle::Picker)
             .inset(true)
             .toggle_state(selected)
             .start_slot(check_slot)

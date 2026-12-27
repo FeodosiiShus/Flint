@@ -1,10 +1,19 @@
+use std::cell::RefCell;
 use std::ops::Range;
 
-use gpui::{AbsoluteLength, Hsla, TextStyleRefinement, Window};
+use gpui::{AbsoluteLength, FontId, Hsla, Pixels, TextStyleRefinement, Window, px};
 use language::CharClassifier;
 use ui::prelude::*;
 
-use crate::{MarkdownElementBuilder, MarkdownStyle, ReadingBlockKind, ReadingStyle, RenderedText};
+use crate::{
+    CodePadding, MarkdownElementBuilder, MarkdownStyle, ReadingBlockKind, ReadingStyle,
+    RenderedText,
+};
+
+thread_local! {
+    static INLINE_CODE_PADDING_CACHE: RefCell<Option<(FontId, Pixels, Pixels, Option<SharedString>)>> =
+        const { RefCell::new(None) };
+}
 
 impl MarkdownElementBuilder {
     pub(crate) fn reading_gap_before(
@@ -13,14 +22,26 @@ impl MarkdownElementBuilder {
         reading: &ReadingStyle,
         paragraph_spacing: Pixels,
     ) -> Option<Pixels> {
-        if self.block_quote_box_depth > 0
-            || self.footnote_definition_depth > 0
-            || !self.list_stack.is_empty()
-            || self.table.in_cell
-        {
+        if self.table.in_cell {
             return None;
         }
-        let gap = match (self.last_reading_block, current) {
+        if let Some(entry) = self.list_stack.last_mut() {
+            let is_first_block = entry.item_block_count == 0;
+            entry.item_block_count += 1;
+            return if is_first_block {
+                Some(px(0.))
+            } else {
+                Some(match current {
+                    ReadingBlockKind::Code => reading.code_spacing,
+                    _ => paragraph_spacing,
+                })
+            };
+        }
+        if self.block_quote_box_depth > 0 || self.footnote_definition_depth > 0 {
+            return None;
+        }
+        let previous = self.last_reading_block;
+        let gap = match (previous, current) {
             (None, _) => px(0.),
             (Some(ReadingBlockKind::Heading), ReadingBlockKind::Rule) => {
                 (reading.rule_spacing - reading.after_heading_spacing).max(px(0.))
@@ -42,6 +63,14 @@ impl MarkdownElementBuilder {
                 _ => paragraph_spacing,
             },
         };
+        let gap = if matches!(
+            previous,
+            Some(ReadingBlockKind::BoxQuote | ReadingBlockKind::Code)
+        ) {
+            gap.max(reading.block_quote.margin)
+        } else {
+            gap
+        };
         self.last_reading_block = Some(match current {
             ReadingBlockKind::HeadingLarge => ReadingBlockKind::Heading,
             other => other,
@@ -54,8 +83,14 @@ impl MarkdownElementBuilder {
             return false;
         };
         let top = if has_gap { spacing } else { px(0.) };
-        self.modify_current_div(|el| el.mt(top).mb(spacing));
-        self.last_reading_block = Some(ReadingBlockKind::Image);
+        self.modify_current_div(|el| el.mt(top).mb(spacing).gap(spacing));
+        if self.list_stack.is_empty()
+            && self.block_quote_box_depth == 0
+            && self.footnote_definition_depth == 0
+            && !self.table.in_cell
+        {
+            self.last_reading_block = Some(ReadingBlockKind::Image);
+        }
         true
     }
 
@@ -125,7 +160,11 @@ impl MarkdownElementBuilder {
         }
     }
 
-    pub(crate) fn push_reading_code_padding(&mut self, padding: &SharedString) {
+    pub(crate) fn push_reading_code_padding(
+        &mut self,
+        padding: &SharedString,
+        source_index: usize,
+    ) {
         if padding.is_empty() {
             return;
         }
@@ -138,7 +177,10 @@ impl MarkdownElementBuilder {
         style.underline = None;
         style.strikethrough = None;
         self.pending_line.runs.push(style.to_run(padding.len()));
-        self.pending_line.code_padding_ranges.push(start..end);
+        self.pending_line.code_padding.push(CodePadding {
+            rendered: start..end,
+            source_index,
+        });
     }
 }
 
@@ -149,8 +191,11 @@ impl RenderedText {
                 continue;
             }
 
-            let rendered_index = line.rendered_index_for_source_index(source_index);
+            let mut rendered_index = line.rendered_index_for_source_index(source_index);
             let text = line.layout.text();
+            while rendered_index > 0 && !text.is_char_boundary(rendered_index) {
+                rendered_index -= 1;
+            }
 
             let scope = line.language.as_ref().map(|l| l.default_scope());
             let classifier = CharClassifier::new(scope);
@@ -189,13 +234,12 @@ impl RenderedText {
     }
 }
 
-pub(crate) fn reading_inline_code_padding(
+pub(crate) fn inline_code_padding(
     style: &MarkdownStyle,
-    reading: &ReadingStyle,
+    target: Pixels,
     window: &Window,
 ) -> Option<SharedString> {
-    let target = f32::from(reading.inline_code_padding);
-    if target <= 0. {
+    if f32::from(target) <= 0. {
         return None;
     }
     let mut text_style = style.base_text_style.clone();
@@ -204,6 +248,18 @@ pub(crate) fn reading_inline_code_padding(
     text_style.refine(&style.inline_code);
     text_style.font_size = AbsoluteLength::Pixels(font_size);
     let font_id = window.text_system().resolve_font(&text_style.font());
+    if let Some(cached) = INLINE_CODE_PADDING_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .as_ref()
+            .filter(|(cached_font, cached_size, cached_target, _)| {
+                *cached_font == font_id && *cached_size == font_size && *cached_target == target
+            })
+            .map(|(_, _, _, padding)| padding.clone())
+    }) {
+        return cached;
+    }
+    let target_width = f32::from(target);
     let mut best: Option<(SharedString, f32)> = None;
     for ch in [' ', '\u{2009}', '\u{200A}'] {
         let width = f32::from(window.text_system().layout_width(font_id, font_size, ch));
@@ -212,14 +268,18 @@ pub(crate) fn reading_inline_code_padding(
         }
         for count in 1..=4 {
             let total = width * count as f32;
-            if total + 0.25 < target {
+            if total + 0.25 < target_width {
                 continue;
             }
-            let diff = (total - target).abs();
+            let diff = (total - target_width).abs();
             if best.as_ref().is_none_or(|(_, best_diff)| diff < *best_diff) {
                 best = Some((SharedString::from(ch.to_string().repeat(count)), diff));
             }
         }
     }
-    Some(best.map_or_else(|| SharedString::new_static(" "), |(padding, _)| padding))
+    let padding = Some(best.map_or_else(|| SharedString::new_static(" "), |(padding, _)| padding));
+    INLINE_CODE_PADDING_CACHE.with(|cache| {
+        *cache.borrow_mut() = Some((font_id, font_size, target, padding.clone()));
+    });
+    padding
 }

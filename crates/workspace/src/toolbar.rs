@@ -1,16 +1,50 @@
 use crate::ItemHandle;
 use gpui::{
     AnyView, App, Context, Div, Entity, EntityId, EventEmitter, Global, KeyContext,
-    ParentElement as _, Render, Styled, Window,
+    ParentElement as _, Render, Styled, Window, canvas,
 };
 use language::LanguageRegistry;
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 use ui::prelude::*;
 use ui::{BackgroundImageArea, BackgroundImageTarget, background_image_layer, h_flex, v_flex};
 
 const TOOLBAR_HEIGHT: Pixels = px(36.);
 const TOOLBAR_HORIZONTAL_INSET: Pixels = px(16.);
 const TOOLBAR_GAP: Pixels = px(8.);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToolbarInset {
+    #[default]
+    Default,
+    Search,
+}
+
+impl ToolbarInset {
+    fn height(self) -> Pixels {
+        match self {
+            Self::Default => TOOLBAR_HEIGHT,
+            Self::Search => px(40.),
+        }
+    }
+
+    fn horizontal(self) -> Pixels {
+        match self {
+            Self::Default => TOOLBAR_HORIZONTAL_INSET,
+            Self::Search => px(8.),
+        }
+    }
+
+    fn vertical(self) -> Pixels {
+        match self {
+            Self::Default => px(0.),
+            Self::Search => px(6.),
+        }
+    }
+
+    fn has_separator(self) -> bool {
+        matches!(self, Self::Default)
+    }
+}
 
 pub struct PaneSearchBarCallbacks {
     pub setup_search_bar:
@@ -26,6 +60,9 @@ pub enum ToolbarItemEvent {
 }
 
 pub trait ToolbarItemView: Render + EventEmitter<ToolbarItemEvent> {
+    fn inset(&self) -> ToolbarInset {
+        ToolbarInset::Default
+    }
     fn set_active_pane_item(
         &mut self,
         active_pane_item: Option<&dyn crate::ItemHandle>,
@@ -36,6 +73,14 @@ pub trait ToolbarItemView: Render + EventEmitter<ToolbarItemEvent> {
     fn pane_focus_update(
         &mut self,
         _pane_focused: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+    }
+
+    fn toolbar_width_changed(
+        &mut self,
+        _width: Pixels,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
@@ -54,7 +99,9 @@ trait ToolbarItemViewHandle: Send {
         cx: &mut App,
     ) -> ToolbarItemLocation;
     fn focus_changed(&mut self, pane_focused: bool, window: &mut Window, cx: &mut App);
+    fn toolbar_width_changed(&self, width: Pixels, window: &mut Window, cx: &mut App);
     fn contribute_context(&self, context: &mut KeyContext, cx: &App);
+    fn inset(&self, cx: &App) -> ToolbarInset;
 }
 
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -79,6 +126,7 @@ pub struct Toolbar {
     active_item: Option<Box<dyn ItemHandle>>,
     hidden: bool,
     can_navigate: bool,
+    width: Rc<Cell<Option<Pixels>>>,
     items: Vec<(Box<dyn ToolbarItemViewHandle>, ToolbarItemLocation)>,
 }
 
@@ -135,23 +183,57 @@ impl Render for Toolbar {
         }
 
         let secondary_items = self.secondary_items().map(|item| item.to_any());
+        let measured_width = self.width.clone();
+        let toolbar = cx.entity().downgrade();
 
         let has_left_items = self.left_items().count() > 0;
         let has_right_items = self.right_items().count() > 0;
         let region = ui::ChromeRegion::Toolbar;
         let toolbar_height = ui::chrome_height(region, cx);
+        let inset = self
+            .items
+            .iter()
+            .filter(|(_, location)| location.is_in_top_toolbar())
+            .map(|(item, _)| item.inset(cx))
+            .find(|inset| *inset == ToolbarInset::Search)
+            .unwrap_or_default();
 
         v_flex()
             .debug_selector(|| "pane_toolbar".into())
             .group("toolbar")
             .relative()
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        let width = bounds.size.width;
+                        if measured_width.get() == Some(width) {
+                            return;
+                        }
+                        measured_width.set(Some(width));
+                        window.defer(cx, move |window, cx| {
+                            toolbar
+                                .update(cx, |toolbar, cx| {
+                                    for (item, _) in &toolbar.items {
+                                        item.toolbar_width_changed(width, window, cx);
+                                    }
+                                })
+                                .ok();
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .when_some(toolbar_height, |this, height| this.min_h(height))
-            .when(toolbar_height.is_none(), |this| this.min_h(TOOLBAR_HEIGHT))
+            .when(toolbar_height.is_none(), |this| this.min_h(inset.height()))
             .justify_center()
-            .px(TOOLBAR_HORIZONTAL_INSET)
+            .px(inset.horizontal())
+            .py(inset.vertical())
             .gap(TOOLBAR_GAP)
-            .border_b_1()
-            .border_color(ui::separator_color(cx))
+            .when(inset.has_separator(), |this| {
+                this.border_b_1().border_color(ui::separator_color(cx))
+            })
             .bg(cx.theme().colors().toolbar_background)
             .child(background_image_layer(
                 BackgroundImageTarget::EditorAndTools,
@@ -205,6 +287,7 @@ impl Toolbar {
             items: Default::default(),
             hidden: false,
             can_navigate: true,
+            width: Rc::new(Cell::new(None)),
         }
     }
 
@@ -235,6 +318,9 @@ impl Toolbar {
             }
         })
         .detach();
+        if let Some(width) = self.width.get() {
+            item.update(cx, |item, cx| item.toolbar_width_changed(width, window, cx));
+        }
         self.items.push((Box::new(item), location));
         cx.notify();
     }
@@ -287,6 +373,9 @@ impl Toolbar {
 }
 
 impl<T: ToolbarItemView> ToolbarItemViewHandle for Entity<T> {
+    fn inset(&self, cx: &App) -> ToolbarInset {
+        self.read(cx).inset()
+    }
     fn id(&self) -> EntityId {
         self.entity_id()
     }
@@ -310,6 +399,12 @@ impl<T: ToolbarItemView> ToolbarItemViewHandle for Entity<T> {
         self.update(cx, |this, cx| {
             this.pane_focus_update(pane_focused, window, cx);
             cx.notify();
+        });
+    }
+
+    fn toolbar_width_changed(&self, width: Pixels, window: &mut Window, cx: &mut App) {
+        self.update(cx, |this, cx| {
+            this.toolbar_width_changed(width, window, cx);
         });
     }
 

@@ -3,7 +3,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 use editor::Editor;
 use futures::StreamExt;
 use gpui::{
-    App, Entity, Focusable, TestAppContext, UpdateGlobal as _, VisualContext, VisualTestContext,
+    App, AppContext as _, Entity, Focusable, TestAppContext, UpdateGlobal as _, VisualContext,
+    VisualTestContext,
 };
 use language::{FakeLspAdapter, Language, LanguageConfig, LanguageMatcher};
 use lsp::OneOf;
@@ -12,11 +13,11 @@ use project::{FakeFs, Project, ProjectEntryId, ProjectPath};
 use serde_json::json;
 use settings::KeymapFile;
 use util::{path, rel_path::rel_path};
-use workspace::{AppState, MultiWorkspace, Workspace};
+use workspace::{AppState, MultiWorkspace, Workspace, dock::DockPosition};
 use zed_actions::search_everywhere::{Tab, Toggle};
 
 use crate::{
-    SearchEverywhere,
+    SearchEverywhere, SearchPanel,
     delegate::{Entry, SEARCH_DEBOUNCE, SearchEverywhereDelegate, Section},
 };
 
@@ -816,7 +817,7 @@ async fn test_text_results_in_text_tab_and_all_tab(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(
         entries(&picker, cx),
-        vec!["notes.md:2"],
+        vec!["notes.md:2", "open in text finder"],
         "the All tab shows text matches, and one section needs no header"
     );
 }
@@ -855,8 +856,8 @@ async fn test_all_tab_shows_text_matches_even_when_other_sections_are_full(
         "the files section is capped and offers a more row: {all_entries:?}"
     );
     assert_eq!(
-        &all_entries[all_entries.len() - 2..],
-        ["# Text", "notes.md:1"],
+        &all_entries[all_entries.len() - 3..],
+        ["# Text", "notes.md:1", "open in text finder"],
         "text matches are listed after the full files section: {all_entries:?}"
     );
 }
@@ -933,9 +934,17 @@ async fn test_section_navigation_jumps_between_sections(cx: &mut TestAppContext)
     cx.simulate_keystrokes("cmd-down");
     assert_eq!(
         selected_entry(&picker, cx),
+        "open in text finder",
+        "the last section is Text"
+    );
+    cx.simulate_keystrokes("cmd-down");
+    assert_eq!(
+        selected_entry(&picker, cx),
         "QzWidget",
         "jumping past the last section wraps to the first"
     );
+    cx.simulate_keystrokes("cmd-up");
+    assert_eq!(selected_entry(&picker, cx), "open in text finder");
     cx.simulate_keystrokes("cmd-up");
     assert_eq!(selected_entry(&picker, cx), "qz_widget_factory");
 
@@ -1098,8 +1107,8 @@ async fn the_window_has_the_sizes_of_the_design(cx: &mut TestAppContext) {
         "the line, then 6 px"
     );
     let selected = bounds(cx, "search_everywhere_selected_row");
-    assert_eq!(selected.left() - surface.left(), gpui::px(1. + 6.));
-    assert_eq!(surface.right() - selected.right(), gpui::px(1. + 6.));
+    assert_eq!(selected.left() - surface.left(), gpui::px(1. + 5.));
+    assert_eq!(surface.right() - selected.right(), gpui::px(1. + 5.));
 
     let footer = bounds(cx, "picker_shell_footer");
     assert_eq!(footer.size.height, gpui::px(30.));
@@ -1272,5 +1281,151 @@ async fn test_text_results_show_where_same_named_files_are(cx: &mut TestAppConte
     assert!(
         cx.debug_bounds("text-location:second/sample.txt:1")
             .is_some()
+    );
+}
+
+fn add_active_editor(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<Editor> {
+    let editor = cx.new_window_entity(|window, cx| {
+        let mut editor = Editor::single_line(window, cx);
+        editor.set_text("abc", window, cx);
+        editor
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+        editor.update(cx, |editor, cx| window.focus(&editor.focus_handle(cx), cx));
+    });
+    editor
+}
+
+fn add_closed_bottom_search_panel(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        let panel = cx.new(|cx| SearchPanel::new(workspace, window, cx));
+        workspace.add_panel(panel, window, cx);
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        if workspace.bottom_dock().read(cx).is_open() {
+            workspace.toggle_dock(DockPosition::Bottom, window, cx);
+        }
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_click_on_an_action_switch_toggles_once_and_keeps_the_window_open(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init_test(cx);
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let (workspace, cx) = build_workspace(project, cx);
+    let editor = add_active_editor(&workspace, cx);
+    let picker = open_search_everywhere(Some(Tab::Actions), &workspace, cx);
+    type_query(cx, "toggle soft wrap");
+    assert_eq!(selected_entry(&picker, cx), "editor: toggle soft wrap");
+    draw(cx);
+
+    let switch = bounds(cx, "search_everywhere_action_switch-0");
+    cx.simulate_click(switch.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(
+        matches!(
+            editor.read_with(cx, |editor, cx| editor.soft_wrap_mode(cx)),
+            editor::SoftWrap::EditorWidth
+        ),
+        "the switch toggled soft wrap exactly once"
+    );
+    assert!(
+        workspace.read_with(cx, |workspace, cx| workspace
+            .active_modal::<SearchEverywhere>(cx)
+            .is_some()),
+        "clicking the switch keeps the picker open"
+    );
+    type_query(cx, "line");
+    assert_eq!(
+        picker.read_with(cx, |picker, cx| picker.query(cx)),
+        "toggle soft wrapline",
+        "typing after the click still changes the query"
+    );
+}
+
+#[gpui::test]
+async fn toggling_a_dock_with_enter_keeps_search_everywhere_open(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let (workspace, cx) = build_workspace(project, cx);
+    add_closed_bottom_search_panel(&workspace, cx);
+    let picker = open_search_everywhere(Some(Tab::Actions), &workspace, cx);
+    type_query(cx, "toggle bottom dock");
+    assert_eq!(selected_entry(&picker, cx), "workspace: toggle bottom dock");
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert!(
+        workspace.read_with(cx, |workspace, cx| workspace
+            .bottom_dock()
+            .read(cx)
+            .is_open()),
+        "the dock opened exactly once"
+    );
+    assert!(
+        workspace.read_with(cx, |workspace, cx| workspace
+            .active_modal::<SearchEverywhere>(cx)
+            .is_some()),
+        "toggling a dock keeps search everywhere open"
+    );
+    cx.update(|window, cx| {
+        assert!(
+            picker.focus_handle(cx).is_focused(window),
+            "the query keeps the focus"
+        );
+    });
+    type_query(cx, "left");
+    assert_eq!(
+        picker.read_with(cx, |picker, cx| picker.query(cx)),
+        "toggle bottom dockleft",
+        "typing after Enter still changes the query"
+    );
+}
+
+#[gpui::test]
+async fn clicking_a_dock_switch_keeps_search_everywhere_open(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let (workspace, cx) = build_workspace(project, cx);
+    add_closed_bottom_search_panel(&workspace, cx);
+    let picker = open_search_everywhere(Some(Tab::Actions), &workspace, cx);
+    type_query(cx, "toggle bottom dock");
+    assert_eq!(selected_entry(&picker, cx), "workspace: toggle bottom dock");
+    draw(cx);
+
+    let switch = bounds(cx, "search_everywhere_action_switch-0");
+    cx.simulate_click(switch.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    assert!(
+        workspace.read_with(cx, |workspace, cx| workspace
+            .bottom_dock()
+            .read(cx)
+            .is_open()),
+        "the dock opened exactly once"
+    );
+    assert!(
+        workspace.read_with(cx, |workspace, cx| workspace
+            .active_modal::<SearchEverywhere>(cx)
+            .is_some()),
+        "toggling a dock keeps search everywhere open"
+    );
+    cx.update(|window, cx| {
+        assert!(
+            picker.focus_handle(cx).is_focused(window),
+            "the query keeps the focus"
+        );
+    });
+    type_query(cx, "left");
+    assert_eq!(
+        picker.read_with(cx, |picker, cx| picker.query(cx)),
+        "toggle bottom dockleft",
+        "typing after the click still changes the query"
     );
 }

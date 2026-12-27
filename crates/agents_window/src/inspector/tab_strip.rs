@@ -20,28 +20,43 @@ impl Inspector {
         ))
     }
 
-    pub(super) fn render_tab_strip(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn cut_tabs_fade(&self, window: &Window, cx: &Context<Self>) -> Option<ui::GradientFade> {
+        let remaining_scroll = self.tabs_scroll.max_offset().x + self.tabs_scroll.offset().x;
+        let shows_fade = remaining_scroll > px(0.)
+            && !ui::has_background_image(ui::BackgroundImageTarget::EditorAndTools, window, cx);
+        shows_fade.then(|| {
+            let background = cx.theme().colors().editor_background;
+            ui::GradientFade::new(background, background, background)
+                .width(px(24.))
+                .right(px(0.))
+                .gradient_stop(0.75)
+        })
+    }
+
+    pub(super) fn render_tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let icon_scale = ui::chrome_icon_scale(ui::ChromeRegion::TabBar, cx).unwrap_or(1.);
         let shows_changes = self.active_file.is_none();
         let changes_color = ui::pill_tab_label_color(shows_changes, cx);
+        let changes_close = named(
+            "inspector-close-changes",
+            CloseButton::new("inspector-close-changes", CloseButtonSize::Inline)
+                .scale(icon_scale)
+                .aria_label("Close tab")
+                .tooltip(Tooltip::text("Close Tab"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.close_changes(cx);
+                })),
+        );
+        let changes_slot = if shows_changes {
+            TabCloseSlot::new(icon_scale)
+        } else {
+            TabCloseSlot::over_name(icon_scale)
+        };
         let changes_tab = PillTab::new("inspector-changes-tab")
             .debug_selector(|| "inspector-changes-tab".into())
             .toggle_state(shows_changes)
-            .close_slot(
-                TabCloseSlot::new(icon_scale).content(shows_changes.then(|| {
-                    named(
-                        "inspector-close-changes",
-                        CloseButton::new("inspector-close-changes", CloseButtonSize::Inline)
-                            .scale(icon_scale)
-                            .aria_label("Close tab")
-                            .tooltip(Tooltip::text("Close Tab"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.close_changes(cx);
-                            })),
-                    )
-                })),
-            )
+            .close_slot(changes_slot.content(Some(changes_close)))
             .on_click(cx.listener(|this, _, _, cx| this.show_changes(cx)))
             .child(
                 Icon::new(IconName::FileDiff)
@@ -71,11 +86,16 @@ impl Inspector {
                 .unwrap_or_else(|| tab.path.to_string_lossy().into_owned());
             let open_path = tab.path.clone();
             let close_path = tab.path.clone();
+            let close_slot = if is_active {
+                TabCloseSlot::new(icon_scale)
+            } else {
+                TabCloseSlot::over_name(icon_scale)
+            };
             PillTab::new(("inspector-file-tab", index))
                 .debug_selector(move || format!("inspector-file-tab-{index}"))
                 .toggle_state(is_active)
-                .close_slot(TabCloseSlot::new(icon_scale).content(is_active.then(|| {
-                    named(
+                .close_slot(
+                    close_slot.content(Some(named(
                         format!("inspector-close-tab-{index}"),
                         CloseButton::new(("inspector-close-tab", index), CloseButtonSize::Inline)
                             .scale(icon_scale)
@@ -85,8 +105,8 @@ impl Inspector {
                                 cx.stop_propagation();
                                 this.close_file(&close_path, window, cx);
                             })),
-                    )
-                })))
+                    ))),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_file(open_path.clone(), window, cx)
                 }))
@@ -102,7 +122,6 @@ impl Inspector {
                 )
         });
 
-        let background = cx.theme().colors().editor_background;
         h_flex()
             .flex_none()
             .w_full()
@@ -114,7 +133,7 @@ impl Inspector {
             .child(
                 div()
                     .relative()
-                    .flex_1()
+                    .flex_initial()
                     .min_w_0()
                     .h_full()
                     .child(
@@ -126,15 +145,11 @@ impl Inspector {
                             .items_center()
                             .gap(ui::PILL_TAB_GAP)
                             .overflow_x_scroll()
+                            .track_scroll(&self.tabs_scroll)
                             .when(!self.changes_tab_closed, |this| this.child(changes_tab))
                             .children(file_tabs),
                     )
-                    .child(
-                        ui::GradientFade::new(background, background, background)
-                            .width(px(24.))
-                            .right(px(0.))
-                            .gradient_stop(0.75),
-                    ),
+                    .children(self.cut_tabs_fade(window, cx)),
             )
             .child(
                 div()
@@ -150,6 +165,7 @@ impl Inspector {
                         cx,
                     )),
             )
+            .child(div().flex_1().min_w_0())
             .when_some(self.expand_button(cx), |this, button| this.child(button))
             .when(self.layout != PanelLayout::Beside, |this| {
                 this.child(named(

@@ -7,14 +7,13 @@ use settings::Settings as _;
 use theme_settings::ThemeSettings;
 use ui::{Spinner, TextSize, prelude::*};
 
-use super::TEXT_INSET;
-
 const FIELD_HEIGHT: Pixels = px(46.);
 const FIELD_GAP: Pixels = px(12.);
 
 pub(super) fn query_row(
     editor: &Arc<dyn ErasedEditor>,
     searching: bool,
+    inset: Pixels,
     window: &mut Window,
     cx: &App,
 ) -> Div {
@@ -22,7 +21,7 @@ pub(super) fn query_row(
         .debug_selector(|| "search_everywhere_field".into())
         .h(FIELD_HEIGHT)
         .flex_none()
-        .px(TEXT_INSET)
+        .px(inset)
         .gap(FIELD_GAP)
         .overflow_hidden()
         .child(

@@ -545,7 +545,7 @@ impl MessageNotification {
                 el.child(
                     Label::new(secondary)
                         .size(LabelSize::Small)
-                        .color(Color::Muted),
+                        .color(Color::Placeholder),
                 )
             },
         );
@@ -564,6 +564,8 @@ impl MessageNotification {
             .when(self.show_close_button && suppress, |balloon| {
                 balloon.header_button(
                     IconButton::new("suppress", IconName::Minimize)
+                        .box_size(px(20.))
+                        .corner_radius(px(10.))
                         .tooltip(|_window, cx| {
                             Tooltip::with_meta(
                                 "Suppress",

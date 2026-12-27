@@ -16,8 +16,14 @@ use gpui::{
 use language::Buffer;
 use picker::highlighted_match_with_paths::search_match_style;
 use picker::{Picker, PickerDelegate};
-use std::{sync::Arc, time::Duration};
-use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+use ui::{HighlightedLabel, ListItem, ListItemSpacing, PopupRowStyle, prelude::*};
 use util::ResultExt;
 use workspace::{
     ModalView, Workspace,
@@ -63,7 +69,11 @@ impl EncodingSelector {
             .active_buffer(cx)?;
 
         if workspace.project().read(cx).is_shared() {
-            let id = NotificationId::unique::<EncodingSelector>();
+            static NEXT_NOTIFICATION: AtomicU64 = AtomicU64::new(0);
+            let id = NotificationId::composite::<EncodingSelector>((
+                "note",
+                NEXT_NOTIFICATION.fetch_add(1, Ordering::Relaxed),
+            ));
             workspace.show_notification(id.clone(), cx, |cx| {
                 cx.new(|cx| {
                     MessageNotification::new("Cannot change encoding during collaboration", cx)
@@ -327,7 +337,8 @@ impl PickerDelegate for EncodingSelectorDelegate {
         Some(
             ListItem::new(ix)
                 .inset(true)
-                .spacing(ListItemSpacing::Sparse)
+                .popup_row_style(PopupRowStyle::Picker)
+                .spacing(ListItemSpacing::Dense)
                 .toggle_state(selected)
                 .child(
                     h_flex()
@@ -338,6 +349,11 @@ impl PickerDelegate for EncodingSelectorDelegate {
                                 candidate_encoding.name().to_string(),
                                 mat.positions.clone(),
                             )
+                            .color(if selected {
+                                Color::Custom(ui::strong_text(cx))
+                            } else {
+                                Color::Default
+                            })
                             .highlight_style(search_match_style(cx)),
                         )
                         .when(is_current, |this| {

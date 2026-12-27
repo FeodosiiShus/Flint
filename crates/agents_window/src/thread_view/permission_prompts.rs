@@ -477,7 +477,7 @@ pub(super) fn question_header(title: SharedString, trailing: Option<AnyElement>,
                 .debug_selector(|| "question-title".into())
                 .child(
                     Label::new(title)
-                        .size(LabelSize::Custom(rems_from_px(15_f32)))
+                        .size(LabelSize::Custom(rems(1.)))
                         .color(design::question_title_color(cx))
                         .truncate(),
                 ),
@@ -494,7 +494,7 @@ pub(super) fn command_box(text: SharedString, cx: &App) -> Div {
         .py(px(8.))
         .rounded(GLASS_RADIUS_MEDIUM)
         .bg(design::question_code_fill(cx))
-        .agent_text(AgentText::Output, cx)
+        .agent_text(AgentText::Code, cx)
         .child(text)
 }
 

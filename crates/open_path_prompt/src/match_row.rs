@@ -5,7 +5,7 @@ use gpui::{AnyElement, App, Context, HighlightStyle, StyledText, Window};
 use picker::Picker;
 use picker::highlighted_match_with_paths::search_match_style;
 use settings::Settings;
-use ui::{HighlightedLabel, LabelLike, ListItem, ListItemSpacing, prelude::*};
+use ui::{HighlightedLabel, LabelLike, ListItem, ListItemSpacing, PopupRowStyle, prelude::*};
 
 use super::file_finder_settings::FileFinderSettings;
 use super::{CandidateInfo, DirectoryState, OpenPathDelegate, UserInput};
@@ -105,12 +105,19 @@ impl OpenPathDelegate {
         };
         Some(
             ListItem::new(index)
-                .spacing(ListItemSpacing::Sparse)
+                .popup_row_style(PopupRowStyle::Picker)
+                .spacing(ListItemSpacing::Dense)
                 .start_slot(start_slot)
                 .inset(true)
                 .toggle_state(selected)
                 .child(
-                    HighlightedLabel::new(label, indices).highlight_style(search_match_style(cx)),
+                    HighlightedLabel::new(label, indices)
+                        .color(if selected {
+                            Color::Custom(ui::strong_text(cx))
+                        } else {
+                            Color::Default
+                        })
+                        .highlight_style(search_match_style(cx)),
                 ),
         )
     }
@@ -144,12 +151,14 @@ impl OpenPathDelegate {
             label,
             delta,
             match_positions,
+            selected,
             window,
             cx,
         );
         Some(
             ListItem::new(index)
-                .spacing(ListItemSpacing::Sparse)
+                .popup_row_style(PopupRowStyle::Picker)
+                .spacing(ListItemSpacing::Dense)
                 .start_slot(start_slot)
                 .inset(true)
                 .toggle_state(selected)
@@ -192,12 +201,18 @@ fn create_label(
     label: String,
     delta: usize,
     match_positions: Vec<usize>,
+    selected: bool,
     window: &mut Window,
     cx: &App,
 ) -> AnyElement {
     let Some(user_input) = user_input.filter(|input| input.file.string == candidate.path.string)
     else {
         return HighlightedLabel::new(label, match_positions)
+            .color(if selected {
+                Color::Custom(ui::strong_text(cx))
+            } else {
+                Color::Default
+            })
             .highlight_style(search_match_style(cx))
             .into_any_element();
     };

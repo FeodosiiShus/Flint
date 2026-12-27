@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use editor::{Editor, MultiBufferOffset, ToOffset};
-use gpui::{Action, AnyElement, App, Div, Entity, FocusHandle, IntoElement, Window};
+use gpui::{Action, AnyElement, App, Div, Entity, FocusHandle, IntoElement, Pixels, Window};
 use ui::{
     FIELD_HEIGHT, IconButton, IconButtonShape, KeyBinding, ListItem, SurfaceMotion, Tooltip,
     danger_color, field, keyboard_focus_ring, prelude::*, strong_text,
@@ -105,7 +105,7 @@ pub(crate) fn search_field(
             color,
             ui_input::FieldTextStyle {
                 code_font: true,
-                font_size: None,
+                ..Default::default()
             },
             window,
             cx,
@@ -113,13 +113,25 @@ pub(crate) fn search_field(
         .children(trailing)
 }
 
-pub(crate) fn input_error_line(id: impl Into<ElementId>, error: &str, cx: &App) -> AnyElement {
-    let label = h_flex().w_full().pl(px(8.)).child(
-        Label::new(error.to_string())
-            .size(LabelSize::Small)
-            .color(Color::Custom(danger_color(cx)))
-            .truncate(),
-    );
+pub(crate) const NARROW_LAYOUT_MAX_WIDTH: Pixels = px(560.);
+
+pub(crate) fn input_error_line(
+    id: impl Into<ElementId>,
+    error: &str,
+    inset_x: Pixels,
+    debug_selector: &'static str,
+    cx: &App,
+) -> AnyElement {
+    let label = h_flex()
+        .debug_selector(move || debug_selector.into())
+        .w_full()
+        .pl(inset_x)
+        .child(
+            Label::new(error.to_string())
+                .size(LabelSize::Small)
+                .color(Color::Custom(danger_color(cx)))
+                .truncate(),
+        );
     SurfaceMotion::ROW.present(id, label, cx)
 }
 

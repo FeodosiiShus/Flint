@@ -139,7 +139,9 @@ fn summary(thread: &AgentThread) -> Vec<String> {
                 tool.status,
                 tool.diffs.len()
             ),
-            ThreadEntry::Notice { text, is_error } => format!("notice: {text} (error: {is_error})"),
+            ThreadEntry::Notice { text, kind } => {
+                format!("notice: {text} (error: {})", kind.is_error())
+            }
             ThreadEntry::TurnEnd(stats) => format!(
                 "turn: in={:?} out={:?} cost={:?}",
                 stats.input_tokens, stats.output_tokens, stats.cost
@@ -574,7 +576,10 @@ async fn options_change_through_the_agent_and_roll_back_on_failure(cx: &mut Test
         );
         assert!(matches!(
             thread.entries.last(),
-            Some(ThreadEntry::Notice { is_error: true, .. })
+            Some(ThreadEntry::Notice {
+                kind: crate::thread::NoticeKind::Error,
+                ..
+            })
         ));
     });
 
@@ -1553,7 +1558,7 @@ async fn kiro_models_come_from_its_legacy_list(cx: &mut TestAppContext) {
         );
         assert!(matches!(
             thread.entries.last(),
-            Some(ThreadEntry::Notice { text, is_error: true }) if text.contains("not available")
+            Some(ThreadEntry::Notice { text, kind }) if kind.is_error() && text.contains("not available")
         ));
     });
 }
@@ -5435,7 +5440,7 @@ async fn a_failed_model_change_keeps_a_newer_choice(cx: &mut TestAppContext) {
         );
         assert!(matches!(
             thread.entries.last(),
-            Some(ThreadEntry::Notice { text, is_error: true }) if text.contains("not available")
+            Some(ThreadEntry::Notice { text, kind }) if kind.is_error() && text.contains("not available")
         ));
     });
 }
@@ -5617,10 +5622,10 @@ async fn a_turn_that_hits_the_limit_says_so_in_plain_words(cx: &mut TestAppConte
     thread.update(cx, |thread, cx| thread.send("go".into(), cx));
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
-        let Some(ThreadEntry::Notice { text, is_error }) = thread.entries.last() else {
+        let Some(ThreadEntry::Notice { text, kind }) = thread.entries.last() else {
             panic!("no notice: {:?}", summary(thread));
         };
-        assert!(*is_error);
+        assert_eq!(*kind, crate::thread::NoticeKind::LimitReached);
         assert!(
             text.starts_with("Claude Code reached its usage limit (5h). It resets on "),
             "{text}"

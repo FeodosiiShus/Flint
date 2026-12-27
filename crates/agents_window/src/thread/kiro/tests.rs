@@ -152,7 +152,7 @@ fn notices(thread: &AgentThread) -> Vec<(String, bool)> {
         .entries
         .iter()
         .filter_map(|entry| match entry {
-            ThreadEntry::Notice { text, is_error } => Some((text.to_string(), *is_error)),
+            ThreadEntry::Notice { text, kind } => Some((text.to_string(), kind.is_error())),
             _ => None,
         })
         .collect()

@@ -31,9 +31,7 @@ impl ParentElement for ListBulletItem {
 }
 
 impl RenderOnce for ListBulletItem {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let line_height = window.line_height() * 0.85;
-
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         div()
             .w_full()
             .px(DynamicSpacing::Base06.rems(cx))
@@ -42,13 +40,15 @@ impl RenderOnce for ListBulletItem {
                 h_flex()
                     .w_full()
                     .min_w_0()
-                    .gap_1()
+                    .gap(px(8.))
                     .items_start()
                     .child(
-                        h_flex().h(line_height).justify_center().child(
-                            Icon::new(IconName::Dash)
-                                .size(IconSize::XSmall)
-                                .color(Color::Hidden),
+                        h_flex().h(px(20.)).justify_center().child(
+                            div()
+                                .size(px(4.))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(cx.theme().colors().text_placeholder),
                         ),
                     )
                     .map(|this| {
@@ -58,7 +58,7 @@ impl RenderOnce for ListBulletItem {
                             this.child(
                                 div().w_full().min_w_0().child(
                                     Label::new(self.label)
-                                        .color(self.label_color.unwrap_or(Color::Default)),
+                                        .color(self.label_color.unwrap_or(Color::Muted)),
                                 ),
                             )
                         }
@@ -74,7 +74,7 @@ impl Component for ListBulletItem {
     }
 
     fn description() -> &'static str {
-        "A list item with a dash indicator for unordered lists."
+        "A list item with a dot indicator for unordered lists."
     }
 
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {

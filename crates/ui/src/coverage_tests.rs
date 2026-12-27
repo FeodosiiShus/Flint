@@ -16,14 +16,14 @@ use crate::{
     BALLOON_THREE_LINE_METRICS, BALLOON_TWO_LINE_METRICS, BackgroundImageAlignment,
     BackgroundImageMode, BalloonLayoutMetrics, ButtonMetrics, ButtonSize, ButtonStyle,
     CLOSE_BUTTON_HOVER_ALPHA, COMPONENT_CORNER_RADII, CloseButtonSize, Color, ComponentCornerRadii,
-    DialogWidth, ElevationIndex, GLASS_BLUR_RADIUS, GLASS_HIGHLIGHT_OPACITY, GLASS_LINE_HEIGHT,
-    GLASS_RADIUS_LARGE, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XLARGE,
-    GLASS_RADIUS_XSMALL, GLASS_TEXT_SIZE, HeadlineSize, IconName, IconSize, IslandMetrics,
-    PlatformStyle, PopupRowMetrics, PopupRowStyle, SurfaceKind, SurfaceMaterial, TOOLBAR_ICON_SIDE,
-    TextSize, TintColor, ToggleState, ToolbarWidgetColors, background_image_rects,
-    concentric_radius, exact_icon_size, frame_content_opacity, frame_image_opacity,
-    git_hosting_provider_icon, glass_highlight, icon_button_icon_side, icon_button_icon_size,
-    icon_button_side, rems_from_px,
+    DialogWidth, ElevationIndex, GLASS_BLUR_RADIUS, GLASS_LINE_HEIGHT, GLASS_RADIUS_LARGE,
+    GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XLARGE, GLASS_RADIUS_XSMALL,
+    GLASS_TEXT_SIZE, HeadlineSize, IconName, IconSize, IslandMetrics, PlatformStyle,
+    PopupRowMetrics, PopupRowStyle, SurfaceKind, SurfaceMaterial, TOOLBAR_ICON_SIDE, TextSize,
+    TintColor, ToggleState, ToolbarWidgetColors, background_image_rects, concentric_radius,
+    exact_icon_size, frame_content_opacity, frame_image_opacity, git_hosting_provider_icon,
+    glass_highlight_for, icon_button_icon_side, icon_button_icon_size, icon_button_side,
+    rems_from_px,
 };
 
 fn hex(hex: u32) -> Hsla {
@@ -1671,13 +1671,13 @@ fn close_button_metrics_header_and_inline() {
     assert_eq!(header.hover_radius, px(10.));
     let inline = CloseButtonSize::Inline.metrics();
     assert_eq!(inline.box_side, px(16.));
-    assert_eq!(inline.icon_side, px(16.));
+    assert_eq!(inline.icon_side, px(14.));
     assert_eq!(inline.hover_radius, px(8.));
-    assert_eq!(CLOSE_BUTTON_HOVER_ALPHA, 0.13);
+    assert_eq!(CLOSE_BUTTON_HOVER_ALPHA, 0.14);
 }
 
 #[test]
-fn popup_row_metrics_list_and_menu() {
+fn popup_row_metrics_list_picker_and_menu() {
     let list = PopupRowMetrics::for_style(PopupRowStyle::List);
     assert_eq!(list.pill_height, px(28.));
     assert_eq!(list.pill_inset_x, px(8.));
@@ -1686,13 +1686,15 @@ fn popup_row_metrics_list_and_menu() {
     assert_eq!(list.content_padding_x, px(8.));
     assert_eq!(list.row_height(), px(28.));
 
-    let menu = PopupRowMetrics::for_style(PopupRowStyle::Menu);
-    assert_eq!(menu.pill_height, px(26.));
-    assert_eq!(menu.pill_inset_x, px(6.));
-    assert_eq!(menu.pill_inset_y, px(1.));
-    assert_eq!(menu.pill_radius, px(6.));
-    assert_eq!(menu.content_padding_x, px(8.));
-    assert_eq!(menu.row_height(), px(28.));
+    for style in [PopupRowStyle::Picker, PopupRowStyle::Menu] {
+        let row = PopupRowMetrics::for_style(style);
+        assert_eq!(row.pill_height, px(28.));
+        assert_eq!(row.pill_inset_x, px(5.));
+        assert_eq!(row.pill_inset_y, px(0.));
+        assert_eq!(row.pill_radius, px(6.));
+        assert_eq!(row.content_padding_x, px(8.));
+        assert_eq!(row.row_height(), px(28.));
+    }
 }
 
 #[test]
@@ -1801,11 +1803,11 @@ fn only_an_inactive_window_dims_its_frame_content() {
 }
 
 #[test]
-fn the_frame_picture_is_as_strong_as_three_layers_of_the_users_picture() {
+fn the_frame_picture_is_as_strong_as_two_layers_of_the_users_picture() {
     for opacity in [0., 0.1, 0.25, 0.5, 0.9, 1.] {
-        let three_layers = (0..3).fold(0., |covered, _| covered + opacity * (1. - covered));
+        let two_layers = (0..2).fold(0., |covered, _| covered + opacity * (1. - covered));
         assert!(
-            (frame_image_opacity(opacity) - three_layers).abs() < 1e-6,
+            (frame_image_opacity(opacity) - two_layers).abs() < 1e-6,
             "at {opacity}"
         );
     }
@@ -1818,17 +1820,16 @@ fn glass_tokens_have_expected_metrics() {
     assert_eq!(GLASS_RADIUS_MEDIUM, px(8.));
     assert_eq!(GLASS_RADIUS_LARGE, px(12.));
     assert_eq!(GLASS_RADIUS_XLARGE, px(16.));
-    assert_eq!(GLASS_BLUR_RADIUS, px(20.));
-    assert_eq!(GLASS_HIGHLIGHT_OPACITY, 0.08);
+    assert_eq!(GLASS_BLUR_RADIUS, px(40.));
     assert_eq!(GLASS_TEXT_SIZE, px(15.));
     assert_eq!(GLASS_LINE_HEIGHT, 1.5);
 }
 
 #[test]
-fn glass_highlight_is_white_with_low_opacity() {
-    let highlight = glass_highlight();
-    assert_eq!(highlight, hsla(0., 0., 1., 0.08));
-    assert!(!highlight.is_transparent());
+fn glass_highlight_is_white_by_appearance() {
+    assert_eq!(glass_highlight_for(false), hsla(0., 0., 1., 0.16));
+    assert_eq!(glass_highlight_for(true), hsla(0., 0., 1., 0.7));
+    assert!(!glass_highlight_for(false).is_transparent());
 }
 
 #[test]

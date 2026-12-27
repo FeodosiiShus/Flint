@@ -2566,7 +2566,7 @@ async fn a_lost_session_that_cannot_be_loaded_shows_its_failure_once(cx: &mut Te
             .filter_map(|entry| match entry {
                 ThreadEntry::Notice {
                     text,
-                    is_error: true,
+                    kind: crate::thread::NoticeKind::Error,
                 } if text.contains("the file is gone") => Some(text.to_string()),
                 _ => None,
             })

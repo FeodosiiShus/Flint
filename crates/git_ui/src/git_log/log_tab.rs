@@ -2,9 +2,12 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1080 lines")
 )]
+mod cached_views;
 mod filters;
 mod persistence;
 mod splitter;
+#[cfg(test)]
+mod splitter_tests;
 
 use git::repository::{GitUser, LogFilter};
 use gpui::{
@@ -17,8 +20,9 @@ use ui::{EmptyState, prelude::*};
 use util::ResultExt as _;
 use workspace::Workspace;
 
-use self::splitter::{DraggedLogSplitter, Splitter, SplitterKind};
-use super::branches_pane::{self, BranchesPane, BranchesPaneEvent};
+use self::cached_views::{cached_pane, cached_stripe};
+use self::splitter::{DraggedLogSplitter, Splitter, SplitterBounds, SplitterKind, SplitterSize};
+use super::branches_pane::{BranchesPane, BranchesPaneEvent};
 use super::changes_browser::{ChangesBrowser, ChangesBrowserEvent};
 use super::commit_details::CommitDetailsPanel;
 use super::commit_table::{CommitTable, CommitTableEvent};
@@ -29,7 +33,6 @@ actions!(git_log, [FocusTextFilter, ShowDetails]);
 
 const KEY_CONTEXT: &str = "GitLog";
 const DIVIDER_RESET_CLICK_COUNT: usize = 2;
-const DIVIDER_RESET_PROPORTION: f32 = 0.5;
 const DETAILS_MINIMUM_SIZE: Pixels = px(20.);
 const TOOLBAR_MINIMUM_SIZE_FACTOR: f32 = 1.5;
 const NO_REPOSITORY_TEXT: &str = "To track changes to code:";
@@ -70,6 +73,7 @@ pub(crate) struct GitLogTab {
     table_repository: Option<Entity<Repository>>,
     title: SharedString,
     toolbar_height: Option<Pixels>,
+    splitter_bounds: SplitterBounds,
     branches_pane: Entity<BranchesPane>,
     filter_toolbar: Entity<LogFilterToolbar>,
     commit_table: Entity<CommitTable>,
@@ -173,6 +177,7 @@ impl GitLogTab {
             table_repository: None,
             title,
             toolbar_height: None,
+            splitter_bounds: SplitterBounds::default(),
             branches_pane,
             filter_toolbar,
             commit_table,
@@ -549,14 +554,14 @@ impl GitLogTab {
             .update(cx, |browser, cx| browser.set_toolbar_height(height, cx));
     }
 
-    fn set_splitter_proportion(
+    fn set_splitter_size(
         &mut self,
         kind: SplitterKind,
-        proportion: f32,
+        size: SplitterSize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let properties = kind.with_proportion(&self.app_properties, proportion);
+        let properties = kind.with_size(&self.app_properties, size);
         self.set_app_properties(properties, PropertiesSource::Frame, window, cx);
     }
 
@@ -571,8 +576,8 @@ impl GitLogTab {
         if dragged.tab != cx.entity_id() || dragged.kind != splitter.kind {
             return;
         }
-        let proportion = splitter.dragged_proportion(event.event.position, event.bounds);
-        self.set_splitter_proportion(splitter.kind, proportion, window, cx);
+        let size = splitter.dragged_size(event.event.position, event.bounds);
+        self.set_splitter_size(splitter.kind, size, window, cx);
     }
 
     fn handle_git_store_event(
@@ -777,9 +782,11 @@ impl GitLogTab {
             first,
             second,
             ui::separator_color(cx),
+            self.splitter_bounds.cell(kind),
             cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() == DIVIDER_RESET_CLICK_COUNT {
-                    this.set_splitter_proportion(kind, DIVIDER_RESET_PROPORTION, window, cx);
+                    let size = kind.reset_size(this.splitter_bounds.get(kind));
+                    this.set_splitter_size(kind, size, window, cx);
                 }
                 cx.stop_propagation();
             }),
@@ -806,22 +813,21 @@ impl GitLogTab {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(self.commit_table.clone()),
+                    .child(cached_pane(self.commit_table.clone().into())),
             )
             .into_any_element();
         let (changes_side, changes_side_minimum) = if self.tab_properties.show_details {
             let details_splitter = Splitter {
                 kind: SplitterKind::Details,
-                proportion: SplitterKind::Details.proportion(&self.app_properties),
-                leading_size: Pixels::ZERO,
+                size: SplitterKind::Details.size(&self.app_properties),
                 first_minimum: changes_minimum,
                 second_minimum: DETAILS_MINIMUM_SIZE,
             };
             (
                 self.render_splitter(
                     details_splitter,
-                    self.changes_browser.clone().into_any_element(),
-                    self.commit_details.clone().into_any_element(),
+                    cached_pane(self.changes_browser.clone().into()).into_any_element(),
+                    cached_pane(self.commit_details.clone().into()).into_any_element(),
                     cx,
                 ),
                 changes_minimum.max(DETAILS_MINIMUM_SIZE),
@@ -830,15 +836,14 @@ impl GitLogTab {
             (
                 div()
                     .size_full()
-                    .child(self.changes_browser.clone())
+                    .child(cached_pane(self.changes_browser.clone().into()))
                     .into_any_element(),
                 changes_minimum,
             )
         };
         let changes_splitter = Splitter {
             kind: SplitterKind::Changes,
-            proportion: SplitterKind::Changes.proportion(&self.app_properties),
-            leading_size: Pixels::ZERO,
+            size: SplitterKind::Changes.size(&self.app_properties),
             first_minimum: Pixels::ZERO,
             second_minimum: changes_side_minimum,
         };
@@ -886,8 +891,8 @@ fn with_frame_app_fields(
     incoming: LogAppProperties,
 ) -> LogAppProperties {
     LogAppProperties {
-        branches_splitter_proportion: current.branches_splitter_proportion,
-        changes_splitter_proportion: current.changes_splitter_proportion,
+        branches_splitter_width: current.branches_splitter_width,
+        changes_splitter_width: current.changes_splitter_width,
         details_splitter_proportion: current.details_splitter_proportion,
         ..incoming
     }
@@ -924,11 +929,11 @@ impl Render for GitLogTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div()
             .id(("git-log-tab", cx.entity_id().as_u64()))
+            .debug_selector(|| "git-log-tab".into())
             .key_context(KEY_CONTEXT)
             .size_full()
             .flex()
-            .flex_row()
-            .bg(cx.theme().colors().editor_background);
+            .flex_row();
         if self.repository.is_none() {
             return root
                 .track_focus(&self.focus_handle)
@@ -942,21 +947,20 @@ impl Render for GitLogTab {
         let content = if self.branches_pane.read(cx).is_expanded() {
             let branches_splitter = Splitter {
                 kind: SplitterKind::Branches,
-                proportion: SplitterKind::Branches.proportion(&self.app_properties),
-                leading_size: branches_pane::TOOLBAR_WIDTH,
+                size: SplitterKind::Branches.size(&self.app_properties),
                 first_minimum: Pixels::ZERO,
                 second_minimum: Pixels::ZERO,
             };
             self.render_splitter(
                 branches_splitter,
-                self.branches_pane.clone().into_any_element(),
+                cached_pane(self.branches_pane.clone().into()).into_any_element(),
                 main_frame,
                 cx,
             )
         } else {
             h_flex()
                 .size_full()
-                .child(self.branches_pane.clone())
+                .child(cached_stripe(self.branches_pane.clone().into()))
                 .child(div().flex_1().min_w_0().h_full().child(main_frame))
                 .into_any_element()
         };
@@ -1048,7 +1052,7 @@ mod tests {
         ));
 
         let current_app = LogAppProperties {
-            branches_splitter_proportion: 0.2,
+            branches_splitter_width: 200.,
             ..LogAppProperties::default()
         };
         let incoming_app = LogAppProperties {
@@ -1057,7 +1061,7 @@ mod tests {
         };
         let merged_app = with_frame_app_fields(&current_app, incoming_app);
         assert!(!merged_app.compact_references);
-        assert_eq!(merged_app.branches_splitter_proportion, 0.2);
+        assert_eq!(merged_app.branches_splitter_width, 200.);
         assert!(shared_app_fields_changed(&current_app, &merged_app));
         assert!(!shared_app_fields_changed(
             &current_app,

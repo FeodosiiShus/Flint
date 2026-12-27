@@ -12,8 +12,8 @@ use gpui::{
 };
 use menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use ui::{
-    ContextMenu, IconPosition, ListItem, PopoverMenu, PopoverMenuHandle, Spinner, SurfaceMotion,
-    Tooltip, prelude::*,
+    ContextMenu, IconPosition, ListItem, PopoverMenu, PopoverMenuHandle, SurfaceMotion, Tooltip,
+    prelude::*,
 };
 use ui_input::InputField;
 use util::ResultExt as _;
@@ -25,6 +25,7 @@ use super::{
         ModelEntry, candidate_text, matched_entries_ranked, model_button_label, provider_for_value,
     },
     omp_panel::OmpTab,
+    pulse::Pulses,
     suggestions::stepped_selection,
 };
 use crate::{
@@ -118,6 +119,7 @@ impl HubTab {
 
 pub(super) struct ModelHub {
     thread: Entity<AgentThread>,
+    pulses: Pulses,
     search: Entity<InputField>,
     tab: HubTab,
     provider: Option<&'static str>,
@@ -127,6 +129,7 @@ pub(super) struct ModelHub {
     providers: Vec<(&'static str, usize)>,
     matches: Vec<ModelEntry>,
     has_inherit_row: bool,
+    has_query: bool,
     selected: usize,
     has_moved: bool,
     is_searching: bool,
@@ -156,7 +159,12 @@ fn input_field_editor(field: &Entity<InputField>, cx: &App) -> Option<Entity<Edi
 }
 
 impl ModelHub {
-    fn new(thread: Entity<AgentThread>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        thread: Entity<AgentThread>,
+        pulses: Pulses,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         thread.update(cx, |thread, cx| {
             thread.refresh_omp_config(cx);
             thread.load_omp_catalog(cx);
@@ -178,6 +186,7 @@ impl ModelHub {
         }
         let mut this = Self {
             thread,
+            pulses,
             search,
             tab: HubTab::Main,
             provider: None,
@@ -187,6 +196,7 @@ impl ModelHub {
             providers: Vec::new(),
             matches: Vec::new(),
             has_inherit_row: false,
+            has_query: false,
             selected: 0,
             has_moved: false,
             is_searching: false,
@@ -341,6 +351,7 @@ impl ModelHub {
         let query = self.query(cx);
         self.has_moved = false;
         self.confirm_when_found = false;
+        self.has_query = !query.is_empty();
         self.has_inherit_row = self.tab == HubTab::Subagents && query.is_empty();
         let pool = (0..self.choices.len()).filter(|index| {
             self.provider.is_none_or(|provider| {
@@ -684,8 +695,8 @@ impl ModelHub {
             .flex_none()
             .w_full()
             .min_w_0()
-            .px(px(6.))
-            .pt(px(6.))
+            .px(px(5.))
+            .pt(px(5.))
             .pb(px(5.))
             .gap(px(4.))
             .border_b_1()
@@ -722,9 +733,12 @@ impl ModelHub {
                 })
                 .when(!is_error, |row| {
                     row.child(
-                        Spinner::new("model-hub-loading")
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
+                        h_flex()
+                            .w(px(16.))
+                            .h(px(16.))
+                            .flex_none()
+                            .justify_center()
+                            .child(self.pulses.spinner(IconSize::Small, Color::Muted, cx)),
                     )
                 })
                 .child(
@@ -925,9 +939,10 @@ impl Render for ModelHub {
                             .flex_none()
                             .w(PROVIDERS_WIDTH)
                             .h_full()
-                            .pl(px(6.))
+                            .pl(px(5.))
                             .pr(px(6.))
-                            .py(px(6.))
+                            .pt(px(6.))
+                            .pb(px(5.))
                             .border_r_1()
                             .border_color(border)
                             .child(providers),
@@ -937,8 +952,10 @@ impl Render for ModelHub {
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .px(px(6.))
-                            .py(px(6.))
+                            .pl(px(5.))
+                            .pr(px(5.))
+                            .pt(px(6.))
+                            .pb(px(5.))
                             .gap(px(6.))
                             .child(self.search.clone())
                             .child(
@@ -947,7 +964,9 @@ impl Render for ModelHub {
                                     .min_w_0()
                                     .min_h_0()
                                     .overflow_hidden()
-                                    .child(rows::column_headings())
+                                    .when(!self.has_query && !self.choices.is_empty(), |this| {
+                                        this.child(rows::column_headings())
+                                    })
                                     .children(empty)
                                     .child(div().flex_1().min_h_0().child(models)),
                             )
@@ -1022,7 +1041,8 @@ impl ComposerArea {
 
     pub(super) fn open_model_hub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let thread = self.thread.clone();
-        let hub = cx.new(|cx| ModelHub::new(thread, window, cx));
+        let pulses = self.pulses.clone();
+        let hub = cx.new(|cx| ModelHub::new(thread, pulses, window, cx));
         let subscription = cx.subscribe_in(&hub, window, |this, _, event, window, cx| {
             this.close_model_hub(*event, window, cx)
         });

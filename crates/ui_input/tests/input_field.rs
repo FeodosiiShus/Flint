@@ -8,8 +8,9 @@
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, IntoElement, Modifiers, ParentElement as _,
-    Pixels, Quad, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, px,
+    App, AppContext as _, Bounds, Context, Entity, Focusable as _, IntoElement, Modifiers,
+    ParentElement as _, Pixels, Quad, Render, Styled as _, TestAppContext, VisualTestContext,
+    Window, div, px,
 };
 use settings::SettingsStore;
 use theme::ActiveTheme as _;
@@ -84,19 +85,14 @@ fn inset_rings(cx: &mut VisualTestContext) -> Vec<gpui::Shadow> {
     })
 }
 
-fn assert_keyboard_focus_ring(cx: &mut VisualTestContext) {
+fn assert_focus_ring(cx: &mut VisualTestContext) {
     let bounds = cx.debug_bounds("INPUT_FIELD").expect("the field");
     assert!(inset_rings(cx).is_empty(), "no ring at rest");
 
     cx.simulate_click(bounds.center(), Modifiers::none());
     render(cx);
-    assert!(inset_rings(cx).is_empty(), "no ring after a click");
-
-    cx.simulate_keystrokes("f12");
-    cx.update(|window, cx| window.focus_next(cx));
-    render(cx);
     let rings = inset_rings(cx);
-    assert_eq!(rings.len(), 1, "one ring with the keyboard");
+    assert_eq!(rings.len(), 1, "one ring after a click");
     let ring = rings[0];
     let scale = cx.update(|window, _| window.scale_factor());
     assert_eq!(ring.element_bounds.map(|value| px(value.0 / scale)), bounds);
@@ -108,6 +104,10 @@ fn assert_keyboard_focus_ring(cx: &mut VisualTestContext) {
         ring.color,
         cx.update(|_, cx| cx.theme().colors().border_focused)
     );
+
+    cx.update(|window, cx| window.blur(cx));
+    render(cx);
+    assert!(inset_rings(cx).is_empty(), "no ring when blurred");
 }
 
 #[gpui::test]
@@ -161,7 +161,7 @@ fn a_label_stands_4_px_above_and_an_error_4_px_below(cx: &mut TestAppContext) {
     let (quads, _) = field_quads(cx, bounds);
     let border_quad = quads
         .iter()
-        .find(|quad| quad.border_widths.top.0 > 0.)
+        .find(|quad| quad.border_widths.top.0 > 0. && quad.border_color.a > 0.)
         .expect("the field paints its error border");
     assert_eq!(border_quad.border_color, error_color.opacity(0.8));
 }
@@ -170,7 +170,7 @@ fn a_label_stands_4_px_above_and_an_error_4_px_below(cx: &mut TestAppContext) {
 fn a_focused_field_paints_a_2_px_ring_inside_its_edge(cx: &mut TestAppContext) {
     let (_, cx) = open(cx, |window, cx| InputField::new(window, cx, "Name"));
     render(cx);
-    assert_keyboard_focus_ring(cx);
+    assert_focus_ring(cx);
 }
 
 #[gpui::test]
@@ -179,7 +179,7 @@ fn a_focused_multiline_field_paints_a_2_px_ring_inside_its_edge(cx: &mut TestApp
         InputField::new(window, cx, "Message").lines(1..=3)
     });
     render(cx);
-    assert_keyboard_focus_ring(cx);
+    assert_focus_ring(cx);
 }
 
 #[gpui::test]
@@ -233,4 +233,105 @@ fn a_multiline_field_grows_to_its_limit_and_then_scrolls(cx: &mut TestAppContext
     let text = cx.debug_bounds("INPUT_FIELD_TEXT").expect("the text");
     assert_eq!(text.size.height, px(60.));
     assert_eq!(field.read_with(cx, |field, cx| field.text(cx)), overflow);
+}
+
+#[gpui::test]
+fn a_hint_stands_4_px_under_the_field_in_small_placeholder_text(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx, |window, cx| {
+        InputField::new(window, cx, "Optional")
+            .label("Name")
+            .hint("Shown in the title row.")
+    });
+    render(cx);
+    let field = cx.debug_bounds("INPUT_FIELD").expect("the field");
+    let hint = cx.debug_bounds("INPUT_FIELD_HINT").expect("the hint");
+    assert_eq!(hint.top() - field.bottom(), px(4.));
+    assert!(hint.size.height >= px(18.));
+}
+
+#[gpui::test]
+fn the_line_range_can_change_after_creation(cx: &mut TestAppContext) {
+    let (field, cx) = open(cx, |window, cx| {
+        InputField::new(window, cx, "Message").lines(1..=3)
+    });
+    render(cx);
+    let height = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("INPUT_FIELD")
+            .expect("the field")
+            .size
+            .height
+    };
+    assert_eq!(height(cx), px(28.));
+    field.update(cx, |field, cx| field.set_lines(3..=3, cx));
+    render(cx);
+    assert_eq!(height(cx), px(68.));
+}
+
+#[gpui::test]
+fn a_light_field_paints_a_5_percent_light_fill(cx: &mut TestAppContext) {
+    let (_, cx) = open(cx, |window, cx| InputField::new(window, cx, "Name"));
+    cx.update(|_, cx| {
+        let mut theme = cx.theme().as_ref().clone();
+        theme.appearance = theme::Appearance::Light;
+        theme::GlobalTheme::update_theme(cx, std::sync::Arc::new(theme));
+    });
+    render(cx);
+    let bounds = cx.debug_bounds("INPUT_FIELD").expect("the field");
+    let fill = cx.update(|_, cx| ui::light_fill(0.05, cx));
+    let (quads, _) = field_quads(cx, bounds);
+    assert!(
+        quads
+            .iter()
+            .any(|quad| quad.background.as_solid() == Some(fill)),
+        "the field paints the 5 % fill in a light theme"
+    );
+}
+
+#[gpui::test]
+fn an_error_and_the_focus_ring_show_together(cx: &mut TestAppContext) {
+    let (field, cx) = open(cx, |window, cx| InputField::new(window, cx, "Name"));
+    render(cx);
+    let bounds = cx.debug_bounds("INPUT_FIELD").expect("the field");
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    render(cx);
+    assert_eq!(inset_rings(cx).len(), 1, "one ring after a click");
+
+    let error_color = cx.update(|_, cx| ui::danger_color(cx));
+    field.update(cx, |field, cx| field.set_error(Some("Required"), cx));
+    render(cx);
+    assert_eq!(inset_rings(cx).len(), 1, "the error does not hide the ring");
+    let (quads, _) = field_quads(cx, bounds);
+    let border = quads
+        .iter()
+        .find(|quad| quad.border_widths.top.0 > 0. && quad.border_color.a > 0.)
+        .expect("the error outline");
+    assert_eq!(border.border_color, error_color.opacity(0.8));
+}
+
+#[gpui::test]
+fn a_disabled_field_is_read_only_and_shows_disabled_text(cx: &mut TestAppContext) {
+    let (field, cx) = open(cx, |window, cx| InputField::new(window, cx, "Name"));
+    field.update(cx, |field, cx| field.set_disabled(true, cx));
+    render(cx);
+    let editor = field.read_with(cx, |field, _| {
+        field
+            .editor()
+            .as_any()
+            .downcast_ref::<Entity<editor::Editor>>()
+            .expect("the editor behind the field")
+            .clone()
+    });
+    assert!(editor.read_with(cx, |editor, cx| editor.read_only(cx)));
+    let text_color = editor.update(cx, |editor, cx| editor.style(cx).text.color);
+    assert_eq!(
+        text_color,
+        cx.update(|_, cx| cx.theme().colors().text_disabled)
+    );
+
+    let focus = field.read_with(cx, |field, cx| field.focus_handle(cx));
+    cx.update(|window, cx| window.focus(&focus, cx));
+    cx.run_until_parked();
+    cx.simulate_input("x");
+    assert_eq!(field.read_with(cx, |field, cx| field.text(cx)), "");
+    assert!(inset_rings(cx).is_empty(), "no ring when disabled");
 }

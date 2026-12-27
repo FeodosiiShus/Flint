@@ -51,7 +51,7 @@ impl Component for ScrollbarExample {
     }
 
     fn description() -> &'static str {
-        "6 px wide. Shows while scrolling, or always if the system does so, as here."
+        "6 px wide, 10 px under the mouse. Shows while scrolling, or always if the system does so, as here."
     }
 
     fn preview(window: &mut Window, cx: &mut App) -> AnyElement {

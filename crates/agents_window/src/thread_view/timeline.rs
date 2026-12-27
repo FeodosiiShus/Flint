@@ -25,8 +25,8 @@ use gpui::{
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use theme::ActiveTheme as _;
 use ui::{
-    DiffStat, GLASS_RADIUS_LARGE, GLASS_RADIUS_XSMALL, ScrollableHandle, WithScrollbar as _,
-    prelude::*, right_click_menu,
+    GLASS_RADIUS_LARGE, GLASS_RADIUS_XSMALL, ScrollableHandle, WithScrollbar as _, prelude::*,
+    right_click_menu,
 };
 use util::paths::PathWithPosition;
 
@@ -34,7 +34,7 @@ use super::{
     TextMetrics,
     attachments::{sent_images, shown_text},
     child_session_view::{OpenedSubagent, SubagentClocks},
-    code_blocks::{MAX_SHOWN_LINES, PreparedOutput, copyable, render_output},
+    code_blocks::{MAX_SHOWN_LINES, PreparedOutput, copy_button, copyable, render_output},
     file_cards,
     format::{format_duration, thought_preview},
     links::{self, LinkMenu, NamedFiles},
@@ -49,10 +49,11 @@ use super::{
 use crate::{
     RetrySession, design,
     harness::Harness,
+    shell_environment,
     text_style::{AgentText, StyledAgentText as _, markdown_style},
     thread::{
-        AgentFile, AgentThread, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus, ToolEntry,
-        ToolOutput,
+        AgentFile, AgentThread, NoticeKind, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus,
+        ToolEntry, ToolOutput,
         keywords::{self, KeywordLetter},
     },
 };
@@ -60,8 +61,10 @@ use crate::{
 mod attached;
 mod chevron;
 mod notices;
+mod reveal;
 mod sizes;
 mod status_icon;
+mod step_line;
 mod subagent_progress;
 pub(super) use status_icon::state_icon;
 pub(super) use subagent_progress::render_progress;
@@ -638,7 +641,7 @@ impl Timeline {
             }
             Some(ThreadEntry::Notice {
                 text,
-                is_error: false,
+                kind: NoticeKind::Info,
             }) if text.starts_with("Background job ") => {
                 let count = self.notices_sent.entry(text.clone()).or_default();
                 let ordinal = *count;
@@ -1051,53 +1054,6 @@ impl Timeline {
             .map(|(_, markdown)| markdown)
     }
 
-    pub(super) fn row_in_sight(&self, row: usize) -> bool {
-        let list = self.shown_list();
-        let viewport = list.viewport_bounds();
-        let visible_bottom = viewport.bottom() - self.bottom_inset.get();
-        list.bounds_for_item(row)
-            .is_some_and(|bounds| bounds.bottom() > viewport.top() && bounds.top() < visible_bottom)
-    }
-
-    pub(super) fn reveal_text(&mut self, row: usize, source_index: usize, cx: &mut Context<Self>) {
-        let key = self.row_key(row);
-        let should_open = self.opened.is_none()
-            && match self.thread.read(cx).shown_entries().get(row) {
-                Some(ThreadEntry::User { .. }) => self
-                    .messages
-                    .get(row)
-                    .and_then(Option::as_ref)
-                    .is_some_and(|message| message.is_long && !message.is_open),
-                Some(ThreadEntry::Tool(tool)) if tool.kind == ToolKind::SwitchMode => {
-                    let key = EntryKey::Tool(tool.id.clone());
-                    self.card_texts.contains_key(&(key.clone(), CardPart::Plan))
-                        && !self.is_expanded(&key, false)
-                }
-                _ => false,
-            };
-        if should_open && let Some(key) = key {
-            self.disclosed.insert(key.clone(), true);
-            if matches!(key, EntryKey::User { .. })
-                && let Some(message) = self.messages.get_mut(row).and_then(Option::as_mut)
-            {
-                message.is_open = true;
-            }
-            self.list.remeasure_items(row..row + 1);
-            self.sync_row(row, cx);
-        }
-        if !self.row_in_sight(row) {
-            self.scroll_to_row(row, cx);
-        } else {
-            self.shown_list().pause_following_tail();
-            cx.notify();
-        }
-        if let Some(markdown) = self.searchable_markdown(row, cx) {
-            markdown.update(cx, |markdown, cx| {
-                markdown.request_scroll_to_source_index_at_top(source_index, cx)
-            });
-        }
-    }
-
     pub(super) fn scroll_to_tool(&mut self, id: &str, cx: &mut Context<Self>) {
         let row = self
             .thread
@@ -1378,104 +1334,6 @@ impl Timeline {
         Some((words, elapsed))
     }
 
-    fn render_step_line(
-        &self,
-        index: usize,
-        rows: Range<usize>,
-        selector: String,
-        id: SharedString,
-        key: Option<EntryKey>,
-        is_open: bool,
-        location: Option<PathWithPosition>,
-        note: Option<AnyElement>,
-        cx: &Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        let colors = cx.theme().colors();
-        let group = SharedString::from(format!("step-line-{id}"));
-        let icon = if is_open {
-            IconName::ChevronDown
-        } else {
-            IconName::ChevronRight
-        };
-        let inner = match self.live_line(&rows, cx) {
-            Some((words, elapsed)) => h_flex()
-                .debug_selector(|| "thread-live-step".into())
-                .gap(px(6.))
-                .items_center()
-                .min_w_0()
-                .child(
-                    h_flex()
-                        .w(px(16.))
-                        .h(px(16.))
-                        .flex_none()
-                        .justify_center()
-                        .items_center()
-                        .child(self.pulses.spinner(IconSize::Small, Color::Muted, cx)),
-                )
-                .child(
-                    div()
-                        .agent_text(AgentText::Message, cx)
-                        .min_w_0()
-                        .truncate()
-                        .child(words),
-                )
-                .when(elapsed >= SHORTEST_SHOWN_THOUGHT, |this| {
-                    this.child(
-                        Label::new(format_duration(elapsed))
-                            .size(LabelSize::Default)
-                            .color(Color::Placeholder)
-                            .flex_none(),
-                    )
-                })
-                .child(chevron::step_chevron(
-                    group.clone(),
-                    icon,
-                    colors.text_muted,
-                    colors.text,
-                ))
-                .into_any_element(),
-            None => {
-                let thread = self.thread.read(cx);
-                let line = steps::line_text(thread.shown_entries(), rows, &thread.directory);
-                let words = self.render_step_words(index, &line, location.as_ref(), cx);
-                h_flex()
-                    .gap(px(6.))
-                    .items_center()
-                    .min_w_0()
-                    .child(words)
-                    .children(line.counts.map(|(added, removed)| {
-                        div().flex_none().child(
-                            DiffStat::new(("step-diff-counts", index), added, removed)
-                                .label_size(LabelSize::Default),
-                        )
-                    }))
-                    .children(note)
-                    .child(chevron::step_chevron(
-                        group.clone(),
-                        icon,
-                        colors.text_muted,
-                        colors.text,
-                    ))
-                    .into_any_element()
-            }
-        };
-        h_flex()
-            .id(id)
-            .group(group)
-            .debug_selector(move || selector)
-            .w_full()
-            .min_w_0()
-            .gap(px(6.))
-            .items_center()
-            .cursor_pointer()
-            .text_color(colors.text_muted)
-            .hover(|style| style.text_color(colors.text))
-            .when_some(key, |this, key| {
-                this.on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, is_open, cx)))
-            })
-            .child(inner)
-    }
-
     fn render_step_words(
         &self,
         index: usize,
@@ -1605,17 +1463,6 @@ impl Timeline {
         }
     }
 
-    fn render_thought_body(&self, index: usize, text: &str, cx: &Context<Self>) -> AnyElement {
-        let content = self.thought_content(index, text, cx);
-        on_rail(
-            v_flex().w_full().min_w_0().pb(px(8.)).child(content),
-            ui::separator_color(cx),
-        )
-        .debug_selector(move || format!("thread-thought-body-{index}"))
-        .mt(px(4.))
-        .into_any_element()
-    }
-
     fn render_thought_single(&self, index: usize, text: &str, cx: &Context<Self>) -> AnyElement {
         let own_key = self.row_key(index);
         let opened = own_key
@@ -1703,7 +1550,7 @@ impl Timeline {
             .child(icon)
             .child(div().flex_1().min_w_0().child(label))
             .children(detail);
-        let body = opened.then(|| self.render_thought_body(index, text, cx));
+        let body = opened.then(|| self.open_thought(index, text, cx).pt(px(4.)));
         v_flex()
             .w_full()
             .min_w_0()
@@ -1755,7 +1602,9 @@ impl Timeline {
             ThreadEntry::Thought { text, duration, .. } => {
                 self.render_thought_step_row(index, text, *duration, cx)
             }
-            ThreadEntry::Notice { text, is_error } => render_notice_row(index, text, *is_error, cx),
+            ThreadEntry::Notice { text, kind } => {
+                render_notice_row(index, text, *kind, &self.pulses, cx)
+            }
             ThreadEntry::User { .. }
             | ThreadEntry::Assistant { .. }
             | ThreadEntry::TurnEnd(_)
@@ -1919,23 +1768,38 @@ impl Timeline {
                         }))
                         .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
                 });
+                let group = SharedString::from(format!("user-row-{index}"));
                 let bubble = has_text.then(|| {
-                    ui::raised_card(design::BUBBLE_RADIUS, cx)
-                        .border_color(gpui::transparent_black())
-                        .debug_selector(move || format!("thread-bubble-{index}"))
-                        .min_w_0()
+                    let copied = text.clone();
+                    div()
+                        .relative()
                         .w_full()
-                        .px(px(14.))
-                        .py(px(10.))
-                        .agent_text(AgentText::Message, cx)
-                        .text_color(design::message_color(cx))
-                        .child(body)
-                        .children(toggle)
+                        .min_w_0()
+                        .child(
+                            ui::raised_card(design::BUBBLE_RADIUS, cx)
+                                .border_0()
+                                .debug_selector(move || format!("thread-bubble-{index}"))
+                                .min_w_0()
+                                .w_full()
+                                .px(px(14.))
+                                .py(px(10.))
+                                .agent_text(AgentText::Message, cx)
+                                .text_color(design::message_color(cx))
+                                .child(body)
+                                .children(toggle),
+                        )
+                        .child(
+                            div().absolute().top(px(10.)).right_full().mr(px(8.)).child(
+                                copy_button(("copy-user", index), copied)
+                                    .visible_on_hover(group.clone()),
+                            ),
+                        )
                 });
                 v_flex()
                     .w_full()
                     .min_w_0()
                     .items_end()
+                    .group(group)
                     .when(has_text, |this| this.pb(px(8.)))
                     .child(
                         v_flex()
@@ -1974,7 +1838,9 @@ impl Timeline {
             ThreadEntry::TurnEnd(stats) => self
                 .render_turn_footer(index, Some(stats), cx)
                 .unwrap_or_else(|| gpui::Empty.into_any_element()),
-            ThreadEntry::Notice { text, is_error } => render_notice_row(index, text, *is_error, cx),
+            ThreadEntry::Notice { text, kind } => {
+                render_notice_row(index, text, *kind, &self.pulses, cx)
+            }
         }
     }
 
@@ -1991,9 +1857,6 @@ impl Timeline {
             ThreadStatus::Closed(reason) => {
                 Some(render_failure(reason.clone(), FailureKind::Closed, cx))
             }
-            ThreadStatus::Idle if thread.shown_entries().is_empty() => {
-                Some(render_empty(thread.harness))
-            }
             _ => None,
         }
     }
@@ -2001,6 +1864,12 @@ impl Timeline {
     /// The placeholder while the agent starts: a few lines where its first answer will be, breathing
     /// unless the user asked macOS to reduce motion.
     fn render_starting(&self, harness: Harness, cx: &App) -> AnyElement {
+        let thread = self.thread.read(cx);
+        let label: SharedString = if !thread.has_agent_command() && shell_environment::is_slow(cx) {
+            "Waiting for your shell to start…".into()
+        } else {
+            format!("Starting {}…", harness.name()).into()
+        };
         let fill = ui::raised_fill(cx);
         let lines = [0.92, 0.78, 0.55].into_iter().map(|width| {
             self.pulses
@@ -2013,7 +1882,7 @@ impl Timeline {
             .w_full()
             .gap(px(8.))
             .child(
-                Label::new(format!("Starting {}…", harness.name()))
+                Label::new(label)
                     .size(LabelSize::Small)
                     .color(Color::Placeholder),
             )
@@ -2092,6 +1961,12 @@ impl Render for Timeline {
         if let Some(subagent) = self.render_opened_subagent(window, cx) {
             return timeline.child(subagent);
         }
+        let empty_harness = {
+            let thread = self.thread.read(cx);
+            (thread.shown_entries().is_empty() && matches!(thread.status, ThreadStatus::Idle))
+                .then_some(thread.harness)
+        };
+        let bottom_inset = self.bottom_inset.get();
         timeline
             .child(
                 list(
@@ -2105,6 +1980,20 @@ impl Render for Timeline {
                 .min_h_0()
                 .pb(self.bottom_inset.get()),
             )
+            .when_some(empty_harness, |this, harness| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .bottom(bottom_inset)
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .child(render_empty(harness)),
+                )
+            })
             .child(self.render_scrollbar("thread-scrollbar", self.list.clone(), window, cx))
     }
 }
@@ -2208,6 +2097,7 @@ fn render_failure(reason: SharedString, kind: FailureKind, cx: &App) -> AnyEleme
         FailureKind::Closed => (ui::raised_fill(cx), IconName::Info, Color::Muted),
     };
     ui::flat_card(GLASS_RADIUS_LARGE, cx)
+        .border_0()
         .v_flex()
         .debug_selector(|| "thread-failure".into())
         .w_full()
@@ -2333,6 +2223,7 @@ fn thought_style(window: &Window, cx: &App) -> MarkdownStyle {
 fn task_style(window: &Window, cx: &App) -> MarkdownStyle {
     let mut style = markdown_style(AgentText::Message, window, cx);
     style.base_text_style.color = cx.theme().colors().text_muted;
+    style.heading_level_metrics = None;
     if let Some(levels) = &mut style.heading_level_styles {
         for level in [
             &mut levels.h1,

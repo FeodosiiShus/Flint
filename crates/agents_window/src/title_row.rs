@@ -1,5 +1,7 @@
 use super::*;
-use ui::{ActionGroup, ActionGroupButton, RowTitle, TITLE_ROW_EDGE_PADDING, TITLE_ROW_MIN_GAP};
+use ui::{
+    ActionGroup, ActionGroupButton, RowTitle, TITLE_ROW_EDGE_PADDING, TITLE_ROW_MIN_GAP, Tooltip,
+};
 
 /// What the panel beside the conversation of `view` shows: whether it is open, and whether the
 /// folder's files are in it.
@@ -174,7 +176,7 @@ impl AgentsWindow {
                         .ok();
                 }
             });
-        let browse = button("browse-session-files", IconName::FolderOpen, "Browse Files")
+        let browse = button("browse-session-files", IconName::Folder, "Browse Files")
             .toggle_state(files_shown)
             .tooltip(Tooltip::text("Browse Files"))
             .on_click(move |_, window, cx| {
@@ -206,7 +208,6 @@ impl AgentsWindow {
             .child(named("toggle-review", review))
             .child(named("browse-session-files", browse))
             .child(named("open-session-folder", open))
-            .line()
             .child(named("close-session", close));
         Some(
             keeps_the_window_still(div())

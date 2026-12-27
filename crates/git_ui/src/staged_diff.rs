@@ -45,7 +45,7 @@ impl DiffHunkRenderer for StagedDiffHunkRenderer {
         status: &DiffHunkStatus,
         hunk_range: Range<editor::Anchor>,
         _is_created_file: bool,
-        line_height: Pixels,
+        _line_height: Pixels,
         editor: &Entity<Editor>,
         _window: &mut Window,
         cx: &mut App,
@@ -59,7 +59,6 @@ impl DiffHunkRenderer for StagedDiffHunkRenderer {
         let hunk_range_for_next = hunk_range.clone();
         let hunk_range_for_prev = hunk_range.clone();
         hunk_controls(
-            line_height,
             cx,
             vec![
                 stage_toggle_button(false, row, status, hunk_range, editor),
@@ -81,6 +80,11 @@ pub struct StagedDiff {
 }
 
 impl StagedDiff {
+    #[cfg(test)]
+    pub(crate) fn editor(&self, cx: &App) -> Entity<SplittableEditor> {
+        self.diff.read(cx).editor().clone()
+    }
+
     pub(crate) fn register(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         let _ = workspace;
         workspace::register_serializable_item::<Self>(cx);
@@ -171,10 +175,6 @@ impl StagedDiff {
             workspace: workspace.downgrade(),
             _diff_event_subscription: diff_event_subscription,
         }
-    }
-
-    pub(crate) fn editor(&self, cx: &App) -> Entity<SplittableEditor> {
-        self.diff.read(cx).editor().clone()
     }
 
     fn button_states(&self, cx: &App) -> ButtonStates {
@@ -796,6 +796,75 @@ mod tests {
                 DiffBase::Staged
             );
         });
+    }
+
+    #[gpui::test]
+    async fn staged_toolbar_shows_narrow_actions_only_for_a_narrow_pane(cx: &mut TestAppContext) {
+        use gpui::Pixels;
+        use std::{cell::Cell, rc::Rc};
+
+        struct Probe {
+            room: Rc<Cell<Pixels>>,
+            pane: Entity<workspace::Pane>,
+        }
+
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(self.room.get()).h_full().child(self.pane.clone())
+            }
+        }
+
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/project"), json!({ ".git": {}, "foo.txt": "a\n" }))
+            .await;
+        fs.set_head_and_index_for_repo(
+            Path::new(path!("/project/.git")),
+            &[("foo.txt", "a\n".to_string())],
+        );
+        let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace =
+            multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+        workspace.update_in(cx, |workspace, window, cx| {
+            StagedDiff::deploy_at(workspace, window, cx);
+        });
+        cx.run_until_parked();
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let toolbar = cx.new_window_entity(|_, cx| StagedDiffToolbar::new(cx));
+        let pane_toolbar = pane.read_with(cx, |pane, _| pane.toolbar().clone());
+        pane_toolbar.update_in(cx, |pane_toolbar, window, cx| {
+            pane_toolbar.add_item(toolbar, window, cx);
+        });
+        let room = Rc::new(Cell::new(px(420.)));
+        let probe = cx.replace_root_view(|_, _| Probe {
+            room: room.clone(),
+            pane: pane.clone(),
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("staged-diff-more-actions-trigger")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("staged-diff-wide-actions").is_none());
+
+        room.set(px(900.));
+        probe.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("staged-diff-wide-actions").is_some());
+        assert!(
+            cx.debug_bounds("staged-diff-more-actions-trigger")
+                .is_none()
+        );
     }
 
     #[gpui::test]

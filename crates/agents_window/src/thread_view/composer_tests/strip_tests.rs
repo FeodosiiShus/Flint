@@ -285,7 +285,8 @@ async fn the_line_under_the_composer_shows_folder_branch_and_limits_with_details
         "the speed is in the details: {details:?}"
     );
     hover(cx, "footer-quota");
-    assert_bounds(cx, "SURFACE-Tooltip");
+    assert_bounds(cx, "SURFACE-Popup");
+    assert_bounds(cx, "usage-card");
 }
 
 #[gpui::test]

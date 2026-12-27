@@ -70,11 +70,10 @@ impl Clickable for SidebarButton {
     }
 }
 
-/// The colour of what stands on a button at the foot of a sidebar. Dark themes say that what it
-/// opens is open with the strong text colour, not by the fill alone, which hardly shows over a
-/// background picture.
+/// The colour of what stands on a button at the foot of a sidebar. What it opens is open with the
+/// strong text colour, not by the fill alone, which hardly shows over a background picture.
 pub fn sidebar_button_color(open: bool, cx: &App) -> Color {
-    if open && !cx.theme().appearance().is_light() {
+    if open {
         Color::Custom(strong_text(cx))
     } else {
         Color::Muted

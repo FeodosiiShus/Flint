@@ -39,8 +39,8 @@ use git::{
 };
 use gpui::{
     Action, AnyElement, AnyView, AsyncWindowContext, DismissEvent, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, MouseButton, Pixels, PromptLevel, Subscription, Task, TaskExt,
-    WeakEntity, actions,
+    FocusHandle, Focusable, MouseButton, Pixels, PromptButton, PromptLevel, Subscription, Task,
+    TaskExt, WeakEntity, actions,
 };
 use itertools::Itertools;
 use language::{Buffer, BufferEvent, File};
@@ -105,7 +105,7 @@ fn prompt<T>(
 where
     T: IntoEnumIterator + VariantNames + 'static,
 {
-    let rx = window.prompt(PromptLevel::Info, msg, detail, T::VARIANTS, cx);
+    let rx = window.prompt(PromptLevel::Warning, msg, detail, T::VARIANTS, cx);
     cx.spawn(async move |_| Ok(T::iter().nth(rx.await?).unwrap()))
 }
 
@@ -1128,8 +1128,14 @@ impl GitPanel {
         let Some(active_repository) = self.active_repository.clone() else {
             return None;
         };
-        let error_spawn = |message, window: &mut Window, cx: &mut App| {
-            let prompt = window.prompt(PromptLevel::Warning, message, None, &["OK"], cx);
+        let error_spawn = |title, detail, window: &mut Window, cx: &mut App| {
+            let prompt = window.prompt(
+                PromptLevel::Warning,
+                title,
+                detail,
+                &[PromptButton::ok("OK")],
+                cx,
+            );
             cx.spawn(async move |_| {
                 prompt.await.ok();
             })
@@ -1138,7 +1144,8 @@ impl GitPanel {
 
         if self.has_unstaged_conflicts() {
             error_spawn(
-                "There are still conflicts. You must stage these before committing",
+                "There are still conflicts",
+                Some("You must stage these before committing"),
                 window,
                 cx,
             );
@@ -1191,7 +1198,7 @@ impl GitPanel {
                     .iter()
                     .any(|status_entry| !status_entry.status.is_created());
             if !has_tracked_changes && !options.amend && !self.has_merge_to_conclude(cx) {
-                error_spawn("No changes to commit", window, cx);
+                error_spawn("No changes to commit", None, window, cx);
                 return None;
             }
         }
@@ -1333,8 +1340,8 @@ impl GitPanel {
                 #[derive(strum::EnumIter, strum::VariantNames)]
                 #[strum(serialize_all = "title_case")]
                 enum CancelUncommit {
-                    Uncommit,
                     Cancel,
+                    Uncommit,
                 }
                 let detail = format!(
                     "This commit was already pushed to {}.",
@@ -2372,11 +2379,10 @@ impl GitPanel {
 
             let status_toast = StatusToast::new(message, cx, move |this, _cx| {
                 use remote_output::SuccessStyle::*;
-                let this = this.icon(
-                    Icon::new(IconName::GitBranch)
-                        .size(IconSize::Small)
-                        .color(Color::Muted),
-                );
+                let this = this.severity(match style {
+                    Toast => Severity::Info,
+                    ToastWithLog { .. } => Severity::Success,
+                });
                 match style {
                     Toast => this,
                     ToastWithLog { output } => this.action("View Log", move |window, cx| {
@@ -2481,6 +2487,7 @@ impl GitPanel {
                         true,
                         self.pending_remote_operation,
                         self.remote_action_menu_handle.clone(),
+                        cx,
                     ))
                 })
                 .into_any_element(),

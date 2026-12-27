@@ -1,5 +1,5 @@
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
-use gpui::{AnyElement, Context, SharedString, Window};
+use gpui::{AnyElement, App, Context, Pixels, RenderOnce, ScrollHandle, SharedString, Window};
 use theme::ActiveTheme as _;
 use ui::{DiffStat, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, Tooltip, prelude::*};
 use util::paths::PathWithPosition;
@@ -16,10 +16,66 @@ use super::{
 };
 use crate::{design, thread::ToolEntry};
 
+const PLAN_MAX_HEIGHT: Pixels = px(360.);
+const BODY_MAX_HEIGHT: Pixels = px(240.);
+
+#[derive(IntoElement)]
+struct VerticalScroll {
+    id: SharedString,
+    max_height: Pixels,
+    content: AnyElement,
+}
+
+impl RenderOnce for VerticalScroll {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let handle = window.use_keyed_state(
+            SharedString::from(format!("scroll-{}", self.id)),
+            cx,
+            |_, _| ScrollHandle::new(),
+        );
+        let handle = handle.read(cx).clone();
+        let stopper = handle.clone();
+        div()
+            .id(SharedString::from(format!("scroll-area-{}", self.id)))
+            .w_full()
+            .min_w_0()
+            .max_h(self.max_height)
+            .overflow_y_scroll()
+            .track_scroll(&handle)
+            .on_scroll_wheel(move |_, _, cx| {
+                if stopper.max_offset().y > px(0.) {
+                    cx.stop_propagation();
+                }
+            })
+            .child(self.content)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ToolHeaderStyle {
     TopLevel,
     Rail,
+}
+
+fn plan_card(index: usize, tool: &ToolEntry, plan: impl IntoElement, cx: &App) -> Div {
+    div()
+        .debug_selector(move || format!("thread-plan-{index}"))
+        .w_full()
+        .min_w_0()
+        .rounded(GLASS_RADIUS_MEDIUM)
+        .bg(cx.theme().colors().editor_background)
+        .overflow_hidden()
+        .child(VerticalScroll {
+            id: SharedString::from(format!("plan-{}", tool.id)),
+            max_height: PLAN_MAX_HEIGHT,
+            content: div()
+                .w_full()
+                .min_w_0()
+                .px(px(16.))
+                .py(px(12.))
+                .child(plan)
+                .into_any_element(),
+        })
 }
 
 impl Timeline {
@@ -76,6 +132,7 @@ impl Timeline {
         let plan = (tool.kind == ToolKind::SwitchMode)
             .then(|| self.card_text(key, CardPart::Plan, cx))
             .flatten();
+        let has_plan = plan.is_some();
         // The subagents' own view says more than the call's body.
         let sections = prepared
             .sections
@@ -84,11 +141,11 @@ impl Timeline {
         // A question says above the box what is in it, unless the box holds just the command.
         let is_shown_by_box = summary.command;
         let body = sections.map(|sections| {
-            v_flex()
+            let content = v_flex()
                 .debug_selector(move || format!("thread-tool-body-{index}"))
                 .w_full()
                 .min_w_0()
-                .gap(px(8.))
+                .gap(px(12.))
                 // The command of a question is opaque, so that the warmth of its card stays out.
                 .when(
                     needs_answer && !cx.theme().appearance().is_light(),
@@ -105,13 +162,7 @@ impl Timeline {
                         .border_color(ui::separator_color(cx))
                 })
                 .map(|this| match plan {
-                    Some(plan) => this.child(
-                        div()
-                            .debug_selector(move || format!("thread-plan-{index}"))
-                            .w_full()
-                            .min_w_0()
-                            .child(plan),
-                    ),
+                    Some(plan) => this.child(plan_card(index, tool, plan, cx)),
                     None => this.children(render_sections(
                         &format!("tool-{}", tool.id),
                         sections,
@@ -122,7 +173,17 @@ impl Timeline {
                         window,
                         cx,
                     )),
-                })
+                });
+            if has_plan {
+                content.into_any_element()
+            } else {
+                VerticalScroll {
+                    id: SharedString::from(format!("body-{}", tool.id)),
+                    max_height: BODY_MAX_HEIGHT,
+                    content: content.into_any_element(),
+                }
+                .into_any_element()
+            }
         });
         let card = match question {
             Some(title) => {
@@ -139,7 +200,7 @@ impl Timeline {
                     || command_box(summary.label.clone(), cx).into_any_element(),
                     IntoElement::into_any_element,
                 );
-                design::question_card(cx)
+                design::approval_card(cx)
                     .child(
                         question_header(title, None, cx)
                             .debug_selector(move || format!("thread-tool-header-{index}")),
@@ -227,7 +288,7 @@ impl Timeline {
                 .debug_selector(move || format!("thread-tool-body-{index}"))
                 .w_full()
                 .min_w_0()
-                .gap(px(8.))
+                .gap(px(12.))
                 .pb(px(8.))
                 .children(render_sections(
                     &format!("tool-{}", tool.id),
@@ -324,12 +385,10 @@ impl Timeline {
             Label::new(summary.label.clone())
                 .size(LabelSize::Default)
                 .buffer_font(cx)
-                .color(Color::Muted)
                 .truncate()
         } else {
             Label::new(summary.label.clone())
                 .size(LabelSize::Default)
-                .color(Color::Muted)
                 .truncate()
         };
         let label = match &summary.location {
@@ -343,6 +402,8 @@ impl Timeline {
             .w_full()
             .min_w_0()
             .gap(px(8.))
+            .text_color(colors.text_muted)
+            .hover(|style| style.text_color(colors.text))
             .map(|this| {
                 if is_rail {
                     this.min_h(px(28.))
@@ -443,7 +504,7 @@ impl Timeline {
                 .into_any_element(),
             ToolCallStatus::Failed if tool.failure.is_none() => Icon::new(IconName::XCircle)
                 .size(IconSize::Medium)
-                .color(Color::Muted)
+                .color(Color::Custom(ui::danger_color(cx)))
                 .into_any_element(),
             _ => Icon::new(tool_icon(tool.kind))
                 .size(IconSize::Medium)

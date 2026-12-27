@@ -271,7 +271,7 @@ fn a_diff_in_the_conversation_pairs_the_lines_and_has_no_hunk_header() {
         diff.text().starts_with("@@ -41,3 +41,3 @@\n"),
         "copied as it is"
     );
-    assert_eq!(PreparedDiff::whole(lines.into()).rows.len(), 8);
+    assert_eq!(PreparedDiff::whole(lines.into()).rows.len(), 7);
 }
 
 fn excerpt_lines() -> Vec<DiffLine> {
@@ -353,6 +353,40 @@ fn a_gap_without_its_text_in_the_excerpt_cannot_expand() {
         1
     );
     assert_eq!(expanded.rows.len(), diff.rows.len());
+}
+
+#[test]
+fn visible_rows_are_found_at_start_gap_and_end_of_a_long_diff() {
+    let mut lines = vec![
+        DiffLine::Hunk("@@ -1,1 +1,1 @@".into()),
+        DiffLine::Context("start".into()),
+        DiffLine::Hunk("@@ -10002,19998 +10002,19998 @@".into()),
+    ];
+    lines.extend((0..19_998).map(|index| DiffLine::Context(format!("line {index}"))));
+    let diff = PreparedDiff::whole(lines.into());
+    assert_eq!(diff.rows.len(), 20_000);
+    let row_height = px(22.);
+    let total = diff.total_height(row_height);
+    assert_eq!(total, px(440_006.));
+    let top = px(1000.);
+    assert_eq!(
+        diff.visible_rows(row_height, top, top..top + px(100.)),
+        0..5
+    );
+    let gap_top = top + diff.row_top(1, row_height);
+    assert_eq!(
+        diff.visible_rows(row_height, top, gap_top + px(4.)..gap_top + px(20.)),
+        1..2
+    );
+    let end = top + total;
+    assert_eq!(
+        diff.visible_rows(row_height, top, end - px(100.)..end),
+        19_995..20_000
+    );
+    assert!(
+        diff.visible_rows(row_height, top, end..end + px(100.))
+            .is_empty()
+    );
 }
 
 #[test]

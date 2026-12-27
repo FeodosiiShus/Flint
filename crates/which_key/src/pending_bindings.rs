@@ -138,7 +138,7 @@ impl RenderOnce for PendingBindings {
         let content = h_flex()
             .items_start()
             .gap(px(12.))
-            .px(px(14.))
+            .px(px(13.))
             .py(px(6.))
             .child(
                 v_flex()
@@ -182,7 +182,7 @@ impl RenderOnce for PendingBindings {
             .child(
                 h_flex()
                     .h(px(36.))
-                    .px(px(14.))
+                    .px(px(13.))
                     .gap(px(12.))
                     .items_center()
                     .child(

@@ -115,7 +115,7 @@ pub(crate) fn rows_that_fit(popup_height: Pixels, list_padding: Pixels) -> usize
 
 fn clamp_to_minimum(popup_size: Size<Pixels>) -> Size<Pixels> {
     size(
-        popup_size.width.max(px(MIN_WIDTH_PX)),
+        popup_size.width.max(px(MIN_WIDTH_PX)).min(MAX_WIDTH),
         popup_size.height.max(px(MIN_HEIGHT_PX)),
     )
 }

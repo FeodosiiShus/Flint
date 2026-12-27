@@ -10,13 +10,13 @@ use editor::{Anchor, AnchorRangeExt, Editor, scroll::Autoscroll};
 use editor::{MultiBufferOffset, RowHighlightOptions, SelectionEffects};
 use fuzzy_nucleo::StringMatch;
 use gpui::{
-    AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    ParentElement, Point, Render, Task, WeakEntity, Window, div,
+    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, ParentElement, Point,
+    Render, Task, WeakEntity, Window,
 };
 use language::{OffsetRangeExt, Outline, OutlineItem, OutlineSearchEntry};
 use picker::{MatchLocation, Picker, PickerDelegate, PreviewUpdate};
 use theme::ActiveTheme;
-use ui::{ListItem, ListItemSpacing, prelude::*};
+use ui::{ListItem, ListItemSpacing, PopupRowStyle, prelude::*};
 use workspace::{DismissDecision, ModalView};
 
 mod render;
@@ -439,14 +439,6 @@ impl PickerDelegate for OutlineViewDelegate {
         self.restore_active_editor(window, cx);
     }
 
-    fn render_footer(
-        &self,
-        _window: &mut Window,
-        _cx: &mut Context<Picker<Self>>,
-    ) -> Option<AnyElement> {
-        Some(div().into_any_element())
-    }
-
     fn render_match(
         &self,
         ix: usize,
@@ -461,7 +453,8 @@ impl PickerDelegate for OutlineViewDelegate {
         Some(
             ListItem::new(ix)
                 .inset(true)
-                .spacing(ListItemSpacing::Sparse)
+                .popup_row_style(PopupRowStyle::Picker)
+                .spacing(ListItemSpacing::Dense)
                 .toggle_state(selected)
                 .indent_level(outline_item.depth)
                 .child(render::render_item(outline_item, ranges, cx)),

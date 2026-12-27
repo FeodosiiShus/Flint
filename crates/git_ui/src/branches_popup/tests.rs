@@ -32,6 +32,7 @@ use super::*;
 use crate::branch_operations::integrate;
 
 mod opening;
+mod toggle_favorite;
 
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -2195,7 +2196,7 @@ async fn a_ref_menu_opens_four_pixels_beside_the_popup_right_edge(cx: &mut TestA
     let popup = bounds_of(&mut fixture.cx, DEBUG_SELECTOR.to_string());
     let arrow = bounds_of(&mut fixture.cx, format!("branches-popup-ref-arrow-{index}"));
     let offset = delegate::ref_menu_offset();
-    assert_eq!(arrow.right() + offset.x * 2., popup.right() + px(4.));
+    assert_eq!(arrow.right() + offset.x, popup.right() + px(4.));
 }
 
 fn move_popup_by(fixture: &mut Fixture, horizontal_distance: Pixels) {

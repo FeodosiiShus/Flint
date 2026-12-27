@@ -27,6 +27,8 @@ pub(crate) const DIALOG_WINDOW_KEY_CONTEXT: &str = "DialogWindow";
 
 const ESTIMATED_TITLE_BAR_HEIGHT: f32 = 28.;
 const SIZE_TOLERANCE: f32 = 0.5;
+const TRAFFIC_LIGHT_X: f32 = 9.;
+const TRAFFIC_LIGHT_Y: f32 = 12.;
 
 pub(crate) struct DialogWindowSpec {
     pub title: SharedString,
@@ -273,7 +275,7 @@ fn window_options(
         titlebar: Some(TitlebarOptions {
             title: Some(spec.title.clone()),
             appears_transparent: true,
-            traffic_light_position: None,
+            traffic_light_position: Some(point(px(TRAFFIC_LIGHT_X), px(TRAFFIC_LIGHT_Y))),
         }),
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(px(planned.frame.x), px(planned.frame.y)),

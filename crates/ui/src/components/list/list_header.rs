@@ -5,7 +5,6 @@ use crate::{
 };
 use component::{Component, ComponentScope, example_group_with_title, single_example};
 use gpui::{AnyElement, ClickEvent};
-use theme::UiDensity;
 
 #[derive(IntoElement, RegisterComponent)]
 pub struct ListHeader {
@@ -27,6 +26,7 @@ pub struct ListHeader {
     height: Option<DefiniteLength>,
     focused: Option<bool>,
     dock: Option<DockSide>,
+    popup_row_style: PopupRowStyle,
 }
 
 impl ListHeader {
@@ -44,6 +44,7 @@ impl ListHeader {
             height: None,
             focused: None,
             dock: None,
+            popup_row_style: PopupRowStyle::List,
         }
     }
 
@@ -100,6 +101,11 @@ impl ListHeader {
         self.dock = dock.into();
         self
     }
+
+    pub fn popup_row_style(mut self, popup_row_style: PopupRowStyle) -> Self {
+        self.popup_row_style = popup_row_style;
+        self
+    }
 }
 
 impl Toggleable for ListHeader {
@@ -111,8 +117,7 @@ impl Toggleable for ListHeader {
 
 impl RenderOnce for ListHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let ui_density = theme::theme_settings(cx).ui_density(cx);
-        let row = PopupRowMetrics::for_style(PopupRowStyle::List);
+        let row = PopupRowMetrics::for_style(self.popup_row_style);
 
         h_flex()
             .id(self.label.clone())
@@ -124,14 +129,11 @@ impl RenderOnce for ListHeader {
                 div()
                     .map(|this| match self.height {
                         Some(height) => this.h(height),
-                        None => match ui_density {
-                            UiDensity::Comfortable => this.h_5(),
-                            _ => this.h_7(),
-                        },
+                        None => this.h(px(28.)),
                     })
                     .map(|this| match self.inset {
                         true => this.px(row.content_padding_x),
-                        false => this.px(DynamicSpacing::Base06.rems(cx)),
+                        false => this.px(px(8.)),
                     })
                     .when(self.selected, |this| {
                         this.rounded(row.pill_radius).bg(window_fills(cx).open)
@@ -151,10 +153,12 @@ impl RenderOnce for ListHeader {
                     .items_center()
                     .justify_between()
                     .w_full()
-                    .gap(DynamicSpacing::Base04.rems(cx))
+                    .gap(px(8.))
                     .child(
                         h_flex()
-                            .gap(DynamicSpacing::Base04.rems(cx))
+                            .min_w_0()
+                            .flex_1()
+                            .gap(px(8.))
                             .children(self.toggle.map(|is_open| {
                                 Disclosure::new("toggle", is_open)
                                     .when_some(self.disclosure_shape, |this, shape| {
@@ -166,13 +170,16 @@ impl RenderOnce for ListHeader {
                                 div()
                                     .id("label_container")
                                     .flex()
-                                    .gap(DynamicSpacing::Base04.rems(cx))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .gap(px(8.))
                                     .items_center()
                                     .children(self.start_slot)
                                     .child(
                                         Label::new(self.label.clone())
                                             .size(LabelSize::Small)
-                                            .color(Color::Muted),
+                                            .color(Color::Muted)
+                                            .truncate(),
                                     )
                                     .when_some(self.on_toggle, |this, on_toggle| {
                                         this.on_click(move |event, window, cx| {
@@ -181,7 +188,7 @@ impl RenderOnce for ListHeader {
                                     }),
                             ),
                     )
-                    .child(h_flex().children(self.end_slot))
+                    .child(h_flex().flex_none().children(self.end_slot))
                     .when_some(self.end_hover_slot, |this, end_hover_slot| {
                         this.child(
                             div()

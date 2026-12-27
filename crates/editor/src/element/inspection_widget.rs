@@ -3,15 +3,15 @@
     expect(file_too_long, reason = "at most 1330 lines")
 )]
 use gpui::{
-    AnyElement, App, AvailableSpace, Context, Entity, Focusable as _, Hitbox, Pixels, Render,
-    SharedString, Size, WeakEntity, Window, point, px,
+    Anchor, AnyElement, App, AvailableSpace, Context, Entity, Focusable as _, Hitbox, Pixels,
+    Point, Render, SharedString, Size, WeakEntity, Window, anchored, point, px,
 };
 use project::ProjectItem as _;
 use settings::Settings as _;
 use smallvec::SmallVec;
 use ui::{
     ButtonLike, GLASS_RADIUS_SMALL, IconButton, IconButtonShape, ListItem, ListItemSpacing,
-    Popover, TOOLBAR_ICON_SIDE, Tooltip, exact_icon_size, prelude::*,
+    Popover, Spinner, TOOLBAR_ICON_SIDE, Tooltip, exact_icon_size, prelude::*,
 };
 use util::ResultExt as _;
 
@@ -50,12 +50,11 @@ impl SeverityGroup {
         }
     }
 
-    fn color(self) -> Color {
+    fn color(self, cx: &App) -> Color {
         match self {
-            // The soft red of the error counts elsewhere in the window.
-            Self::Errors => Color::VersionControlDeleted,
-            Self::Warnings => Color::Warning,
-            Self::WeakWarnings => Color::Info,
+            Self::Errors => Color::Custom(ui::danger_color(cx)),
+            Self::Warnings => ui::waiting_color(cx),
+            Self::WeakWarnings => Color::Custom(ui::link_color(cx)),
         }
     }
 
@@ -95,6 +94,7 @@ enum StatusContent {
     Text(SharedString),
     Icon { icon: IconName, color: Color },
     Severities(SmallVec<[SeverityItem; 3]>),
+    Working,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,6 +106,8 @@ struct InspectionWidgetModel {
 fn inspection_widget_model(
     level: HighlightLevel,
     counts: DiagnosticCounts,
+    working: bool,
+    cx: &App,
 ) -> InspectionWidgetModel {
     if level == HighlightLevel::None {
         return InspectionWidgetModel {
@@ -114,11 +116,18 @@ fn inspection_widget_model(
         };
     }
 
+    if working {
+        return InspectionWidgetModel {
+            status: StatusContent::Working,
+            shows_navigation: false,
+        };
+    }
+
     let full_highlighting = level == HighlightLevel::AllProblems;
     let severities = severity_groups(counts)
         .map(|(group, count)| SeverityItem {
             icon: group.icon(),
-            color: group.color(),
+            color: group.color(cx),
             count,
         })
         .collect::<SmallVec<[SeverityItem; 3]>>();
@@ -182,6 +191,8 @@ struct InspectionPopup {
     editor: WeakEntity<Editor>,
     levels_expanded: bool,
     dismissed: bool,
+    status_hovered: bool,
+    popup_hovered: bool,
 }
 
 impl InspectionPopup {
@@ -190,12 +201,34 @@ impl InspectionPopup {
             editor,
             levels_expanded: false,
             dismissed: false,
+            status_hovered: false,
+            popup_hovered: false,
         }
+    }
+
+    fn visible(&self) -> bool {
+        !self.dismissed && (self.status_hovered || self.popup_hovered)
     }
 
     fn reopen(&mut self) {
         self.levels_expanded = false;
         self.dismissed = false;
+    }
+
+    fn set_status_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        let was_visible = self.visible();
+        self.status_hovered = hovered;
+        if hovered && !was_visible {
+            self.reopen();
+        }
+        cx.notify();
+    }
+
+    fn set_popup_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.popup_hovered != hovered {
+            self.popup_hovered = hovered;
+            cx.notify();
+        }
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
@@ -259,7 +292,7 @@ impl InspectionPopup {
 
 impl Render for InspectionPopup {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.dismissed {
+        if !self.visible() {
             return div().into_any_element();
         }
         let Some(editor) = self.editor.upgrade() else {
@@ -300,12 +333,13 @@ impl Render for InspectionPopup {
                                 h_flex()
                                     .gap(px(4.))
                                     .child(
-                                        Label::new(highlight_link_text(level)).color(Color::Accent),
+                                        Label::new(highlight_link_text(level))
+                                            .color(Color::Custom(ui::link_color(cx))),
                                     )
                                     .child(
                                         Icon::new(IconName::ChevronDown)
                                             .size(IconSize::XSmall)
-                                            .color(Color::Accent),
+                                            .color(Color::Custom(ui::link_color(cx))),
                                     ),
                             )
                             .on_click(cx.listener(|popup, _, _, cx| popup.toggle_levels(cx))),
@@ -355,6 +389,18 @@ fn render_status_content(
                     )
             }))
             .into_any_element(),
+        StatusContent::Working => div()
+            .flex_none()
+            .size(px(16.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                Spinner::new("inspection-widget-working")
+                    .color(Color::Muted)
+                    .size(exact_icon_size(px(14.), rem_size)),
+            )
+            .into_any_element(),
     }
 }
 
@@ -362,6 +408,7 @@ fn render_inspection_widget(
     model: &InspectionWidgetModel,
     editor: &Entity<Editor>,
     popup: &Entity<InspectionPopup>,
+    popup_anchor: Point<Pixels>,
     count_font_size: Pixels,
     rem_size: Pixels,
     cx: &App,
@@ -370,13 +417,6 @@ fn render_inspection_widget(
     let status_button = ButtonLike::new("inspection-widget-status")
         .style(ButtonStyle::Ghost)
         .aria_label("Problems")
-        .hoverable_tooltip({
-            let popup = popup.clone();
-            move |_window, cx| {
-                popup.update(cx, |popup, _| popup.reopen());
-                popup.clone().into()
-            }
-        })
         .on_click({
             let editor = editor.clone();
             let popup = popup.clone();
@@ -484,8 +524,42 @@ fn render_inspection_widget(
                 })
                 .children(navigation)
                 // Only what is drawn takes the mouse: the room of the hidden arrows is code.
-                .child(div().block_mouse_except_scroll().child(status_button)),
+                .child(
+                    div()
+                        .id("inspection-status-area")
+                        .block_mouse_except_scroll()
+                        .on_hover({
+                            let popup = popup.clone();
+                            move |hovered: &bool, _window, cx| {
+                                popup
+                                    .update(cx, |popup, cx| popup.set_status_hovered(*hovered, cx));
+                            }
+                        })
+                        .child(status_button),
+                ),
         )
+        .when(popup.read(cx).visible(), |this| {
+            this.child(
+                anchored()
+                    .anchor(Anchor::TopRight)
+                    .position(popup_anchor)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(
+                        div()
+                            .id("inspection-popup-area")
+                            .pt(px(4.))
+                            .on_hover({
+                                let popup = popup.clone();
+                                move |hovered: &bool, _window, cx| {
+                                    popup.update(cx, |popup, cx| {
+                                        popup.set_popup_hovered(*hovered, cx)
+                                    });
+                                }
+                            })
+                            .child(popup.clone()),
+                    ),
+            )
+        })
         .into_any_element()
 }
 
@@ -509,10 +583,20 @@ impl EditorElement {
         if !editor.mode().is_full() {
             return None;
         }
-        editor.project()?;
+        let project = editor.project()?;
         let buffer = editor.buffer().read(cx).as_singleton()?;
         buffer.read(cx).project_path(cx)?;
-        let model = inspection_widget_model(editor.highlight_level(), editor.diagnostic_counts(cx));
+        let working = project
+            .read(cx)
+            .language_servers_running_disk_based_diagnostics(cx)
+            .next()
+            .is_some();
+        let model = inspection_widget_model(
+            editor.highlight_level(),
+            editor.diagnostic_counts(cx),
+            working,
+            cx,
+        );
 
         window.with_element_namespace("inspection_widget", |window| {
             let editor_handle = self.editor.downgrade();
@@ -521,10 +605,15 @@ impl EditorElement {
             });
             let rem_size = window.rem_size();
             let count_font_size = status_count_font_size(cx);
+            let popup_anchor = point(
+                text_hitbox.bounds.right() - WIDGET_RIGHT_MARGIN,
+                text_hitbox.bounds.top() + WIDGET_TOP_MARGIN + px(22.),
+            );
             let mut element = render_inspection_widget(
                 &model,
                 &self.editor,
                 &popup,
+                popup_anchor,
                 count_font_size,
                 rem_size,
                 cx,
@@ -655,44 +744,59 @@ mod tests {
         cx
     }
 
-    #[test]
-    fn inspection_widget_lists_severities_errors_first_with_full_highlighting_icons() {
-        let model = inspection_widget_model(HighlightLevel::AllProblems, counts(2, 3, 4));
+    #[gpui::test]
+    fn inspection_widget_lists_severities_errors_first_with_full_highlighting_icons(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx, |_| {});
+        let (model, error, waiting, link) = cx.update(|cx| {
+            (
+                inspection_widget_model(HighlightLevel::AllProblems, counts(2, 3, 4), false, cx),
+                Color::Custom(ui::danger_color(cx)),
+                ui::waiting_color(cx),
+                Color::Custom(ui::link_color(cx)),
+            )
+        });
 
         assert_eq!(
             model.status,
             StatusContent::Severities(SmallVec::from_vec(vec![
-                severity(
-                    IconName::InspectionsErrorEmpty,
-                    Color::VersionControlDeleted,
-                    2
-                ),
-                severity(IconName::Warning, Color::Warning, 3),
-                severity(IconName::Warning, Color::Info, 4),
+                severity(IconName::InspectionsErrorEmpty, error, 2),
+                severity(IconName::Warning, waiting, 3),
+                severity(IconName::Warning, link, 4),
             ])),
             "errors, warnings and weak warnings are shown in IntelliJ order, each tinted with its severity colour"
         );
         assert!(model.shows_navigation);
     }
 
-    #[test]
-    fn inspection_widget_omits_severities_without_problems() {
-        let model = inspection_widget_model(HighlightLevel::AllProblems, counts(0, 1, 0));
+    #[gpui::test]
+    fn inspection_widget_omits_severities_without_problems(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let (model, waiting) = cx.update(|cx| {
+            (
+                inspection_widget_model(HighlightLevel::AllProblems, counts(0, 1, 0), false, cx),
+                ui::waiting_color(cx),
+            )
+        });
 
         assert_eq!(
             model.status,
             StatusContent::Severities(SmallVec::from_vec(vec![severity(
                 IconName::Warning,
-                Color::Warning,
+                waiting,
                 1
             )])),
             "only severities with a positive count get a group"
         );
     }
 
-    #[test]
-    fn inspection_widget_without_problems_shows_a_single_ok_icon() {
-        let model = inspection_widget_model(HighlightLevel::AllProblems, counts(0, 0, 0));
+    #[gpui::test]
+    fn inspection_widget_without_problems_shows_a_single_ok_icon(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let model = cx.update(|cx| {
+            inspection_widget_model(HighlightLevel::AllProblems, counts(0, 0, 0), false, cx)
+        });
 
         assert_eq!(
             model.status,
@@ -707,9 +811,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn inspection_widget_at_syntax_level_uses_outline_icons() {
-        let clean = inspection_widget_model(HighlightLevel::Syntax, counts(0, 0, 0));
+    #[gpui::test]
+    fn inspection_widget_at_syntax_level_uses_outline_icons(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let clean = cx.update(|cx| {
+            inspection_widget_model(HighlightLevel::Syntax, counts(0, 0, 0), false, cx)
+        });
         assert_eq!(
             clean.status,
             StatusContent::Icon {
@@ -719,12 +826,17 @@ mod tests {
             "below full highlighting the clean state uses the outline icon"
         );
 
-        let with_errors = inspection_widget_model(HighlightLevel::Syntax, counts(1, 0, 0));
+        let (with_errors, error) = cx.update(|cx| {
+            (
+                inspection_widget_model(HighlightLevel::Syntax, counts(1, 0, 0), false, cx),
+                Color::Custom(ui::danger_color(cx)),
+            )
+        });
         assert_eq!(
             with_errors.status,
             StatusContent::Severities(SmallVec::from_vec(vec![severity(
                 IconName::InspectionsErrorEmpty,
-                Color::VersionControlDeleted,
+                error,
                 1
             )])),
             "below full highlighting errors use the outline icon"
@@ -732,9 +844,11 @@ mod tests {
         assert!(with_errors.shows_navigation);
     }
 
-    #[test]
-    fn inspection_widget_at_level_none_shows_off_without_navigation() {
-        let model = inspection_widget_model(HighlightLevel::None, counts(3, 2, 1));
+    #[gpui::test]
+    fn inspection_widget_at_level_none_shows_off_without_navigation(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let model = cx
+            .update(|cx| inspection_widget_model(HighlightLevel::None, counts(3, 2, 1), false, cx));
 
         assert_eq!(
             model.status,

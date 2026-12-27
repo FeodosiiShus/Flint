@@ -6,8 +6,8 @@ use std::rc::Rc;
 use super::ToggleMark;
 use super::mark::{ClickHandler, TOGGLE_GROUP};
 use crate::{
-    CHECKBOX_ICON_SIDE, CHECKBOX_PLACEHOLDER_DOT_SIDE, COMPONENT_CORNER_RADII, Color, ExampleState,
-    Icon, IconName, TOGGLE_LABEL_GAP, TOGGLE_MARK_SLOT, ToggleState, exact_icon_size, prelude::*,
+    CHECKBOX_PLACEHOLDER_DOT_SIDE, COMPONENT_CORNER_RADII, Color, ExampleState, Icon, IconName,
+    TOGGLE_LABEL_GAP, TOGGLE_MARK_SLOT, ToggleState, prelude::*,
 };
 
 /// Creates a new checkbox.
@@ -119,26 +119,21 @@ impl Checkbox {
     }
 }
 
-fn check(icon: IconName, color: Color, window: &Window) -> AnyElement {
+fn check(icon: IconName, color: Color) -> AnyElement {
     Icon::new(icon)
-        .size(exact_icon_size(CHECKBOX_ICON_SIDE, window.rem_size()))
+        .size(IconSize::Medium)
         .color(color)
         .into_any_element()
 }
 
 /// The box of a checkbox, without its label and its clicks.
-pub(crate) fn checkbox_mark(
-    id: impl Into<ElementId>,
-    on: bool,
-    disabled: bool,
-    window: &Window,
-) -> ToggleMark {
+pub(crate) fn checkbox_mark(id: impl Into<ElementId>, on: bool, disabled: bool) -> ToggleMark {
     let color = if disabled {
         Color::Disabled
     } else {
         Color::Custom(white())
     };
-    let content = on.then(|| check(IconName::CheckBoxMark, color, window));
+    let content = on.then(|| check(IconName::CheckBoxMark, color));
     ToggleMark::new(id, COMPONENT_CORNER_RADII.checkbox, on, content).disabled(disabled)
 }
 
@@ -156,7 +151,7 @@ impl Checkbox {
     }
 
     /// What is drawn in the box.
-    fn mark(&self, window: &Window, cx: &App) -> Option<AnyElement> {
+    fn mark(&self, cx: &App) -> Option<AnyElement> {
         let icon = match self.toggle_state {
             ToggleState::Selected if self.placeholder => {
                 let color = if self.disabled {
@@ -179,19 +174,19 @@ impl Checkbox {
         } else {
             Color::Custom(white())
         };
-        Some(check(icon, color, window))
+        Some(check(icon, color))
     }
 }
 
 impl RenderOnce for Checkbox {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let is_interactive = !self.disabled && !self.visualization;
         let next_state = self.toggle_state.inverse();
         let mark = ToggleMark::new(
             self.id.clone(),
             COMPONENT_CORNER_RADII.checkbox,
             self.is_checked(),
-            self.mark(window, cx),
+            self.mark(cx),
         );
         let on_click = self.on_click.filter(|_| !self.disabled).map(|on_click| {
             let on_click: ClickHandler =

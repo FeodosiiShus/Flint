@@ -160,12 +160,16 @@ impl PickerDelegate for FontPickerDelegate {
         let font_match = self.filtered_fonts.get(ix)?;
 
         Some(
-            ListItem::new(ix)
-                .spacing(ListItemSpacing::Dense)
-                .horizontal_padding(px(8.), px(8.))
-                .rounded()
-                .toggle_state(selected)
-                .child(Label::new(font_match.string.clone()).truncate())
+            div()
+                .px(px(5.))
+                .child(
+                    ListItem::new(ix)
+                        .spacing(ListItemSpacing::Dense)
+                        .horizontal_padding(px(8.), px(8.))
+                        .rounded()
+                        .toggle_state(selected)
+                        .child(Label::new(font_match.string.clone()).truncate()),
+                )
                 .into_any_element(),
         )
     }
@@ -180,8 +184,9 @@ pub fn font_picker(
     let delegate = FontPickerDelegate::new(current_font, on_font_changed, cx);
 
     Picker::uniform_list(delegate, window, cx)
+        .head_height(px(36.))
         .show_scrollbar(true)
-        .initial_width(rems_from_px(240_f32))
+        .initial_width(rems_from_px(238_f32))
         .max_height(rems(18.))
         .popover()
 }

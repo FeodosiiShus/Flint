@@ -334,6 +334,7 @@ impl EditorPreview {
             .rounded(radius)
             .overflow_hidden()
             .bg(cx.theme().colors().editor_background)
+            .keep_glass_fill()
     }
 
     fn render_preview_right(&self, radius: Pixels, cx: &App) -> impl IntoElement {

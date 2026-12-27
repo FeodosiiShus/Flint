@@ -49,6 +49,6 @@ derive_dynamic_spacing![
 /// Do not use this to calculate spacing values.
 ///
 /// Always use [DynamicSpacing] for spacing values.
-pub fn ui_density(cx: &mut App) -> UiDensity {
+pub fn ui_density(cx: &App) -> UiDensity {
     theme::theme_settings(cx).ui_density(cx)
 }

@@ -341,7 +341,6 @@ pub(crate) fn find_node<'a>(nodes: &'a [Node], id: &str) -> Option<&'a Node> {
 pub(crate) struct FilterOutcome {
     pub nodes: Vec<Node>,
     pub best_match: Option<(i32, SharedString)>,
-    pub no_hits: bool,
 }
 
 pub(crate) fn filter_nodes(nodes: &[Node], matcher: &BranchesTreeMatcher) -> FilterOutcome {
@@ -357,11 +356,9 @@ pub(crate) fn filter_nodes(nodes: &[Node], matcher: &BranchesTreeMatcher) -> Fil
             }
         })
         .collect();
-    let no_hits = filtered.iter().all(|node| node.children.is_empty());
     FilterOutcome {
         nodes: filtered,
         best_match,
-        no_hits,
     }
 }
 
@@ -721,7 +718,6 @@ mod tests {
             true,
         );
         let outcome = filter_nodes(&nodes, &BranchesTreeMatcher::new("login"));
-        assert!(!outcome.no_hits);
         assert_eq!(
             describe(&outcome.nodes),
             vec![
@@ -739,7 +735,6 @@ mod tests {
         );
 
         let outcome = filter_nodes(&nodes, &BranchesTreeMatcher::new("zzz"));
-        assert!(outcome.no_hits);
         assert_eq!(
             describe(&outcome.nodes),
             vec!["HEAD (Current Branch)", "Local", "Remote"]

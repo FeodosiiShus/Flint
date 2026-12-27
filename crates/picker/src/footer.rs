@@ -111,6 +111,12 @@ impl<D: PickerDelegate> Picker<D> {
             return Some(self.render_shell_footer(has_rows, cx).into_any_element());
         }
 
+        let preview_visible =
+            self.preview_layout().unwrap_or(preview::Layout::Hidden) != preview::Layout::Hidden;
+        if actions.is_empty() && !preview_visible {
+            return None;
+        }
+
         let border = self.surface_border();
         let height = if self.delegate.editor_position() == crate::PickerEditorPosition::End {
             PICKER_FOOT_HEIGHT
@@ -175,6 +181,7 @@ impl<D: PickerDelegate> Picker<D> {
             })
             .child(
                 h_flex()
+                    .ml(px(-5.))
                     .gap(px(8.))
                     .items_center()
                     .child(
@@ -279,18 +286,20 @@ impl<D: PickerDelegate> Picker<D> {
             .items_center()
             .gap(PICKER_CONTROL_GAP)
             .child(
-                Button::new("picker-preview-toggle", "Preview")
-                    .style(ButtonStyle::Ghost)
-                    .label_size(LabelSize::Small)
-                    .color(if preview_visible {
-                        Color::Default
-                    } else {
-                        Color::Placeholder
-                    })
-                    .tooltip(Tooltip::for_action_title("Preview", &TogglePreview))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.toggle_preview_visible(window, cx)),
-                    ),
+                h_flex().px(px(2.)).child(
+                    Button::new("picker-preview-toggle", "Preview")
+                        .style(ButtonStyle::Ghost)
+                        .label_size(LabelSize::Small)
+                        .color(if preview_visible {
+                            Color::Default
+                        } else {
+                            Color::Placeholder
+                        })
+                        .tooltip(Tooltip::for_action_title("Preview", &TogglePreview))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_preview_visible(window, cx)
+                        })),
+                ),
             )
             .when(preview_visible, |this| {
                 this.when(show_below_button, |this| {
@@ -366,9 +375,5 @@ impl<D: PickerDelegate> Picker<D> {
             })
             .attach(gpui::Anchor::TopRight)
             .anchor(gpui::Anchor::BottomRight)
-            .offset(gpui::Point {
-                x: px(0.0),
-                y: px(-4.0),
-            })
     }
 }

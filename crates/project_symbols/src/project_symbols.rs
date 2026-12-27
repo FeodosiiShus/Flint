@@ -9,8 +9,8 @@
 use editor::{Bias, Editor, SelectionEffects, scroll::Autoscroll, styled_runs_for_code_label};
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{
-    AnyElement, App, BackgroundExecutor, Context, DismissEvent, Entity, ParentElement, StyledText,
-    Task, TaskExt, TextStyle, WeakEntity, Window, relative,
+    AnyElement, App, BackgroundExecutor, Context, DismissEvent, Entity, Hsla, ParentElement,
+    StyledText, Task, TaskExt, TextStyle, WeakEntity, Window, relative,
 };
 use ordered_float::OrderedFloat;
 use picker::highlighted_match_with_paths::search_match_style;
@@ -23,7 +23,7 @@ use theme_settings::ThemeSettings;
 use util::ResultExt;
 use workspace::{
     Workspace,
-    ui::{LabelLike, ListItem, ListItemSpacing, Spinner, prelude::*},
+    ui::{LabelLike, ListItem, ListItemSpacing, PopupRowStyle, Spinner, prelude::*},
 };
 
 const MAX_MATCHES: usize = 100;
@@ -244,6 +244,15 @@ pub fn symbol_path_label(
 }
 
 pub fn symbol_label(symbol: &Symbol, positions: &[usize], cx: &App) -> StyledText {
+    symbol_label_with_color(symbol, positions, cx.theme().colors().text, cx)
+}
+
+pub fn symbol_label_with_color(
+    symbol: &Symbol,
+    positions: &[usize],
+    color: Hsla,
+    cx: &App,
+) -> StyledText {
     let theme = cx.theme();
     let local_player = theme.players().local();
     let syntax_runs = styled_runs_for_code_label(&symbol.label, theme.syntax(), &local_player);
@@ -252,7 +261,7 @@ pub fn symbol_label(symbol: &Symbol, positions: &[usize], cx: &App) -> StyledTex
 
     // Search Everywhere rows use the label font in IntelliJ, symbols included.
     let text_style = TextStyle {
-        color: theme.colors().text,
+        color,
         font_family: settings.ui_font.family.clone(),
         font_features: settings.ui_font.features.clone(),
         font_fallbacks: settings.ui_font.fallbacks.clone(),
@@ -318,14 +327,6 @@ impl PickerDelegate for ProjectSymbolsDelegate {
                 .size(IconSize::Medium)
                 .into_any_element()
         })
-    }
-
-    fn render_footer(
-        &self,
-        _window: &mut Window,
-        _cx: &mut Context<Picker<Self>>,
-    ) -> Option<AnyElement> {
-        Some(div().into_any_element())
     }
 
     fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
@@ -418,15 +419,21 @@ impl PickerDelegate for ProjectSymbolsDelegate {
         Some(
             ListItem::new(ix)
                 .inset(true)
+                .popup_row_style(PopupRowStyle::Picker)
                 .spacing(ListItemSpacing::Dense)
                 .height(px(44.))
                 .toggle_state(selected)
                 .child(
                     v_flex()
                         .min_w_0()
-                        .child(LabelLike::new().child(symbol_label(
+                        .child(LabelLike::new().child(symbol_label_with_color(
                             symbol,
                             &string_match.positions,
+                            if selected {
+                                ui::strong_text(cx)
+                            } else {
+                                cx.theme().colors().text
+                            },
                             cx,
                         )))
                         .child(

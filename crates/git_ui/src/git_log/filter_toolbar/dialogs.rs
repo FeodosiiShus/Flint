@@ -24,7 +24,7 @@ use crate::git_log::properties::HEAD_REVISION;
 
 const VALUES_KEY_CONTEXT: &str = "GitLogFilterValuesPopup";
 const VALUES_POPUP_WIDTH: f32 = 320.;
-const VALUES_MINIMUM_LINES: usize = 3;
+const VALUES_MINIMUM_LINES: usize = 4;
 const VALUES_MAXIMUM_LINES: usize = 10;
 const SELECT_PERIOD_TITLE: &str = "Select Period";
 const AFTER_LABEL: &str = "After";
@@ -201,13 +201,13 @@ impl Focusable for ValuesPopup {
 impl Render for ValuesPopup {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let suggestion_list = (!self.suggestions.is_empty()).then(|| {
-            render_suggestion_list(
+            div().px(px(6.)).pb(px(6.)).child(render_suggestion_list(
                 &self.suggestions,
-                self.highlighted,
+                Some(self.highlighted.unwrap_or(0)),
                 "git-log-filter-values-suggestions",
                 Self::accept_suggestion_at,
                 cx,
-            )
+            ))
         });
         let popup = v_flex()
             .id("git-log-values-popup")
@@ -291,6 +291,12 @@ impl DatePeriodDialog {
         };
         let after_input = create_input(after, window, cx);
         let before_input = create_input(before, window, cx);
+        after_input.update(cx, |input, cx| {
+            input.set_disabled(after.is_none(), cx);
+        });
+        before_input.update(cx, |input, cx| {
+            input.set_disabled(before.is_none(), cx);
+        });
         Self {
             focus_handle: cx.focus_handle(),
             after_enabled: after.is_some(),
@@ -362,6 +368,7 @@ impl DatePeriodDialog {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let dialog = cx.weak_entity();
+        let checkbox_input = input.clone();
         h_flex()
             .flex_1()
             .min_w_0()
@@ -379,16 +386,13 @@ impl DatePeriodDialog {
                                     cx.notify();
                                 })
                                 .ok();
+                            checkbox_input.update(cx, |input, cx| {
+                                input.set_disabled(!selected, cx);
+                            });
                         }),
                 ),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .when(!enabled, |this| this.opacity(0.5))
-                    .child(input.clone()),
-            )
+            .child(div().flex_1().min_w_0().child(input.clone()))
     }
 }
 

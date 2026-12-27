@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui::{App, FontWeight, TextStyleRefinement, Window, px};
+use gpui::{AbsoluteLength, App, FontWeight, TextStyleRefinement, Window, px};
 use pulldown_cmark::Alignment;
 use ui::{GLASS_RADIUS_XSMALL, ScrollAxes, Scrollbars, WithScrollbar, prelude::*};
 
@@ -109,7 +109,8 @@ pub(crate) fn push_table(
             div()
                 .id(("table", range.start))
                 .debug_selector(|| "markdown_table".into())
-                .min_w_0()
+                .w_full()
+                .min_w(px(120. * column_count as f32))
                 .grid()
                 .grid_cols_max_content(column_count as u16)
                 .flex_none()
@@ -135,9 +136,11 @@ pub(crate) fn push_table(
             .when(!element.style.table_columns_min_size, |this| {
                 this.grid_cols_max_content(column_count as u16)
             })
-            .mb(px(8.))
-            .border(px(1.5))
-            .border_color(cx.theme().colors().border)
+            .mb(element.style.paragraph_spacing)
+            .when(element.style.table_outline_width > px(0.), |this| {
+                this.border(element.style.table_outline_width)
+                    .border_color(cx.theme().colors().border)
+            })
             .rounded(GLASS_RADIUS_XSMALL)
             .restrict_scroll_to_axis()
             .custom_scrollbars(
@@ -154,13 +157,27 @@ pub(crate) fn push_table(
 
 pub(crate) fn push_table_head(element: &MarkdownElement, builder: &mut MarkdownElementBuilder) {
     builder.table.start_head();
-    let mut style = TextStyleRefinement {
-        font_weight: Some(FontWeight::SEMIBOLD),
-        ..Default::default()
+    let style = if let Some(reading) = element.style.reading.as_ref() {
+        TextStyleRefinement {
+            font_weight: Some(FontWeight::SEMIBOLD),
+            color: reading.table.header_text_color,
+            ..Default::default()
+        }
+    } else {
+        TextStyleRefinement {
+            font_weight: Some(element.style.table_header_font_weight),
+            font_size: element
+                .style
+                .table_header_font_size
+                .map(AbsoluteLength::Pixels),
+            line_height: element
+                .style
+                .table_header_line_height
+                .map(|line_height| line_height.into()),
+            color: element.style.table_header_text_color,
+            ..Default::default()
+        }
     };
-    if let Some(reading) = element.style.reading.as_ref() {
-        style.color = reading.table.header_text_color;
-    }
     builder.push_text_style(style);
 }
 
@@ -179,6 +196,8 @@ pub(crate) fn push_table_cell(
     let text_align = alignment
         .and_then(alignment_to_text_align)
         .unwrap_or(element.style.base_text_style.text_align);
+    let cell_padding_x = element.style.table_cell_padding.x;
+    let cell_padding_y = element.style.table_cell_padding.y;
 
     let mut cell_div = div()
         .debug_selector(|| {
@@ -191,8 +210,12 @@ pub(crate) fn push_table_cell(
         .flex()
         .flex_col()
         .h_full()
-        .px(element.style.table_cell_padding.x)
-        .py(element.style.table_cell_padding.y);
+        .px(cell_padding_x)
+        .py(cell_padding_y)
+        .when(
+            col_index > 0 && element.style.table_column_gap > px(0.),
+            |this| this.pl(cell_padding_x + element.style.table_column_gap),
+        );
 
     let max_cell_width = element
         .style
@@ -203,22 +226,41 @@ pub(crate) fn push_table_cell(
         let table_style = &reading.table;
         cell_div = cell_div
             .border_color(table_style.separator_color)
-            .when(row_index > 0, |this| this.border_t_1())
+            .when(!is_header, |this| {
+                this.border_t_1().pt((cell_padding_y - px(1.)).max(px(0.)))
+            })
             .when(is_header, |this| this.bg(table_style.header_fill));
         if let Some(max_width) = max_cell_width {
-            cell_div = cell_div.max_w(max_width + element.style.table_cell_padding.x * 2.);
+            cell_div = cell_div.max_w(max_width + cell_padding_x * 2.);
         }
     } else {
         cell_div = cell_div
-            .when(col_index > 0, |this| this.border_l_1())
-            .when(row_index > 0, |this| this.border_t_1())
             .border_color(cx.theme().colors().border)
-            .when(is_header, |this| {
-                this.bg(cx.theme().colors().title_bar_background)
+            .when(element.style.table_cell_borders && col_index > 0, |this| {
+                this.border_l_1()
             })
-            .when(!is_header && row_index % 2 == 1, |this| {
-                this.bg(cx.theme().colors().panel_background)
+            .when(element.style.table_cell_borders && row_index > 0, |this| {
+                this.border_t_1()
             });
+        if is_header {
+            match element.style.table_header_background {
+                Some(background) if !background.is_transparent() => {
+                    cell_div = cell_div.bg(background);
+                }
+                None => {
+                    cell_div = cell_div.bg(cx.theme().colors().title_bar_background);
+                }
+                Some(_) => {}
+            }
+            if let Some(color) = element.style.table_header_bottom_border_color {
+                cell_div = cell_div
+                    .border_b_1()
+                    .border_color(color)
+                    .pb((cell_padding_y - px(1.)).max(px(0.)));
+            }
+        } else if element.style.table_row_stripes && row_index % 2 == 1 {
+            cell_div = cell_div.bg(cx.theme().colors().panel_background);
+        }
     }
 
     cell_div = match alignment {
@@ -237,6 +279,16 @@ pub(crate) fn push_table_cell(
         .flex_col()
         .flex_1()
         .w_full()
+        .debug_selector(move || {
+            if is_header {
+                format!("markdown_table_header_content_{col_index}")
+            } else {
+                format!("markdown_table_content_{row_index}_{col_index}")
+            }
+        })
+        .when(element.style.reading.is_none(), |this| {
+            this.justify_center()
+        })
         .text_align(text_align);
     if let Some(max_width) = max_cell_width {
         content_div = content_div.max_w(max_width);

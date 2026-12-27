@@ -9,8 +9,8 @@ mod tests;
 
 use editor::Editor;
 use gpui::{
-    AnyView, App, Context, Entity, FocusHandle, Focusable, Pixels, SharedString, Subscription,
-    Task, WeakEntity, Window, actions,
+    AnyView, App, Context, Entity, FocusHandle, Focusable, SharedString, Subscription, Task,
+    WeakEntity, Window, actions,
 };
 use project::{
     Project, ProjectPath,
@@ -61,7 +61,6 @@ pub(crate) struct HeaderTab {
 pub(crate) struct HeaderSnapshot {
     pub tabs: Vec<HeaderTab>,
     pub focus_handle: FocusHandle,
-    pub header_height: Pixels,
 }
 
 pub(crate) struct TabMenuState {
@@ -509,7 +508,6 @@ impl GitToolWindow {
         HeaderSnapshot {
             tabs,
             focus_handle: self.focus_handle.clone(),
-            header_height: ui::TAB_ROW_HEIGHT,
         }
     }
 

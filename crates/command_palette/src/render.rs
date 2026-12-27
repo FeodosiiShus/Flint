@@ -3,7 +3,7 @@ use picker::Picker;
 use picker::highlighted_match_with_paths::search_match_style;
 use ui::{
     CloseButton, CloseButtonSize, Divider, HighlightedLabel, KeyBinding, ListItem, ListItemSpacing,
-    Tooltip, prelude::*,
+    PopupRowStyle, Tooltip, prelude::*,
 };
 
 use crate::{CommandPaletteDelegate, RemoveSelected};
@@ -21,7 +21,8 @@ pub(super) fn render_match(
     Some(
         ListItem::new(ix)
             .inset(true)
-            .spacing(ListItemSpacing::Sparse)
+            .popup_row_style(PopupRowStyle::Picker)
+            .spacing(ListItemSpacing::Dense)
             .toggle_state(selected)
             .child(
                 h_flex()
@@ -34,6 +35,11 @@ pub(super) fn render_match(
                             command.name.clone(),
                             matching_command.positions.clone(),
                         )
+                        .color(if selected {
+                            Color::Custom(ui::strong_text(cx))
+                        } else {
+                            Color::Default
+                        })
                         .highlight_style(search_match_style(cx))
                         .truncate(),
                     )

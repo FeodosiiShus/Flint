@@ -612,14 +612,21 @@ async fn test_show_usages_popup_chrome_uses_intellij_insets(cx: &mut TestAppCont
     let open_in_find_window = cx
         .debug_bounds("show-usages-open-in-find-window")
         .expect("the Open in Find Tool Window button should be painted");
-    assert_pixels(header.size.height, px(40.), "the header should be 40 px");
+    let surface = cx
+        .debug_bounds("SURFACE-Popup")
+        .expect("the popup should paint its surface");
     assert_pixels(
-        title.left() - header.left(),
+        header.bottom() - surface.top(),
+        px(40.),
+        "header ends 40 px in",
+    );
+    assert_pixels(
+        title.left() - surface.left(),
         px(14.),
         "the title should start 14 px from the popup edge",
     );
     assert_pixels(
-        header.right() - open_in_find_window.right(),
+        surface.right() - open_in_find_window.right(),
         px(10.),
         "the Open in Find Tool Window button should end 10 px from the popup edge",
     );

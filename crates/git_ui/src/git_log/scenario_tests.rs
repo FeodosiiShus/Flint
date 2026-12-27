@@ -144,7 +144,7 @@ impl Sandbox {
     }
 }
 
-struct History {
+pub(super) struct History {
     repository: PathBuf,
     first: String,
     second: String,
@@ -198,12 +198,12 @@ impl workspace::Item for LogItem {
     }
 }
 
-struct Scenario {
+pub(super) struct Scenario {
     _directory: TempTree,
     project: Entity<Project>,
     workspace: Entity<Workspace>,
     tab: Entity<GitLogTab>,
-    cx: VisualTestContext,
+    pub(super) cx: VisualTestContext,
 }
 
 impl Scenario {
@@ -275,7 +275,7 @@ impl Scenario {
             .map(|(_, bounds)| bounds.center())
     }
 
-    async fn center_of(&mut self, selector: &str) -> Point<Pixels> {
+    pub(super) async fn center_of(&mut self, selector: &str) -> Point<Pixels> {
         let mut center = None;
         self.wait_for(selector, |scenario| {
             center = scenario.bounds_center(selector);
@@ -512,7 +512,7 @@ impl Scenario {
     }
 }
 
-async fn open_branched(cx: &mut TestAppContext) -> (Scenario, History) {
+pub(super) async fn open_branched(cx: &mut TestAppContext) -> (Scenario, History) {
     let sandbox = Sandbox::new(cx);
     let history = branched_history(&sandbox);
     let repository = history.repository.clone();

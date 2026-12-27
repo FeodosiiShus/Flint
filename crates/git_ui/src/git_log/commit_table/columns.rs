@@ -5,7 +5,7 @@ use crate::git_log::properties::LogColumn;
 pub(super) const MAX_DYNAMIC_COLUMN_WIDTH: Pixels = px(300.);
 pub(super) const MAX_ROWS_TO_CALCULATE_WIDTH: usize = 1000;
 pub(super) const ADDITIONAL_GAP: Pixels = px(8.);
-pub(super) const TEXT_HORIZONTAL_PADDING: Pixels = px(6.);
+pub(super) const TEXT_HORIZONTAL_PADDING: Pixels = px(16.);
 pub(super) const TEXT_LEFT_PADDING: Pixels = px(8.);
 pub(super) const MINIMUM_COLUMN_WIDTH: Pixels = px(15.);
 pub(super) const BORDER_THICKNESS: Pixels = px(3.);
@@ -294,7 +294,7 @@ mod tests {
 
     #[test]
     fn data_width_is_capped_at_three_hundred_pixels() {
-        assert_eq!(data_width(px(100.), ADDITIONAL_GAP), px(114.));
+        assert_eq!(data_width(px(100.), ADDITIONAL_GAP), px(124.));
         assert_eq!(data_width(px(500.), Pixels::ZERO), MAX_DYNAMIC_COLUMN_WIDTH);
     }
 

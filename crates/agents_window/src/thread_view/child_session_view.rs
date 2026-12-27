@@ -11,7 +11,7 @@ use std::{
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FollowMode, FontWeight, ListAlignment,
-    ListState, SharedString, Subscription, Task, Window, list, px,
+    ListState, Role, SharedString, Subscription, Task, Window, list, px,
 };
 use markdown::Markdown;
 use ui::{ContextMenu, ListItem, Tooltip, prelude::*, right_click_menu};
@@ -484,6 +484,9 @@ impl Timeline {
             ListItem::new(SharedString::from(format!("subagent-line-{}", child.id)))
                 .rounded()
                 .horizontal_padding(px(8.), px(8.))
+                .tab_index(0isize)
+                .aria_role(Role::ListItem)
+                .aria_label(child.label())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_subagent(key.clone(), window, cx)
                 }))
@@ -492,11 +495,7 @@ impl Timeline {
                         .flex_1()
                         .min_w_0()
                         .gap(px(8.))
-                        .child(state_icon(
-                            state,
-                            SharedString::from(format!("subagent-line-icon-{}", child.id)),
-                            cx,
-                        ))
+                        .child(state_icon(state, &self.pulses, cx))
                         .child(
                             div().min_w_0().child(
                                 Label::new(child.label())
@@ -518,7 +517,7 @@ impl Timeline {
                         .child(tool_detail(summary.into()))
                         .child(
                             Icon::new(IconName::ChevronRight)
-                                .size(IconSize::Small)
+                                .size(IconSize::Medium)
                                 .color(Color::Placeholder),
                         ),
                 ),
@@ -883,7 +882,7 @@ impl Timeline {
                         .gap(px(8.))
                         .items_center()
                         .child(back)
-                        .child(state_icon(state, "subagent-header-icon", cx))
+                        .child(state_icon(state, &self.pulses, cx))
                         .child(
                             div()
                                 .min_w_0()
@@ -1133,7 +1132,7 @@ impl Timeline {
                 v_flex()
                     .w_full()
                     .min_w_0()
-                    .gap(px(2.))
+                    .gap(px(4.))
                     .debug_selector(move || selector)
                     .child(
                         Label::new(label)

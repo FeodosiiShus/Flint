@@ -112,6 +112,10 @@ pub fn commit_failed_notice(
     )
 }
 
+pub fn commit_failure_message(error: &anyhow::Error) -> Option<String> {
+    failure_text(error).map(|text| error_details(&text))
+}
+
 /// Whether the remote rejected the push because the target has commits the pushed branch lacks,
 /// which merging or rebasing them in fixes (IntelliJ's `REJECTED_NO_FF`).
 pub fn rejection_needs_update(error: &anyhow::Error) -> bool {

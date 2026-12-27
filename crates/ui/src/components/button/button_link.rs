@@ -1,9 +1,9 @@
-use gpui::{IntoElement, Window, prelude::*};
+use gpui::{AnyView, ClickEvent, ElementId, IntoElement, Role, Window, prelude::*};
 
-use crate::{ButtonLike, prelude::*};
+use crate::{ButtonLike, IconName, IconSize, link_color, prelude::*};
 
 const FOCUS_PADDING: Pixels = px(4.);
-const HEIGHT: Pixels = px(22.);
+const HEIGHT: Pixels = px(20.);
 
 /// Text that opens a page, with an arrow because it leaves the app.
 ///
@@ -16,21 +16,53 @@ const HEIGHT: Pixels = px(22.);
 /// ```
 #[derive(IntoElement, RegisterComponent)]
 pub struct ButtonLink {
+    id: Option<ElementId>,
     label: SharedString,
     label_size: LabelSize,
-    label_color: Color,
-    link: String,
+    label_color: Option<Color>,
+    link: Option<String>,
+    icon: Option<IconName>,
     no_icon: bool,
+    tooltip: Option<Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>>,
+    tab_index: Option<isize>,
+    disabled: bool,
+    on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
 }
 
 impl ButtonLink {
     pub fn new(label: impl Into<SharedString>, link: impl Into<String>) -> Self {
         Self {
-            link: link.into(),
+            id: None,
             label: label.into(),
             label_size: LabelSize::Default,
-            label_color: Color::Accent,
+            label_color: None,
+            link: Some(link.into()),
+            icon: None,
             no_icon: false,
+            tooltip: None,
+            tab_index: None,
+            disabled: false,
+            on_click: None,
+        }
+    }
+
+    pub fn action(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            id: Some(id.into()),
+            label: label.into(),
+            label_size: LabelSize::Default,
+            label_color: None,
+            link: None,
+            icon: None,
+            no_icon: true,
+            tooltip: None,
+            tab_index: None,
+            disabled: false,
+            on_click: Some(Box::new(on_click)),
         }
     }
 
@@ -45,16 +77,46 @@ impl ButtonLink {
     }
 
     pub fn label_color(mut self, label_color: Color) -> Self {
-        self.label_color = label_color;
+        self.label_color = Some(label_color);
+        self
+    }
+
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static) -> Self {
+        self.tooltip = Some(Box::new(tooltip));
+        self
+    }
+
+    pub fn tab_index(mut self, tab_index: impl Into<isize>) -> Self {
+        self.tab_index = Some(tab_index.into());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 }
 
 impl RenderOnce for ButtonLink {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let id = SharedString::from(format!("{}-{}", self.label, self.link));
+        let id = self.id.unwrap_or_else(|| {
+            let link = self.link.as_deref().unwrap_or_default();
+            SharedString::from(format!("{}-{}", self.label, link)).into()
+        });
+        let color = if self.disabled {
+            Color::Disabled.color(cx)
+        } else {
+            self.label_color
+                .map(|color| color.color(cx))
+                .unwrap_or_else(|| link_color(cx))
+        };
 
-        let mut button = ButtonLike::new(id.clone());
+        let mut button = ButtonLike::new(id);
         // Room for the focus ring around the words, which stay where they are.
         button.base = button.base.mx(-FOCUS_PADDING);
         button
@@ -62,33 +124,38 @@ impl RenderOnce for ButtonLink {
             .height(HEIGHT.into())
             .size(ButtonSize::None)
             .style(ButtonStyle::Transparent)
-            .aria_role(gpui::Role::Link)
+            .aria_role(Role::Link)
             .aria_label(self.label.clone())
-            .tab_index(0isize)
+            .tab_index(self.tab_index.unwrap_or(0isize))
+            .disabled(self.disabled)
+            .when_some(self.tooltip, |this, tooltip| this.tooltip(tooltip))
             .child(
                 h_flex()
-                    .group(id.clone())
-                    .gap_0p5()
+                    .gap(px(4.))
+                    .when_some(self.icon, |this, icon| {
+                        this.child(
+                            Icon::new(icon)
+                                .size(IconSize::Small)
+                                .color(Color::Custom(color)),
+                        )
+                    })
                     .child(
-                        div()
-                            .border_b_1()
-                            .border_color(gpui::transparent_black())
-                            .group_hover(id, |this| this.border_color(self.label_color.color(cx)))
-                            .child(
-                                Label::new(self.label)
-                                    .size(self.label_size)
-                                    .color(self.label_color),
-                            ),
+                        Label::new(self.label)
+                            .size(self.label_size)
+                            .color(Color::Custom(color)),
                     )
                     .when(!self.no_icon, |this| {
                         this.child(
                             Icon::new(IconName::ArrowUpRight)
                                 .size(IconSize::Small)
-                                .color(self.label_color),
+                                .color(Color::Custom(color)),
                         )
                     }),
             )
-            .on_click(move |_, _, cx| cx.open_url(&self.link))
+            .when_some(self.link, |this, link| {
+                this.on_click(move |_, _, cx| cx.open_url(&link))
+            })
+            .when_some(self.on_click, |this, on_click| this.on_click(on_click))
             .into_any_element()
     }
 }
@@ -120,6 +187,18 @@ impl Component for ButtonLink {
             single_example(
                 "Stays in the app",
                 link("Open settings").no_icon(true).into_any_element(),
+            ),
+            single_example(
+                "Small",
+                link("Restore defaults")
+                    .label_size(LabelSize::Small)
+                    .into_any_element(),
+            ),
+            single_example(
+                "Acts",
+                ButtonLink::action("open-settings", "Open settings", |_, _, _| {})
+                    .icon(IconName::Settings)
+                    .into_any_element(),
             ),
         ])
         .into_any_element()

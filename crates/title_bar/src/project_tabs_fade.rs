@@ -1,88 +1,129 @@
+use std::ops::Range;
+
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, Pixels, ScrollHandle, Window, div,
+    AnyElement, App, Bounds, Corners, Hsla, IntoElement, ParentElement, Pixels, ScrollHandle,
+    Styled, canvas, div, point, px, size,
 };
-use ui::{GradientFade, PILL_TAB_GAP, prelude::*};
+use smallvec::SmallVec;
+use ui::{PILL_TAB_GAP, prelude::*};
 
 const PROJECT_TABS_FADE_WIDTH: Pixels = px(24.);
+const CUT_TAB_FADE_STEP: Pixels = px(1.);
 
-struct ShownIf {
+#[derive(Debug, PartialEq)]
+struct CutTabFade {
+    columns: Range<Pixels>,
+    opaque_at_end: bool,
+}
+
+fn cut_tab_fades(
+    viewport: Bounds<Pixels>,
+    scroll_offset: Pixels,
+    tab_bounds: impl IntoIterator<Item = Bounds<Pixels>>,
+) -> SmallVec<[CutTabFade; 2]> {
+    let mut fades = SmallVec::new();
+    for bounds in tab_bounds {
+        let left = bounds.left() + scroll_offset;
+        let right = bounds.right() + scroll_offset;
+        if left < viewport.left() && right > viewport.left() {
+            let width = PROJECT_TABS_FADE_WIDTH
+                .min(viewport.left() - left)
+                .min(viewport.size.width);
+            fades.push(CutTabFade {
+                columns: viewport.left()..viewport.left() + width,
+                opaque_at_end: false,
+            });
+        }
+        if left < viewport.right() && right > viewport.right() {
+            let width = PROJECT_TABS_FADE_WIDTH
+                .min(right - viewport.right())
+                .min(viewport.size.width);
+            fades.push(CutTabFade {
+                columns: viewport.right() - width..viewport.right(),
+                opaque_at_end: true,
+            });
+        }
+    }
+    fades
+}
+
+fn render_cut_tab_fade(fade: &CutTabFade, background: Hsla) -> impl IntoElement {
+    let width = fade.columns.end - fade.columns.start;
+    let step_count = (width / CUT_TAB_FADE_STEP).ceil().max(1.) as usize;
+    let opaque_at_end = fade.opaque_at_end;
+    h_flex()
+        .debug_selector(move || {
+            if opaque_at_end {
+                "PROJECT_TABS_FADE_RIGHT".into()
+            } else {
+                "PROJECT_TABS_FADE_LEFT".into()
+            }
+        })
+        .size_full()
+        .children((0..step_count).map(move |step| {
+            let progress = (step as f32 + 0.5) / step_count as f32;
+            div()
+                .relative()
+                .flex_1()
+                .h_full()
+                .opacity(if opaque_at_end {
+                    progress
+                } else {
+                    1. - progress
+                })
+                .bg(background)
+                .child(ui::frame_image_layer(Corners::default()))
+        }))
+}
+
+fn cut_tab_fade_layer(
     scroll_handle: ScrollHandle,
-    child: AnyElement,
-}
-
-impl IntoElement for ShownIf {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
-impl Element for ShownIf {
-    type RequestLayoutState = ();
-    type PrepaintState = bool;
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, ()) {
-        (self.child.request_layout(window, cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        window: &mut Window,
-        cx: &mut App,
-    ) -> bool {
-        let shown = self.scroll_handle.max_offset().x > Pixels::ZERO;
-        if shown {
-            self.child.prepaint(window, cx);
-        }
-        shown
-    }
-
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        shown: &mut bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        if *shown {
-            self.child.paint(window, cx);
-        }
-    }
-}
-
-pub(crate) fn overflow_fade(scroll_handle: &ScrollHandle, cx: &App) -> AnyElement {
-    let background = cx.theme().colors().background;
-    let fade = GradientFade::new(background, background, background)
-        .width(PROJECT_TABS_FADE_WIDTH)
-        .gradient_stop(1.);
-    ShownIf {
-        scroll_handle: scroll_handle.clone(),
-        child: fade.into_any_element(),
-    }
-    .into_any_element()
+    tab_count: usize,
+    background: Hsla,
+) -> impl IntoElement {
+    canvas(
+        move |_, window, cx| {
+            if window.on_glass_surface() || !background.is_opaque() {
+                return SmallVec::<[AnyElement; 2]>::new();
+            }
+            let viewport = scroll_handle.bounds();
+            let max_offset = scroll_handle.max_offset().x;
+            if max_offset <= Pixels::ZERO
+                || viewport.size.width <= Pixels::ZERO
+                || viewport.size.height <= Pixels::ZERO
+            {
+                return SmallVec::new();
+            }
+            let offset = scroll_handle.offset().x;
+            let at_end = -offset >= max_offset;
+            let height = viewport.size.height;
+            cut_tab_fades(
+                viewport,
+                offset,
+                (0..tab_count).filter_map(|index| scroll_handle.bounds_for_item(index)),
+            )
+            .into_iter()
+            .filter(|fade| !(fade.opaque_at_end && at_end))
+            .map(|fade| {
+                let width = fade.columns.end - fade.columns.start;
+                let mut element = render_cut_tab_fade(&fade, background).into_any_element();
+                element.prepaint_as_root(
+                    point(fade.columns.start, viewport.top()),
+                    size(width, height).into(),
+                    window,
+                    cx,
+                );
+                element
+            })
+            .collect()
+        },
+        |_, fades, window, cx| {
+            for mut fade in fades {
+                fade.paint(window, cx);
+            }
+        },
+    )
+    .absolute()
 }
 
 pub(crate) fn project_tabs_row(
@@ -92,6 +133,8 @@ pub(crate) fn project_tabs_row(
     selector: &'static str,
     cx: &App,
 ) -> AnyElement {
+    let tab_count = tab_elements.len();
+    let background = cx.theme().colors().background;
     div()
         .relative()
         .h_full()
@@ -110,6 +153,10 @@ pub(crate) fn project_tabs_row(
                 .children(tab_elements)
                 .children(menu),
         )
-        .child(overflow_fade(scroll_handle, cx))
+        .child(cut_tab_fade_layer(
+            scroll_handle.clone(),
+            tab_count,
+            background,
+        ))
         .into_any_element()
 }

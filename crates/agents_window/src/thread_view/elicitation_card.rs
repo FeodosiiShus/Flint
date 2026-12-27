@@ -78,7 +78,7 @@ pub(super) fn request_header(
         .items_start()
         .gap(px(8.))
         .child(
-            div()
+            h_flex()
                 .flex_none()
                 .h(px(23.))
                 .child(Icon::new(icon).size(IconSize::Medium).color(tint)),
@@ -153,6 +153,7 @@ pub struct ElicitationCard {
     /// The field for the typed answer of each choice that takes one.
     other_fields: Vec<Option<Entity<InputField>>>,
     pub(super) error: Option<SharedString>,
+    error_field: Option<usize>,
     attached: attachments::Attached,
     current_field: usize,
     scroll: ScrollHandle,
@@ -226,7 +227,7 @@ impl ElicitationCard {
                     &editor,
                     move |this: &mut Self, _, event: &EditorEvent, cx| {
                         if matches!(event, EditorEvent::BufferEdited) {
-                            this.error = None;
+                            this.clear_error(cx);
                             cx.notify();
                         }
                     },
@@ -253,7 +254,7 @@ impl ElicitationCard {
                             {
                                 *choice = None;
                             }
-                            this.error = None;
+                            this.clear_error(cx);
                             cx.notify();
                         }
                     },
@@ -271,6 +272,7 @@ impl ElicitationCard {
             other_editors,
             other_fields,
             error: None,
+            error_field: None,
             attached,
             current_field: 0,
             scroll: ScrollHandle::new(),
@@ -496,6 +498,9 @@ impl ElicitationCard {
         if self.is_attaching(cx) {
             return;
         }
+        if self.submit_disabled(cx) {
+            return;
+        }
         let mut values = self.values.clone();
         for (value, editor) in values.iter_mut().zip(&self.text_editors) {
             if let Some(editor) = editor {
@@ -524,6 +529,72 @@ impl ElicitationCard {
         } else {
             format!("Submit, {unanswered} unanswered").into()
         }
+    }
+
+    fn submit_disabled(&self, cx: &App) -> bool {
+        if self.attached.is_busy() {
+            return true;
+        }
+        let [field] = self.elicitation.fields() else {
+            return false;
+        };
+        matches!(
+            field.input,
+            FieldInput::Text { .. } | FieldInput::Number { .. }
+        ) && !self.is_field_answered(0, cx)
+    }
+
+    fn field_of_error(&self, message: &str) -> Option<usize> {
+        self.elicitation
+            .fields()
+            .iter()
+            .enumerate()
+            .find_map(|(index, field)| {
+                let is_text_field = matches!(
+                    field.input,
+                    FieldInput::Text { .. } | FieldInput::Number { .. }
+                );
+                if !is_text_field {
+                    return None;
+                }
+                message
+                    .strip_prefix(field.title.as_ref())
+                    .is_some_and(|rest| rest.starts_with(' '))
+                    .then_some(index)
+            })
+    }
+
+    fn clear_field_error(&mut self, cx: &mut Context<Self>) {
+        if let Some(field_index) = self.error_field.take()
+            && let Some(field) = self
+                .text_fields
+                .get(field_index)
+                .and_then(Option::as_ref)
+                .cloned()
+        {
+            field.update(cx, |field, cx| field.set_error(None::<SharedString>, cx));
+        }
+    }
+
+    pub(super) fn clear_error(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        self.clear_field_error(cx);
+    }
+
+    pub(super) fn set_error(&mut self, message: SharedString, cx: &mut Context<Self>) {
+        self.clear_field_error(cx);
+        let field = self.field_of_error(&message).and_then(|index| {
+            self.text_fields
+                .get(index)
+                .and_then(Option::as_ref)
+                .cloned()
+                .map(|field| (index, field))
+        });
+        if let Some((field_index, field)) = field {
+            field.update(cx, |field, cx| field.set_error(Some(message.clone()), cx));
+            self.error_field = Some(field_index);
+        }
+        self.error = Some(message);
     }
 
     #[cfg(test)]
@@ -597,7 +668,7 @@ impl ElicitationCard {
         if completes && let Some(next) = self.next_unanswered_field(field_index, cx) {
             self.current_field = next;
         }
-        self.error = None;
+        self.clear_error(cx);
         cx.notify();
     }
 
@@ -625,10 +696,8 @@ impl ElicitationCard {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         message.update(cx, |message, cx| message.parse_before_first_draw(cx));
-        let mut style = markdown_style(AgentText::Body, window, cx);
-        if !self.elicitation.question().contains('\n') {
-            style.base_text_style.font_weight = FontWeight::MEDIUM;
-        }
+        let mut style = markdown_style(AgentText::Message, window, cx);
+        style.base_text_style.color = design::question_title_color(cx).color(cx);
         let thread = self.thread.clone();
         let message =
             MarkdownElement::new(message.clone(), style).on_url_click(move |url, window, cx| {
@@ -692,14 +761,15 @@ impl ElicitationCard {
         v_flex()
             .w_full()
             .min_w_0()
-            .mx(px(-8.))
-            .gap(px(2.))
-            .children(rows)
+            .gap(px(12.))
+            .child(v_flex().min_w_0().mx(px(-8.)).gap(px(2.)).children(rows))
             .when_some(preview, |this, preview| {
                 this.child(
                     div()
-                        .mx(px(8.))
-                        .p(px(8.))
+                        .w_full()
+                        .min_w_0()
+                        .px(px(12.))
+                        .py(px(8.))
                         .rounded(GLASS_RADIUS_MEDIUM)
                         .bg(ui::flat_card_fill(cx))
                         .agent_text(AgentText::Code, cx)
@@ -713,38 +783,31 @@ impl ElicitationCard {
             Some(FieldValue::Boolean(answer)) => *answer,
             _ => None,
         };
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .mx(px(-8.))
-            .gap(px(2.))
-            .children(
-                [(true, "true", "Yes"), (false, "false", "No")]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (picked, value, title))| {
-                        let number = (field_index == self.current_field && index < 9).then(|| {
-                            (
-                                format!("elicitation-number-{field_index}-{}", index + 1),
-                                (index + 1).to_string(),
-                            )
-                        });
-                        option_row(
-                            format!("elicitation-bool-{}", field_index * 2 + index),
-                            number,
-                            OptionMark::Radio,
-                            answer == Some(picked),
-                            title.into(),
-                            None,
-                            cx,
+        v_flex().min_w_0().mx(px(-8.)).gap(px(2.)).children(
+            [(true, "true", "Yes"), (false, "false", "No")]
+                .into_iter()
+                .enumerate()
+                .map(|(index, (picked, value, title))| {
+                    let number = (field_index == self.current_field && index < 9).then(|| {
+                        (
+                            format!("elicitation-number-{field_index}-{}", index + 1),
+                            (index + 1).to_string(),
                         )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.pick_with_window(field_index, value, window, cx)
-                            },
-                        ))
-                    }),
-            )
+                    });
+                    option_row(
+                        format!("elicitation-bool-{}", field_index * 2 + index),
+                        number,
+                        OptionMark::Radio,
+                        answer == Some(picked),
+                        title.into(),
+                        None,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pick_with_window(field_index, value, window, cx)
+                    }))
+                }),
+        )
     }
 
     fn render_field_title(
@@ -758,7 +821,7 @@ impl ElicitationCard {
                 .debug_selector(move || format!("elicitation-field-title-{field_index}"))
                 .w_full()
                 .min_w_0()
-                .items_start()
+                .h(px(24.))
                 .gap(px(4.))
                 .child(
                     div()
@@ -773,6 +836,11 @@ impl ElicitationCard {
 
     fn render_field(&self, field_index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let field = self.elicitation.fields().get(field_index)?;
+        let is_text_field = matches!(
+            field.input,
+            FieldInput::Text { .. } | FieldInput::Number { .. }
+        );
+        let has_title = self.elicitation.needs_title(field);
         let input = match &field.input {
             FieldInput::Choice { options, .. } => self
                 .render_options(field_index, options, OptionMark::Radio, cx)
@@ -816,7 +884,6 @@ impl ElicitationCard {
             v_flex()
                 .w_full()
                 .min_w_0()
-                .gap(px(8.))
                 .children(self.render_field_title(field_index, field, cx))
                 .when_some(
                     field
@@ -825,14 +892,22 @@ impl ElicitationCard {
                         .filter(|_| !matches!(field.input, FieldInput::Text { .. })),
                     |this, description| {
                         this.child(
-                            Label::new(description)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
+                            div().when(has_title, |this| this.pt(px(4.))).child(
+                                Label::new(description)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted),
+                            ),
                         )
                     },
                 )
-                .child(input)
-                .children(other)
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .when(is_text_field && has_title, |this| this.pt(px(4.)))
+                        .child(input),
+                )
+                .when_some(other, |this, other| this.child(other.pt(px(6.))))
                 .into_any_element(),
         )
     }
@@ -902,7 +977,7 @@ impl ElicitationCard {
         answer_row().children(accepting).children(refusing)
     }
 
-    fn render_url(&self, url: &SharedString) -> AnyElement {
+    fn render_url(&self, url: &SharedString, cx: &App) -> AnyElement {
         let host = url::Url::parse(url)
             .ok()
             .and_then(|url| url.host_str().map(ToOwned::to_owned));
@@ -913,14 +988,14 @@ impl ElicitationCard {
             .when_some(host, |this, host| {
                 this.child(
                     Label::new(host)
-                        .size(LabelSize::Small)
-                        .color(Color::Default),
+                        .size(LabelSize::Default)
+                        .color(Color::Custom(ui::strong_text(cx))),
                 )
             })
             .child(
                 Label::new(url.clone())
                     .size(LabelSize::Small)
-                    .color(Color::Muted)
+                    .color(Color::Placeholder)
                     .truncate(),
             )
             .into_any_element()
@@ -938,7 +1013,7 @@ impl ElicitationCard {
                     Button::new("elicitation-open", "Open")
                         .style(ButtonStyle::Primary)
                         .size(ButtonSize::Medium)
-                        .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::XSmall))
+                        .start_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::Medium))
                         .tooltip(Tooltip::text(url))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.open_url(&open_url);
@@ -966,39 +1041,33 @@ impl ElicitationCard {
                 ElicitationSubject::Question(_) => v_flex()
                     .w_full()
                     .min_w_0()
-                    .gap(px(12.))
                     .children(self.render_field_title(0, field, cx))
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .mx(px(-8.))
-                            .gap(px(2.))
-                            .children(options.iter().enumerate().map(|(index, option)| {
-                                let key = field.key.clone();
-                                let value = option.value.clone();
-                                let number = (index < 9).then(|| {
-                                    (
-                                        format!("elicitation-number-0-{}", index + 1),
-                                        (index + 1).to_string(),
-                                    )
-                                });
-                                option_row(
-                                    format!("elicitation-pick-{index}"),
-                                    number,
-                                    OptionMark::Radio,
-                                    false,
-                                    option.title.clone(),
-                                    option.description.clone(),
-                                    cx,
+                    .child(v_flex().min_w_0().mx(px(-8.)).gap(px(2.)).children(
+                        options.iter().enumerate().map(|(index, option)| {
+                            let key = field.key.clone();
+                            let value = option.value.clone();
+                            let number = (index < 9).then(|| {
+                                (
+                                    format!("elicitation-number-0-{}", index + 1),
+                                    (index + 1).to_string(),
                                 )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.accept_one(&key, Value::String(value.clone()), cx)
-                                    },
-                                ))
-                            })),
-                    )
+                            });
+                            option_row(
+                                format!("elicitation-pick-{index}"),
+                                number,
+                                OptionMark::Radio,
+                                false,
+                                option.title.clone(),
+                                option.description.clone(),
+                                cx,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.accept_one(&key, Value::String(value.clone()), cx)
+                                },
+                            ))
+                        }),
+                    ))
                     .into_any_element(),
             };
         }
@@ -1029,32 +1098,37 @@ impl ElicitationCard {
         let fields = (0..self.elicitation.fields().len())
             .filter_map(|index| self.render_field(index, cx))
             .collect::<Vec<_>>();
+        let card_error = if self.error_field.is_none() {
+            self.error.clone()
+        } else {
+            None
+        };
         v_flex()
             .w_full()
             .min_w_0()
             .gap(px(12.))
             .child(v_flex().w_full().min_w_0().gap(px(24.)).children(fields))
+            .when_some(card_error, |this, error| {
+                this.child(
+                    div()
+                        .min_w_0()
+                        .debug_selector(|| "elicitation-error".into())
+                        .child(
+                            Label::new(error)
+                                .size(LabelSize::Small)
+                                .color(Color::Custom(ui::danger_color(cx))),
+                        ),
+                )
+            })
             .child(
-                request_actions()
-                    .when_some(self.error.clone(), |this, error| {
-                        this.child(
-                            div()
-                                .min_w_0()
-                                .debug_selector(|| "elicitation-error".into())
-                                .child(
-                                    Label::new(error)
-                                        .size(LabelSize::Small)
-                                        .color(Color::Custom(ui::danger_color(cx))),
-                                ),
-                        )
-                    })
-                    .child(named(
-                        "elicitation-submit",
-                        Button::new("elicitation-submit", self.submit_label(cx))
-                            .style(ButtonStyle::Primary)
-                            .size(ButtonSize::Medium)
-                            .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                    )),
+                request_actions().child(named(
+                    "elicitation-submit",
+                    Button::new("elicitation-submit", self.submit_label(cx))
+                        .style(ButtonStyle::Primary)
+                        .size(ButtonSize::Medium)
+                        .disabled(self.submit_disabled(cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                )),
             )
             .into_any_element()
     }
@@ -1109,7 +1183,7 @@ impl Render for ElicitationCard {
                 };
                 let header = request_header(
                     IconName::Chat,
-                    Color::Accent,
+                    Color::Custom(ui::link_color(cx)),
                     self.render_message(message, window, cx),
                     format!("{} · {purpose}", self.asker(cx)).into(),
                     Some(decline),
@@ -1119,12 +1193,16 @@ impl Render for ElicitationCard {
             }
         };
         let address = match &self.elicitation.kind {
-            ElicitationKind::Url { url, .. } => Some(self.render_url(url)),
+            ElicitationKind::Url { url, .. } => Some(self.render_url(url, cx)),
             ElicitationKind::Form(_) => None,
         };
         let actions = self.render_actions(cx);
+        let card = match &self.subject {
+            ElicitationSubject::Approval(_) => design::approval_card(cx),
+            ElicitationSubject::Question(_) => design::question_card(cx),
+        };
 
-        self.accept_drops_on_card(design::question_card(cx), cx)
+        self.accept_drops_on_card(card, cx)
             .w_full()
             .debug_selector(|| "elicitation-card".into())
             .key_context("Elicitation")

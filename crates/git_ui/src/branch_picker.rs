@@ -3,7 +3,6 @@
     expect(file_too_long, reason = "at most 3501 lines")
 )]
 use anyhow::Context as _;
-use editor::Editor;
 use fuzzy_nucleo::StringMatchCandidate;
 
 use collections::{HashMap, HashSet};
@@ -27,7 +26,6 @@ use ui::{
     Banner, ContextMenu, Divider, HighlightedLabel, Indicator, KeyBinding, ListItem,
     ListItemSpacing, ListSubHeader, PopoverMenu, PopoverMenuHandle, Severity, Tooltip, prelude::*,
 };
-use ui_input::ErasedEditor;
 use util::ResultExt;
 use workspace::notifications::DetachAndPromptErr;
 use workspace::{ModalView, Workspace};
@@ -67,10 +65,15 @@ pub fn popover(
     } else {
         BranchListStyle::Popover
     };
-    let width = Rems::from_pixels(px(540.), window);
-
     cx.new(|cx| {
-        let list = BranchList::new(workspace, repository, style, width, window, cx);
+        let list = BranchList::new(
+            workspace,
+            repository,
+            style,
+            picker::DEFAULT_MODAL_WIDTH,
+            window,
+            cx,
+        );
         list.focus_handle(cx).focus(window, cx);
         list
     })
@@ -84,13 +87,12 @@ pub fn select_popover(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<BranchList> {
-    let width = Rems::from_pixels(px(540.), window);
     cx.new(|cx| {
         let list = BranchList::new_select(
             workspace,
             repository,
             BranchListStyle::Popover,
-            width,
+            picker::DEFAULT_MODAL_WIDTH,
             selected_branch,
             on_select,
             window,
@@ -109,12 +111,11 @@ pub fn select_modal(
     window: &mut Window,
     cx: &mut Context<BranchList>,
 ) -> BranchList {
-    let width = Rems::from_pixels(px(540.), window);
     let list = BranchList::new_select(
         workspace,
         repository,
         BranchListStyle::Modal,
-        width,
+        picker::DEFAULT_MODAL_WIDTH,
         selected_branch,
         on_select,
         window,
@@ -1198,64 +1199,47 @@ impl PickerDelegate for BranchListDelegate {
         }
     }
 
-    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
-    fn render_editor(
+    fn render_header(
         &self,
-        editor: &Arc<dyn ErasedEditor>,
         _window: &mut Window,
         _cx: &mut Context<Picker<Self>>,
-    ) -> Option<Div> {
-        let editor = editor.as_any().downcast_ref::<Entity<Editor>>().unwrap();
-        let warning_banner = self.branch_list_error.as_deref().map(|error| {
+    ) -> Option<AnyElement> {
+        self.branch_list_error.as_deref().map(|error| {
             let message = format!("Some branches could not be loaded: {error}");
-            div().px(px(6.)).pt(px(6.)).child(
-                Banner::new()
-                    .severity(Severity::Warning)
-                    .child(div().min_w_0().flex_1().child(Label::new(message))),
-            )
-        });
+            div()
+                .px(px(6.))
+                .pt(px(6.))
+                .child(
+                    Banner::new()
+                        .severity(Severity::Warning)
+                        .child(div().min_w_0().flex_1().child(Label::new(message))),
+                )
+                .into_any_element()
+        })
+    }
+
+    fn searchbar_trailer(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
         let branch_filter = self.branch_filter;
         let focus_handle = self.focus_handle.clone();
-        let filter_menu = PopoverMenu::new("branch-filter-menu")
-            .with_handle(self.branch_filter_menu_handle.clone())
-            .trigger_with_tooltip(self.branch_filter_trigger(), self.branch_filter_tooltip())
-            .menu(move |window, cx| {
-                Some(branch_filter_menu(
-                    branch_filter,
-                    focus_handle.clone(),
-                    window,
-                    cx,
-                ))
-            })
-            .anchor(gpui::Anchor::TopRight)
-            .attach(gpui::Anchor::BottomRight)
-            .offset(gpui::Point {
-                x: px(1.0),
-                y: px(1.0),
-            });
-
         Some(
-            v_flex()
-                .w_full()
-                .min_w_0()
-                .child(
-                    h_flex()
-                        .h(px(40.))
-                        .pl(px(14.))
-                        .pr(px(10.))
-                        .gap(px(8.))
-                        .flex_none()
-                        .overflow_hidden()
-                        .child(
-                            Icon::new(IconName::MagnifyingGlass)
-                                .size(IconSize::Medium)
-                                .color(Color::Muted),
-                        )
-                        .child(div().flex_1().min_w_0().child(editor.clone()))
-                        .child(filter_menu),
-                )
-                .child(Divider::horizontal())
-                .when_some(warning_banner, |this, banner| this.child(banner)),
+            PopoverMenu::new("branch-filter-menu")
+                .with_handle(self.branch_filter_menu_handle.clone())
+                .trigger_with_tooltip(self.branch_filter_trigger(), self.branch_filter_tooltip())
+                .menu(move |window, cx| {
+                    Some(branch_filter_menu(
+                        branch_filter,
+                        focus_handle.clone(),
+                        window,
+                        cx,
+                    ))
+                })
+                .anchor(gpui::Anchor::TopRight)
+                .attach(gpui::Anchor::BottomRight)
+                .into_any_element(),
         )
     }
 
@@ -1665,6 +1649,7 @@ impl PickerDelegate for BranchListDelegate {
         });
 
         let list_item = ListItem::new(format!("vcs-menu-{ix}"))
+            .popup_row_style(ui::PopupRowStyle::Picker)
             .inset(true)
             .spacing(ListItemSpacing::Sparse)
             .toggle_state(selected)
@@ -1710,7 +1695,11 @@ impl PickerDelegate for BranchListDelegate {
                             let has_commit = commit_time.is_some();
                             let author_for_meta = if show_author_name { author_name } else { None };
 
-                            let dot = || Label::new("·").color(Color::Muted).size(LabelSize::Small);
+                            let dot = || {
+                                Label::new("·")
+                                    .color(Color::Placeholder)
+                                    .size(LabelSize::Small)
+                            };
 
                             h_flex()
                                 .w_full()
@@ -1719,19 +1708,21 @@ impl PickerDelegate for BranchListDelegate {
                                 .when_some(author_for_meta, |this, author| {
                                     this.child(
                                         Label::new(author)
-                                            .color(Color::Muted)
+                                            .color(Color::Placeholder)
                                             .size(LabelSize::Small),
                                     )
                                 })
                                 .when_some(commit_time, |this, time| {
                                     this.when(has_author, |this| this.child(dot())).child(
-                                        Label::new(time).color(Color::Muted).size(LabelSize::Small),
+                                        Label::new(time)
+                                            .color(Color::Placeholder)
+                                            .size(LabelSize::Small),
                                     )
                                 })
                                 .when_some(subject, |this, subj| {
                                     this.when(has_commit, |this| this.child(dot())).child(
                                         Label::new(subj.to_string())
-                                            .color(Color::Muted)
+                                            .color(Color::Placeholder)
                                             .size(LabelSize::Small)
                                             .truncate()
                                             .flex_1(),
@@ -1740,7 +1731,7 @@ impl PickerDelegate for BranchListDelegate {
                                 .when(!has_commit, |this| {
                                     this.child(
                                         Label::new("No commits found")
-                                            .color(Color::Muted)
+                                            .color(Color::Placeholder)
                                             .size(LabelSize::Small),
                                     )
                                 })
@@ -1748,7 +1739,7 @@ impl PickerDelegate for BranchListDelegate {
                         } else {
                             Label::new(message)
                                 .size(LabelSize::Small)
-                                .color(Color::Muted)
+                                .color(Color::Placeholder)
                                 .truncate()
                                 .into_any_element()
                         }
@@ -1806,22 +1797,26 @@ impl PickerDelegate for BranchListDelegate {
             )
         });
 
-        let section_header = match self.branch_filter {
-            BranchFilter::All => entry.as_branch().and_then(|branch| {
-                let starts_section = ix == 0
-                    || self.matches[ix - 1]
-                        .as_branch()
-                        .is_none_or(|previous_branch| {
-                            previous_branch.is_remote() != branch.is_remote()
-                        });
-                starts_section.then_some(if branch.is_remote() {
-                    "Remote Branches"
-                } else {
-                    "Local Branches"
-                })
-            }),
-            BranchFilter::Local | BranchFilter::Remote => {
-                (ix == 0 && entry.as_branch().is_some()).then(|| self.branch_filter.label())
+        let section_header = if !self.last_query.is_empty() {
+            None
+        } else {
+            match self.branch_filter {
+                BranchFilter::All => entry.as_branch().and_then(|branch| {
+                    let starts_section = ix == 0
+                        || self.matches[ix - 1]
+                            .as_branch()
+                            .is_none_or(|previous_branch| {
+                                previous_branch.is_remote() != branch.is_remote()
+                            });
+                    starts_section.then_some(if branch.is_remote() {
+                        "Remote Branches"
+                    } else {
+                        "Local Branches"
+                    })
+                }),
+                BranchFilter::Local | BranchFilter::Remote => {
+                    (ix == 0 && entry.as_branch().is_some()).then(|| self.branch_filter.label())
+                }
             }
         };
 
@@ -1829,7 +1824,11 @@ impl PickerDelegate for BranchListDelegate {
             v_flex()
                 .w_full()
                 .when_some(section_header, |this, section_header| {
-                    this.child(ListSubHeader::new(section_header).inset(true))
+                    this.child(
+                        ListSubHeader::new(section_header)
+                            .popup_row_style(ui::PopupRowStyle::Picker)
+                            .inset(true),
+                    )
                 })
                 .child(list_item)
                 .into_any_element(),
@@ -1845,8 +1844,8 @@ impl PickerDelegate for BranchListDelegate {
         let footer_row = || {
             h_flex()
                 .w_full()
-                .h(px(36.))
-                .px(px(8.))
+                .h(px(35.))
+                .px(px(7.))
                 .gap(px(2.))
                 .items_center()
         };
@@ -2911,13 +2910,12 @@ mod tests {
 
         let checkout_list = window_handle
             .update(cx, |_, window, cx| {
-                let width = Rems::from_pixels(px(540.), window);
                 cx.new(|cx| {
                     BranchList::new(
                         workspace.downgrade(),
                         Some(repository.clone()),
                         BranchListStyle::Modal,
-                        width,
+                        picker::DEFAULT_MODAL_WIDTH,
                         window,
                         cx,
                     )
@@ -2926,13 +2924,12 @@ mod tests {
             .unwrap();
         let select_list = window_handle
             .update(cx, |_, window, cx| {
-                let width = Rems::from_pixels(px(540.), window);
                 cx.new(|cx| {
                     BranchList::new_select(
                         workspace.downgrade(),
                         Some(repository.clone()),
                         BranchListStyle::Modal,
-                        width,
+                        picker::DEFAULT_MODAL_WIDTH,
                         Some("main".into()),
                         Arc::new(|_: Branch, _: &mut Window, _: &mut App| {}),
                         window,

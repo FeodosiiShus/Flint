@@ -71,8 +71,8 @@ pub(crate) struct LogAppProperties {
     pub prefer_commit_date: bool,
     pub show_changes_from_parents: bool,
     pub column_order: Vec<LogColumn>,
-    pub branches_splitter_proportion: f32,
-    pub changes_splitter_proportion: f32,
+    pub branches_splitter_width: f32,
+    pub changes_splitter_width: f32,
     pub changes_group_by_directory: bool,
     pub details_splitter_proportion: f32,
 }
@@ -86,8 +86,8 @@ impl Default for LogAppProperties {
             prefer_commit_date: false,
             show_changes_from_parents: false,
             column_order: LogColumn::DEFAULT_ORDER.to_vec(),
-            branches_splitter_proportion: 0.3,
-            changes_splitter_proportion: 0.7,
+            branches_splitter_width: 248.,
+            changes_splitter_width: 300.,
             details_splitter_proportion: 0.7,
             changes_group_by_directory: true,
         }

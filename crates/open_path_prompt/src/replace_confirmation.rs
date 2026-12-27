@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use gpui::{App, ClickEvent, Context, Focusable as _, Window};
+use gpui::{
+    App, ClickEvent, Context, Focusable as _, MouseButton, Window, anchored, deferred, point,
+};
 use picker::Picker;
 use ui::{AlertModal, DialogWidth, ModalFooter, Navigable, NavigableEntry, prelude::*};
 
@@ -69,11 +71,10 @@ impl OpenPathDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) {
-        let replace_focused = self
-            .pending_replace
-            .as_ref()
-            .is_some_and(|confirmation| confirmation.replace.focus_handle.is_focused(window));
-        if replace_focused {
+        let Some(confirmation) = self.pending_replace.as_ref() else {
+            return;
+        };
+        if confirmation.replace.focus_handle.is_focused(window) {
             self.confirm_replace(window, cx);
         } else {
             self.cancel_replace(window, cx);
@@ -82,6 +83,7 @@ impl OpenPathDelegate {
 
     pub(super) fn render_replace_confirmation(
         &self,
+        window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<AnyElement> {
         let confirmation = self.pending_replace.as_ref()?;
@@ -133,30 +135,29 @@ impl OpenPathDelegate {
                             ),
                     ),
             )
+            .key_context("Prompt")
             .into_any_element();
-        Some(
-            div()
-                .id("open-path-replace-overlay")
-                .key_context("Prompt")
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .occlude()
-                .child(
-                    Navigable::new(
-                        div()
-                            .size_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(dialog)
-                            .into_any_element(),
-                    )
+        let viewport = window.viewport_size();
+        let overlay = h_flex()
+            .id("open-path-replace-overlay")
+            .w(viewport.width)
+            .justify_center()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                Navigable::new(dialog)
                     .entry(confirmation.cancel.clone())
                     .entry(confirmation.replace.clone()),
-                )
-                .into_any_element(),
+            )
+            .into_any_element();
+        Some(
+            deferred(
+                anchored()
+                    .position(point(px(0.), ui::DIALOG_TOP_OFFSET))
+                    .child(overlay),
+            )
+            .with_priority(1)
+            .into_any_element(),
         )
     }
 }

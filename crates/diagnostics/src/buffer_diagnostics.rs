@@ -5,7 +5,7 @@
 use crate::{
     DIAGNOSTICS_UPDATE_DEBOUNCE, IncludeWarnings, ToggleWarnings, context_range_for_entry,
     diagnostic_renderer::{DiagnosticBlock, DiagnosticRenderer},
-    toolbar_controls::{action_link, render_controls},
+    toolbar_controls::render_controls,
 };
 use anyhow::Result;
 use collections::HashMap;
@@ -33,7 +33,8 @@ use std::{
 };
 use text::{Anchor, BufferSnapshot, OffsetRangeExt};
 use ui::{
-    Button, ButtonStyle, Icon, IconName, Label, danger_color, h_flex, prelude::*, waiting_color,
+    Button, ButtonLink, ButtonStyle, Icon, IconName, Label, danger_color, h_flex, prelude::*,
+    waiting_color,
 };
 use workspace::{
     ItemHandle, ItemNavHistory, Workspace,
@@ -564,7 +565,7 @@ impl BufferDiagnosticsEditor {
                         let editor = buffer_diagnostics_editor.editor.downgrade();
 
                         BlockProperties {
-                            placement: BlockPlacement::Near(anchor.start),
+                            placement: BlockPlacement::Below(anchor.start),
                             height: Some(1),
                             style: BlockStyle::Flex,
                             render: Arc::new(move |block_context| {
@@ -849,7 +850,7 @@ impl Item for BufferDiagnosticsEditor {
             .when(error_count == 0 && warning_count == 0, |parent| {
                 parent.child(
                     h_flex()
-                        .gap(px(4.))
+                        .gap(px(6.))
                         .child(Icon::new(IconName::Check).color(Color::Created))
                         .child(Label::new("No problems").color(params.text_color())),
                 )
@@ -939,7 +940,7 @@ impl Render for BufferDiagnosticsEditor {
             } else {
                 IconName::Warning
             };
-            let action = if self.summary.warning_count > 0 {
+            let action: AnyElement = if self.summary.warning_count > 0 {
                 let label = match self.summary.warning_count {
                     1 => "Show 1 warning".to_string(),
                     warning_count => format!("Show {} warnings", warning_count),
@@ -951,9 +952,12 @@ impl Render for BufferDiagnosticsEditor {
                         buffer_diagnostics_editor.toggle_warnings(&Default::default(), window, cx);
                         cx.notify();
                     }))
+                    .into_any_element()
             } else {
-                action_link("open-file", "Open File").on_click(cx.listener(
-                    |buffer_diagnostics, _, window, cx| {
+                ButtonLink::action(
+                    "open-file",
+                    "Open File",
+                    cx.listener(|buffer_diagnostics, _, window, cx| {
                         if let Some(workspace) = Workspace::for_window(window, cx) {
                             workspace.update(cx, |workspace, cx| {
                                 workspace
@@ -967,14 +971,13 @@ impl Render for BufferDiagnosticsEditor {
                                     .detach_and_log_err(cx);
                             })
                         }
-                    },
-                ))
+                    }),
+                )
+                .into_any_element()
             };
             v_flex()
                 .key_context("EmptyPane")
                 .size_full()
-                .px(px(16.))
-                .py(px(16.))
                 .bg(background)
                 .child(ui::background_image_layer(
                     ui::BackgroundImageTarget::EditorAndTools,

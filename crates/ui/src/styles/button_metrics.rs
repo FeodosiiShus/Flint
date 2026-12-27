@@ -13,9 +13,9 @@ const FORM_BUTTON_HEIGHT: Pixels = px(28.);
 const COMPACT_FORM_BUTTON_HEIGHT: Pixels = px(24.);
 const FORM_BUTTON_MINIMUM_WIDTH: Pixels = px(72.);
 const FORM_BUTTON_HORIZONTAL_PADDING: Pixels = px(14.);
-const FORM_BUTTON_ICON_GAP: Pixels = px(4.);
-const TOOLBAR_BUTTON_HORIZONTAL_PADDING: Pixels = px(4.);
-const TOOLBAR_BUTTON_ICON_GAP: Pixels = px(2.);
+const FORM_BUTTON_ICON_GAP: Pixels = px(6.);
+const TOOLBAR_BUTTON_HORIZONTAL_PADDING: Pixels = px(6.);
+const TOOLBAR_BUTTON_ICON_GAP: Pixels = px(6.);
 
 pub const TOOLBAR_ICON_SIDE: Pixels = px(16.);
 
@@ -167,7 +167,7 @@ mod tests {
         for metrics in [default, compact] {
             assert_eq!(metrics.minimum_width, Some(px(72.)));
             assert_eq!(metrics.horizontal_padding, Some(px(14.)));
-            assert_eq!(metrics.icon_gap, Some(px(4.)));
+            assert_eq!(metrics.icon_gap, Some(px(6.)));
         }
     }
 
@@ -176,8 +176,8 @@ mod tests {
         for density in DENSITIES {
             let metrics = ButtonMetrics::for_size(ButtonSize::Default, density);
             assert_eq!(metrics.height, px(22.));
-            assert_eq!(metrics.horizontal_padding, Some(px(4.)));
-            assert_eq!(metrics.icon_gap, Some(px(2.)));
+            assert_eq!(metrics.horizontal_padding, Some(px(6.)));
+            assert_eq!(metrics.icon_gap, Some(px(6.)));
             assert_eq!(metrics.minimum_width, None);
         }
     }

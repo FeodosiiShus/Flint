@@ -12,16 +12,15 @@ use std::time::Duration;
 use collections::HashSet;
 use git::repository::{Branch, FetchOptions, Tag, Upstream};
 use gpui::{
-    Anchor, AnyElement, AnyView, App, Bounds, ClickEvent, Context, DismissEvent, Entity,
-    EventEmitter, FocusHandle, Focusable, Hsla, KeyDownEvent, MouseDownEvent, Pixels, Point,
-    ScrollStrategy, ShapedLine, SharedString, Subscription, Task, TransformationMatrix,
-    UniformListScrollHandle, WeakEntity, Window, actions, anchored, canvas, deferred, point, px,
-    radians, uniform_list,
+    Anchor, AnyElement, AnyView, App, ClickEvent, Context, DismissEvent, Entity, EventEmitter,
+    FocusHandle, Focusable, HighlightStyle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
+    Point, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, WeakEntity,
+    Window, actions, anchored, deferred, px, uniform_list,
 };
 use project::git_store::{Repository, RepositoryEvent};
 use ui::{
     ContextMenu, ContextMenuEntry, HighlightedLabel, IconButton, IconButtonShape, ListItem,
-    LoadingGate, PopoverMenu, Spinner, TextSize, Tooltip, prelude::*,
+    LoadingGate, PopoverMenu, Spinner, Tooltip, prelude::*,
 };
 use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt as _;
@@ -58,20 +57,14 @@ const SEARCH_KEY_CONTEXT: &str = "GitLogBranchesSearch";
 const SEARCH_PLACEHOLDER: &str = "Branch or tag";
 const LOADING_TEXT: &str = "Loading Branches…";
 const EMPTY_TEXT: &str = "Nothing to show";
-const STRIPE_LABEL: &str = "Branches";
+const BRANCHES_TOOLTIP: &str = "Branches";
+const MENU_TEXT: &str = "Branches Actions";
 const NO_TRACKING_BRANCH: &str = "No tracking branch";
 const PUNCTUATION_MARKS: &str = "*_-+\"'/.#$>: ,;?!@%^&";
 const FILTER_DEBOUNCE: Duration = Duration::from_millis(100);
 const COUNTER_GAP: Pixels = px(6.);
 const COUNTER_ICON_GAP: Pixels = px(2.);
-pub(crate) const TOOLBAR_WIDTH: Pixels = px(36.);
-const TOOLBAR_BUTTON_SIZE: Pixels = px(22.);
-const TOOLBAR_VERTICAL_INSET: Pixels = px(5.);
-const TOOLBAR_SEPARATOR_HEIGHT: Pixels = px(7.);
-const TOOLBAR_SEPARATOR_INSET: Pixels = px(2.);
-const STRIPE_ICON_TOP: Pixels = px(8.);
-const STRIPE_ICON_SIZE: Pixels = px(16.);
-const STRIPE_LABEL_TOP: Pixels = px(34.);
+pub(crate) const CLOSED_PANE_WIDTH: Pixels = px(40.);
 const DEFAULT_TOOLBAR_HEIGHT: Pixels = px(40.);
 const MAX_COMMIT_COUNTER: u32 = 99;
 const SHORT_SHA_LENGTH: usize = 8;
@@ -118,7 +111,6 @@ pub(crate) struct BranchesPane {
     selection_anchor: Option<SharedString>,
     query: String,
     applied_query: String,
-    no_hits: bool,
     loading: LoadingGate,
     fetching: bool,
     context_menu: Option<(Entity<ContextMenu>, Point<Pixels>, Subscription)>,
@@ -180,7 +172,6 @@ impl BranchesPane {
             selection_anchor: None,
             query: String::new(),
             applied_query: String::new(),
-            no_hits: false,
             loading: LoadingGate::new(),
             fetching: false,
             context_menu: None,
@@ -456,11 +447,9 @@ impl BranchesPane {
             let outcome =
                 model::filter_nodes(&self.tree, &BranchesTreeMatcher::new(&self.applied_query));
             self.visible = outcome.nodes;
-            self.no_hits = outcome.no_hits;
             outcome.best_match
         } else {
             self.visible = self.tree.clone();
-            self.no_hits = false;
             None
         };
         if filtering || !self.tree_state_touched {
@@ -1296,173 +1285,30 @@ impl BranchesPane {
         cx.notify();
     }
 
-    fn render_stripe(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors();
-        let text_color = colors.text;
-        let mut text_style = window.text_style();
-        text_style.color = text_color;
-        let run = text_style.to_run(STRIPE_LABEL.len());
-        let font_size = TextSize::Small.pixels(cx);
-        let line = window
-            .text_system()
-            .shape_line(STRIPE_LABEL.into(), font_size, &[run], None);
-        let label_height = line.width + px(1.);
+    fn render_stripe(&self, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .id("git-log-branches-stripe")
             .flex_none()
-            .w(TOOLBAR_WIDTH)
+            .w(CLOSED_PANE_WIDTH)
             .h_full()
-            .border_r_1()
-            .border_color(colors.border)
-            .cursor_pointer()
-            .hover(|style| style.bg(colors.element_hover))
-            .tooltip(Tooltip::text(STRIPE_LABEL))
-            .on_click(cx.listener(|this, _, _, cx| this.expand_from_stripe(cx)))
+            .items_center()
             .child(
                 h_flex()
-                    .w_full()
-                    .pt(STRIPE_ICON_TOP)
+                    .h(px(40.))
+                    .flex_none()
                     .justify_center()
-                    .child(Icon::new(IconName::ArrowExpand).size(IconSize::Medium)),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .mt(STRIPE_LABEL_TOP - STRIPE_ICON_TOP - STRIPE_ICON_SIZE)
-                    .h(label_height)
+                    .items_center()
                     .child(
-                        canvas(
-                            |_, _, _| {},
-                            move |bounds, _, window, _| {
-                                paint_rotated_line(&line, bounds, text_color, window)
-                            },
-                        )
-                        .size_full(),
+                        IconButton::new("git-log-branches-expand", IconName::ArrowExpand)
+                            .shape(IconButtonShape::Square)
+                            .icon_size(IconSize::Medium)
+                            .icon_color(Color::Muted)
+                            .selected_icon_color(Color::Default)
+                            .tooltip(Tooltip::text(BRANCHES_TOOLTIP))
+                            .on_click(cx.listener(|this, _, _, cx| this.expand_from_stripe(cx))),
                     ),
             )
             .into_any_element()
-    }
-
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let refs = self.selected_refs();
-        let branches = self.selected_branches();
-        let head = self.head_selected();
-        let has_remotes = !self.data.remote_names.is_empty();
-        let new_branch_enabled = self.data.has_commits && (head || branches.len() == 1);
-        let new_branch_meta = (!head && branches.len() > 1).then_some(SharedString::new_static(
-            "Select only one branch to proceed create a new branch",
-        ));
-        let update_meta = update_description(&branches, self.fetching);
-        let compare_enabled = branches.iter().any(|branch| !branch.is_current);
-        let has_rows = !self.rows.is_empty();
-        let navigate_enabled = model::navigatable_revision(&self.selected_kinds()).is_some();
-        v_flex()
-            .flex_none()
-            .w(TOOLBAR_WIDTH)
-            .h_full()
-            .py(TOOLBAR_VERTICAL_INSET)
-            .items_center()
-            .child(toolbar_button(
-                "git-log-branches-hide",
-                IconName::ArrowCollapse,
-                tooltip("Hide Git Branches", None),
-                false,
-                |this, _, cx| this.hide_branches(cx),
-                cx,
-            ))
-            .child(toolbar_separator(cx))
-            .child(toolbar_button(
-                "git-log-branches-new",
-                IconName::GeneralAdd,
-                tooltip("New Branch…", new_branch_meta),
-                !new_branch_enabled,
-                |this, window, cx| this.new_branch(window, cx),
-                cx,
-            ))
-            .when(has_remotes, |this| {
-                this.child(toolbar_button(
-                    "git-log-branches-update",
-                    IconName::VcsUpdate,
-                    tooltip("Update Selected", update_meta),
-                    !update_enabled(&branches, self.fetching),
-                    |this, window, cx| this.update_selected(window, cx),
-                    cx,
-                ))
-            })
-            .child(toolbar_button(
-                "git-log-branches-delete",
-                IconName::GeneralDelete,
-                tooltip(delete_label(&refs), None),
-                !delete_enabled(&refs, &integrate::protected_branch_patterns(cx)),
-                |this, window, cx| this.delete_selected(window, cx),
-                cx,
-            ))
-            .child(toolbar_button(
-                "git-log-branches-compare",
-                IconName::VcsDiff,
-                tooltip(
-                    "Compare with Current",
-                    (!compare_enabled && !branches.is_empty())
-                        .then_some(SharedString::new_static("Select non-current branches only")),
-                ),
-                !compare_enabled,
-                |this, window, cx| this.compare_with_current(window, cx),
-                cx,
-            ))
-            .child(
-                h_flex()
-                    .flex_none()
-                    .size(TOOLBAR_BUTTON_SIZE)
-                    .justify_center()
-                    .child(
-                        IconButton::new("git-log-branches-my", IconName::GeneralSearch)
-                            .shape(IconButtonShape::Square)
-                            .icon_size(IconSize::Medium)
-                            .toggle_state(false)
-                            .disabled(true)
-                            .tooltip(tooltip(
-                                "Show My Branches",
-                                Some(SharedString::new_static(
-                                    "Some of the repositories doesn't support indexing.",
-                                )),
-                            )),
-                    ),
-            )
-            .child(self.render_fetch_button(has_remotes, cx))
-            .child(toolbar_button(
-                "git-log-branches-favorite",
-                IconName::NodesStar,
-                tooltip("Mark/Unmark As Favorite", None),
-                refs.is_empty() || !self.shared_state_loaded,
-                |this, _, cx| this.toggle_favorite_of_selected(cx),
-                cx,
-            ))
-            .child(toolbar_button(
-                "git-log-branches-navigate",
-                IconName::Locate,
-                tooltip("Navigate Log to Selected Branch Head", None),
-                !navigate_enabled,
-                |this, _, cx| this.navigate_to_selected(cx),
-                cx,
-            ))
-            .child(toolbar_separator(cx))
-            .child(self.render_settings_button(cx))
-            .child(toolbar_button(
-                "git-log-branches-expand-all",
-                IconName::ExpandAll,
-                tooltip("Expand All", None),
-                !has_rows,
-                |this, _, cx| this.expand_all(cx),
-                cx,
-            ))
-            .child(toolbar_button(
-                "git-log-branches-collapse-all",
-                IconName::CollapseAll,
-                tooltip("Collapse All", None),
-                !has_rows,
-                |this, _, cx| this.collapse_all(cx),
-                cx,
-            ))
     }
 
     fn render_fetch_button(&self, has_remotes: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -1470,8 +1316,9 @@ impl BranchesPane {
             return h_flex()
                 .id("git-log-branches-fetching")
                 .flex_none()
-                .size(TOOLBAR_BUTTON_SIZE)
+                .size(px(22.))
                 .justify_center()
+                .items_center()
                 .child(Spinner::new("git-log-branches-fetching-spinner").size(IconSize::Medium))
                 .tooltip(tooltip(
                     "Fetch",
@@ -1479,98 +1326,48 @@ impl BranchesPane {
                 ))
                 .into_any_element();
         }
-        toolbar_button(
-            "git-log-branches-fetch",
-            IconName::Fetch,
-            tooltip("Fetch", None),
-            !has_remotes,
-            |this, window, cx| this.fetch(window, cx),
-            cx,
+        IconButton::new("git-log-branches-fetch", IconName::Fetch)
+            .shape(IconButtonShape::Square)
+            .icon_size(IconSize::Medium)
+            .icon_color(Color::Muted)
+            .selected_icon_color(Color::Default)
+            .disabled(!has_remotes)
+            .tooltip(tooltip("Fetch", None))
+            .on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx)))
+            .into_any_element()
+    }
+
+    fn render_menu_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let pane = cx.weak_entity();
+        h_flex().flex_none().size(px(22.)).justify_center().child(
+            PopoverMenu::new("git-log-branches-menu")
+                .trigger_with_tooltip(
+                    IconButton::new("git-log-branches-menu-button", IconName::Ellipsis)
+                        .shape(IconButtonShape::Square)
+                        .icon_size(IconSize::Medium)
+                        .icon_color(Color::Muted)
+                        .selected_icon_color(Color::Default),
+                    Tooltip::text(MENU_TEXT),
+                )
+                .menu(move |window, cx| {
+                    let pane = pane.clone();
+                    Some(ContextMenu::build(window, cx, move |menu, _, cx| {
+                        branches_menu(menu, &pane, cx)
+                    }))
+                })
+                .anchor(Anchor::TopRight)
+                .attach(Anchor::BottomRight),
         )
     }
 
-    fn render_settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let pane = cx.weak_entity();
-        let single_click = self.single_click;
-        let group_by_directory = self.shared_state.toggles.group_by_directory;
-        let show_tags = self.shared_state.toggles.show_tags;
-        h_flex()
-            .flex_none()
-            .size(TOOLBAR_BUTTON_SIZE)
-            .justify_center()
-            .child(
-                PopoverMenu::new("git-log-branches-settings")
-                    .trigger_with_tooltip(
-                        IconButton::new(
-                            "git-log-branches-settings-button",
-                            IconName::GeneralSettings,
-                        )
-                        .shape(IconButtonShape::Square)
-                        .icon_size(IconSize::Medium),
-                        Tooltip::text("Branches Pane Settings"),
-                    )
-                    .menu(move |window, cx| {
-                        let pane = pane.clone();
-                        Some(ContextMenu::build(window, cx, move |menu, _, _| {
-                            let on_select = |action: BranchesSingleClickAction| {
-                                let pane = pane.clone();
-                                move |_: &mut Window, cx: &mut App| {
-                                    pane.update(cx, |pane, cx| {
-                                        pane.toggle_single_click(action, cx)
-                                    })
-                                    .ok();
-                                }
-                            };
-                            let group_pane = pane.clone();
-                            let tags_pane = pane.clone();
-                            menu.header("On Single Click")
-                                .toggleable_entry(
-                                    "Update Branch Filter",
-                                    single_click == BranchesSingleClickAction::UpdateBranchFilter,
-                                    IconPosition::Start,
-                                    None,
-                                    on_select(BranchesSingleClickAction::UpdateBranchFilter),
-                                )
-                                .toggleable_entry(
-                                    "Navigate Log to Branch Head",
-                                    single_click == BranchesSingleClickAction::NavigateLog,
-                                    IconPosition::Start,
-                                    None,
-                                    on_select(BranchesSingleClickAction::NavigateLog),
-                                )
-                                .separator()
-                                .toggleable_entry(
-                                    "Group by Directory",
-                                    group_by_directory,
-                                    IconPosition::Start,
-                                    None,
-                                    move |_, cx| {
-                                        group_pane
-                                            .update(cx, |pane, cx| {
-                                                pane.toggle_group_by_directory(cx)
-                                            })
-                                            .ok();
-                                    },
-                                )
-                                .toggleable_entry(
-                                    "Show Tags",
-                                    show_tags,
-                                    IconPosition::Start,
-                                    None,
-                                    move |_, cx| {
-                                        tags_pane
-                                            .update(cx, |pane, cx| pane.toggle_show_tags(cx))
-                                            .ok();
-                                    },
-                                )
-                        }))
-                    })
-                    .anchor(Anchor::TopLeft)
-                    .attach(Anchor::TopRight),
-            )
-    }
-
     fn render_search(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let branches = self.selected_branches();
+        let head = self.head_selected();
+        let new_branch_enabled = self.data.has_commits && (head || branches.len() == 1);
+        let new_branch_meta = (!head && branches.len() > 1).then_some(SharedString::new_static(
+            "Select only one branch to proceed create a new branch",
+        ));
+        let has_remotes = !self.data.remote_names.is_empty();
         h_flex()
             .key_context(SEARCH_KEY_CONTEXT)
             .flex_none()
@@ -1579,9 +1376,6 @@ impl BranchesPane {
             .px(px(8.))
             .gap(px(8.))
             .items_center()
-            .when(self.no_hits, |this| {
-                this.bg(cx.theme().status().error_background)
-            })
             .on_action(cx.listener(|this, _: &menu::SelectNext, window, cx| {
                 this.search_moves_into_tree(true, window, cx)
             }))
@@ -1592,6 +1386,26 @@ impl BranchesPane {
                 cx.listener(|this, _: &menu::Cancel, window, cx| this.search_cancel(window, cx)),
             )
             .child(div().flex_1().min_w_0().child(self.search_input.clone()))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(
+                        IconButton::new("git-log-branches-new", IconName::GeneralAdd)
+                            .shape(IconButtonShape::Square)
+                            .icon_size(IconSize::Medium)
+                            .icon_color(Color::Muted)
+                            .selected_icon_color(Color::Default)
+                            .disabled(!new_branch_enabled)
+                            .tooltip(tooltip("New Branch…", new_branch_meta))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.new_branch(window, cx)),
+                            ),
+                    )
+                    .child(self.render_fetch_button(has_remotes, cx))
+                    .child(self.render_menu_button(cx)),
+            )
     }
 
     fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1665,7 +1479,7 @@ impl BranchesPane {
     fn render_rows(
         &mut self,
         range: Range<usize>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let matcher = (!self.applied_query.trim().is_empty())
@@ -1674,7 +1488,7 @@ impl BranchesPane {
             .filter_map(|index| {
                 self.rows
                     .get(index)
-                    .map(|row| self.render_row(index, row, matcher.as_ref(), cx))
+                    .map(|row| self.render_row(index, row, matcher.as_ref(), window, cx))
             })
             .collect()
     }
@@ -1684,9 +1498,17 @@ impl BranchesPane {
         index: usize,
         row: &TreeRow,
         matcher: Option<&BranchesTreeMatcher>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
         let selected = self.selection.contains(&row.id);
+        let keyboard_focus = self.selection.last().is_some_and(|lead| lead == &row.id)
+            && self.focus_handle.contains_focused(window, cx)
+            && window.last_input_was_keyboard();
+        let match_style = HighlightStyle {
+            background_color: Some(cx.theme().colors().search_match_background),
+            ..Default::default()
+        };
         let icon = render_row_icon(&row.kind, cx);
         let highlights = matcher
             .zip(row.match_text.as_ref())
@@ -1714,8 +1536,8 @@ impl BranchesPane {
             }
             _ => None,
         };
-        let click_id = row.id.clone();
-        let secondary_id = row.id.clone();
+        let left_id = row.id.clone();
+        let right_id = row.id.clone();
         let toggle_id = row.id.clone();
         let expanded = row.expanded;
         let item = ListItem::dense(("git-log-branches-item", index))
@@ -1723,8 +1545,13 @@ impl BranchesPane {
             .toggle(row.has_children.then_some(row.expanded))
             .when(!row.has_children, |this| this.leaf())
             .toggle_state(selected)
+            .focused(keyboard_focus)
             .when_some(icon, |this, icon| this.start_slot(icon))
-            .child(HighlightedLabel::new(row.display_name.clone(), highlights))
+            .child(
+                HighlightedLabel::new(row.display_name.clone(), highlights)
+                    .highlight_style(match_style)
+                    .truncate(),
+            )
             .when_some(counters, |this, counters| this.end_slot(counters))
             .when_some(row_tooltip, |this, text| this.tooltip(Tooltip::text(text)))
             .when(row.has_children, |this| {
@@ -1732,15 +1559,7 @@ impl BranchesPane {
                     cx.stop_propagation();
                     this.set_node_expanded(&toggle_id, !expanded, cx);
                 }))
-            })
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.row_click(&click_id, event, window, cx)
-            }))
-            .on_secondary_mouse_down(cx.listener(
-                move |this, event: &MouseDownEvent, window, cx| {
-                    this.row_secondary_mouse_down(&secondary_id, event, window, cx)
-                },
-            ));
+            });
         div()
             .id(("git-log-branches-row", index))
             .debug_selector(|| match &row.kind {
@@ -1751,58 +1570,244 @@ impl BranchesPane {
                 | NodeKind::Group { .. } => format!("BRANCH_ROW-{}", row.display_name),
             })
             .w_full()
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.row_mouse_down(&left_id, event, window, cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.row_secondary_mouse_down(&right_id, event, window, cx)
+                }),
+            )
             .child(item)
             .into_any_element()
     }
-
-    fn row_click(
-        &mut self,
-        id: &SharedString,
-        event: &ClickEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let ClickEvent::Mouse(mouse) = event {
-            self.row_mouse_down(id, &mouse.down, window, cx);
-        }
-    }
 }
 
-fn toolbar_button(
-    id: &'static str,
-    icon: IconName,
-    tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
-    disabled: bool,
-    on_click: impl Fn(&mut BranchesPane, &mut Window, &mut Context<BranchesPane>) + 'static,
-    cx: &Context<BranchesPane>,
-) -> AnyElement {
-    h_flex()
-        .flex_none()
-        .size(TOOLBAR_BUTTON_SIZE)
-        .justify_center()
-        .child(
-            IconButton::new(id, icon)
-                .shape(IconButtonShape::Square)
-                .icon_size(IconSize::Medium)
-                .disabled(disabled)
-                .tooltip(tooltip)
-                .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx))),
+fn branches_menu(menu: ContextMenu, pane: &WeakEntity<BranchesPane>, cx: &App) -> ContextMenu {
+    let Some(pane_entity) = pane.upgrade() else {
+        return menu;
+    };
+    let state = pane_entity.read(cx);
+    let focus_handle = state.focus_handle.clone();
+    let menu = branches_selection_menu(menu.context(focus_handle), pane, state, cx);
+    branches_view_menu(menu, pane, state)
+}
+
+fn branches_selection_menu(
+    menu: ContextMenu,
+    pane: &WeakEntity<BranchesPane>,
+    state: &BranchesPane,
+    cx: &App,
+) -> ContextMenu {
+    let refs = state.selected_refs();
+    let branches = state.selected_branches();
+    let has_remotes = !state.data.remote_names.is_empty();
+    let update_ok = has_remotes && update_enabled(&branches, state.fetching);
+    let update_reason = update_disabled_reason(&branches, state.fetching, has_remotes);
+    let compare_ok = branches.iter().any(|branch| !branch.is_current);
+    let compare_reason = if compare_ok {
+        None
+    } else if branches.is_empty() {
+        Some(SharedString::new_static("Select a branch to compare"))
+    } else {
+        Some(SharedString::new_static("Select non-current branches only"))
+    };
+    let favorite_ok = !refs.is_empty() && state.shared_state_loaded;
+    let favorite_reason = if !state.shared_state_loaded {
+        Some(SharedString::new_static("Favorites are still loading"))
+    } else if refs.is_empty() {
+        Some(SharedString::new_static("Select a branch or tag"))
+    } else {
+        None
+    };
+    let navigate_ok = model::navigatable_revision(&state.selected_kinds()).is_some();
+    let navigate_reason =
+        (!navigate_ok).then_some(SharedString::new_static("Select a branch head"));
+    let protected_branches = integrate::protected_branch_patterns(cx);
+    let delete_ok = delete_enabled(&refs, &protected_branches);
+    let delete_reason = if delete_ok {
+        None
+    } else if refs.is_empty() {
+        Some(SharedString::new_static("Select a branch or tag"))
+    } else if refs.iter().any(|info| info.is_current) {
+        Some(SharedString::new_static(
+            "The checked-out branch cannot be deleted",
+        ))
+    } else {
+        Some(SharedString::new_static("Cannot delete a protected branch"))
+    };
+    let delete_label = delete_label(&refs);
+
+    let update_pane = pane.clone();
+    let compare_pane = pane.clone();
+    let favorite_pane = pane.clone();
+    let navigate_pane = pane.clone();
+    let delete_pane = pane.clone();
+
+    menu.item(
+        ContextMenuEntry::new("Update Selected")
+            .disabled(!update_ok)
+            .when_some(update_reason, |entry, reason| entry.detail(reason))
+            .handler(move |window, cx| {
+                update_pane
+                    .update(cx, |pane, cx| pane.update_selected(window, cx))
+                    .ok();
+            }),
+    )
+    .item(
+        ContextMenuEntry::new("Compare with Current")
+            .disabled(!compare_ok)
+            .when_some(compare_reason, |entry, reason| entry.detail(reason))
+            .handler(move |window, cx| {
+                compare_pane
+                    .update(cx, |pane, cx| pane.compare_with_current(window, cx))
+                    .ok();
+            }),
+    )
+    .item(
+        ContextMenuEntry::new("Mark/Unmark As Favorite")
+            .disabled(!favorite_ok)
+            .when_some(favorite_reason, |entry, reason| entry.detail(reason))
+            .handler(move |_, cx| {
+                favorite_pane
+                    .update(cx, |pane, cx| pane.toggle_favorite_of_selected(cx))
+                    .ok();
+            }),
+    )
+    .item(
+        ContextMenuEntry::new("Navigate Log to Selected Branch Head")
+            .disabled(!navigate_ok)
+            .when_some(navigate_reason, |entry, reason| entry.detail(reason))
+            .handler(move |_, cx| {
+                navigate_pane
+                    .update(cx, |pane, cx| pane.navigate_to_selected(cx))
+                    .ok();
+            }),
+    )
+    .item(
+        ContextMenuEntry::new(delete_label)
+            .danger()
+            .disabled(!delete_ok)
+            .when_some(delete_reason, |entry, reason| entry.detail(reason))
+            .handler(move |window, cx| {
+                delete_pane
+                    .update(cx, |pane, cx| pane.delete_selected(window, cx))
+                    .ok();
+            }),
+    )
+}
+
+fn branches_view_menu(
+    menu: ContextMenu,
+    pane: &WeakEntity<BranchesPane>,
+    state: &BranchesPane,
+) -> ContextMenu {
+    let has_rows = !state.rows.is_empty();
+    let single_click = state.single_click;
+    let group_by_directory = state.shared_state.toggles.group_by_directory;
+    let show_tags = state.shared_state.toggles.show_tags;
+    let expand_pane = pane.clone();
+    let collapse_pane = pane.clone();
+    let hide_pane = pane.clone();
+    let settings_pane = pane.clone();
+    let disabled_detail = || SharedString::new_static("No branches to show");
+
+    menu.separator()
+        .item(
+            ContextMenuEntry::new("Expand All")
+                .action(Box::new(ExpandAll))
+                .disabled(!has_rows)
+                .when(!has_rows, |entry| entry.detail(disabled_detail()))
+                .handler(move |_, cx| {
+                    expand_pane.update(cx, |pane, cx| pane.expand_all(cx)).ok();
+                }),
         )
-        .into_any_element()
+        .item(
+            ContextMenuEntry::new("Collapse All")
+                .action(Box::new(CollapseAll))
+                .disabled(!has_rows)
+                .when(!has_rows, |entry| entry.detail(disabled_detail()))
+                .handler(move |_, cx| {
+                    collapse_pane
+                        .update(cx, |pane, cx| pane.collapse_all(cx))
+                        .ok();
+                }),
+        )
+        .item(
+            ContextMenuEntry::new("Hide Git Branches").handler(move |_, cx| {
+                hide_pane.update(cx, |pane, cx| pane.hide_branches(cx)).ok();
+            }),
+        )
+        .separator()
+        .submenu("Branches Pane Settings", move |menu, _, _| {
+            settings_menu(
+                menu,
+                &settings_pane,
+                single_click,
+                group_by_directory,
+                show_tags,
+            )
+        })
 }
 
-fn toolbar_separator(cx: &Context<BranchesPane>) -> impl IntoElement {
-    h_flex()
-        .flex_none()
-        .w(TOOLBAR_BUTTON_SIZE)
-        .h(TOOLBAR_SEPARATOR_HEIGHT)
-        .px(TOOLBAR_SEPARATOR_INSET)
-        .items_center()
-        .child(
-            div()
-                .w_full()
-                .h(px(1.))
-                .bg(cx.theme().colors().border_variant),
+fn settings_menu(
+    menu: ContextMenu,
+    pane: &WeakEntity<BranchesPane>,
+    single_click: BranchesSingleClickAction,
+    group_by_directory: bool,
+    show_tags: bool,
+) -> ContextMenu {
+    let on_select = |action: BranchesSingleClickAction| {
+        let pane = pane.clone();
+        move |_: &mut Window, cx: &mut App| {
+            pane.update(cx, |pane, cx| pane.toggle_single_click(action, cx))
+                .ok();
+        }
+    };
+    let group_pane = pane.clone();
+    let tags_pane = pane.clone();
+    menu.header("On Single Click")
+        .toggleable_entry(
+            "Update Branch Filter",
+            single_click == BranchesSingleClickAction::UpdateBranchFilter,
+            IconPosition::Start,
+            None,
+            on_select(BranchesSingleClickAction::UpdateBranchFilter),
+        )
+        .toggleable_entry(
+            "Navigate Log to Branch Head",
+            single_click == BranchesSingleClickAction::NavigateLog,
+            IconPosition::Start,
+            None,
+            on_select(BranchesSingleClickAction::NavigateLog),
+        )
+        .separator()
+        .toggleable_entry(
+            "Group by Directory",
+            group_by_directory,
+            IconPosition::Start,
+            None,
+            move |_, cx| {
+                group_pane
+                    .update(cx, |pane, cx| pane.toggle_group_by_directory(cx))
+                    .ok();
+            },
+        )
+        .toggleable_entry(
+            "Show Tags",
+            show_tags,
+            IconPosition::Start,
+            None,
+            move |_, cx| {
+                tags_pane
+                    .update(cx, |pane, cx| pane.toggle_show_tags(cx))
+                    .ok();
+            },
         )
 }
 
@@ -1848,6 +1853,24 @@ fn update_enabled(branches: &[RefInfo], fetching: bool) -> bool {
         && branches
             .iter()
             .all(|branch| branch.target.kind == RefKind::Local && branch.tracked.is_some())
+}
+
+fn update_disabled_reason(
+    branches: &[RefInfo],
+    fetching: bool,
+    has_remotes: bool,
+) -> Option<SharedString> {
+    if !has_remotes {
+        return Some(SharedString::new_static("No remotes configured"));
+    }
+    if branches.is_empty() {
+        return Some(SharedString::new_static("Select a branch to update"));
+    }
+    if update_enabled(branches, fetching) {
+        None
+    } else {
+        update_description(branches, fetching)
+    }
 }
 
 fn update_description(branches: &[RefInfo], fetching: bool) -> Option<SharedString> {
@@ -1975,36 +1998,6 @@ fn remote_name_of(branch_name: &str, remote_names: &[SharedString]) -> SharedStr
         })
 }
 
-fn paint_rotated_line(line: &ShapedLine, bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
-    let baseline = (bounds.size.width - line.ascent - line.descent) / 2. + line.ascent;
-    let scale_factor = window.scale_factor();
-    for run in &line.runs {
-        for glyph in &run.glyphs {
-            if glyph.is_emoji {
-                continue;
-            }
-            let origin = point(
-                bounds.left() + baseline + glyph.position.y,
-                bounds.bottom() - glyph.position.x,
-            );
-            let transformation = TransformationMatrix::unit()
-                .translate(origin.scale(scale_factor))
-                .rotate(radians(-std::f32::consts::FRAC_PI_2))
-                .translate(origin.scale(-scale_factor));
-            window
-                .paint_glyph_with_transformation(
-                    origin,
-                    run.font_id,
-                    glyph.id,
-                    line.font_size,
-                    color,
-                    transformation,
-                )
-                .log_err();
-        }
-    }
-}
-
 impl EventEmitter<BranchesPaneEvent> for BranchesPane {}
 
 impl Focusable for BranchesPane {
@@ -2020,16 +2013,13 @@ impl Drop for BranchesPane {
 }
 
 impl Render for BranchesPane {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.expanded {
-            return self.render_stripe(window, cx);
+            return self.render_stripe(cx);
         }
-        let colors = cx.theme().colors();
-        let border = colors.border;
         h_flex()
             .key_context(KEY_CONTEXT)
             .size_full()
-            .bg(colors.editor_background)
             .on_action(cx.listener(|this, _: &ToggleSearchFocus, window, cx| {
                 this.toggle_search_focus(window, cx)
             }))
@@ -2049,14 +2039,11 @@ impl Render for BranchesPane {
             .on_action(
                 cx.listener(|this, _: &ToggleFavorite, _, cx| this.toggle_favorite_of_selected(cx)),
             )
-            .child(self.render_toolbar(cx))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .border_l_1()
-                    .border_color(border)
                     .child(self.render_search(cx))
                     .child(self.render_tree(cx)),
             )

@@ -54,7 +54,6 @@ pub(super) const HEADER_BUTTON_GAP_PX: f32 = 2.;
 pub(super) const SEARCH_SEPARATOR_PX: f32 = 1.;
 const ICON_SLOT_PX: f32 = 16.;
 const INDENT_STEP_PX: f32 = 16.;
-const SEPARATOR_ROW_GAP_PX: f32 = 8.;
 pub(super) const SEPARATOR_HEIGHT_PX: f32 = 13.;
 const SEPARATOR_VERTICAL_PADDING_PX: f32 = 6.;
 const REF_MENU_GAP: Pixels = px(4.);
@@ -278,7 +277,7 @@ pub fn search_match_style(cx: &App) -> HighlightStyle {
 
 /// The incoming and outgoing counter colors of `GitIncomingOutgoingUi`.
 pub fn commit_counter_colors(cx: &App) -> (Hsla, Hsla) {
-    (cx.theme().colors().text_accent, cx.theme().status().created)
+    (ui::link_color(cx), cx.theme().status().created)
 }
 
 /// IntelliJ colors the repositories by their position among the repositories sorted by name.
@@ -329,7 +328,6 @@ pub fn search_placeholder(show_actions: bool) -> &'static str {
 
 pub struct BranchesDelegate {
     pub(super) workspace: WeakEntity<Workspace>,
-    pub(super) hovered_index: Option<usize>,
     pub(super) repository: Option<Entity<Repository>>,
     pub(super) _repository_subscription: Option<Subscription>,
     pub(super) focus_handle: FocusHandle,
@@ -426,7 +424,6 @@ impl BranchesDelegate {
             data_loaded: false,
             rows: Vec::new(),
             selected_index: 0,
-            hovered_index: None,
             preferred_selection_pending: true,
             query: String::new(),
             previous_branch: None,
@@ -1053,8 +1050,7 @@ impl BranchesDelegate {
     }
 
     pub fn toggle_favorite_of_selected(&mut self, cx: &App) -> bool {
-        let ix = self.hovered_index.unwrap_or(self.selected_index);
-        self.toggle_favorite_at(ix, cx)
+        self.toggle_favorite_at(self.selected_index, cx)
     }
 
     /// The popup sizes itself once the saved state and the refs it shows are known, like
@@ -1358,12 +1354,9 @@ fn icon_slot(icon: Option<impl IntoElement>) -> AnyElement {
         .into_any_element()
 }
 
-fn indent(depth: usize) -> Div {
-    div().flex_none().w(px(INDENT_STEP_PX * depth as f32))
-}
-
 fn base_row(ix: usize, selected: bool) -> ListItem {
     ListItem::new(("branches-popup-row", ix))
+        .popup_row_style(ui::PopupRowStyle::Picker)
         .inset(true)
         .spacing(ListItemSpacing::Dense)
         .toggle_state(selected)
@@ -1382,13 +1375,13 @@ fn menu_arrow(ix: usize) -> IconButton {
 /// The arrow sits inside the row's pill and content padding and is centered in the row; the
 /// popup's 1 px border lies outside the row.
 pub fn ref_menu_offset() -> gpui::Point<Pixels> {
-    let metrics = ui::PopupRowMetrics::for_style(ui::PopupRowStyle::List);
+    let metrics = ui::PopupRowMetrics::for_style(ui::PopupRowStyle::Picker);
     let arrow_to_row_right = metrics.pill_inset_x + metrics.content_padding_x;
     let arrow_height = px(ARROW_BOX_SIDE_PX);
     let arrow_top_in_row = (px(ROW_HEIGHT_PX) - arrow_height) / 2.;
     point(
-        (arrow_to_row_right + px(1.) + REF_MENU_GAP) / 2.,
-        -arrow_top_in_row / 2.,
+        arrow_to_row_right + px(1.) + REF_MENU_GAP,
+        -arrow_top_in_row - px(7.),
     )
 }
 
@@ -1405,10 +1398,11 @@ fn highlighted(label: &SharedString, positions: &[usize], cx: &App) -> Highlight
 }
 
 fn render_separator() -> AnyElement {
+    let metrics = ui::PopupRowMetrics::for_style(ui::PopupRowStyle::Picker);
     h_flex()
         .w_full()
         .h(px(SEPARATOR_HEIGHT_PX))
-        .px(px(SEPARATOR_ROW_GAP_PX))
+        .px(metrics.pill_inset_x + metrics.content_padding_x)
         .py(px(SEPARATOR_VERTICAL_PADDING_PX))
         .child(Divider::horizontal())
         .into_any_element()
@@ -1422,16 +1416,20 @@ fn render_section_row(
 ) -> AnyElement {
     base_row(ix, selected)
         .start_slot(icon_slot(Some(chevron(section.expanded))))
-        .child(Label::new(section.kind.title(repository_name)).truncate())
+        .child(
+            Label::new(section.kind.title(repository_name))
+                .color(Color::Muted)
+                .truncate(),
+        )
         .into_any_element()
 }
 
 fn render_folder_row(ix: usize, selected: bool, folder: &FolderRow) -> AnyElement {
     base_row(ix, selected)
+        .indent_level(folder.depth.saturating_sub(1))
         .start_slot(
             h_flex()
                 .gap(px(HEADER_ICON_GAP_PX))
-                .child(indent(folder.depth))
                 .child(icon_slot(Some(chevron(folder.expanded))))
                 .child(icon_slot(Some(
                     Icon::new(FOLDER_ICON)
@@ -1473,7 +1471,7 @@ fn render_repository_row(ix: usize, selected: bool, row: &RepositoryRow, cx: &Ap
                         .children(choice.branch.clone().map(|branch| {
                             Label::new(branch)
                                 .size(LabelSize::Small)
-                                .color(Color::Muted)
+                                .color(Color::Placeholder)
                                 .truncate()
                         })),
                 ),
@@ -1568,8 +1566,7 @@ impl BranchesDelegate {
     ) -> AnyElement {
         let row: &RefRow = &entry.row;
         let is_tag = row.target.kind == RefKind::Tag;
-        let hovered = self.hovered_index == Some(ix);
-        let icon_name = ref_row_icon(row.is_current, row.is_favorite, is_tag, selected || hovered);
+        let icon_name = ref_row_icon(row.is_current, row.is_favorite, is_tag, selected);
         let icon_color = if icon_name == IconName::FavoriteOutline {
             Color::Muted
         } else if row.is_current || row.is_favorite {
@@ -1628,7 +1625,7 @@ impl BranchesDelegate {
             .children(row.tracked.clone().map(|tracked| {
                 Label::new(tracked)
                     .size(LabelSize::Small)
-                    .color(Color::Muted)
+                    .color(Color::Placeholder)
                     .truncate()
             }));
 
@@ -1636,10 +1633,10 @@ impl BranchesDelegate {
         let arrow_visible = selected || entry.menu_handle.is_deployed();
 
         base_row(ix, selected)
+            .indent_level(row.depth.saturating_sub(1))
             .start_slot(
                 h_flex()
                     .gap(px(HEADER_ICON_GAP_PX))
-                    .child(indent(row.depth))
                     .child(icon_slot(None::<Icon>))
                     .child(icon_area),
             )
@@ -1757,7 +1754,6 @@ impl BranchesDelegate {
             .menu(move |window, cx| Some(build_gear_menu(options, picker.clone(), window, cx)))
             .anchor(Anchor::TopRight)
             .attach(Anchor::BottomRight)
-            .offset(point(px(0.), px(2.)))
             .into_any_element()
     }
 }
@@ -1907,16 +1903,6 @@ impl PickerDelegate for BranchesDelegate {
         self.selected_index = ix.min(self.rows.len().saturating_sub(1));
         self.preferred_selection_pending = false;
         cx.notify();
-    }
-
-    fn set_hovered_index(
-        &mut self,
-        ix: usize,
-        window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) {
-        self.hovered_index = Some(ix);
-        self.set_selected_index(ix, window, cx);
     }
 
     fn rows_kept_above_selection(&self, _cx: &App) -> usize {
@@ -2084,7 +2070,7 @@ impl PickerDelegate for BranchesDelegate {
                         .child(
                             Icon::new(IconName::MagnifyingGlass)
                                 .size(ROW_ICON_SIZE)
-                                .color(Color::Muted),
+                                .color(Color::Placeholder),
                         )
                         .child(div().flex_1().min_w_0().child(editor.render_with_style(
                             text_color,

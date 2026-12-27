@@ -15,8 +15,8 @@ use project::{
 };
 use settings::{IntoGpui, RegisterSetting, Settings};
 use ui::{
-    Banner, Indicator, ListItem, ListSubHeader, Severity, Spinner, Tooltip, danger_color,
-    prelude::*, waiting_color,
+    Banner, ButtonLink, Indicator, ListSubHeader, Severity, Spinner, danger_color, prelude::*,
+    waiting_color,
 };
 use workspace::{
     HideButtonSetting, ItemHandle, ToggleWorktreeSecurity, Workspace,
@@ -27,6 +27,8 @@ use crate::lsp_button::{
     ActiveEditor, LanguageServerState, LspMenuItem, ServerInfo, ServerMetadata, ToggleFocus,
 };
 
+mod rows;
+
 const LANGUAGE_SERVICES_PANEL_KEY: &str = "LanguageServicesPanel";
 const LANGUAGE_SERVICES_PANEL_ACTIVATION_PRIORITY: u32 = 6;
 const ITEM_REFRESH_DEBOUNCE: Duration = Duration::from_millis(30);
@@ -34,6 +36,9 @@ const MEMORY_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const BYTES_PER_MEGABYTE: f64 = 1024.0 * 1024.0;
 const BYTES_PER_GIGABYTE: f64 = 1024.0 * 1024.0 * 1024.0;
 const WIDE_DETAIL_MIN_WIDTH: Pixels = px(1000.);
+const MIN_COLUMN_WIDTH: Pixels = px(320.);
+
+struct DraggedServicesSplit;
 
 #[derive(Debug, Clone, PartialEq, RegisterSetting)]
 pub struct LanguageServicesPanelSettings {
@@ -159,6 +164,8 @@ pub struct LanguageServicesPanel {
     memory_refresh_task: Option<Task<()>>,
     selected_server: Option<LanguageServerId>,
     room: Rc<Cell<Pixels>>,
+    list_ratio: f32,
+    split_dragging: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -215,6 +222,8 @@ impl LanguageServicesPanel {
             memory_refresh_task: None,
             selected_server: None,
             room: Rc::new(Cell::new(px(0.))),
+            list_ratio: 0.5,
+            split_dragging: false,
             _subscriptions: subscriptions,
         };
         panel.set_active_item(workspace.active_item(cx), cx);
@@ -227,9 +236,13 @@ impl LanguageServicesPanel {
         let view = cx.weak_entity();
         gpui::canvas(
             move |bounds, window, cx| {
-                let has_changed = (room.get() - bounds.size.width).abs() >= px(1.);
-                if has_changed {
-                    room.set(bounds.size.width);
+                let width = bounds.size.width;
+                let previous = room.get();
+                if width == previous {
+                    return;
+                }
+                room.set(width);
+                if (previous >= WIDE_DETAIL_MIN_WIDTH) != (width >= WIDE_DETAIL_MIN_WIDTH) {
                     window.defer(cx, move |_, cx| {
                         view.update(cx, |_, cx| cx.notify()).ok();
                     });
@@ -359,18 +372,17 @@ impl LanguageServicesPanel {
                     .child(Label::new(
                         "Language Servers can't run until you trust this project.",
                     ))
-                    .action_slot(
-                        Button::new("language-services-trust", "Trust…")
-                            .style(ButtonStyle::Ghost)
-                            .color(Color::Accent)
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(ToggleWorktreeSecurity.boxed_clone(), cx);
-                            }),
-                    ),
+                    .action_slot(ButtonLink::action(
+                        "language-services-trust",
+                        "Trust…",
+                        |_, window, cx| {
+                            window.dispatch_action(ToggleWorktreeSecurity.boxed_clone(), cx);
+                        },
+                    )),
             )
     }
 
-    fn render_toggle_all_button(restart: bool, cx: &mut Context<Self>) -> Button {
+    fn render_toggle_all_button(restart: bool, loading: bool, cx: &mut Context<Self>) -> Button {
         let (id, label, icon) = if restart {
             (
                 "language-services-restart-all",
@@ -387,6 +399,7 @@ impl LanguageServicesPanel {
         Button::new(id, label)
             .style(ButtonStyle::Secondary)
             .start_icon(Icon::new(icon))
+            .loading(loading)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.server_state.update(cx, |state, cx| {
                     if restart {
@@ -396,265 +409,6 @@ impl LanguageServicesPanel {
                     }
                 });
             }))
-    }
-
-    fn render_server_detail(&self, row: ServerRow, cx: &mut Context<Self>) -> AnyElement {
-        let state = self.server_state.read(cx);
-        let server_selector = row.info.server_selector();
-        let has_logs = state.has_logs(&server_selector, cx);
-        let memory_label = row
-            .process_id
-            .map(|process_id| format_memory(state.memory_usage(process_id)));
-
-        let server_id = row.info.id.0;
-        let server_name = row.info.name.clone();
-        let can_stop = row.info.can_stop();
-
-        let mut facts = Vec::new();
-        if let Some(version) = row.version.clone() {
-            facts.push(("Version", version));
-        }
-        if let Some(memory) = memory_label {
-            facts.push(("Memory", memory));
-        }
-        if let Some(process_id) = row.process_id {
-            facts.push(("Process ID", process_id.to_string()));
-        }
-        if let Some(path) = row.binary_path.clone() {
-            facts.push(("Program", path.to_string()));
-        }
-
-        let restart_button =
-            Button::new(("language-services-detail-restart", server_id), "Restart")
-                .style(ButtonStyle::Secondary)
-                .on_click(cx.listener({
-                    let server_name = server_name.clone();
-                    move |this, _, _, cx| {
-                        this.server_state
-                            .update(cx, |state, cx| state.restart_server(&server_name, cx));
-                    }
-                }));
-
-        let stop_button = can_stop.then(|| {
-            let server_selector = server_selector.clone();
-            Button::new(("language-services-detail-stop", server_id), "Stop")
-                .style(ButtonStyle::Secondary)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.server_state.update(cx, |state, cx| {
-                        state.stop_server(server_selector.clone(), cx);
-                    });
-                }))
-        });
-
-        let view_logs_button = has_logs.then(|| {
-            let server_selector = server_selector.clone();
-            Button::new(("language-services-detail-logs", server_id), "View Logs")
-                .style(ButtonStyle::Secondary)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.server_state.update(cx, |state, cx| {
-                        state.view_logs(server_selector.clone(), window, cx);
-                    });
-                }))
-        });
-
-        let message_card = row.message.clone().map(|message| {
-            ui::flat_card(ui::GLASS_RADIUS_MEDIUM, cx)
-                .w_full()
-                .flex_none()
-                .px(px(12.))
-                .py(px(8.))
-                .child(
-                    Label::new(message)
-                        .buffer_font(cx)
-                        .color(Color::Custom(cx.theme().colors().editor_foreground)),
-                )
-        });
-
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .px(px(16.))
-            .pt(px(4.))
-            .pb(px(16.))
-            .child(
-                h_flex()
-                    .h(px(24.))
-                    .flex_none()
-                    .gap(px(8.))
-                    .child(server_status_slot(
-                        &row,
-                        (
-                            "language-services-detail-starting",
-                            u32::try_from(server_id).unwrap_or(u32::MAX),
-                        ),
-                        cx,
-                    ))
-                    .child(Label::new(server_name.0).color(Color::Custom(ui::strong_text(cx))))
-                    .child(
-                        Label::new(row.status_label)
-                            .size(LabelSize::Small)
-                            .color(Color::Placeholder),
-                    ),
-            )
-            .child(div().flex_none().h(px(8.)))
-            .children(facts.into_iter().map(|(label, value)| {
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(24.))
-                    .gap(px(8.))
-                    .child(
-                        h_flex()
-                            .w(px(88.))
-                            .flex_none()
-                            .child(Label::new(label).color(Color::Placeholder)),
-                    )
-                    .child(Label::new(value).truncate())
-            }))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .when_some(message_card, |this, card| this.pt(px(8.)).child(card)),
-            )
-            .child(div().flex_none().h(px(12.)))
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap(px(8.))
-                    .child(restart_button)
-                    .children(stop_button)
-                    .children(view_logs_button),
-            )
-            .into_any_element()
-    }
-
-    fn render_server_row(
-        &self,
-        row: ServerRow,
-        is_selected: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let state = self.server_state.read(cx);
-        let server_selector = row.info.server_selector();
-        let has_logs = state.has_logs(&server_selector, cx);
-        let memory_label = row
-            .process_id
-            .map(|process_id| format_memory(state.memory_usage(process_id)));
-
-        let selected_server_id = row.info.id;
-        let server_id = selected_server_id.0;
-        let server_name = row.info.name.clone();
-        let can_stop = row.info.can_stop();
-        let tooltip_text = match (&row.binary_path, &row.message) {
-            (Some(path), Some(message)) => Some(SharedString::from(format!("{path}\n{message}"))),
-            (Some(path), None) => Some(path.clone()),
-            (None, Some(message)) => Some(message.clone()),
-            (None, None) => None,
-        };
-
-        let mut details = vec![row.status_label.to_string()];
-        details.extend(row.version.clone());
-        details.extend(memory_label);
-        let details = details.join(" · ");
-
-        let status_slot = server_status_slot(
-            &row,
-            (
-                "language-server-starting",
-                u32::try_from(server_id).unwrap_or(u32::MAX),
-            ),
-            cx,
-        );
-
-        let view_message_button = row.message.map(|message| {
-            let server_name = server_name.clone();
-            IconButton::new(("language-server-view-message", server_id), IconName::Info)
-                .tooltip(Tooltip::text("View Message"))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.server_state.update(cx, |state, cx| {
-                        state.view_message(server_name.clone(), message.clone(), window, cx);
-                    });
-                }))
-        });
-
-        let view_logs_button = has_logs.then(|| {
-            let server_selector = server_selector.clone();
-            IconButton::new(
-                ("language-server-view-logs", server_id),
-                IconName::FileTextOutlined,
-            )
-            .tooltip(Tooltip::text("View Logs"))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.server_state.update(cx, |state, cx| {
-                    state.view_logs(server_selector.clone(), window, cx);
-                });
-            }))
-        });
-
-        let restart_button =
-            IconButton::new(("language-server-restart", server_id), IconName::RotateCw)
-                .tooltip(Tooltip::text("Restart Server"))
-                .on_click(cx.listener({
-                    let server_name = server_name.clone();
-                    move |this, _, _, cx| {
-                        this.server_state
-                            .update(cx, |state, cx| state.restart_server(&server_name, cx));
-                    }
-                }));
-
-        let stop_button = can_stop.then(|| {
-            let server_selector = server_selector.clone();
-            IconButton::new(("language-server-stop", server_id), IconName::Stop)
-                .tooltip(Tooltip::text("Stop Server"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.server_state.update(cx, |state, cx| {
-                        state.stop_server(server_selector.clone(), cx);
-                    });
-                }))
-        });
-
-        let mut item = ListItem::new(("language-server-row", server_id))
-            .rounded()
-            .height(px(44.))
-            .horizontal_padding(px(8.), px(8.))
-            .toggle_state(is_selected)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected_server = Some(selected_server_id);
-                cx.notify();
-            }));
-        if !is_selected {
-            item = item.show_end_slot_on_hover();
-        }
-        item = item
-            .start_slot(status_slot)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(Label::new(server_name.0).truncate())
-                    .child(
-                        Label::new(details)
-                            .size(LabelSize::Small)
-                            .color(Color::Placeholder)
-                            .truncate(),
-                    ),
-            )
-            .end_slot(
-                h_flex()
-                    .flex_none()
-                    .gap(px(2.))
-                    .children(view_message_button)
-                    .children(view_logs_button)
-                    .child(restart_button)
-                    .children(stop_button),
-            );
-        if let Some(tooltip) = tooltip_text {
-            item = item.tooltip(Tooltip::text(tooltip));
-        }
-        item
     }
 }
 
@@ -667,7 +421,8 @@ impl Focusable for LanguageServicesPanel {
 }
 
 impl Render for LanguageServicesPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.split_dragging &= cx.has_active_drag();
         let is_restricted = self.server_state.read(cx).is_restricted(cx);
         let rows = self.rows(cx);
         let is_empty = rows.is_empty();
@@ -701,12 +456,26 @@ impl Render for LanguageServicesPanel {
             })
         });
 
+        let mut server_count = 0usize;
+        let mut starting_count = 0usize;
+        for row in &rows {
+            if let PanelRow::Server(server) = row {
+                server_count += 1;
+                starting_count += usize::from(server_is_starting(server));
+            }
+        }
+        let all_servers_starting = server_count > 0 && starting_count == server_count;
+
         let mut row_elements = Vec::with_capacity(rows.len());
         let mut toggle_all_buttons = Vec::new();
         for row in rows {
             match row {
                 PanelRow::ToggleAllServers { restart } => {
-                    toggle_all_buttons.push(Self::render_toggle_all_button(restart, cx));
+                    toggle_all_buttons.push(Self::render_toggle_all_button(
+                        restart,
+                        restart && all_servers_starting,
+                        cx,
+                    ));
                 }
                 PanelRow::Header(name) => {
                     row_elements.push(ListSubHeader::new(name).into_any_element());
@@ -714,14 +483,17 @@ impl Render for LanguageServicesPanel {
                 PanelRow::Server(server_row) => {
                     let is_selected = selected_server == Some(server_row.info.id);
                     row_elements.push(
-                        self.render_server_row(server_row, is_selected, cx)
+                        div()
+                            .flex_none()
+                            .child(self.render_server_row(server_row, is_selected, cx))
                             .into_any_element(),
                     );
                 }
             }
         }
 
-        let toggle_row = (!toggle_all_buttons.is_empty()).then(|| {
+        let shows_toggle_row = self.position(window, cx) != DockPosition::Left;
+        let toggle_row = (shows_toggle_row && !toggle_all_buttons.is_empty()).then(|| {
             h_flex()
                 .flex_none()
                 .w_full()
@@ -757,34 +529,7 @@ impl Render for LanguageServicesPanel {
 
         let body = if is_wide && !is_empty {
             let detail = selected_row.map(|row| self.render_server_detail(row, cx));
-            h_flex()
-                .flex_1()
-                .min_w_0()
-                .items_stretch()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .when_some(toggle_row, |this, row| this.child(row))
-                        .child(list),
-                )
-                .child(
-                    h_flex()
-                        .w(px(6.))
-                        .h_full()
-                        .flex_none()
-                        .justify_center()
-                        .child(
-                            h_flex()
-                                .w(px(1.))
-                                .h_full()
-                                .flex_none()
-                                .bg(ui::separator_color(cx)),
-                        ),
-                )
-                .when_some(detail, |this, detail| this.child(detail))
-                .into_any_element()
+            self.render_wide_body(toggle_row, list, detail, cx)
         } else {
             v_flex()
                 .flex_1()

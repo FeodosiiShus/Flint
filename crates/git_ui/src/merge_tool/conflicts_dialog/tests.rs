@@ -1359,7 +1359,7 @@ async fn merge_tool_table_header_is_twenty_eight_pixels_and_carries_the_speed_se
 }
 
 #[gpui::test]
-async fn merge_tool_all_resolved_description_keeps_four_pixels_between_the_icon_and_the_text(
+async fn merge_tool_all_resolved_description_keeps_eight_pixels_between_the_icon_and_the_text(
     cx: &mut TestAppContext,
 ) {
     let mut open = open_dialog(&[conflict("a.txt", AUTO_BASE, AUTO_OURS, AUTO_THEIRS)], cx).await;
@@ -1377,7 +1377,7 @@ async fn merge_tool_all_resolved_description_keeps_four_pixels_between_the_icon_
 
     assert_close(
         (text.left() - icon.right()).as_f32(),
-        4.,
+        8.,
         "gap between the icon and the text",
     );
 }

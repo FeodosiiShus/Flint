@@ -2,6 +2,7 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1476 lines")
 )]
+mod refresh;
 use crate::{
     CollaboratorId, FollowerState, Pane, Workspace, WorkspaceSettings,
     pane_group::element::pane_axis,
@@ -21,8 +22,8 @@ use std::sync::Arc;
 use ui::prelude::*;
 
 pub const HANDLE_HITBOX_SIZE: f32 = 6.0;
-const HORIZONTAL_MIN_SIZE: f32 = 80.;
-const VERTICAL_MIN_SIZE: f32 = 100.;
+const HORIZONTAL_MIN_SIZE: f32 = 160.;
+const VERTICAL_MIN_SIZE: f32 = 80.;
 
 /// One or many panes, arranged in a horizontal or vertical axis due to a split.
 /// Panes have all their tabs and capabilities preserved, and can be split again or resized.
@@ -997,15 +998,13 @@ impl SplitDirection {
 }
 
 mod element {
-    use std::mem;
-    use std::{cell::RefCell, iter, rc::Rc, sync::Arc};
+    use std::{iter, mem, sync::Arc};
 
     use gpui::{
-        Along, AnyElement, App, Axis, Bounds, Element, GlobalElementId, HitboxBehavior,
-        IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+        Along, AnyElement, App, Axis, Bounds, CursorStyle, Element, GlobalElementId, Hitbox,
+        HitboxBehavior, IntoElement, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point,
         Size, Style, WeakEntity, Window, px, relative, size,
     };
-    use gpui::{CursorStyle, Hitbox};
     use parking_lot::Mutex;
     use settings::Settings;
     use smallvec::SmallVec;
@@ -1016,6 +1015,7 @@ mod element {
 
     use crate::WorkspaceSettings;
 
+    use super::refresh::{PaneAxisState, track_pointer_changes};
     use super::{HORIZONTAL_MIN_SIZE, VERTICAL_MIN_SIZE};
 
     const LINE_WIDTH: Pixels = px(2.);
@@ -1058,7 +1058,7 @@ mod element {
     }
 
     pub struct PaneAxisLayout {
-        dragged_handle: Rc<RefCell<Option<usize>>>,
+        state: PaneAxisState,
         children: Vec<PaneAxisChildLayout>,
     }
 
@@ -1254,13 +1254,11 @@ mod element {
             window: &mut Window,
             cx: &mut App,
         ) -> PaneAxisLayout {
-            let dragged_handle = window.with_element_state::<Rc<RefCell<Option<usize>>>, _>(
-                global_id.unwrap(),
-                |state, _cx| {
-                    let state = state.unwrap_or_else(|| Rc::new(RefCell::new(None)));
+            let state =
+                window.with_element_state::<PaneAxisState, _>(global_id.unwrap(), |state, _cx| {
+                    let state = state.unwrap_or_default();
                     (state.clone(), state)
-                },
-            );
+                });
             let flexes = self.flexes.lock().clone();
             let len = self.children.len();
             debug_assert!(flexes.len() == len);
@@ -1275,7 +1273,7 @@ mod element {
             bounding_boxes.clear();
 
             let mut layout = PaneAxisLayout {
-                dragged_handle,
+                state,
                 children: Vec::new(),
             };
             for (ix, mut child) in mem::take(&mut self.children).into_iter().enumerate() {
@@ -1366,6 +1364,7 @@ mod element {
 
                 if let Some(handle) = child.handle.as_mut() {
                     let dragged = layout
+                        .state
                         .dragged_handle
                         .borrow()
                         .is_some_and(|dragged_ix| dragged_ix == ix);
@@ -1402,13 +1401,15 @@ mod element {
                     }
 
                     window.on_mouse_event({
-                        let dragged_handle = layout.dragged_handle.clone();
+                        let dragged_handle = layout.state.dragged_handle.clone();
                         let flexes = self.flexes.clone();
                         let workspace = self.workspace.clone();
                         let handle_hitbox = handle.hitbox.clone();
                         move |e: &MouseDownEvent, phase, window, cx| {
                             if phase.bubble() && handle_hitbox.is_hovered(window) {
-                                dragged_handle.replace(Some(ix));
+                                if dragged_handle.replace(Some(ix)) != Some(ix) {
+                                    window.refresh();
+                                }
                                 if e.click_count >= 2 {
                                     let mut borrow = flexes.lock();
                                     *borrow = vec![1.; borrow.len()];
@@ -1424,7 +1425,7 @@ mod element {
                     });
                     window.on_mouse_event({
                         let workspace = self.workspace.clone();
-                        let dragged_handle = layout.dragged_handle.clone();
+                        let dragged_handle = layout.state.dragged_handle.clone();
                         let flexes = self.flexes.clone();
                         let child_bounds = child.bounds;
                         let axis = self.axis;
@@ -1448,14 +1449,13 @@ mod element {
                 }
             }
 
-            window.on_mouse_event({
-                let dragged_handle = layout.dragged_handle.clone();
-                move |_: &MouseUpEvent, phase, _window, _cx| {
-                    if phase.bubble() {
-                        dragged_handle.replace(None);
-                    }
-                }
-            });
+            let hovered_handles = layout
+                .children
+                .iter()
+                .filter_map(|child| child.handle.as_ref().map(|handle| handle.hitbox.clone()))
+                .collect::<Vec<_>>();
+            let state = layout.state.clone();
+            track_pointer_changes(hovered_handles, state.hovered, state.dragged_handle, window);
         }
     }
 
@@ -1469,3 +1469,6 @@ mod element {
         (flexes.iter().copied().sum::<f32>() - flexes.len() as f32).abs() < 0.001
     }
 }
+
+#[cfg(test)]
+mod tests;

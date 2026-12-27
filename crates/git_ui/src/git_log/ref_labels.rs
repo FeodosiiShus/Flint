@@ -8,10 +8,10 @@ use std::{cmp::Ordering, ops::Range};
 
 use collections::HashMap;
 use gpui::{
-    AnyView, Bounds, ContentMask, Corners, Font, Hsla, PathBuilder, Point, ShapedLine, Size,
-    TextAlign, TextRun, TransformationMatrix, canvas, fill, point, size,
+    AnyView, Bounds, Corners, Font, Hsla, ShapedLine, TextAlign, TextRun, TransformationMatrix,
+    fill, point, size,
 };
-use ui::{GLASS_RADIUS_XSMALL, prelude::*, tooltip_container, window_fills};
+use ui::{GLASS_RADIUS_XSMALL, TextSize, prelude::*, strong_text, tooltip_container, window_fills};
 use util::ResultExt;
 
 use crate::git_log::{graph::natural_compare, properties::HEAD_REVISION};
@@ -33,38 +33,17 @@ pub(crate) const DETACHED_HEAD_TOOLTIP: &str = "New commits may be lost because 
 const CHIP_HEIGHT: Pixels = px(18.);
 const CHIP_HORIZONTAL_PADDING: Pixels = px(6.);
 const CHIP_GAP: Pixels = px(4.);
-const TAG_ICON_HEIGHT: Pixels = px(12.);
-const COMPACT_MIDDLE_PADDING: Pixels = px(4.);
-const ICON_TEXT_PADDING: Pixels = px(4.);
-const ICON_ADDITIONAL_PADDING: Pixels = px(4.);
+const LABEL_ICON_SIZE: Pixels = px(12.);
+const ICON_TEXT_GAP: Pixels = px(4.);
 const WARNING_ICON_SIZE: Pixels = px(16.);
+const MAX_LABEL_WIDTH: Pixels = px(150.);
 const MAX_LENGTH: usize = 22;
 const TWO_DOTS: &str = "..";
 const ELLIPSIS: &str = "\u{2026}";
 
-const LABEL_ICON_SIZE: f32 = 6.25;
-const TAG_ICON_SIZE: f32 = 16.0;
-const TAG_STROKE_WIDTH: f32 = 1.0;
-const TAG_DOT_RADIUS: f32 = 1.0;
-const TAG_DOT_CENTER: (f32, f32) = (10.5, 5.5);
-const TAG_OUTLINE_START: (f32, f32) = (13.4495, 7.5001);
-const TAG_OUTLINE: [TagSegment; 10] = [
-    TagSegment::Line(7.01028, 13.9394),
-    TagSegment::Curve([6.81502, 14.1347, 6.49843, 14.1347, 6.30317, 13.9394]),
-    TagSegment::Line(2.06053, 9.69679),
-    TagSegment::Curve([1.86527, 9.50152, 1.86527, 9.18494, 2.06053, 8.98968]),
-    TagSegment::Line(8.49978, 2.55035),
-    TagSegment::Curve([8.61106, 2.43907, 8.76824, 2.38667, 8.92404, 2.40893]),
-    TagSegment::Line(12.6363, 2.93926),
-    TagSegment::Curve([12.8563, 2.97069, 13.0292, 3.14354, 13.0606, 3.36352]),
-    TagSegment::Line(13.5909, 7.07584),
-    TagSegment::Curve([13.6132, 7.23163, 13.5608, 7.38882, 13.4495, 7.5001]),
-];
-
 const REFS_LIMIT: usize = 10;
-const TOOLTIP_HORIZONTAL_GAP: Pixels = Pixels::ZERO;
+const TOOLTIP_ICON_SIZE: Pixels = px(16.);
 const TOOLTIP_ICON_TEXT_GAP: Pixels = px(8.);
-const REFERENCE_FONT_SIZE_DECREMENT: Pixels = px(1.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum RefLabelKind {
@@ -76,7 +55,7 @@ pub(crate) enum RefLabelKind {
 }
 
 impl RefLabelKind {
-    fn is_branch(self) -> bool {
+    pub(crate) fn is_branch(self) -> bool {
         matches!(self, Self::Head | Self::LocalBranch | Self::RemoteBranch)
     }
 }
@@ -122,16 +101,6 @@ fn ref_label_kind(name: &str, remote_names: &[SharedString]) -> RefLabelKind {
         RefLabelKind::RemoteBranch
     } else {
         RefLabelKind::LocalBranch
-    }
-}
-
-pub(crate) fn ref_label_color(kind: RefLabelKind, cx: &App) -> Hsla {
-    let colors = cx.theme().colors();
-    match kind {
-        RefLabelKind::Head => cx.theme().status().warning,
-        RefLabelKind::LocalBranch => colors.version_control_added,
-        RefLabelKind::RemoteBranch => colors.version_control_modified,
-        RefLabelKind::Tag | RefLabelKind::Other => colors.text_muted,
     }
 }
 
@@ -187,33 +156,6 @@ pub(crate) struct RefLabelGroup {
     pub is_detached_head: bool,
 }
 
-impl RefLabelGroup {
-    pub(crate) fn icon_kinds(&self) -> Vec<RefLabelKind> {
-        if self.is_detached_head {
-            return Vec::new();
-        }
-        doubled_when_repeated(self.labels.iter().map(|label| label.kind))
-    }
-}
-
-fn doubled_when_repeated<T: Copy + PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<T> {
-    let mut counts: Vec<(T, usize)> = Vec::new();
-    for item in items {
-        match counts.iter_mut().find(|(existing, _)| *existing == item) {
-            Some((_, count)) => *count += 1,
-            None => counts.push((item, 1)),
-        }
-    }
-    let mut result = Vec::with_capacity(counts.len() * 2);
-    for (item, count) in counts {
-        result.push(item);
-        if count > 1 {
-            result.push(item);
-        }
-    }
-    result
-}
-
 fn simple_group(name: SharedString, labels: Vec<RefLabel>) -> RefLabelGroup {
     RefLabelGroup {
         name,
@@ -227,7 +169,6 @@ type KindGroups = Vec<(RefLabelKind, Vec<RefLabel>)>;
 pub(crate) fn group_ref_labels(
     labels: &[RefLabel],
     context: &RefGroupingContext,
-    compact: bool,
     show_tag_names: bool,
 ) -> Vec<RefLabelGroup> {
     if labels.is_empty() {
@@ -253,7 +194,7 @@ pub(crate) fn group_ref_labels(
     });
 
     let leading_groups = current_branch_group.into_iter().chain(tracked).collect();
-    let mut result = build_groups(leading_groups, grouped, compact, show_tag_names);
+    let mut result = build_groups(leading_groups, grouped, show_tag_names);
     if head_labels.is_empty() {
         return result;
     }
@@ -375,32 +316,10 @@ fn tracked_pair(remote_name: &str, local: &RefLabel, remote: &RefLabel) -> RefLa
 fn build_groups(
     groups: Vec<RefLabelGroup>,
     grouped: KindGroups,
-    compact: bool,
     show_tag_names: bool,
 ) -> Vec<RefLabelGroup> {
-    let remaining: Vec<RefLabel> = grouped
-        .iter()
-        .flat_map(|(_, labels)| labels.iter().cloned())
-        .collect();
-    let Some(first_remaining) = remaining.first() else {
+    if grouped.iter().all(|(_, labels)| labels.is_empty()) {
         return groups;
-    };
-    if compact {
-        if let Some(first_group) = groups.first() {
-            let name = first_group.name.clone();
-            let labels = groups
-                .into_iter()
-                .flat_map(|group| group.labels)
-                .chain(remaining)
-                .collect();
-            return vec![simple_group(name, labels)];
-        }
-        let name = if first_remaining.kind.is_branch() || show_tag_names {
-            first_remaining.name.clone()
-        } else {
-            SharedString::default()
-        };
-        return vec![simple_group(name, remaining)];
     }
     let mut result = groups;
     for (kind, labels) in grouped {
@@ -427,6 +346,7 @@ pub(crate) struct RefLabelsStyle {
     pub font: Font,
     pub font_size: Pixels,
     pub compact: bool,
+    pub current_branch: Option<SharedString>,
 }
 
 #[derive(Clone, Debug)]
@@ -435,7 +355,6 @@ pub(crate) struct RefLabelsLayout {
     width: Pixels,
     font_height: Pixels,
     ascent: Pixels,
-    compact: bool,
     warning_range: Option<Range<Pixels>>,
 }
 
@@ -461,48 +380,87 @@ impl RefLabelsLayout {
     }
 }
 
-#[derive(Clone, Debug)]
-struct LabelPresentation {
-    text: ShapedLine,
-    icon: LabelPresentationIcon,
-    width: Pixels,
-    icon_padding: Pixels,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LabelIcon {
+    Branch,
+    Tag,
 }
 
-impl LabelPresentation {
-    fn new(
-        text: ShapedLine,
-        icon: LabelPresentationIcon,
-        icon_width: Pixels,
-        icon_padding: Pixels,
-    ) -> Self {
-        let width = CHIP_HORIZONTAL_PADDING * 2.
-            + icon_width
-            + icon_padding
-            + padded_text_width(text.width());
-        Self {
-            text,
-            icon,
-            width,
-            icon_padding,
+impl LabelIcon {
+    fn name(self) -> IconName {
+        match self {
+            Self::Branch => IconName::GitBranch,
+            Self::Tag => IconName::TagLabel,
         }
+    }
+
+    fn width(self) -> Pixels {
+        LABEL_ICON_SIZE
+    }
+}
+
+fn group_icon(group: &RefLabelGroup) -> LabelIcon {
+    if group.labels.iter().any(|label| label.kind.is_branch()) {
+        LabelIcon::Branch
+    } else {
+        LabelIcon::Tag
+    }
+}
+
+fn group_text_color(
+    group: &RefLabelGroup,
+    foreground: Hsla,
+    strong: Hsla,
+    current_branch: Option<&str>,
+) -> Hsla {
+    let is_current = group.is_detached_head
+        || current_branch.is_some_and(|branch| {
+            group.labels.iter().any(|label| {
+                label.kind == RefLabelKind::LocalBranch && label.name.as_ref() == branch
+            })
+        });
+    if is_current { strong } else { foreground }
+}
+
+fn icon_size(icon: IconName) -> Pixels {
+    match icon {
+        IconName::Warning => WARNING_ICON_SIZE,
+        _ => LABEL_ICON_SIZE,
     }
 }
 
 #[derive(Clone, Debug)]
-enum LabelPresentationIcon {
-    Tags(Vec<Hsla>),
-    Warning(Hsla),
+struct LabelPresentation {
+    text: Option<ShapedLine>,
+    icon: Option<(IconName, Hsla)>,
+    chip: bool,
+    width: Pixels,
 }
 
-impl LabelPresentationIcon {
-    fn size(&self, _font_height: Pixels) -> Size<Pixels> {
-        match self {
-            Self::Tags(colors) => size(
-                label_icon_width(TAG_ICON_HEIGHT, colors.len()),
-                TAG_ICON_HEIGHT,
-            ),
-            Self::Warning(_) => size(WARNING_ICON_SIZE, WARNING_ICON_SIZE),
+impl LabelPresentation {
+    fn warning(icon: IconName, color: Hsla) -> Self {
+        Self {
+            text: None,
+            icon: Some((icon, color)),
+            chip: false,
+            width: icon_size(icon),
+        }
+    }
+
+    fn chip(icon: Option<(IconName, Hsla)>, text: Option<ShapedLine>) -> Self {
+        let icon_width = icon.map_or(Pixels::ZERO, |(icon, _)| icon_size(icon));
+        let text_width = text.as_ref().map_or(Pixels::ZERO, |text| text.width());
+        let gap = if icon_width > Pixels::ZERO && text_width > Pixels::ZERO {
+            ICON_TEXT_GAP
+        } else {
+            Pixels::ZERO
+        };
+        let width = CHIP_HORIZONTAL_PADDING * 2. + icon_width + gap + text_width;
+        Self {
+            text,
+            icon,
+            chip: true,
+            width,
         }
     }
 }
@@ -510,23 +468,8 @@ impl LabelPresentationIcon {
 #[derive(Debug, PartialEq)]
 struct PlannedLabel {
     text: SharedString,
-    colors: Vec<Hsla>,
-}
-
-fn middle_padding(compact: bool) -> Pixels {
-    if compact {
-        COMPACT_MIDDLE_PADDING
-    } else {
-        CHIP_GAP
-    }
-}
-
-fn padded_text_width(text_width: Pixels) -> Pixels {
-    if text_width > Pixels::ZERO {
-        ICON_TEXT_PADDING + text_width
-    } else {
-        Pixels::ZERO
-    }
+    icon: Option<LabelIcon>,
+    text_color: Hsla,
 }
 
 fn font_metrics(font: &Font, font_size: Pixels, window: &Window) -> (Pixels, Pixels) {
@@ -535,6 +478,43 @@ fn font_metrics(font: &Font, font_size: Pixels, window: &Window) -> (Pixels, Pix
     let ascent = text_system.ascent(font_id, font_size);
     let font_height = ascent + text_system.descent(font_id, font_size).abs();
     (ascent, font_height)
+}
+
+fn chip_chrome(icon: LabelIcon) -> Pixels {
+    CHIP_HORIZONTAL_PADDING * 2. + icon.width() + ICON_TEXT_GAP
+}
+
+fn text_width_in(state: &str, text: &str, measure: &dyn Fn(&str) -> Pixels) -> Pixels {
+    if state.is_empty() {
+        Pixels::ZERO
+    } else {
+        measure(text)
+    }
+}
+
+fn planned_label_width(
+    icon: LabelIcon,
+    text: &str,
+    state: &str,
+    measure: &dyn Fn(&str) -> Pixels,
+) -> Pixels {
+    let text_width = text_width_in(state, text, measure);
+    CHIP_HORIZONTAL_PADDING * 2.
+        + icon.width()
+        + if text_width > Pixels::ZERO {
+            ICON_TEXT_GAP
+        } else {
+            Pixels::ZERO
+        }
+        + text_width
+}
+
+fn plus_label(count: usize, color: Hsla) -> PlannedLabel {
+    PlannedLabel {
+        text: SharedString::from(format!("+{count}")),
+        icon: None,
+        text_color: color,
+    }
 }
 
 pub(crate) fn layout_ref_labels(
@@ -551,12 +531,12 @@ pub(crate) fn layout_ref_labels(
         width: Pixels::ZERO,
         font_height,
         ascent,
-        compact: style.compact,
         warning_range: None,
     };
     let Some(first_group) = groups.first() else {
         return layout;
     };
+    let strong = strong_text(cx);
     let text_system = window.text_system();
     let shape = |text: SharedString, color: Hsla| {
         let runs = [TextRun {
@@ -570,126 +550,123 @@ pub(crate) fn layout_ref_labels(
         text_system.shape_line(text, style.font_size, &runs, None)
     };
     let measure = |text: &str| shape(SharedString::new(text), foreground).width();
-    let middle_padding = middle_padding(style.compact);
 
-    let detached_head = first_group.is_detached_head.then(|| {
-        let warning = cx.theme().status().warning;
-        LabelPresentation::new(
-            shape(first_group.name.clone(), warning),
-            LabelPresentationIcon::Warning(warning),
-            WARNING_ICON_SIZE,
-            ICON_ADDITIONAL_PADDING,
-        )
-    });
-    let detached_head_width = detached_head
+    let detached_head = first_group
+        .is_detached_head
+        .then(|| LabelPresentation::warning(IconName::Warning, cx.theme().status().warning));
+    let warning_width = detached_head
         .as_ref()
-        .map_or(Pixels::ZERO, |label| label.width + middle_padding);
-    let remaining_width = available_width - detached_head_width;
-    let group_colors: Vec<Vec<Hsla>> = groups
-        .iter()
-        .map(|group| {
-            group
-                .icon_kinds()
-                .into_iter()
-                .map(|kind| ref_label_color(kind, cx))
-                .collect()
-        })
-        .collect();
+        .map_or(Pixels::ZERO, |label| label.width + CHIP_GAP);
+    let available_for_labels = available_width - warning_width;
+    let (visible_groups, hidden_count) = compact_plan(groups, style.compact);
     let planned_labels = plan_reference_labels(
-        groups,
-        &group_colors,
-        remaining_width,
+        visible_groups,
+        available_for_labels,
         style.compact,
+        foreground,
+        strong,
+        style.current_branch.as_deref(),
         &measure,
     );
 
+    let detached_head_width = detached_head.as_ref().map(|label| label.width);
     if let Some(detached_head) = detached_head {
-        layout.warning_range = Some(Pixels::ZERO..detached_head.width);
         layout.labels.push(detached_head);
     }
-    for planned_label in planned_labels {
-        let icon_width = label_icon_width(TAG_ICON_HEIGHT, planned_label.colors.len());
-        layout.labels.push(LabelPresentation::new(
-            shape(planned_label.text, foreground),
-            LabelPresentationIcon::Tags(planned_label.colors),
-            icon_width,
-            Pixels::ZERO,
-        ));
+    for (index, planned_label) in planned_labels.into_iter().enumerate() {
+        let icon = planned_label
+            .icon
+            .map(|icon| (icon.name(), planned_label.text_color));
+        let text = (!planned_label.text.is_empty())
+            .then(|| shape(planned_label.text, planned_label.text_color));
+        let presentation = LabelPresentation::chip(icon, text);
+        if index == 0
+            && let Some(warning_width) = detached_head_width
+        {
+            layout.warning_range =
+                Some(Pixels::ZERO..warning_width + CHIP_GAP + presentation.width);
+        }
+        layout.labels.push(presentation);
     }
-    layout.width = presentations_width(&layout.labels, middle_padding);
+    if hidden_count > 0 {
+        let text = SharedString::from(format!("+{hidden_count}"));
+        layout
+            .labels
+            .push(LabelPresentation::chip(None, Some(shape(text, foreground))));
+    }
+    layout.width = presentations_width(&layout.labels);
     layout
 }
 
-fn presentations_width(labels: &[LabelPresentation], middle_padding: Pixels) -> Pixels {
+fn presentations_width(labels: &[LabelPresentation]) -> Pixels {
     if labels.is_empty() {
         return Pixels::ZERO;
     }
-    labels.iter().map(|label| label.width).sum::<Pixels>() + middle_padding * (labels.len() - 1)
+    labels.iter().map(|label| label.width).sum::<Pixels>() + CHIP_GAP * (labels.len() - 1)
+}
+
+fn compact_plan(groups: &[RefLabelGroup], compact: bool) -> (&[RefLabelGroup], usize) {
+    let Some(first) = groups.first() else {
+        return (groups, 0);
+    };
+    if !compact {
+        return (groups, 0);
+    }
+    let total: usize = groups.iter().map(|group| group.labels.len()).sum();
+    (
+        groups.get(..1).unwrap_or_default(),
+        total.saturating_sub(first.labels.len()),
+    )
 }
 
 fn plan_reference_labels(
     groups: &[RefLabelGroup],
-    group_colors: &[Vec<Hsla>],
     available_width: Pixels,
     compact: bool,
+    foreground: Hsla,
+    strong: Hsla,
+    current_branch: Option<&str>,
     measure: &dyn Fn(&str) -> Pixels,
 ) -> Vec<PlannedLabel> {
-    let middle_padding = middle_padding(compact);
     let mut labels = Vec::new();
     let mut references_width = Pixels::ZERO;
-    for (index, (group, colors)) in groups.iter().zip(group_colors).enumerate() {
-        if group.is_detached_head {
-            continue;
-        }
-        let is_last = index + 1 == groups.len();
+    for (index, group) in groups.iter().enumerate() {
         let gap = if labels.is_empty() {
             Pixels::ZERO
         } else {
-            middle_padding
+            CHIP_GAP
         };
-        let do_not_fit_width = if !compact && !is_last {
-            CHIP_HORIZONTAL_PADDING * 2.
-                + label_icon_width(
-                    TAG_ICON_HEIGHT,
-                    combined_colors(group_colors.get(index + 1..).unwrap_or_default()).len(),
-                )
-                + middle_padding
+        let is_last = index + 1 == groups.len();
+        let icon = group_icon(group);
+        let text_color = group_text_color(group, foreground, strong, current_branch);
+        let remaining_width = available_width - references_width - gap;
+        if !labels.is_empty() && remaining_width <= Pixels::ZERO {
+            let hidden: usize = groups[index..].iter().map(|group| group.labels.len()).sum();
+            labels.push(plus_label(hidden, foreground));
+            break;
+        }
+        let text_limit = if is_last || labels.is_empty() {
+            remaining_width - chip_chrome(icon)
         } else {
-            Pixels::ZERO
-        };
-        let new_width_start = references_width
-            + gap
-            + CHIP_HORIZONTAL_PADDING * 2.
-            + label_icon_width(TAG_ICON_HEIGHT, colors.len());
-        let text = shorten_ref_name(
-            &group.name,
-            available_width - new_width_start - do_not_fit_width,
-            measure,
-        );
-        let new_width = new_width_start + padded_text_width(measure(text.as_ref()));
-        if !compact && available_width - new_width - do_not_fit_width < Pixels::ZERO {
-            let collapsed_text = if labels.is_empty() {
-                text
-            } else {
-                SharedString::default()
-            };
-            labels.push(PlannedLabel {
-                text: collapsed_text,
-                colors: combined_colors(group_colors.get(index..).unwrap_or_default()),
-            });
+            MAX_LABEL_WIDTH - chip_chrome(icon)
+        }
+        .min(MAX_LABEL_WIDTH - chip_chrome(icon));
+        let text = shorten_ref_name(&group.name, text_limit, measure);
+        let label_width = planned_label_width(icon, text.as_ref(), &group.name, measure);
+        if !compact && references_width + gap + label_width > available_width && !labels.is_empty()
+        {
+            let hidden: usize = groups[index..].iter().map(|group| group.labels.len()).sum();
+            labels.push(plus_label(hidden, foreground));
             break;
         }
         labels.push(PlannedLabel {
             text,
-            colors: colors.clone(),
+            icon: Some(icon),
+            text_color,
         });
-        references_width = new_width;
+        references_width += gap + label_width;
     }
     labels
-}
-
-fn combined_colors(group_colors: &[Vec<Hsla>]) -> Vec<Hsla> {
-    doubled_when_repeated(group_colors.iter().flatten().copied())
 }
 
 fn shorten_ref_name(
@@ -741,16 +718,9 @@ fn shorten_text_with_ellipsis(text: &str, max_length: usize) -> String {
     format!("{}{ELLIPSIS}", &text[..prefix_end])
 }
 
-fn label_icon_width(height: Pixels, labels_count: usize) -> Pixels {
-    let scale = f32::from(height) / LABEL_ICON_SIZE;
-    let width = (LABEL_ICON_SIZE + 2.0 * (labels_count as f32 - 1.0)) * scale;
-    px((width + 0.5).floor())
-}
-
 pub(crate) fn paint_ref_labels(
     layout: &RefLabelsLayout,
     bounds: Bounds<Pixels>,
-    background: Hsla,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -761,203 +731,49 @@ pub(crate) fn paint_ref_labels(
     let labels_height = layout.height();
     let top = bounds.origin.y + ((row_height - labels_height) / 2.).floor();
     let baseline = ((labels_height - layout.font_height) / 2.).floor() + layout.ascent;
-    window.paint_quad(fill(
-        Bounds::new(bounds.origin, size(layout.width, row_height)),
-        background,
-    ));
-    let middle_padding = middle_padding(layout.compact);
     let chip_fill = window_fills(cx).open;
     let mut x = bounds.origin.x;
     for label in &layout.labels {
         let chip_start = x;
-        let content_x = match &label.icon {
-            LabelPresentationIcon::Tags(_) => {
-                let chip_bounds = Bounds::new(point(x, top), size(label.width, labels_height));
-                let mut quad = fill(chip_bounds, chip_fill);
-                quad.corner_radii = Corners::all(GLASS_RADIUS_XSMALL);
-                window.paint_quad(quad);
-                x + CHIP_HORIZONTAL_PADDING
-            }
-            LabelPresentationIcon::Warning(_) => x,
-        };
-        let icon_size = label.icon.size(layout.font_height);
-        let icon_origin = point(
-            content_x,
-            top + ((labels_height - icon_size.height) / 2.).floor(),
-        );
-        match &label.icon {
-            LabelPresentationIcon::Tags(colors) => {
-                paint_label_icon(icon_origin, TAG_ICON_HEIGHT, colors, chip_fill, window);
-            }
-            LabelPresentationIcon::Warning(color) => {
-                window
-                    .paint_svg(
-                        Bounds::new(icon_origin, icon_size),
-                        IconName::Warning.path().into(),
-                        None,
-                        TransformationMatrix::unit(),
-                        *color,
-                        cx,
-                    )
-                    .log_err();
+        let mut content_x = x;
+        if label.chip {
+            let chip_bounds = Bounds::new(point(x, top), size(label.width, labels_height));
+            let mut quad = fill(chip_bounds, chip_fill);
+            quad.corner_radii = Corners::all(GLASS_RADIUS_XSMALL);
+            window.paint_quad(quad);
+            content_x += CHIP_HORIZONTAL_PADDING;
+        }
+        if let Some((icon, color)) = label.icon {
+            let dimension = icon_size(icon);
+            let icon_origin = point(content_x, top + ((labels_height - dimension) / 2.).floor());
+            window
+                .paint_svg(
+                    Bounds::new(icon_origin, size(dimension, dimension)),
+                    icon.path().into(),
+                    None,
+                    TransformationMatrix::unit(),
+                    color,
+                    cx,
+                )
+                .log_err();
+            content_x += dimension;
+            if label.text.is_some() {
+                content_x += ICON_TEXT_GAP;
             }
         }
-        let text_x = content_x + icon_size.width + ICON_TEXT_PADDING + label.icon_padding;
-        let text_origin = point(text_x, top + baseline - label.text.ascent);
-        label
-            .text
-            .paint(
+        if let Some(text) = &label.text {
+            let text_origin = point(content_x, top + baseline - text.ascent);
+            text.paint(
                 text_origin,
-                label.text.ascent + label.text.descent,
+                text.ascent + text.descent,
                 TextAlign::Left,
                 None,
                 window,
                 cx,
             )
             .log_err();
-        x = chip_start + label.width + middle_padding;
-    }
-}
-
-pub(crate) fn label_icon(colors: Vec<Hsla>, height: Pixels, background: Hsla) -> AnyElement {
-    let width = label_icon_width(height, colors.len());
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            paint_label_icon(bounds.origin, height, &colors, background, window)
-        },
-    )
-    .flex_none()
-    .w(width)
-    .h(height)
-    .into_any_element()
-}
-
-fn snap_to_device_pixel(value: Pixels, scale_factor: f32) -> Pixels {
-    if scale_factor <= 0.0 {
-        return value;
-    }
-    px((f32::from(value) * scale_factor).floor() / scale_factor)
-}
-
-fn paint_label_icon(
-    origin: Point<Pixels>,
-    height: Pixels,
-    colors: &[Hsla],
-    background: Hsla,
-    window: &mut Window,
-) {
-    let scale_factor = window.scale_factor();
-    let origin = point(
-        snap_to_device_pixel(origin.x, scale_factor),
-        snap_to_device_pixel(origin.y, scale_factor),
-    );
-    let bounds = Bounds::new(origin, size(label_icon_width(height, colors.len()), height));
-    let scale = f32::from(height) / LABEL_ICON_SIZE;
-    let tag_count = colors.len();
-    window.with_content_mask(
-        Some(ContentMask {
-            bounds,
-            ..Default::default()
-        }),
-        |window| {
-            for (index, color) in colors.iter().rev().enumerate() {
-                let offset = scale * 2.0 * index as f32;
-                let is_front = index + 1 == tag_count;
-                paint_tag(bounds, offset, is_front, background, *color, window);
-                if !is_front {
-                    let gap_offset = offset + 2.0 * scale - std::f32::consts::SQRT_2;
-                    paint_tag(bounds, gap_offset, false, background, background, window);
-                }
-            }
-        },
-    );
-}
-
-#[derive(Clone, Copy)]
-enum TagSegment {
-    Line(f32, f32),
-    Curve([f32; 6]),
-}
-
-fn paint_tag(
-    bounds: Bounds<Pixels>,
-    offset: f32,
-    with_dot: bool,
-    background: Hsla,
-    tag_color: Hsla,
-    window: &mut Window,
-) {
-    let scale = f32::from(bounds.size.height) / TAG_ICON_SIZE;
-    let origin = bounds.origin;
-    let at = |x: f32, y: f32| point(origin.x + px(x * scale + offset), origin.y + px(y * scale));
-    paint_shape(
-        tag_outline(PathBuilder::fill(), &at),
-        background,
-        bounds,
-        window,
-    );
-    paint_shape(
-        tag_outline(PathBuilder::stroke(px(TAG_STROKE_WIDTH * scale)), &at),
-        tag_color,
-        bounds,
-        window,
-    );
-    if with_dot {
-        paint_shape(
-            circle(
-                at(TAG_DOT_CENTER.0, TAG_DOT_CENTER.1),
-                px(TAG_DOT_RADIUS * scale),
-            ),
-            tag_color,
-            bounds,
-            window,
-        );
-    }
-}
-
-fn tag_outline(mut builder: PathBuilder, at: &dyn Fn(f32, f32) -> Point<Pixels>) -> PathBuilder {
-    builder.move_to(at(TAG_OUTLINE_START.0, TAG_OUTLINE_START.1));
-    for segment in TAG_OUTLINE {
-        match segment {
-            TagSegment::Line(x, y) => builder.line_to(at(x, y)),
-            TagSegment::Curve([first_x, first_y, second_x, second_y, end_x, end_y]) => builder
-                .cubic_bezier_to(
-                    at(end_x, end_y),
-                    at(first_x, first_y),
-                    at(second_x, second_y),
-                ),
         }
-    }
-    builder.close();
-    builder
-}
-
-fn circle(center: Point<Pixels>, radius: Pixels) -> PathBuilder {
-    let radii = point(radius, radius);
-    let mut builder = PathBuilder::fill();
-    builder.move_to(point(center.x + radius, center.y));
-    builder.arc_to(
-        radii,
-        px(0.),
-        false,
-        true,
-        point(center.x - radius, center.y),
-    );
-    builder.arc_to(
-        radii,
-        px(0.),
-        false,
-        true,
-        point(center.x + radius, center.y),
-    );
-    builder.close();
-    builder
-}
-
-fn paint_shape(builder: PathBuilder, color: Hsla, bounds: Bounds<Pixels>, window: &mut Window) {
-    if let Some(path) = builder.build().log_err() {
-        window.paint_layer(bounds, |window| window.paint_path(path, color));
+        x = chip_start + label.width + CHIP_GAP;
     }
 }
 
@@ -974,47 +790,39 @@ struct ReferencesTooltip {
 }
 
 impl Render for ReferencesTooltip {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme_settings = theme::theme_settings(cx);
-        let font = theme_settings.ui_font(cx).clone();
-        let font_size = theme_settings.ui_font_size(cx) - REFERENCE_FONT_SIZE_DECREMENT;
-        let (_, font_height) = font_metrics(&font, font_size, window);
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
-        let background = colors
-            .elevated_surface_background
-            .blend(colors.element_background);
-        let rest_color = colors.text_disabled;
-
+        let icon_color = colors.text_muted;
+        let placeholder_color = colors.text_placeholder;
+        let font_size = TextSize::Default.pixels(cx);
         let grouped = group_by_kind(self.labels.iter().take(REFS_LIMIT).cloned());
-        let has_group_with_multiple_refs = grouped.iter().any(|(_, labels)| labels.len() > 1);
-        let first_icon_width = label_icon_width(
-            font_height,
-            if has_group_with_multiple_refs { 2 } else { 1 },
-        );
-        let empty_icon_width = label_icon_width(font_height, 2);
 
         let mut rows = Vec::new();
         for (kind, labels) in grouped {
-            let color = ref_label_color(kind, cx);
+            let icon = if kind.is_branch() {
+                IconName::GitBranch
+            } else {
+                IconName::TagLabel
+            };
             let last_index = labels.len().saturating_sub(1);
             for (index, label) in labels.iter().enumerate() {
-                let icon = if index == 0 {
-                    let icon_colors = if labels.len() > 1 {
-                        vec![color, color]
-                    } else {
-                        vec![color]
-                    };
+                let leading = if index == 0 {
                     div()
                         .flex_none()
-                        .w(first_icon_width)
-                        .h(font_height)
-                        .child(label_icon(icon_colors, font_height, background))
+                        .w(TOOLTIP_ICON_SIZE)
+                        .h(TOOLTIP_ICON_SIZE)
+                        .child(
+                            Icon::new(icon)
+                                .size(IconSize::Medium)
+                                .color(Color::Custom(icon_color)),
+                        )
+                        .into_any_element()
                 } else {
-                    div().flex_none().w(empty_icon_width).h(font_height)
+                    empty_tooltip_icon()
                 };
                 let ending = if index == last_index { "" } else { "," };
                 rows.push(reference_row(
-                    icon,
+                    leading,
                     format!("{}{ending}", label.name).into(),
                     None,
                 ));
@@ -1023,25 +831,27 @@ impl Render for ReferencesTooltip {
         let hidden_count = self.labels.len().saturating_sub(REFS_LIMIT);
         if hidden_count > 0 {
             rows.push(reference_row(
-                div().flex_none().w(empty_icon_width).h(font_height),
+                empty_tooltip_icon(),
                 format!("... {hidden_count} more in details pane").into(),
-                Some(rest_color),
+                Some(placeholder_color),
             ));
         }
 
         tooltip_container(cx, move |container, _| {
-            container.child(
-                v_flex()
-                    .px(TOOLTIP_HORIZONTAL_GAP)
-                    .text_size(font_size)
-                    .line_height(font_height)
-                    .children(rows),
-            )
+            container.child(v_flex().text_size(font_size).children(rows))
         })
     }
 }
 
-fn reference_row(icon: Div, text: SharedString, color: Option<Hsla>) -> Div {
+fn empty_tooltip_icon() -> AnyElement {
+    div()
+        .flex_none()
+        .w(TOOLTIP_ICON_SIZE)
+        .h(TOOLTIP_ICON_SIZE)
+        .into_any_element()
+}
+
+fn reference_row(icon: AnyElement, text: SharedString, color: Option<Hsla>) -> Div {
     h_flex().gap(TOOLTIP_ICON_TEXT_GAP).child(icon).child(
         div()
             .when_some(color, |this, color| this.text_color(color))
@@ -1169,7 +979,6 @@ mod tests {
             group_ref_labels(
                 &labels,
                 &context(Some("main"), &[("main", "origin/main")]),
-                false,
                 false
             ),
             vec![
@@ -1202,7 +1011,7 @@ mod tests {
             label("HEAD", RefLabelKind::Head),
         ];
         assert_eq!(
-            group_ref_labels(&labels, &context(Some("feature"), &[]), false, true),
+            group_ref_labels(&labels, &context(Some("feature"), &[]), true),
             vec![
                 group(
                     "feature",
@@ -1223,7 +1032,6 @@ mod tests {
             group_ref_labels(
                 &[label("HEAD", RefLabelKind::Head)],
                 &context(Some("main"), &[]),
-                false,
                 false
             ),
             vec![group("", vec![label("HEAD", RefLabelKind::Head)])]
@@ -1237,7 +1045,7 @@ mod tests {
             label("HEAD", RefLabelKind::Head),
             label("feature", RefLabelKind::LocalBranch),
         ];
-        let groups = group_ref_labels(&labels, &context(None, &[]), false, false);
+        let groups = group_ref_labels(&labels, &context(None, &[]), false);
         assert_eq!(
             groups,
             vec![
@@ -1250,11 +1058,13 @@ mod tests {
                 group("", vec![label("v1", RefLabelKind::Tag)]),
             ]
         );
-        assert_eq!(groups[0].icon_kinds(), Vec::<RefLabelKind>::new());
+        assert_eq!(group_icon(&groups[0]), LabelIcon::Branch);
+        assert_eq!(group_icon(&groups[1]), LabelIcon::Branch);
+        assert_eq!(group_icon(&groups[2]), LabelIcon::Tag);
     }
 
     #[test]
-    fn compact_mode_merges_everything_into_the_first_group() {
+    fn compact_mode_shows_the_first_group_and_counts_the_other_labels() {
         let labels = [
             label("v1", RefLabelKind::Tag),
             label("feature", RefLabelKind::LocalBranch),
@@ -1262,51 +1072,34 @@ mod tests {
             label("main", RefLabelKind::LocalBranch),
             label("HEAD", RefLabelKind::Head),
         ];
-        assert_eq!(
-            group_ref_labels(
-                &labels,
-                &context(Some("main"), &[("main", "origin/main")]),
-                true,
-                false
-            ),
-            vec![group(
-                "origin & main",
-                vec![
-                    label("HEAD", RefLabelKind::Head),
-                    label("main", RefLabelKind::LocalBranch),
-                    label("origin/main", RefLabelKind::RemoteBranch),
-                    label("feature", RefLabelKind::LocalBranch),
-                    label("v1", RefLabelKind::Tag),
-                ]
-            )]
+        let groups = group_ref_labels(
+            &labels,
+            &context(Some("main"), &[("main", "origin/main")]),
+            false,
         );
-    }
+        let (visible, hidden) = compact_plan(&groups, true);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].name, "origin & main");
+        assert_eq!(visible[0].labels.len(), 3);
+        assert_eq!(hidden, 2);
+        let (all, no_hidden) = compact_plan(&groups, false);
+        assert_eq!(all.len(), 3);
+        assert_eq!(no_hidden, 0);
 
-    #[test]
-    fn compact_mode_keeps_current_and_tracked_groups_when_nothing_else_remains() {
         let labels = [
             label("origin/feature", RefLabelKind::RemoteBranch),
             label("feature", RefLabelKind::LocalBranch),
             label("main", RefLabelKind::LocalBranch),
         ];
-        assert_eq!(
-            group_ref_labels(
-                &labels,
-                &context(Some("main"), &[("feature", "origin/feature")]),
-                true,
-                false
-            ),
-            vec![
-                group("main", vec![label("main", RefLabelKind::LocalBranch)]),
-                group(
-                    "origin & feature",
-                    vec![
-                        label("feature", RefLabelKind::LocalBranch),
-                        label("origin/feature", RefLabelKind::RemoteBranch),
-                    ]
-                ),
-            ]
+        let groups = group_ref_labels(
+            &labels,
+            &context(Some("main"), &[("feature", "origin/feature")]),
+            false,
         );
+        let (visible, hidden) = compact_plan(&groups, true);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].name, "main");
+        assert_eq!(hidden, 2);
     }
 
     #[test]
@@ -1321,25 +1114,17 @@ mod tests {
         ];
         let no_branch = context(None, &[]);
         assert_eq!(
-            group_ref_labels(&labels, &no_branch, false, false),
+            group_ref_labels(&labels, &no_branch, false),
             vec![group("", tags.clone())]
         );
         assert_eq!(
-            group_ref_labels(&labels, &no_branch, false, true),
-            vec![group("v1", tags.clone())]
-        );
-        assert_eq!(
-            group_ref_labels(&labels, &no_branch, true, false),
-            vec![group("", tags.clone())]
-        );
-        assert_eq!(
-            group_ref_labels(&labels, &no_branch, true, true),
+            group_ref_labels(&labels, &no_branch, true),
             vec![group("v1", tags)]
         );
     }
 
     #[test]
-    fn icon_kinds_are_doubled_for_repeated_kinds() {
+    fn groups_pick_one_branch_or_tag_icon() {
         let tracked = group(
             "origin & main",
             vec![
@@ -1348,41 +1133,83 @@ mod tests {
                 label("origin/main", RefLabelKind::RemoteBranch),
             ],
         );
-        assert_eq!(
-            tracked.icon_kinds(),
-            vec![
-                RefLabelKind::Head,
-                RefLabelKind::LocalBranch,
-                RefLabelKind::RemoteBranch
-            ]
-        );
+        assert_eq!(group_icon(&tracked), LabelIcon::Branch);
         let tags = group(
             "",
             vec![
                 label("v1", RefLabelKind::Tag),
                 label("v2", RefLabelKind::Tag),
-                label("v3", RefLabelKind::Tag),
                 label("refs/stash", RefLabelKind::Other),
             ],
         );
-        assert_eq!(
-            tags.icon_kinds(),
-            vec![RefLabelKind::Tag, RefLabelKind::Tag, RefLabelKind::Other]
+        assert_eq!(group_icon(&tags), LabelIcon::Tag);
+    }
+
+    #[test]
+    fn long_label_names_are_capped_at_a_hundred_and_fifty_pixels() {
+        let long = group(
+            "feature/very-long-branch-name-for-testing",
+            vec![label(
+                "feature/very-long-branch-name-for-testing",
+                RefLabelKind::LocalBranch,
+            )],
+        );
+        let five_pixels_per_character = |text: &str| px(text.chars().count() as f32 * 5.);
+        let planned = plan_reference_labels(
+            &[long],
+            px(500.),
+            false,
+            Hsla::black(),
+            Hsla::white(),
+            None,
+            &five_pixels_per_character,
+        );
+        assert_eq!(planned.len(), 1);
+        assert_eq!(planned[0].icon, Some(LabelIcon::Branch));
+        assert_eq!(planned[0].text_color, Hsla::black());
+        assert!(
+            planned_label_width(
+                LabelIcon::Branch,
+                planned[0].text.as_ref(),
+                "",
+                &five_pixels_per_character
+            ) <= MAX_LABEL_WIDTH
         );
     }
 
     #[test]
-    fn collapsed_icon_colors_merge_equal_colors_across_groups() {
-        let tag_color = Hsla::blue();
-        let branch_color = Hsla::green();
-        assert_eq!(
-            combined_colors(&[vec![branch_color], vec![tag_color], vec![tag_color]]),
-            vec![branch_color, tag_color, tag_color]
+    fn labels_that_do_not_fit_show_the_count_of_the_hidden_ones() {
+        let groups = [
+            group("main", vec![label("main", RefLabelKind::LocalBranch)]),
+            group("feature", vec![label("feature", RefLabelKind::LocalBranch)]),
+            group("release", vec![label("release", RefLabelKind::LocalBranch)]),
+        ];
+        let planned = plan_reference_labels(
+            &groups,
+            px(100.),
+            false,
+            Hsla::black(),
+            Hsla::white(),
+            None,
+            &ten_pixels_per_character,
         );
-        assert_eq!(
-            combined_colors(&[vec![branch_color], vec![tag_color]]),
-            vec![branch_color, tag_color]
+        assert_eq!(planned.len(), 2);
+        assert_eq!(planned[0].text, "main");
+        assert_eq!(planned[1].text, "+2");
+        assert_eq!(planned[1].icon, None);
+        assert_eq!(planned[1].text_color, Hsla::black());
+
+        let all = plan_reference_labels(
+            &groups,
+            px(1000.),
+            false,
+            Hsla::black(),
+            Hsla::white(),
+            None,
+            &ten_pixels_per_character,
         );
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[2].text, "release");
     }
 
     #[test]
@@ -1420,14 +1247,5 @@ mod tests {
             shorten("abcdefghijklmnopqrstuvwxyz", -5.),
             "abcdefghijklmnopqrstu\u{2026}"
         );
-    }
-
-    #[test]
-    fn label_icon_width_grows_by_two_units_per_extra_tag() {
-        assert_eq!(label_icon_width(px(16.), 1), px(16.));
-        assert_eq!(label_icon_width(px(16.), 2), px(21.));
-        assert_eq!(label_icon_width(px(16.), 3), px(26.));
-        assert_eq!(label_icon_width(px(15.), 2), px(20.));
-        assert_eq!(label_icon_width(px(15.), 3), px(25.));
     }
 }

@@ -5,7 +5,7 @@ use gpui::WeakEntity;
 use migrator::{migrate_keymap, migrate_settings};
 use settings::{KeymapFile, SettingsStore};
 use util::ResultExt;
-use workspace::notifications::NotifyTaskExt;
+use workspace::notifications::NotifyResultExt;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,6 +26,7 @@ pub struct MigrationBanner {
     migration_type: Option<MigrationType>,
     should_migrate_task: Option<Task<()>>,
     text: Option<SharedString>,
+    writing: bool,
 }
 
 pub enum MigrationEvent {
@@ -70,6 +71,7 @@ impl MigrationBanner {
             migration_type: None,
             should_migrate_task: None,
             text: None,
+            writing: false,
         }
     }
 
@@ -131,6 +133,7 @@ impl MigrationBanner {
         self.should_migrate_task.take();
         self.migration_type.take();
         self.text.take();
+        self.writing = false;
         cx.notify();
     }
 }
@@ -170,8 +173,9 @@ impl ToolbarItemView for MigrationBanner {
 }
 
 impl Render for MigrationBanner {
-    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let migration_type = self.migration_type;
+        let writing = self.writing;
         v_flex()
             .w_full()
             .px(px(8.))
@@ -186,22 +190,37 @@ impl Render for MigrationBanner {
                         div().debug_selector(|| "BACKUP_AND_MIGRATE".into()).child(
                             Button::new("backup-and-migrate", "Backup and Update")
                                 .style(ButtonStyle::Secondary)
-                                .on_click({
-                                    let workspace = self.workspace.clone();
-                                    move |_, window, cx| {
-                                        let fs = <dyn Fs>::global(cx);
-                                        let task = match migration_type {
-                                            Some(MigrationType::Keymap) => cx.background_spawn(
-                                                write_keymap_migration(fs.clone()),
-                                            ),
-                                            Some(MigrationType::Settings) => cx.background_spawn(
-                                                write_settings_migration(fs.clone()),
-                                            ),
-                                            None => unreachable!(),
-                                        };
-                                        task.detach_and_notify_err(workspace.clone(), window, cx);
+                                .disabled(writing)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if this.writing {
+                                        return;
                                     }
-                                }),
+                                    this.writing = true;
+                                    cx.notify();
+                                    let fs = <dyn Fs>::global(cx);
+                                    let task = match migration_type {
+                                        Some(MigrationType::Keymap) => {
+                                            cx.background_spawn(write_keymap_migration(fs.clone()))
+                                        }
+                                        Some(MigrationType::Settings) => cx
+                                            .background_spawn(write_settings_migration(fs.clone())),
+                                        None => return,
+                                    };
+                                    let workspace = this.workspace.clone();
+                                    cx.spawn_in(window, async move |this, mut cx| {
+                                        let notified = task
+                                            .await
+                                            .notify_workspace_async_err(workspace, &mut cx);
+                                        let updated = this
+                                            .update_in(cx, |this, _, cx| {
+                                                this.writing = false;
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                        notified.or(updated)
+                                    })
+                                    .detach();
+                                })),
                         ),
                     ),
             )

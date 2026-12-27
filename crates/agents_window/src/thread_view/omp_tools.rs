@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{AnyElement, FontWeight, WeakEntity};
-use ui::{Spinner, prelude::*};
+use ui::{ButtonLink, Spinner, prelude::*};
 
 use super::{links, named, timeline::Timeline};
 use crate::thread::omp::{Answer, Source, TodoPhase, TodoStatus};
@@ -140,6 +140,7 @@ pub(super) fn render_sources(
             } else {
                 source.title.clone()
             };
+            let tooltip = ui::Tooltip::text(url.clone());
             h_flex()
                 .w_full()
                 .min_w_0()
@@ -153,19 +154,18 @@ pub(super) fn render_sources(
                 )
                 .child(named(
                     format!("{prefix}-source-{index}"),
-                    Button::new(
+                    ButtonLink::action(
                         SharedString::from(format!("{prefix}-source-{index}")),
                         title,
+                        move |_, window, cx| match &timeline {
+                            Some(timeline) if links::is_web_page(&url) => {
+                                links::follow(&url, &directory, timeline, window, cx)
+                            }
+                            Some(_) | None => links::open(&url, &directory, window, cx),
+                        },
                     )
-                    .style(ButtonStyle::Transparent)
-                    .label_size(LabelSize::Small)
-                    .tooltip(ui::Tooltip::text(url.clone()))
-                    .on_click(move |_, window, cx| match &timeline {
-                        Some(timeline) if links::is_web_page(&url) => {
-                            links::follow(&url, &directory, timeline, window, cx)
-                        }
-                        Some(_) | None => links::open(&url, &directory, window, cx),
-                    }),
+                    .label_size(LabelSize::Default)
+                    .tooltip(tooltip),
                 ))
         }))
         .into_any_element()

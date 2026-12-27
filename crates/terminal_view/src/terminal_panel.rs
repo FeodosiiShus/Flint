@@ -24,7 +24,7 @@ use task::RevealStrategy;
 use terminal::{Terminal, terminal_settings::TerminalSettings};
 use ui::{
     ButtonLike, Clickable, ContextMenu, FluentBuilder, LoadingGate, PopoverMenu, Spinner,
-    SplitButton, Toggleable, Tooltip, prelude::*, tab_row_button,
+    SplitButton, Tooltip, prelude::*, tab_row_button,
 };
 use util::{
     ResultExt, TryFutureExt, defer,
@@ -227,11 +227,14 @@ impl TerminalPanel {
                     )
                     .child({
                         let zoomed = pane.is_zoomed();
+                        let zoom_icon = if zoomed {
+                            IconName::Minimize
+                        } else {
+                            IconName::Maximize
+                        };
                         tab_row_button(
-                            IconButton::new("toggle_zoom", IconName::Maximize)
+                            IconButton::new("toggle_zoom", zoom_icon)
                                 .chrome_region(ui::ChromeRegion::TabBar)
-                                .toggle_state(zoomed)
-                                .selected_icon(IconName::Minimize)
                                 .on_click(cx.listener(|pane, _, window, cx| {
                                     pane.toggle_zoom(&workspace::ToggleZoom, window, cx);
                                 }))
@@ -1167,9 +1170,10 @@ impl Render for FailedToSpawnTerminal {
         let background = cx.theme().colors().editor_background;
         let popover_menu = PopoverMenu::new("settings-popover")
             .trigger(
-                IconButton::new("icon-button-popover", IconName::ChevronDown)
+                ButtonLike::new_rounded_right("icon-button-popover")
                     .size(ButtonSize::Medium)
-                    .icon_color(Color::Muted),
+                    .horizontal_padding(px(4.), px(4.))
+                    .child(Icon::new(IconName::ChevronDown).color(Color::Muted)),
             )
             .menu(move |window, cx| {
                 Some(ContextMenu::build(window, cx, |context_menu, _, _| {
@@ -1188,7 +1192,6 @@ impl Render for FailedToSpawnTerminal {
             .size_full()
             .px(px(16.))
             .py(px(16.))
-            .gap(px(4.))
             .items_center()
             .justify_center()
             .bg(background)
@@ -1202,30 +1205,37 @@ impl Render for FailedToSpawnTerminal {
             .child(
                 v_flex()
                     .max_w(px(360.))
+                    .gap(px(4.))
                     .items_center()
                     .justify_center()
                     .text_center()
                     .child(
-                        Icon::new(IconName::Warning)
-                            .size(IconSize::Custom(rems_from_px(24_f32)))
-                            .color(ui::waiting_color(cx)),
+                        div().mb(px(8.)).child(
+                            Icon::new(IconName::Warning)
+                                .size(IconSize::Custom(rems_from_px(24_f32)))
+                                .color(ui::waiting_color(cx)),
+                        ),
                     )
-                    .child(Label::new("Failed to spawn terminal").mt(px(8.)))
+                    .child(Label::new("Failed to spawn terminal"))
                     .child(
                         Label::new(self.error.to_string())
                             .size(LabelSize::Small)
-                            .color(Color::Placeholder)
-                            .mb(px(12.)),
+                            .color(Color::Placeholder),
                     )
-                    .child(SplitButton::new(
-                        ButtonLike::new_rounded_left("open-settings-ui")
-                            .size(ButtonSize::Medium)
-                            .child(Label::new("Edit Settings"))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(zed_actions::OpenSettings.boxed_clone(), cx);
-                            }),
-                        popover_menu.into_any_element(),
-                    )),
+                    .child(
+                        div().pt(px(12.)).child(SplitButton::new(
+                            ButtonLike::new_rounded_left("open-settings-ui")
+                                .size(ButtonSize::Medium)
+                                .child(Label::new("Edit Settings"))
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(
+                                        zed_actions::OpenSettings.boxed_clone(),
+                                        cx,
+                                    );
+                                }),
+                            popover_menu.into_any_element(),
+                        )),
+                    ),
             )
     }
 }

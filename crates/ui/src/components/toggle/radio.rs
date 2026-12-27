@@ -38,7 +38,7 @@ impl Radio {
         self
     }
 
-    /// An explanation under the label, in muted text.
+    /// An explanation under the label, in placeholder text.
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
         self
@@ -94,7 +94,7 @@ impl RenderOnce for Radio {
         let (label_color, description_color) = if self.disabled {
             (Color::Disabled, Color::Disabled)
         } else {
-            (Color::Default, Color::Muted)
+            (Color::Default, Color::Placeholder)
         };
 
         h_flex()

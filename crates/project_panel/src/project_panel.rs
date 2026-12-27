@@ -1,5 +1,6 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
 pub mod project_panel_settings;
+mod prompts;
 mod restore;
 mod row;
 mod undo;
@@ -63,14 +64,13 @@ use std::{
 use theme::UiDensity;
 use theme_settings::ThemeSettings;
 use ui::{
-    ContextMenu, DecoratedIcon, IconDecoration, IconDecorationKind, IndentGuideColors,
-    IndentGuideLayout, Indicator, KeyBinding, ListItem, ProjectEmptyState, ScrollAxes,
-    ScrollableHandle, Scrollbars, Spinner, StickyCandidate, Tooltip, WithScrollbar, prelude::*,
+    ContextMenu, ContextMenuEntry, DecoratedIcon, IconDecoration, IconDecorationKind,
+    IndentGuideColors, IndentGuideLayout, Indicator, KeyBinding, ListItem, ProjectEmptyState,
+    ScrollAxes, ScrollableHandle, Scrollbars, Spinner, StickyCandidate, Tooltip, WithScrollbar,
+    prelude::*,
 };
 use util::{
-    ResultExt,
-    markdown::MarkdownInlineCode,
-    maybe,
+    ResultExt, maybe,
     paths::{PathExt, PathStyle, compare_paths},
     rel_path::{RelPath, RelPathBuf},
 };
@@ -388,14 +388,15 @@ struct EntryDetails {
     is_marked: bool,
     is_editing: bool,
     is_processing: bool,
+    is_loading: bool,
     is_cut: bool,
     sticky: Option<StickyDetails>,
     filename_text_color: Color,
-    diagnostic_severity: Option<DiagnosticSeverity>,
     diagnostic_mark: Option<DiagnosticMark>,
+    diagnostic_color: Option<Color>,
     reserves_chevron_slot: bool,
     diagnostic_count: Option<DiagnosticCount>,
-    git_status: GitSummary,
+    git_indicator: Option<(&'static str, Color)>,
     is_private: bool,
     is_root_header: bool,
     worktree_id: WorktreeId,
@@ -967,17 +968,6 @@ enum RemoveEntryTask {
     Delete(Task<Result<()>>),
 }
 
-struct RemovalPrompt {
-    message: String,
-    detail: Option<&'static str>,
-    confirmation_label: &'static str,
-}
-
-enum RemovalKind {
-    Trash,
-    Delete,
-}
-
 impl ProjectPanel {
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn new(
@@ -1537,7 +1527,21 @@ impl ProjectPanel {
                                 menu.action("Trash", Box::new(Trash { skip_prompt: false }))
                             })
                             .when(!is_root, |menu| {
-                                menu.action("Delete", Box::new(Delete { skip_prompt: false }))
+                                let delete_action: Box<dyn Action> =
+                                    Box::new(Delete { skip_prompt: false });
+                                menu.item(
+                                    ContextMenuEntry::new("Delete")
+                                        .danger()
+                                        .action(delete_action.boxed_clone())
+                                        .handler({
+                                            let focus_handle = focus_handle.clone();
+                                            let action = delete_action.boxed_clone();
+                                            move |window, cx| {
+                                                window.focus(&focus_handle, cx);
+                                                window.dispatch_action(action.boxed_clone(), cx);
+                                            }
+                                        }),
+                                )
                             })
                             .when(!is_collab && is_root, |menu| {
                                 menu.separator()
@@ -2521,16 +2525,17 @@ impl ProjectPanel {
                             project_panel.update_visible_entries(None, false, false, window, cx);
 
                             if is_dir {
+                                let directory_name = abs_path
+                                    .file_name()
+                                    .map(|name| name.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| abs_path.to_string_lossy().into_owned());
                                 project_panel.project.update(cx, |_, cx| {
                                     cx.emit(project::Event::Toast {
                                         notification_id: "excluded-directory".into(),
                                         message: format!(
-                                            concat!(
-                                                "Created an excluded directory at {:?}.\n",
-                                                "Alter `file_scan_exclusions` in the settings ",
-                                                "to show it in the panel"
-                                            ),
-                                            abs_path
+                                            "Created an excluded directory at “{directory_name}”.\n\
+                                            Alter file_scan_exclusions in the settings \
+                                            to show it in the panel"
                                         ),
                                         link: None,
                                     })
@@ -2973,11 +2978,16 @@ impl ProjectPanel {
             .unwrap_or_default();
         let listed_before = set_ide_directory_exclusion(&mut directories, &directory, excluded);
         if !excluded && !listed_before {
+            let directory_name = entry
+                .path
+                .file_name()
+                .unwrap_or(directory.as_str())
+                .to_string();
             show_error_toast(
                 &self.workspace,
                 format!(
-                    "`{directory}` is excluded by the `excluded_directories` setting, so remove \
-                     it there"
+                    "“{directory_name}” is excluded by the excluded_directories setting, so \
+                     remove it there"
                 ),
                 cx,
             );
@@ -3017,74 +3027,6 @@ impl ProjectPanel {
             }
         })
         .detach();
-    }
-
-    /// Builds the confirmation prompt shared by direct removal and undo/redo.
-    ///
-    /// The `names` slice must contain every path being removed, and this
-    /// function will apply markdown formatting and display truncation. The
-    /// `dirty_buffers` parameter should be the number of those paths that have
-    /// unsaved changes.
-    fn build_removal_prompt<S>(
-        kind: RemovalKind,
-        names: &[S],
-        dirty_buffers: usize,
-    ) -> RemovalPrompt
-    where
-        S: AsRef<str>,
-    {
-        let (message_start, confirmation_label, detail) = match kind {
-            RemovalKind::Trash => ("Do you want to trash", "Trash", None),
-            RemovalKind::Delete => (
-                "Are you sure you want to permanently delete",
-                "Delete",
-                Some("This cannot be undone."),
-            ),
-        };
-
-        let mut message = match names {
-            [name] => format!("{message_start} {}?", MarkdownInlineCode(name.as_ref())),
-            _ => {
-                const CUTOFF_POINT: usize = 10;
-                let mut listed_names = names
-                    .iter()
-                    .take(CUTOFF_POINT)
-                    .map(|name| MarkdownInlineCode(name.as_ref()).to_string())
-                    .collect::<Vec<_>>();
-                let omitted_count = names.len().saturating_sub(CUTOFF_POINT);
-                if omitted_count == 1 {
-                    listed_names.push(".. 1 file not shown".into());
-                } else if omitted_count > 1 {
-                    listed_names.push(format!(".. {omitted_count} files not shown"));
-                }
-
-                format!(
-                    "{message_start} the following {} files?\n{}",
-                    names.len(),
-                    listed_names.join("\n")
-                )
-            }
-        };
-        match dirty_buffers {
-            0 => {}
-            1 if names.len() == 1 => {
-                message.push_str("\n\nIt has unsaved changes, which will be lost.");
-            }
-            1 => {
-                message.push_str("\n\n1 of these has unsaved changes, which will be lost.");
-            }
-            dirty_buffers => {
-                message.push_str(&format!(
-                    "\n\n{dirty_buffers} of these have unsaved changes, which will be lost."
-                ));
-            }
-        }
-
-        RemovalPrompt {
-            message,
-            detail,
-            confirmation_label,
-        }
     }
 
     // TODO(yara|dino): trashing and deleting are conceptually distinct, even
@@ -3136,17 +3078,17 @@ impl ProjectPanel {
                     .collect::<Vec<_>>();
 
                 let removal_kind = if trash {
-                    RemovalKind::Trash
+                    prompts::RemovalKind::Trash
                 } else {
-                    RemovalKind::Delete
+                    prompts::RemovalKind::Delete
                 };
 
                 let prompt = Self::build_removal_prompt(removal_kind, &names, dirty_buffers);
 
                 Some(window.prompt(
-                    PromptLevel::Info,
+                    PromptLevel::Warning,
                     &prompt.message,
-                    prompt.detail,
+                    prompt.detail.as_deref(),
                     &[prompt.confirmation_label, "Cancel"],
                     cx,
                 ))
@@ -5168,20 +5110,16 @@ impl ProjectPanel {
 
                 let mut paths_to_overwrite = collections::HashSet::default();
                 for (filename, original_path) in &paths_to_replace {
-                    let prompt_message = format!(
-                        concat!(
-                            "A file or folder with name {} ",
-                            "already exists in the destination folder. ",
-                            "Do you want to replace it?"
-                        ),
-                        MarkdownInlineCode(filename)
+                    let prompt_detail = format!(
+                        "A file or folder with name “{filename}” already exists in the \
+                         destination folder."
                     );
                     let answer = cx
                         .update(|window, cx| {
                             window.prompt(
-                                PromptLevel::Info,
-                                &prompt_message,
-                                None,
+                                PromptLevel::Warning,
+                                "Do you want to replace it?",
+                                Some(&prompt_detail),
                                 &["Replace", "Cancel"],
                                 cx,
                             )
@@ -6210,8 +6148,13 @@ impl ProjectPanel {
         let indent_step = px(settings.indent_size);
         let row_height = metrics.entry_height(settings.entry_spacing);
         let is_processing = details.is_processing;
+        let is_loading = details.is_loading;
         let is_cut = details.is_cut;
         let show_editor = details.is_editing && !details.is_processing;
+        let pressed_fill = ui::light_fill(ui::PRESSED_FILL_OPACITY, cx);
+        let is_dragging = cx.has_active_drag();
+        let error_color = Color::Custom(ui::danger_color(cx));
+        let warning_color = ui::waiting_color(cx);
 
         let selection = SelectedEntry {
             worktree_id: details.worktree_id,
@@ -6239,8 +6182,8 @@ impl ProjectPanel {
         } else {
             row::name_color(details.filename_text_color, is_marked, cx)
         };
-        let diagnostic_severity = details.diagnostic_severity;
         let diagnostic_mark = details.diagnostic_mark;
+        let diagnostic_color = details.diagnostic_color;
         let reserves_chevron_slot = details.reserves_chevron_slot;
         let diagnostic_count = details.diagnostic_count;
         let has_background_image =
@@ -6335,10 +6278,11 @@ impl ProjectPanel {
         };
         let knockout_color = knockout_behind_pill(selection_pill.background);
         let knockout_hover_color = knockout_behind_pill(selection_pill.hover_background);
-        let git_indicator = settings
-            .git_status_indicator
-            .then(|| git_status_indicator(details.git_status))
-            .flatten();
+        let git_indicator = if settings.git_status_indicator {
+            details.git_indicator
+        } else {
+            None
+        };
 
         let id: ElementId = if is_sticky {
             SharedString::from(format!("project_panel_sticky_item_{}", entry_id.to_usize())).into()
@@ -6732,6 +6676,7 @@ impl ProjectPanel {
             })
             .child(
                 div()
+                    .id("row-fill")
                     .absolute()
                     .top_0()
                     .bottom_0()
@@ -6745,6 +6690,9 @@ impl ProjectPanel {
                     })
                     .group_hover(GROUP_NAME, |style| {
                         style.bg(selection_pill.hover_background)
+                    })
+                    .when(!show_editor && !is_dragging, |this| {
+                        this.group_active(GROUP_NAME, |style| style.bg(pressed_fill))
                     }),
             )
             .child(
@@ -6771,7 +6719,7 @@ impl ProjectPanel {
                                     .child(
                                         Icon::new(IconName::ArrowUpRight)
                                             .size(IconSize::XSmall)
-                                            .color(filename_text_color),
+                                            .color(Color::Placeholder),
                                     )
                             });
                             this.end_slot::<AnyElement>(
@@ -6783,7 +6731,7 @@ impl ProjectPanel {
                                             this.child(
                                                 Label::new(count.capped_error_count())
                                                     .size(LabelSize::Small)
-                                                    .color(Color::Error),
+                                                    .color(error_color),
                                             )
                                         })
                                         .when(
@@ -6792,7 +6740,7 @@ impl ProjectPanel {
                                                 this.child(
                                                     Label::new(count.capped_warning_count())
                                                         .size(LabelSize::Small)
-                                                        .color(Color::Warning),
+                                                        .color(warning_color),
                                                 )
                                             },
                                         )
@@ -6823,9 +6771,7 @@ impl ProjectPanel {
                         } else {
                             (icon, chevron)
                         };
-                        let decoration_color =
-                            entry_diagnostic_aware_icon_decoration_and_color(diagnostic_severity)
-                                .map(|(_, color)| color);
+                        let decoration_color = diagnostic_color;
                         let decorated = |glyph: SharedString,
                                          decoration_kind: IconDecorationKind,
                                          color: Color| {
@@ -6846,8 +6792,23 @@ impl ProjectPanel {
                             )
                             .into_any_element()
                         };
+                        let spinner = || {
+                            h_flex()
+                                .size(TREE_ICON_SIZE)
+                                .flex_none()
+                                .justify_center()
+                                .child(Spinner::new((
+                                    "project_entry_processing",
+                                    entry_id.to_usize(),
+                                )))
+                        };
+                        let shows_spinner = !is_root_header && (is_processing || is_loading);
+                        let spinner_in_icon_slot =
+                            shows_spinner && chevron.is_none() && !reserves_chevron_slot;
 
-                        let icon_slot = if let Some(icon) = &icon {
+                        let icon_slot = if spinner_in_icon_slot {
+                            Some(spinner())
+                        } else if let Some(icon) = &icon {
                             Some(match diagnostic_mark.zip(decoration_color) {
                                 Some((DiagnosticMark::OnIcon(decoration_kind), color)) => div()
                                     .size(TREE_ICON_SIZE)
@@ -6866,9 +6827,7 @@ impl ProjectPanel {
                             })
                         } else if let Some(DiagnosticMark::Standalone(icon_name)) = diagnostic_mark
                         {
-                            let color =
-                                entry_diagnostic_aware_icon_name_and_color(diagnostic_severity)
-                                    .map_or(Color::Error, |(_, color)| color);
+                            let color = diagnostic_color.unwrap_or(error_color);
                             Some(
                                 h_flex()
                                     .size(TREE_ICON_SIZE)
@@ -6883,17 +6842,8 @@ impl ProjectPanel {
                             Some(h_flex().size(TREE_ICON_SIZE).invisible().flex_none())
                         };
 
-                        let chevron = if is_processing {
-                            Some(
-                                h_flex()
-                                    .size(TREE_ICON_SIZE)
-                                    .flex_none()
-                                    .justify_center()
-                                    .child(Spinner::new((
-                                        "project_entry_processing",
-                                        entry_id.to_usize(),
-                                    ))),
-                            )
+                        let chevron = if shows_spinner && !spinner_in_icon_slot {
+                            Some(spinner())
                         } else {
                             chevron.map(|chevron| {
                                 let element = match diagnostic_mark.zip(decoration_color) {
@@ -6902,7 +6852,7 @@ impl ProjectPanel {
                                     }
                                     _ => Icon::from_path(chevron)
                                         .size(IconSize::Medium)
-                                        .color(Color::Placeholder)
+                                        .color(Color::Muted)
                                         .into_any_element(),
                                 };
                                 div().size(TREE_ICON_SIZE).flex_none().child(element)
@@ -7378,10 +7328,13 @@ impl ProjectPanel {
 
         let marks_shown =
             entry.is_file() || ProjectPanelSettings::get_global(cx).folder_diagnostics;
+        let diagnostic_color =
+            entry_diagnostic_aware_icon_decoration_and_color(diagnostic_severity, cx)
+                .map(|(_, color)| color);
         let diagnostic_mark = if !marks_shown {
             None
         } else if icon.is_some() || chevron.is_some() {
-            entry_diagnostic_aware_icon_decoration_and_color(diagnostic_severity).map(
+            entry_diagnostic_aware_icon_decoration_and_color(diagnostic_severity, cx).map(
                 |(kind, _)| {
                     let kind = if entry.kind.is_file() {
                         kind
@@ -7396,7 +7349,7 @@ impl ProjectPanel {
                 },
             )
         } else {
-            entry_diagnostic_aware_icon_name_and_color(diagnostic_severity)
+            entry_diagnostic_aware_icon_name_and_color(diagnostic_severity, cx)
                 .map(|(name, _)| DiagnosticMark::Standalone(name))
         };
 
@@ -7415,8 +7368,13 @@ impl ProjectPanel {
                 git_status
             };
             // Every name in the tree has the text colour, not only a selected one.
-            entry_git_aware_label_color(git_status, entry.is_ignored, true)
+            entry_git_aware_label_color(git_status, entry.is_ignored, true, cx)
         };
+        let git_indicator = git_status_indicator(git_status, cx);
+        let is_loading = !is_root_header
+            && !is_excluded_directory
+            && is_expanded
+            && matches!(entry.kind, EntryKind::UnloadedDir | EntryKind::PendingDir);
 
         let is_cut = self
             .clipboard
@@ -7437,14 +7395,15 @@ impl ProjectPanel {
             is_marked,
             is_editing: false,
             is_processing: false,
+            is_loading,
             is_cut,
             sticky,
             filename_text_color,
-            diagnostic_severity,
             diagnostic_mark,
+            diagnostic_color,
             reserves_chevron_slot,
             diagnostic_count,
-            git_status,
+            git_indicator,
             is_private: entry.is_private,
             worktree_id,
             canonical_path: entry.canonical_path.clone(),
@@ -7744,6 +7703,24 @@ impl Render for ProjectPanel {
                 .iter()
                 .map(|worktree| worktree.entries.len())
                 .sum();
+            let is_scanning = self.state.visible_entries.iter().any(|visible| {
+                project
+                    .worktree_for_id(visible.worktree_id, cx)
+                    .is_some_and(|worktree| {
+                        let worktree = worktree.read(cx);
+                        worktree.scan_id() > worktree.completed_scan_id()
+                    })
+            });
+            let shows_empty_folder = !is_scanning
+                && self.state.visible_entries.iter().all(|visible| {
+                    project
+                        .worktree_for_id(visible.worktree_id, cx)
+                        .is_some_and(|worktree| {
+                            let worktree = worktree.read(cx);
+                            worktree.root_entry().is_some_and(|root| root.is_dir())
+                                && visible.entries.iter().all(|entry| entry.path.is_empty())
+                        })
+                });
 
             fn handle_drag_move<T: 'static>(
                 this: &mut ProjectPanel,
@@ -8148,6 +8125,37 @@ impl Render for ProjectPanel {
                             })
                             .track_scroll(&self.scroll_handle),
                         )
+                        .when(is_scanning || shows_empty_folder, |this| {
+                            this.child(if is_scanning {
+                                h_flex()
+                                    .flex_none()
+                                    .h(px(24.))
+                                    .pl(TREE_INSET_LEFT)
+                                    .pr(TREE_INSET_LEFT)
+                                    .gap(TREE_ICON_TEXT_GAP)
+                                    .items_center()
+                                    .child(
+                                        h_flex()
+                                            .size(TREE_ICON_SIZE)
+                                            .flex_none()
+                                            .justify_center()
+                                            .child(Spinner::new("project_panel_loading")),
+                                    )
+                                    .child(Label::new("Loading…").color(Color::Muted))
+                            } else {
+                                h_flex()
+                                    .flex_none()
+                                    .h(px(24.))
+                                    .pl(TREE_INSET_LEFT)
+                                    .pr(TREE_INSET_LEFT)
+                                    .items_center()
+                                    .child(
+                                        Label::new("This folder is empty")
+                                            .size(LabelSize::Small)
+                                            .color(Color::Placeholder),
+                                    )
+                            })
+                        })
                         .child(
                             div()
                                 .id("project-panel-blank-area")
@@ -8179,19 +8187,6 @@ impl Render for ProjectPanel {
                                         }
                                     }
                                 })
-                                .when(
-                                    self.drag_target_entry.as_ref().is_some_and(
-                                        |entry| match entry {
-                                            DragTarget::Background => true,
-                                            DragTarget::Entry {
-                                                highlight_entry_id, ..
-                                            } => self.state.last_worktree_root_id.is_some_and(
-                                                |root_id| *highlight_entry_id == root_id,
-                                            ),
-                                        },
-                                    ),
-                                    |div| div.bg(row::accent_soft(cx)),
-                                )
                                 .on_drag_move::<ExternalPaths>(cx.listener(
                                     move |this, event: &DragMoveEvent<ExternalPaths>, _, _| {
                                         let Some(_last_root_id) = this.state.last_worktree_root_id
@@ -8344,59 +8339,65 @@ impl Render for ProjectPanel {
             let focus_handle = self.focus_handle(cx);
             let workspace = self.workspace.clone();
             let workspace_clone = self.workspace.clone();
+            let empty_state = ProjectEmptyState::new(
+                "Project Panel",
+                focus_handle.clone(),
+                KeyBinding::for_action_in(&workspace::Open::default(), &focus_handle, cx),
+            )
+            .on_open_project(move |_, window, cx| {
+                workspace
+                    .update(cx, |_, cx| {
+                        window.dispatch_action(workspace::Open::default().boxed_clone(), cx);
+                    })
+                    .log_err();
+            })
+            .on_clone_repo(move |_, window, cx| {
+                workspace_clone
+                    .update(cx, |_, cx| {
+                        window.dispatch_action(git::Clone.boxed_clone(), cx);
+                    })
+                    .log_err();
+            });
 
             v_flex()
                 .id("empty-project_panel-wrapper")
                 .size_full()
-                .child(
-                    ProjectEmptyState::new(
-                        "Project Panel",
-                        focus_handle.clone(),
-                        KeyBinding::for_action_in(&workspace::Open::default(), &focus_handle, cx),
-                    )
-                    .on_open_project(move |_, window, cx| {
-                        workspace
-                            .update(cx, |_, cx| {
-                                window
-                                    .dispatch_action(workspace::Open::default().boxed_clone(), cx);
-                            })
-                            .log_err();
-                    })
-                    .on_clone_repo(move |_, window, cx| {
-                        workspace_clone
-                            .update(cx, |_, cx| {
-                                window.dispatch_action(git::Clone.boxed_clone(), cx);
-                            })
-                            .log_err();
-                    }),
-                )
-                .when(is_local, |div| {
-                    div.when(panel_settings.drag_and_drop, |div| {
-                        div.drag_over::<ExternalPaths>(|style, _, _, cx| {
-                            style.bg(row::accent_soft(cx))
-                        })
-                        .on_drop(cx.listener(
-                            move |this, external_paths: &ExternalPaths, window, cx| {
-                                this.clear_drag_state(cx);
-                                if let Some(task) = this
-                                    .workspace
-                                    .update(cx, |workspace, cx| {
-                                        workspace.open_workspace_for_paths(
-                                            OpenMode::Activate,
-                                            external_paths.paths().to_owned(),
-                                            window,
-                                            cx,
-                                        )
-                                    })
-                                    .log_err()
-                                {
-                                    task.detach_and_log_err(cx);
-                                }
-                                cx.stop_propagation();
-                            },
-                        ))
-                    })
+                .when(is_local && panel_settings.drag_and_drop, |div| {
+                    div.on_drop(cx.listener(
+                        move |this, external_paths: &ExternalPaths, window, cx| {
+                            this.clear_drag_state(cx);
+                            if let Some(task) = this
+                                .workspace
+                                .update(cx, |workspace, cx| {
+                                    workspace.open_workspace_for_paths(
+                                        OpenMode::Activate,
+                                        external_paths.paths().to_owned(),
+                                        window,
+                                        cx,
+                                    )
+                                })
+                                .log_err()
+                            {
+                                task.detach_and_log_err(cx);
+                            }
+                            cx.stop_propagation();
+                        },
+                    ))
                 })
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .w_full()
+                        .min_h_0()
+                        .mx(ui::SIDEBAR_INSET)
+                        .rounded(ui::GLASS_RADIUS_MEDIUM)
+                        .when(is_local && panel_settings.drag_and_drop, |this| {
+                            this.drag_over::<ExternalPaths>(|style, _, _, cx| {
+                                style.bg(row::accent_soft(cx))
+                            })
+                        })
+                        .child(empty_state),
+                )
         }
     }
 }
@@ -8413,7 +8414,7 @@ impl Render for DraggedProjectEntryView {
                 h_flex()
                     .flex_none()
                     .h(px(28.))
-                    .px(px(8.))
+                    .px(px(7.))
                     .gap(px(8.))
                     .popup_surface(cx)
                     .rounded(ui::GLASS_RADIUS_MEDIUM)
@@ -8516,6 +8517,7 @@ impl Panel for ProjectPanel {
                 icon: IconName::Locate,
                 tooltip: "Select Opened File",
                 action: Box::new(SelectOpenedFile),
+                toggled: None,
             });
         }
         actions.extend([
@@ -8524,12 +8526,14 @@ impl Panel for ProjectPanel {
                 icon: IconName::ExpandAll,
                 tooltip: "Expand All",
                 action: Box::new(ExpandAllEntries),
+                toggled: None,
             },
             workspace::PanelHeaderAction {
                 id: "collapse-all",
                 icon: IconName::CollapseAll,
                 tooltip: "Collapse All",
                 action: Box::new(CollapseAllEntries),
+                toggled: None,
             },
         ]);
         actions

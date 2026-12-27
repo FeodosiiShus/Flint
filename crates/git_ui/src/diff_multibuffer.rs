@@ -967,6 +967,7 @@ impl Render for DiffMultibuffer {
                     empty_label,
                     &self.not_shown,
                     tree_diff_error,
+                    self.diff_base(cx),
                     remote_button,
                     keybinding_focus_handle,
                     cx,

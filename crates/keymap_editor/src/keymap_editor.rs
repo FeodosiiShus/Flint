@@ -12,13 +12,16 @@ use std::{
     time::Instant,
 };
 
+mod action_arguments_editor;
 mod action_completion_provider;
 mod keymap_text;
 mod ui_components;
 
+use action_arguments_editor::ActionArgumentsEditor;
+
 use anyhow::{Context as _, anyhow};
 use collections::{HashMap, HashSet};
-use editor::{CompletionProvider, Editor, EditorMode, SizingBehavior};
+use editor::{CompletionProvider, Editor};
 use fs::Fs;
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{
@@ -26,23 +29,20 @@ use gpui::{
     FocusHandle, Focusable, Global, IsZero,
     KeyBindingContextPredicate::{And, Descendant, Equal, Identifier, Not, NotEqual, Or},
     KeyContext, KeybindingKeystroke, MouseButton, PlatformKeyboardMapper, Point, ScrollStrategy,
-    ScrollWheelEvent, Stateful, Subscription, TextStyleRefinement, WeakEntity, actions, anchored,
-    deferred, div,
+    ScrollWheelEvent, Stateful, Subscription, WeakEntity, actions, anchored, deferred, div,
 };
 use language::{Language, LanguageConfig, ToOffset as _};
 
 use notifications::status_toast::StatusToast;
-use project::{CompletionDisplayOptions, Project};
-use settings::{
-    BaseKeymap, KeybindSource, KeymapFile, Settings as _, SettingsAssets, infer_json_indent_size,
-};
+use project::CompletionDisplayOptions;
+use settings::{BaseKeymap, KeybindSource, KeymapFile, SettingsAssets, infer_json_indent_size};
 use ui::{
-    ActiveTheme as _, App, BANNER_FILL_OPACITY, Banner, BorrowAppContext, ColumnWidthConfig,
-    ContextMenu, DialogWidth, EmptyState, GLASS_RADIUS_MEDIUM, IconButtonShape, IconPosition,
-    Indicator, Modal, ModalFooter, ModalHeader, ParentElement as _, PopoverMenu,
-    RedistributableColumnsState, Render, Section, SharedString, Styled as _, Table,
-    TableInteractionState, TableResizeBehavior, Tooltip, Window, danger_color, field,
-    field_focus_ring, prelude::*, window_fills,
+    ActiveTheme as _, App, BANNER_FILL_OPACITY, Banner, BorrowAppContext, ButtonLink,
+    ColumnWidthConfig, ContextMenu, DialogWidth, EmptyState, HighlightedLabel, IconButtonShape,
+    IconPosition, Indicator, Modal, ModalFooter, ModalHeader, ParentElement as _, PopoverMenu,
+    RedistributableColumnsState, Render, SELECTED_ROW_RADIUS, Section, SharedString, Styled as _,
+    Table, TableInteractionState, TableResizeBehavior, Tooltip, Window, danger_color,
+    keyboard_focus_ring, prelude::*, window_fills,
 };
 use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt;
@@ -663,10 +663,10 @@ impl KeymapEditor {
                 RedistributableColumnsState::new(
                     COLS,
                     vec![
-                        DefiniteLength::Fraction(0.25),
-                        DefiniteLength::Fraction(0.25),
+                        DefiniteLength::Fraction(1. / 3.),
+                        DefiniteLength::Fraction(1. / 3.),
                         DefiniteLength::Absolute(AbsoluteLength::Pixels(px(112.))),
-                        DefiniteLength::Fraction(0.25),
+                        DefiniteLength::Fraction(1. / 3.),
                         DefiniteLength::Absolute(AbsoluteLength::Pixels(px(80.))),
                         DefiniteLength::Absolute(AbsoluteLength::Pixels(px(38.))),
                     ],
@@ -675,7 +675,7 @@ impl KeymapEditor {
                         TableResizeBehavior::Resizable,
                         TableResizeBehavior::Resizable,
                         TableResizeBehavior::Resizable,
-                        TableResizeBehavior::Resizable,
+                        TableResizeBehavior::None,
                         TableResizeBehavior::None,
                     ],
                 )
@@ -1152,7 +1152,7 @@ impl KeymapEditor {
     ) -> IconButton {
         if is_unbound_by_unbind {
             base_button_style(index, IconName::Warning)
-                .icon_color(Color::Warning)
+                .icon_color(ui::waiting_color(cx))
                 .disabled(true)
                 .tooltip(Tooltip::text("This action is unbound"))
         } else if self.filter_state != FilterState::Conflicts
@@ -1160,7 +1160,7 @@ impl KeymapEditor {
         {
             if conflict.is_user_keybind_conflict() {
                 base_button_style(index, IconName::Warning)
-                    .icon_color(Color::Warning)
+                    .icon_color(ui::waiting_color(cx))
                     .tooltip(|_window, cx| {
                         Tooltip::with_meta(
                             "View conflicts",
@@ -1344,6 +1344,7 @@ impl KeymapEditor {
                         cx,
                     );
                     window.focus(&modal.focus_handle(cx), cx);
+                    modal.listen_if_no_action_field(window, cx);
                     modal
                 });
             })
@@ -1397,6 +1398,7 @@ impl KeymapEditor {
                     );
 
                     window.focus(&modal.focus_handle(cx), cx);
+                    modal.listen_if_no_action_field(window, cx);
                     modal
                 });
             })
@@ -1643,10 +1645,6 @@ impl KeymapEditor {
                 }))
             })
             .anchor(gpui::Anchor::TopRight)
-            .offset(gpui::Point {
-                x: px(0.0),
-                y: px(4.0),
-            })
             .trigger_with_tooltip(
                 {
                     let conflict_color = ui::waiting_color(cx);
@@ -2039,37 +2037,37 @@ impl Render for KeymapEditor {
                                     )
                                     .child(
                                         self.render_filter_dropdown(focus_handle, cx)
+                                    ),
+                            )
+                            .child(
+                                Button::new("edit-in-json", "Edit in JSON")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Ghost)
+                                    .key_binding(
+                                        ui::KeyBinding::for_action_in(&zed_actions::OpenKeymapFile, &focus_handle, cx)
+                                            .map(|kb| kb.size(px(12.))),
                                     )
-                                    .child(
-                                        Button::new("edit-in-json", "Edit in JSON")
-                                            .size(ButtonSize::Medium)
-                                            .style(ButtonStyle::Ghost)
-                                            .key_binding(
-                                                ui::KeyBinding::for_action_in(&zed_actions::OpenKeymapFile, &focus_handle, cx)
-                                                    .map(|kb| kb.size(px(12.))),
-                                            )
-                                            .on_click(|_, window, cx| {
-                                                window.dispatch_action(
-                                                    zed_actions::OpenKeymapFile.boxed_clone(),
-                                                    cx,
-                                                );
-                                            })
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(
+                                            zed_actions::OpenKeymapFile.boxed_clone(),
+                                            cx,
+                                        );
+                                    })
+                            )
+                            .child(
+                                Button::new("create", "Create Keybinding")
+                                    .size(ButtonSize::Medium)
+                                    .style(ButtonStyle::Secondary)
+                                    .key_binding(
+                                        ui::KeyBinding::for_action_in(&OpenCreateKeybindingModal, &focus_handle, cx)
+                                            .map(|kb| kb.size(px(12.))),
                                     )
-                                    .child(
-                                        Button::new("create", "Create Keybinding")
-                                            .size(ButtonSize::Medium)
-                                            .style(ButtonStyle::Secondary)
-                                            .key_binding(
-                                                ui::KeyBinding::for_action_in(&OpenCreateKeybindingModal, &focus_handle, cx)
-                                                    .map(|kb| kb.size(px(12.))),
-                                            )
-                                            .on_click(|_, window, cx| {
-                                                window.dispatch_action(
-                                                    OpenCreateKeybindingModal.boxed_clone(),
-                                                    cx,
-                                                );
-                                            })
-                                    )
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(
+                                            OpenCreateKeybindingModal.boxed_clone(),
+                                            cx,
+                                        );
+                                    })
                             ),
                     )
                     .when(
@@ -2102,7 +2100,9 @@ impl Render for KeymapEditor {
                             let context_menu_deployed = this.context_menu_deployed();
                             range
                                 .filter_map(|index| {
-                                    let candidate_id = this.matches.get(index)?.candidate_id;
+                                    let matched = this.matches.get(index)?;
+                                    let candidate_id = matched.candidate_id;
+                                    let match_positions = matched.positions.clone();
                                     let binding = &this.keybindings[candidate_id];
                                     let action_name = binding.action().name;
                                     let conflict = this.get_conflict(index);
@@ -2123,11 +2123,13 @@ impl Render for KeymapEditor {
                                         .id(("keymap action", index))
                                         .child({
                                             if action_name != gpui::NoAction.name() {
-                                                binding
-                                                    .action()
-                                                    .humanized_name
-                                                    .clone()
-                                                    .into_any_element()
+                                                HighlightedLabel::new(
+                                                    binding.action().humanized_name.clone(),
+                                                    match_positions,
+                                                )
+                                                .truncate()
+                                                .marked()
+                                                .into_any_element()
                                             } else {
                                                 const NULL: SharedString =
                                                     SharedString::new_static("<null>");
@@ -2164,20 +2166,40 @@ impl Render for KeymapEditor {
                                             .cloned()
                                             .unwrap_or_default()
                                             .into_any_element(),
-                                        |binding| ui::KeyBinding::from_keystrokes(binding.keystrokes.clone(), false).into_any_element()
-                                    );
-                                    let keystrokes = ui::row_content(
-                                        this.selected_index == Some(index),
-                                        keystrokes,
+                                        |binding| {
+                                            ui::KeyBinding::from_keystrokes(
+                                                binding.keystrokes.clone(),
+                                                false,
+                                            )
+                                            .color(Color::Default)
+                                            .into_any_element()
+                                        },
                                     );
 
                                     let action_arguments = match binding.action().arguments.clone()
                                     {
-                                        Some(arguments) => div()
-                                            .text_ui_sm(cx)
-                                            .font_buffer(cx)
-                                            .child(arguments)
-                                            .into_any_element(),
+                                        Some(arguments) => {
+                                            let tooltip_text = arguments.text.clone();
+                                            div()
+                                                .id(("keymap action arguments", index))
+                                                .text_ui_sm(cx)
+                                                .font_buffer(cx)
+                                                .child(arguments)
+                                                .when(
+                                                    !context_menu_deployed
+                                                        && !is_dimmed
+                                                        && this.show_hover_menus,
+                                                    |this| {
+                                                        this.tooltip(Tooltip::element(
+                                                            move |_, _| {
+                                                                Label::new(tooltip_text.clone())
+                                                                    .into_any_element()
+                                                            },
+                                                        ))
+                                                    },
+                                                )
+                                                .into_any_element()
+                                        }
                                         None => {
                                             if binding.action().has_schema {
                                                 div()
@@ -2243,7 +2265,7 @@ impl Render for KeymapEditor {
                         }),
                     )
                     .map_row(cx.processor(
-                        |this, (row_index, row): (usize, Stateful<Div>), _window, cx| {
+                        |this, (row_index, row): (usize, Stateful<Div>), window, cx| {
                             let conflict = this.get_conflict(row_index);
                             let candidate_id = this.matches.get(row_index).map(|candidate| candidate.candidate_id);
                             let is_unbound_by_unbind = candidate_id
@@ -2255,10 +2277,19 @@ impl Render for KeymapEditor {
                             });
                             let selected_fill = window_fills(cx).open;
                             let conflict_fill = danger_color(cx).opacity(BANNER_FILL_OPACITY);
+                            let focus_ring = (is_selected
+                                && this.focus_handle.is_focused(window)
+                                && window.last_input_was_keyboard())
+                            .then(|| {
+                                keyboard_focus_ring(cx.theme().colors().border_focused)
+                            });
                             let row_id = row_group_id(row_index);
 
                             div()
                                 .id(("keymap-row-wrapper", row_index))
+                                .when(is_conflict, |this| {
+                                    this.bg(conflict_fill).rounded(SELECTED_ROW_RADIUS)
+                                })
                                 .child(
                                     row.id(row_id.clone())
                                         .when(!is_unbound_by_unbind, |row| {
@@ -2328,8 +2359,13 @@ impl Render for KeymapEditor {
                                         .when(is_unbound_by_unbind, |row| {
                                             row.tooltip(Tooltip::text("This action is unbound"))
                                         })
-                                        .when(is_conflict, |row| row.bg(conflict_fill))
-                                        .when(is_selected, |row| row.bg(selected_fill)),
+                                        .when(is_selected, |row| {
+                                            row.bg(selected_fill)
+                                                .hover(|style| style.bg(selected_fill))
+                                        })
+                                        .when_some(focus_ring, |row, ring| {
+                                            row.shadow(vec![ring])
+                                        }),
                                 )
                                 .into_any_element()
                         }),
@@ -2403,6 +2439,7 @@ struct KeybindingEditorModal {
     keymap_editor: Entity<KeymapEditor>,
     workspace: WeakEntity<Workspace>,
     focus_state: KeybindingEditorModalFocusState,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl ModalView for KeybindingEditorModal {}
@@ -2429,7 +2466,7 @@ impl KeybindingEditorModal {
         workspace: WeakEntity<Workspace>,
         fs: Arc<dyn Fs>,
         window: &mut Window,
-        cx: &mut App,
+        cx: &mut Context<Self>,
     ) -> Self {
         let keybind_editor = cx
             .new(|cx| KeystrokeInput::new(editing_keybind.keystrokes().map(Vec::from), window, cx));
@@ -2544,7 +2581,7 @@ impl KeybindingEditorModal {
             context_editor.focus_handle(cx),
         );
 
-        Self {
+        let mut modal = Self {
             creating: create,
             editing_keybind,
             editing_keybind_idx,
@@ -2559,6 +2596,66 @@ impl KeybindingEditorModal {
             keymap_editor,
             workspace,
             focus_state,
+            _subscriptions: Vec::new(),
+        };
+        modal.watch_for_edits(window, cx);
+        modal
+    }
+
+    fn listen_if_no_action_field(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.action_editor.is_none() {
+            self.keybind_editor.update(cx, |editor, cx| {
+                editor.start_recording(&StartRecording, window, cx);
+            });
+        }
+    }
+
+    fn watch_for_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let keystrokes_subscription = cx.subscribe(&self.keybind_editor, |this, _, _: &(), cx| {
+            this.clear_error(cx);
+        });
+        let modal = cx.weak_entity();
+        let context_editor = self.context_editor.read(cx).editor().clone();
+        let context_subscription =
+            Self::subscribe_input_editor(&context_editor, modal.clone(), window, cx);
+        let action_subscription = self.action_editor.as_ref().map(|action_editor| {
+            let editor = action_editor.read(cx).editor().clone();
+            Self::subscribe_input_editor(&editor, modal.clone(), window, cx)
+        });
+        let arguments_subscription =
+            self.action_arguments_editor
+                .as_ref()
+                .map(|arguments_editor| {
+                    cx.subscribe(arguments_editor, |this, _, _: &(), cx| {
+                        this.clear_error(cx);
+                    })
+                });
+        self._subscriptions.push(keystrokes_subscription);
+        self._subscriptions.push(context_subscription);
+        self._subscriptions.extend(action_subscription);
+        self._subscriptions.extend(arguments_subscription);
+    }
+
+    fn subscribe_input_editor(
+        editor: &Arc<dyn ui_input::ErasedEditor>,
+        modal: WeakEntity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Subscription {
+        editor.subscribe(
+            Box::new(move |event, _window, cx| {
+                if let ErasedEditorEvent::BufferEdited = event {
+                    modal.update(cx, |this, cx| this.clear_error(cx)).ok();
+                }
+            }),
+            window,
+            cx,
+        )
+    }
+
+    fn clear_error(&mut self, cx: &mut Context<Self>) {
+        if self.error.take().is_some() {
+            cx.notify();
         }
     }
 
@@ -2610,8 +2707,12 @@ impl KeybindingEditorModal {
                     cx,
                 )
             });
+            let subscription = cx.subscribe(&new_editor, |this, _, _: &(), cx| {
+                this.clear_error(cx);
+            });
 
             self.action_arguments_editor = Some(new_editor);
+            self._subscriptions.push(subscription);
             self.rebuild_focus_state(cx);
             cx.notify();
         } else if !action_has_schema && currently_has_editor {
@@ -3014,18 +3115,18 @@ impl Render for KeybindingEditorModal {
             })
             .child(
                 Modal::new("keybinding_editor_modal", None)
-                    .header(
-                        ModalHeader::new()
-                            .headline(title)
-                            .when_some(documentation, |header, documentation| {
-                                header.description(documentation)
-                            })
-                            .show_dismiss_button(true),
-                    )
+                    .header(ModalHeader::new().headline(title).show_dismiss_button(true))
                     .section(
                         Section::new().child(
                             v_flex()
                                 .gap(px(12.))
+                                .when_some(documentation, |this, description| {
+                                    this.child(
+                                        Label::new(description)
+                                            .size(LabelSize::Small)
+                                            .color(Color::Muted),
+                                    )
+                                })
                                 .when_some(
                                     self.creating
                                         .then_some(())
@@ -3037,47 +3138,52 @@ impl Render for KeybindingEditorModal {
                                         .gap(px(4.))
                                         .child(Label::new("Edit Keystroke"))
                                         .child(self.keybind_editor.clone())
-                                        .child(h_flex().h(px(20.)).flex_none().gap(px(6.)).when(
-                                            matching_bindings_count > 0,
-                                            |this| {
-                                                let label = format!(
-                                                    "There {} {} {} with the same keystrokes.",
-                                                    if matching_bindings_count == 1 {
-                                                        "is"
-                                                    } else {
-                                                        "are"
-                                                    },
-                                                    matching_bindings_count,
-                                                    if matching_bindings_count == 1 {
-                                                        "binding"
-                                                    } else {
-                                                        "bindings"
-                                                    }
-                                                );
+                                        .when(matching_bindings_count > 0, |this| {
+                                            let label = format!(
+                                                "There {} {} {} with the same keystrokes.",
+                                                if matching_bindings_count == 1 {
+                                                    "is"
+                                                } else {
+                                                    "are"
+                                                },
+                                                matching_bindings_count,
+                                                if matching_bindings_count == 1 {
+                                                    "binding"
+                                                } else {
+                                                    "bindings"
+                                                }
+                                            );
 
-                                                this.child(
-                                                    Label::new(label)
-                                                        .size(LabelSize::Small)
-                                                        .color(Color::Placeholder),
-                                                )
-                                                .child(
-                                                    Button::new("show_matching", "View")
-                                                        .label_size(LabelSize::Small)
-                                                        .end_icon(
-                                                            Icon::new(IconName::ArrowUpRight)
-                                                                .size(IconSize::Small)
-                                                                .color(Color::Muted),
+                                            this.child(
+                                                h_flex()
+                                                    .h(px(20.))
+                                                    .flex_none()
+                                                    .gap(px(6.))
+                                                    .child(
+                                                        Label::new(label)
+                                                            .size(LabelSize::Small)
+                                                            .color(Color::Placeholder),
+                                                    )
+                                                    .child(
+                                                        ButtonLink::action(
+                                                            "show_matching",
+                                                            "View",
+                                                            cx.listener(
+                                                                |this,
+                                                                 _: &ClickEvent,
+                                                                 window,
+                                                                 cx| {
+                                                                    this.show_matching_bindings(
+                                                                        window, cx,
+                                                                    );
+                                                                },
+                                                            ),
                                                         )
-                                                        .on_click(cx.listener(
-                                                            |this, _, window, cx| {
-                                                                this.show_matching_bindings(
-                                                                    window, cx,
-                                                                );
-                                                            },
-                                                        )),
-                                                )
-                                            },
-                                        )),
+                                                        .label_size(LabelSize::Small)
+                                                        .icon(IconName::ArrowUpRight),
+                                                    ),
+                                            )
+                                        }),
                                 )
                                 .when_some(self.action_arguments_editor.clone(), |this, editor| {
                                     this.child(
@@ -3176,230 +3282,6 @@ impl KeybindingEditorModalFocusState {
             self.handles.len() as i32 - 1
         };
         self.focus_index(index_to_focus, window, cx);
-    }
-}
-
-struct ActionArgumentsEditor {
-    editor: Entity<Editor>,
-    focus_handle: FocusHandle,
-    is_loading: bool,
-    /// See documentation in `KeymapEditor` for why a temp dir is needed.
-    /// This field exists because the keymap editor temp dir creation may fail,
-    /// and rather than implement a complicated retry mechanism, we simply
-    /// fallback to trying to create a temporary directory in this editor on
-    /// demand. Of note is that the TempDir struct will remove the directory
-    /// when dropped.
-    backup_temp_dir: Option<tempfile::TempDir>,
-}
-
-impl Focusable for ActionArgumentsEditor {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl ActionArgumentsEditor {
-    fn new(
-        action_name: &'static str,
-        arguments: Option<SharedString>,
-        temp_dir: Option<&std::path::Path>,
-        workspace: WeakEntity<Workspace>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let focus_handle = cx.focus_handle();
-        cx.on_focus_in(&focus_handle, window, |this, window, cx| {
-            this.editor.focus_handle(cx).focus(window, cx);
-        })
-        .detach();
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::auto_height_unbounded(1, window, cx);
-            Self::set_editor_text(&mut editor, arguments.clone(), window, cx);
-            editor.set_read_only(true);
-            editor
-        });
-
-        let temp_dir = temp_dir.map(|path| path.to_owned());
-        cx.spawn_in(window, async move |this, cx| {
-            let result = async {
-                let (project, fs) = workspace.read_with(cx, |workspace, _cx| {
-                    (
-                        workspace.project().downgrade(),
-                        workspace.app_state().fs.clone(),
-                    )
-                })?;
-
-                let file_name = json_schema_store::normalized_action_file_name(action_name);
-
-                let (buffer, backup_temp_dir) =
-                    Self::create_temp_buffer(temp_dir, file_name.clone(), project.clone(), fs, cx)
-                        .await
-                        .context(concat!(
-                            "Failed to create temporary buffer for action arguments. ",
-                            "Auto-complete will not work"
-                        ))?;
-
-                let editor = cx.new_window_entity(|window, cx| {
-                    let multi_buffer = cx.new(|cx| editor::MultiBuffer::singleton(buffer, cx));
-                    let mut editor = Editor::new(
-                        EditorMode::Full {
-                            scale_ui_elements_with_buffer_font_size: true,
-                            show_active_line_background: false,
-                            sizing_behavior: SizingBehavior::SizeByContent,
-                        },
-                        multi_buffer,
-                        project.upgrade(),
-                        window,
-                        cx,
-                    );
-                    editor.disable_mouse_wheel_zoom();
-                    editor.set_searchable(false);
-                    editor.disable_scrollbars(cx);
-                    editor.set_show_gutter(false, cx);
-                    Self::set_editor_text(&mut editor, arguments, window, cx);
-                    editor
-                })?;
-
-                this.update_in(cx, |this, window, cx| {
-                    if this.editor.focus_handle(cx).is_focused(window) {
-                        editor.focus_handle(cx).focus(window, cx);
-                    }
-                    this.editor = editor;
-                    this.backup_temp_dir = backup_temp_dir;
-                    this.is_loading = false;
-                })?;
-
-                anyhow::Ok(())
-            }
-            .await;
-            if result.is_err() {
-                let json_language = load_json_language(workspace.clone(), cx).await;
-                this.update(cx, |this, cx| {
-                    this.editor.update(cx, |editor, cx| {
-                        if let Some(buffer) = editor.buffer().read(cx).as_singleton() {
-                            buffer.update(cx, |buffer, cx| {
-                                buffer.set_language(Some(json_language.clone()), cx)
-                            });
-                        }
-                    })
-                    // .context("Failed to load JSON language for editing keybinding action arguments input")
-                })
-                .ok();
-                this.update(cx, |this, _cx| {
-                    this.is_loading = false;
-                })
-                .ok();
-            }
-            result
-        })
-        .detach_and_log_err(cx);
-        Self {
-            editor,
-            focus_handle,
-            is_loading: true,
-            backup_temp_dir: None,
-        }
-    }
-
-    fn set_editor_text(
-        editor: &mut Editor,
-        arguments: Option<SharedString>,
-        window: &mut Window,
-        cx: &mut Context<Editor>,
-    ) {
-        if let Some(arguments) = arguments {
-            editor.set_text(arguments, window, cx);
-        } else {
-            // TODO: default value from schema?
-            editor.set_placeholder_text("Action Arguments", window, cx);
-        }
-    }
-
-    async fn create_temp_buffer(
-        temp_dir: Option<std::path::PathBuf>,
-        file_name: String,
-        project: WeakEntity<Project>,
-        fs: Arc<dyn Fs>,
-        cx: &mut AsyncApp,
-    ) -> anyhow::Result<(Entity<language::Buffer>, Option<tempfile::TempDir>)> {
-        let (temp_file_path, temp_dir) = {
-            let file_name = file_name.clone();
-            async move {
-                let temp_dir_backup = match temp_dir.as_ref() {
-                    Some(_) => None,
-                    None => {
-                        let temp_dir = paths::temp_dir();
-                        let sub_temp_dir = tempfile::Builder::new()
-                            .tempdir_in(temp_dir)
-                            .context("Failed to create temporary directory")?;
-                        Some(sub_temp_dir)
-                    }
-                };
-                let dir_path = temp_dir.as_deref().unwrap_or_else(|| {
-                    temp_dir_backup
-                        .as_ref()
-                        .expect("created backup tempdir")
-                        .path()
-                });
-                let path = dir_path.join(file_name);
-                fs.create_file(
-                    &path,
-                    fs::CreateOptions {
-                        ignore_if_exists: true,
-                        overwrite: true,
-                    },
-                )
-                .await
-                .context("Failed to create temporary file")?;
-                anyhow::Ok((path, temp_dir_backup))
-            }
-        }
-        .await
-        .context("Failed to create backing file")?;
-
-        project
-            .update(cx, |project, cx| {
-                project.open_local_buffer(temp_file_path, cx)
-            })?
-            .await
-            .context("Failed to create buffer")
-            .map(|buffer| (buffer, temp_dir))
-    }
-}
-
-impl Render for ActionArgumentsEditor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let settings = theme_settings::ThemeSettings::get_global(cx);
-        let text_disabled = cx.theme().colors().text_disabled;
-        let focused = self.focus_handle.contains_focused(window, cx);
-
-        let text_style = TextStyleRefinement {
-            font_size: Some(TextSize::Default.pixels(cx).into()),
-            font_weight: Some(settings.buffer_font.weight),
-            line_height: Some(relative(1.2)),
-            color: self.is_loading.then_some(text_disabled),
-            ..Default::default()
-        };
-
-        self.editor
-            .update(cx, |editor, _| editor.set_text_style_refinement(text_style));
-
-        field(cx)
-            .w_full()
-            .min_w(px(192.))
-            .flex_grow_1()
-            .overflow_hidden()
-            .track_focus(&self.focus_handle)
-            .when(self.is_loading, |this| this.text_color(text_disabled))
-            .child(self.editor.clone())
-            .when(focused && !self.is_loading, |this| {
-                this.child(field_focus_ring(
-                    ("action-arguments-focus", cx.entity_id()),
-                    GLASS_RADIUS_MEDIUM,
-                    gpui::transparent_black(),
-                    cx,
-                ))
-            })
     }
 }
 

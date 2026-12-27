@@ -256,10 +256,10 @@ impl Editor {
         };
         let buffer_snapshot = buffer.read(cx).snapshot();
 
-        let menu_is_open = matches!(
-            self.context_menu.borrow().as_ref(),
-            Some(CodeContextMenu::Completions(_))
-        );
+        let (completions_menu_open, menu_is_open) = match self.context_menu.borrow().as_ref() {
+            Some(CodeContextMenu::Completions(menu)) => (true, !menu.is_placeholder()),
+            _ => (false, false),
+        };
 
         let language = buffer_snapshot
             .language_at(buffer_position)
@@ -282,7 +282,7 @@ impl Editor {
 
         // Hide the current completions menu when query is empty. Without this, cached
         // completions from before the trigger char may be reused (#32774).
-        if query.is_none() && menu_is_open && !is_showing_snippet_choices {
+        if query.is_none() && completions_menu_open && !is_showing_snippet_choices {
             self.hide_context_menu(window, cx);
         }
 
@@ -326,7 +326,7 @@ impl Editor {
             }
             // When `is_incomplete` is false, no need to re-query completions when the current query
             // is a suffix of the initial query.
-            let was_complete = !menu.is_incomplete;
+            let was_complete = !menu.is_incomplete && !menu.is_placeholder();
             if was_complete && !was_snippets_only {
                 // If the new query is a suffix of the old query (typing more characters) and
                 // the previous result was complete, the existing completions can be filtered.

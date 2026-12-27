@@ -489,6 +489,7 @@ impl SignatureHelpPopover {
 
         div()
             .popup_surface(cx)
+            .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .p(POPOVER_CONTENT_PADDING)

@@ -269,7 +269,9 @@ type OnChangeCallback<T> = Rc<dyn Fn(&T, &mut Window, &mut App) + 'static>;
 #[derive(IntoElement, RegisterComponent)]
 pub struct NumberField<T: NumberFieldType = usize> {
     id: ElementId,
-    value: T,
+    value: Option<T>,
+    placeholder: SharedString,
+    start_value: T,
     focus_handle: FocusHandle,
     mode: Entity<NumberFieldMode>,
     /// Stores a weak reference to the editor when in edit mode, so buttons can update its text
@@ -277,7 +279,7 @@ pub struct NumberField<T: NumberFieldType = usize> {
     /// Stores the on_change callback in Entity state so it's not stale in focus_out handlers
     on_change_state: Entity<Option<OnChangeCallback<T>>>,
     /// Tracks the last prop value we synced to, so we can detect external changes (like reset)
-    last_synced_value: Entity<Option<T>>,
+    last_synced_value: Entity<Option<Option<T>>>,
     format: Box<dyn FnOnce(&T) -> String>,
     large_step: T,
     small_step: T,
@@ -292,8 +294,14 @@ pub struct NumberField<T: NumberFieldType = usize> {
 }
 
 impl<T: NumberFieldType> NumberField<T> {
-    pub fn new(id: impl Into<ElementId>, value: T, window: &mut Window, cx: &mut App) -> Self {
+    pub fn new(
+        id: impl Into<ElementId>,
+        value: impl Into<Option<T>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
         let id = id.into();
+        let value = value.into();
 
         let (mode, focus_handle, edit_editor, on_change_state, last_synced_value) =
             window.with_id(id.clone(), |window| {
@@ -302,7 +310,8 @@ impl<T: NumberFieldType> NumberField<T> {
                 let edit_editor = window.use_state(cx, |_, _| None);
                 let on_change_state: Entity<Option<OnChangeCallback<T>>> =
                     window.use_state(cx, |_, _| None);
-                let last_synced_value: Entity<Option<T>> = window.use_state(cx, |_, _| None);
+                let last_synced_value: Entity<Option<Option<T>>> =
+                    window.use_state(cx, |_, _| None);
                 (
                     mode,
                     focus_handle,
@@ -319,6 +328,8 @@ impl<T: NumberFieldType> NumberField<T> {
             on_change_state,
             last_synced_value,
             value,
+            placeholder: SharedString::new_static("Default"),
+            start_value: value.unwrap_or_else(T::min_value),
             focus_handle: focus_handle.read(cx).clone(),
             format: Box::new(T::default_format),
             large_step: T::large_step(),
@@ -332,6 +343,16 @@ impl<T: NumberFieldType> NumberField<T> {
             aria_label: None,
             aria_description: None,
         }
+    }
+
+    pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.placeholder = placeholder.into();
+        self
+    }
+
+    pub fn start_value(mut self, start_value: T) -> Self {
+        self.start_value = start_value;
+        self
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -454,18 +475,20 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
 
         let get_current_value = {
             let value = self.value;
+            let start_value = self.start_value;
             let edit_editor = self.edit_editor.clone();
 
             Rc::new(move |cx: &App| -> T {
                 if !is_edit_mode {
-                    return value;
+                    return value.unwrap_or(start_value);
                 }
                 edit_editor
                     .read(cx)
                     .as_ref()
                     .and_then(|weak| weak.upgrade())
                     .and_then(|editor| editor.read(cx).text(cx).parse::<T>().ok())
-                    .unwrap_or(value)
+                    .or(value)
+                    .unwrap_or(start_value)
             })
         };
 
@@ -541,9 +564,12 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
             .when_some(self.aria_description.clone(), |this, description| {
                 this.aria_description(description)
             })
-            .when_some(a11y_numeric_value(&self.value), |this, value| {
-                this.aria_numeric_value(value)
-            })
+            .when_some(
+                self.value
+                    .as_ref()
+                    .and_then(|value| a11y_numeric_value(value)),
+                |this, value| this.aria_numeric_value(value),
+            )
             .when_some(a11y_numeric_value(&self.min_value), |this, min| {
                 this.aria_min_numeric_value(min)
             })
@@ -598,22 +624,42 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                 this.shadow(vec![keyboard_focus_ring(focus_color)])
             })
             .child(match *self.mode.read(cx) {
-                NumberFieldMode::Read => h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(
-                        Label::new((self.format)(&self.value))
-                            .color(if self.disabled {
+                NumberFieldMode::Read => {
+                    let (text, color): (SharedString, Color) = match self.value {
+                        Some(value) => (
+                            (self.format)(&value).into(),
+                            if self.disabled {
                                 Color::Disabled
                             } else {
                                 Color::Custom(strong_text(cx))
-                            })
-                            .truncate(),
-                    )
-                    .into_any_element(),
+                            },
+                        ),
+                        None => (
+                            self.placeholder.clone(),
+                            if self.disabled {
+                                Color::Disabled
+                            } else {
+                                Color::Placeholder
+                            },
+                        ),
+                    };
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(Label::new(text).color(color).truncate())
+                        .into_any_element()
+                }
                 NumberFieldMode::Edit => {
-                    let expected_text = format!("{}", self.value);
+                    let value = self.value;
+                    let start_value = self.start_value;
+                    let expected_text = value.map(|value| format!("{}", value)).unwrap_or_default();
+                    let placeholder = self.placeholder.clone();
+                    let editor_color = if self.disabled {
+                        cx.theme().colors().text_disabled
+                    } else {
+                        strong_text(cx)
+                    };
 
                     let editor = window.use_state(cx, {
                         let expected_text = expected_text.clone();
@@ -622,12 +668,13 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                             let mut editor = Editor::single_line(window, cx);
 
                             editor.set_text_style_refinement(TextStyleRefinement {
-                                color: Some(cx.theme().colors().text),
+                                color: Some(editor_color),
                                 text_align: Some(TextAlign::Left),
                                 ..Default::default()
                             });
 
                             editor.set_text(expected_text, window, cx);
+                            editor.set_placeholder_text(&placeholder, window, cx);
 
                             let editor_weak = cx.entity().downgrade();
 
@@ -644,21 +691,20 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                                             return;
                                         };
                                         editor.update(cx, |editor, cx| {
-                                            if let Ok(current_value) = editor.text(cx).parse::<T>()
-                                            {
-                                                let step = get_step(window.modifiers());
-                                                let new_value = change_value(
-                                                    current_value,
-                                                    step,
-                                                    ValueChangeDirection::Increment,
-                                                );
-                                                editor.set_text(
-                                                    format!("{}", new_value),
-                                                    window,
-                                                    cx,
-                                                );
-                                                on_change(&new_value, window, cx);
-                                            }
+                                            let current_value = editor
+                                                .text(cx)
+                                                .parse::<T>()
+                                                .ok()
+                                                .or(value)
+                                                .unwrap_or(start_value);
+                                            let step = get_step(window.modifiers());
+                                            let new_value = change_value(
+                                                current_value,
+                                                step,
+                                                ValueChangeDirection::Increment,
+                                            );
+                                            editor.set_text(format!("{}", new_value), window, cx);
+                                            on_change(&new_value, window, cx);
                                         });
                                     }
                                 })
@@ -673,21 +719,20 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                                             return;
                                         };
                                         editor.update(cx, |editor, cx| {
-                                            if let Ok(current_value) = editor.text(cx).parse::<T>()
-                                            {
-                                                let step = get_step(window.modifiers());
-                                                let new_value = change_value(
-                                                    current_value,
-                                                    step,
-                                                    ValueChangeDirection::Decrement,
-                                                );
-                                                editor.set_text(
-                                                    format!("{}", new_value),
-                                                    window,
-                                                    cx,
-                                                );
-                                                on_change(&new_value, window, cx);
-                                            }
+                                            let current_value = editor
+                                                .text(cx)
+                                                .parse::<T>()
+                                                .ok()
+                                                .or(value)
+                                                .unwrap_or(start_value);
+                                            let step = get_step(window.modifiers());
+                                            let new_value = change_value(
+                                                current_value,
+                                                step,
+                                                ValueChangeDirection::Decrement,
+                                            );
+                                            editor.set_text(format!("{}", new_value), window, cx);
+                                            on_change(&new_value, window, cx);
                                         });
                                     }
                                 })
@@ -727,7 +772,7 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
                             true
                         } else {
                             match current_text.parse::<T>().ok() {
-                                Some(parsed) => parsed == self.value,
+                                Some(parsed) => Some(parsed) == self.value,
                                 None => true,
                             }
                         };

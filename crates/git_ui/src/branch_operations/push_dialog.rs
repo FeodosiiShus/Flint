@@ -18,7 +18,7 @@ use editor::EditorEvent;
 use git::repository::{CommitSummary, PushOptions, Remote, RemoteCommandOutput, Upstream};
 use gpui::{
     App, AppContext as _, AsyncWindowContext, Context, DismissEvent, Entity, FocusHandle,
-    Focusable, PromptLevel, ScrollHandle, SharedString, Subscription, Window,
+    Focusable, PromptLevel, SharedString, Subscription, Window,
 };
 use menu::{Cancel, Confirm};
 use ui::ReadyGate;
@@ -403,7 +403,6 @@ pub struct PushDialog {
     confirmation_focus_handle: FocusHandle,
     /// The outgoing commits load after the dialog opens and change its height.
     gate: ReadyGate,
-    commits_scroll_handle: ScrollHandle,
     _editor_subscription: Subscription,
 }
 
@@ -476,7 +475,6 @@ impl PushDialog {
             force_confirmation: None,
             confirmation_focus_handle: cx.focus_handle(),
             gate: ReadyGate::new(cx),
-            commits_scroll_handle: ScrollHandle::new(),
             _editor_subscription: editor_subscription,
         }
     }
@@ -651,10 +649,9 @@ impl PushDialog {
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         if self.force_confirmation.is_some() {
-            self.confirm_force_push(window, cx);
-        } else {
-            self.push(false, window, cx);
+            return;
         }
+        self.push(false, window, cx);
     }
 
     #[cfg(test)]

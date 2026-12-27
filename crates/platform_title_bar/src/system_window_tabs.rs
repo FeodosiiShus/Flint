@@ -11,7 +11,10 @@ use ui::{
     PILL_TAB_GAP, PILL_TAB_HEIGHT, PillTab, StyledSurface as _, TAB_ROW_HEIGHT, TabCloseSlot,
     h_flex, pill_tab_label_color, prelude::*, right_click_menu, tab_row_button,
 };
-use workspace::{CloseWindow, Workspace, WorkspaceSettings};
+use workspace::{
+    CloseWindow, ItemSettings, Workspace, WorkspaceSettings,
+    item::{ClosePosition, ShowCloseButton},
+};
 
 actions!(
     window,
@@ -44,7 +47,7 @@ pub struct SystemWindowTabs {
     tab_bar_scroll_handle: ScrollHandle,
     measured_tab_width: Pixels,
     last_dragged_tab: Option<DraggedWindowTab>,
-    menu_tab: Option<(usize, Subscription)>,
+    menu_tab: Option<(WindowId, Subscription)>,
 }
 
 impl SystemWindowTabs {
@@ -159,19 +162,29 @@ impl SystemWindowTabs {
     ) -> impl IntoElement + use<> {
         let entity = cx.entity();
         let menu_entity = entity.clone();
+        let settings = ItemSettings::get_global(cx);
+        let close_position = &settings.close_position;
+        let show_close_button = &settings.show_close_button;
 
         let width = self.measured_tab_width.max(WINDOW_TAB_MIN_WIDTH);
         let is_active = window.window_handle().window_id() == item.id;
         let shows_close =
-            is_active || matches!(self.menu_tab.as_ref(), Some((tab, _)) if *tab == ix);
+            is_active || matches!(self.menu_tab.as_ref(), Some((tab, _)) if *tab == item.id);
         let handle = item.handle;
         let window_id = item.id;
         let title = item.title.clone();
 
         let label = window_tab_label(("window_tab_label", ix), title, is_active, cx);
 
-        let close_button = CloseButton::new(("window_tab_close", ix), CloseButtonSize::Inline)
-            .on_click(move |_, window, cx| {
+        let close_button = CloseButton::new(("window_tab_close", ix), CloseButtonSize::Inline);
+        let close_button = match show_close_button {
+            ShowCloseButton::Hidden => None,
+            ShowCloseButton::Always => Some(close_button),
+            ShowCloseButton::Hover if shows_close => Some(close_button),
+            ShowCloseButton::Hover => Some(close_button.visible_on_hover(WINDOW_TAB_GROUP)),
+        }
+        .map(|close_button| {
+            close_button.on_click(move |_, window, cx| {
                 if window_id == window.window_handle().window_id() {
                     window.dispatch_action(Box::new(CloseWindow), cx);
                 } else {
@@ -183,23 +196,22 @@ impl SystemWindowTabs {
                         window.dispatch_action(Box::new(CloseWindow), cx);
                     });
                 }
-            });
-        let close_button = if shows_close {
-            close_button
-        } else {
-            close_button.visible_on_hover(WINDOW_TAB_GROUP)
-        };
-        let close_slot = TabCloseSlot::new(1.).at_start(true).content(Some(
-            div()
-                .relative()
-                .left(WINDOW_TAB_CLOSE_NUDGE)
-                .child(close_button),
-        ));
+            })
+        });
+        let close_slot = close_button.map(|close_button| {
+            let nudged = match close_position {
+                ClosePosition::Left => div().relative().left(WINDOW_TAB_CLOSE_NUDGE),
+                ClosePosition::Right => div().relative().right(WINDOW_TAB_CLOSE_NUDGE),
+            };
+            TabCloseSlot::new(1.)
+                .at_start(matches!(close_position, ClosePosition::Left))
+                .content(Some(nudged.child(close_button)))
+        });
 
         let pill = PillTab::new(("window_tab", ix))
             .shrinkable()
             .toggle_state(is_active)
-            .close_slot(close_slot)
+            .when_some(close_slot, |pill, slot| pill.close_slot(slot))
             .on_drag(
                 DraggedWindowTab {
                     id: item.id,
@@ -336,7 +348,7 @@ impl SystemWindowTabs {
                         this.menu_tab = None;
                         cx.notify();
                     });
-                    this.menu_tab = Some((ix, subscription));
+                    this.menu_tab = Some((window_id, subscription));
                     cx.notify();
                 });
                 menu

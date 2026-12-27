@@ -9,7 +9,7 @@ use gpui::{
     StyledImage as _, Subscription, Task, Window, img, size,
 };
 use image::{DynamicImage, Frame};
-use ui::{GLASS_RADIUS_MEDIUM, prelude::*};
+use ui::{GLASS_RADIUS_MEDIUM, Spinner, prelude::*};
 use util::ResultExt as _;
 
 use super::picture_viewer::{ViewedPicture, viewable};
@@ -113,12 +113,20 @@ fn shown_size(picture: Size<u32>, max_width: f32, max_height: f32) -> Size<f32> 
 
 fn unreadable(selector: &str) -> AnyElement {
     let selector = format!("{selector}-unreadable");
-    div()
+    h_flex()
         .debug_selector(move || selector)
+        .h(px(28.))
+        .gap(px(8.))
+        .items_center()
         .child(
-            Label::new("This picture can't be shown")
+            Icon::new(IconName::Image)
+                .size(IconSize::Medium)
+                .color(Color::Placeholder),
+        )
+        .child(
+            Label::new("This picture can’t be shown")
                 .size(LabelSize::Small)
-                .color(Color::Muted),
+                .color(Color::Placeholder),
         )
         .into_any_element()
 }
@@ -147,6 +155,11 @@ impl RenderOnce for Picture {
             DecodedPicture::Unreadable => return unreadable(&selector),
         };
         let ready = format!("{selector}-ready");
+        let loading = picture.is_none().then(|| {
+            Spinner::new(ElementId::NamedInteger(selector.clone(), u64::MAX))
+                .size(IconSize::Small)
+                .color(Color::Muted)
+        });
         div()
             .debug_selector(move || selector.to_string())
             .relative()
@@ -156,8 +169,12 @@ impl RenderOnce for Picture {
             .aspect_ratio(shown.width / shown.height)
             .rounded(GLASS_RADIUS_MEDIUM)
             .overflow_hidden()
-            .when(picture.is_none(), |this| {
-                this.bg(cx.theme().colors().element_background)
+            .when_some(loading, |this, spinner| {
+                this.bg(ui::raised_fill(cx))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(spinner)
             })
             .children(picture.map(|picture| {
                 div()
@@ -202,6 +219,7 @@ impl RenderOnce for Thumbnail {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self { image } = self;
         let key = ElementId::NamedInteger("thumbnail".into(), image.id());
+        let loading_id = ElementId::NamedInteger("thumbnail-loading".into(), image.id());
         let state = window.use_keyed_state(key, cx, |_, cx| {
             PictureState::new(
                 move || {
@@ -221,7 +239,15 @@ impl RenderOnce for Thumbnail {
         match &state.read(cx).picture {
             DecodedPicture::Pending => card
                 .w(THUMBNAIL_HEIGHT)
-                .bg(cx.theme().colors().element_background),
+                .bg(ui::raised_fill(cx))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Spinner::new(loading_id)
+                        .size(IconSize::Small)
+                        .color(Color::Muted),
+                ),
             DecodedPicture::Ready { picture, size } => card.w(px(size.width)).child(
                 img(picture.clone())
                     .size_full()
@@ -229,11 +255,15 @@ impl RenderOnce for Thumbnail {
             ),
             DecodedPicture::Unreadable => card
                 .w(THUMBNAIL_HEIGHT)
-                .bg(cx.theme().colors().element_background)
+                .bg(ui::raised_fill(cx))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Icon::new(IconName::Image).color(Color::Muted)),
+                .child(
+                    Icon::new(IconName::Image)
+                        .size(IconSize::Medium)
+                        .color(Color::Placeholder),
+                ),
         }
     }
 }

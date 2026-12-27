@@ -4,8 +4,9 @@ use crate::branch_refs::remote_names;
 use gpui::{DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Role, SharedString};
 use menu::{Cancel, Confirm};
 use ui::{
-    Button, ButtonSize, ButtonStyle, Checkbox, ChoiceCard, DIALOG_METRICS, DialogWidth, Modal,
-    ModalFooter, ModalHeader, prelude::*,
+    Button, ButtonSize, ButtonStyle, Checkbox, ChoiceCard, DIALOG_METRICS, DialogWidth,
+    DynamicToggleButtonGroup, Modal, ModalFooter, ModalHeader, ToggleButtonGroupSize,
+    ToggleButtonGroupStyle, ToggleButtonSimple, prelude::*,
 };
 use ui_input::InputField;
 use workspace::ModalView;
@@ -318,16 +319,34 @@ impl Render for FixTrackedBranchDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let can_update = self.choice(cx).is_some();
         let single_remote = (self.remotes.len() == 1).then(|| self.remotes[0].clone());
-        let remote_buttons = self.remotes.iter().enumerate().map(|(index, remote)| {
-            let selected = self.remote.as_ref() == Some(remote);
-            let remote = remote.clone();
-            Button::new(("fix-tracked-remote", index), remote.clone())
-                .style(ButtonStyle::Subtle)
-                .toggle_state(selected)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.remote = Some(remote.clone());
-                    cx.notify();
-                }))
+        let remote_selector = (self.remotes.len() > 1).then(|| {
+            let selected = self
+                .remotes
+                .iter()
+                .position(|remote| self.remote.as_ref() == Some(remote))
+                .unwrap_or(0);
+            DynamicToggleButtonGroup::new(
+                "fix-tracked-remote",
+                self.remotes
+                    .iter()
+                    .map(|remote| {
+                        let remote = remote.clone();
+                        ToggleButtonSimple::new(
+                            remote.clone(),
+                            cx.listener(move |this, _, _, cx| {
+                                this.remote = Some(remote.clone());
+                                cx.notify();
+                            }),
+                        )
+                    })
+                    .collect(),
+            )
+            .style(ToggleButtonGroupStyle::Outlined)
+            .size(ToggleButtonGroupSize::Medium)
+            .label_size(LabelSize::Default)
+            .auto_width()
+            .selected_index(selected)
+            .into_any_element()
         });
 
         v_flex()
@@ -351,8 +370,8 @@ impl Render for FixTrackedBranchDialog {
                                     .w_full()
                                     .gap(px(8.))
                                     .items_center()
-                                    .when(self.remotes.len() > 1, |this| {
-                                        this.child(h_flex().gap(px(2.)).children(remote_buttons))
+                                    .when_some(remote_selector, |this, selector| {
+                                        this.child(selector)
                                     })
                                     .when_some(single_remote, |this, remote| {
                                         this.child(Label::new(remote).color(Color::Muted))

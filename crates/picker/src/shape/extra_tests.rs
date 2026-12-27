@@ -121,7 +121,7 @@ fn position_and_shape_width_is_right_minus_left() {
         bottom: gpui::px(50.0),
         preview: gpui::px(0.0),
     };
-    assert_eq!(position.width(), gpui::px(100.0));
+    assert_eq!(position.right - position.left, gpui::px(100.0));
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn position_and_shape_width_zero_when_edges_equal() {
         bottom: gpui::px(0.0),
         preview: gpui::px(0.0),
     };
-    assert_eq!(position.width(), gpui::px(0.0));
+    assert_eq!(position.right - position.left, gpui::px(0.0));
 }
 
 #[test]
@@ -153,18 +153,18 @@ fn centered_simple_uses_modal_defaults() {
 #[test]
 fn centered_default_values() {
     let centered = Centered::default();
-    assert_eq!(centered.width, RelativeWidth::pixels(gpui::px(960.)));
-    assert_eq!(centered.height, RelativeHeight::pixels(gpui::px(420.)));
-    assert_eq!(centered.preview_size, PreviewSize::Pixels(gpui::px(520.)));
+    assert_eq!(centered.width, RelativeWidth::pixels(gpui::px(958.)));
+    assert_eq!(centered.height, RelativeHeight::pixels(gpui::px(418.)));
+    assert_eq!(centered.preview_size, PreviewSize::Pixels(gpui::px(519.)));
 }
 
 #[test]
 fn centered_below_has_design_width_and_preview_fraction() {
     let centered = Centered::below();
-    assert_eq!(centered.width, RelativeWidth::pixels(gpui::px(540.)));
+    assert_eq!(centered.width, RelativeWidth::pixels(gpui::px(538.)));
     assert_eq!(
         centered.preview_size,
-        PreviewSize::Pixels(gpui::px(540.) * 0.4)
+        PreviewSize::Pixels(gpui::px(538.) * 0.4)
     );
 }
 
@@ -172,9 +172,9 @@ fn centered_below_has_design_width_and_preview_fraction() {
 fn shape_default_is_horizontally_centered() {
     match Shape::default() {
         Shape::HorizontallyCentered(centered) => {
-            assert_eq!(centered.width, RelativeWidth::pixels(gpui::px(960.)));
-            assert_eq!(centered.height, RelativeHeight::pixels(gpui::px(420.)));
-            assert_eq!(centered.preview_size, PreviewSize::Pixels(gpui::px(520.)));
+            assert_eq!(centered.width, RelativeWidth::pixels(gpui::px(958.)));
+            assert_eq!(centered.height, RelativeHeight::pixels(gpui::px(418.)));
+            assert_eq!(centered.preview_size, PreviewSize::Pixels(gpui::px(519.)));
         }
         Shape::Resizing(_) => panic!("default shape should be centered"),
     }
@@ -304,7 +304,7 @@ fn shape_reset_does_not_change_resizing_shape() {
     shape.reset_height(&default);
     match shape {
         Shape::Resizing(position) => {
-            assert_eq!(position.width(), gpui::px(1.0));
+            assert_eq!(position.right - position.left, gpui::px(1.0));
             assert_eq!(position.bottom - position.top, gpui::px(1.0));
         }
         Shape::HorizontallyCentered(_) => panic!("expected resizing shape"),

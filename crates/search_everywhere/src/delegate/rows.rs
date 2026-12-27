@@ -50,16 +50,9 @@ impl SearchEverywhereDelegate {
             .render_non_project_checkbox(focus_handle, cx)
             .into_any_element();
         let scope = self.render_text_scope(cx);
-        let scan = picker::parts::project_scan_indicator(!self.query.is_empty(), &self.project, cx)
-            .map(|indicator| {
-                h_flex()
-                    .ml(ROW_GAP)
-                    .flex_none()
-                    .child(indicator)
-                    .into_any_element()
-            });
+        let inset = self.text_inset();
         if self.panel_side {
-            return self.render_side_panel_header(scope, checkbox, scan, cx);
+            return self.render_side_panel_header(scope, checkbox, inset, cx);
         }
         if window.viewport_size().width < NARROW_HEADER_WIDTH {
             return v_flex()
@@ -74,7 +67,7 @@ impl SearchEverywhereDelegate {
                         .w_full()
                         .flex_none()
                         .h(CHECKBOX_ROW_HEIGHT)
-                        .px(TEXT_INSET)
+                        .px(inset)
                         .child(
                             h_flex()
                                 .flex_none()
@@ -90,11 +83,10 @@ impl SearchEverywhereDelegate {
                         .w_full()
                         .flex_none()
                         .min_h(TABS_HEIGHT)
-                        .px(TEXT_INSET)
+                        .px(inset)
                         .pb(TABS_PADDING_BOTTOM)
                         .gap(ROW_GAP)
-                        .child(checkbox)
-                        .children(scan),
+                        .child(checkbox),
                 )
                 .into_any_element();
         }
@@ -105,7 +97,7 @@ impl SearchEverywhereDelegate {
             .w_full()
             .flex_none()
             .min_h(TABS_HEIGHT)
-            .px(TEXT_INSET)
+            .px(inset)
             .pb(TABS_PADDING_BOTTOM)
             .child(
                 h_flex()
@@ -116,7 +108,6 @@ impl SearchEverywhereDelegate {
             .child(h_flex().flex_1().min_w(TABS_FREE_MIN_WIDTH))
             .children(scope)
             .child(checkbox)
-            .children(scan)
             .into_any_element()
     }
 
@@ -124,7 +115,7 @@ impl SearchEverywhereDelegate {
         &self,
         scope: Option<AnyElement>,
         checkbox: AnyElement,
-        scan: Option<AnyElement>,
+        inset: Pixels,
         cx: &mut Context<Picker<Self>>,
     ) -> AnyElement {
         let split = SIDE_PANEL_FIRST_TABS.min(TABS.len());
@@ -141,7 +132,7 @@ impl SearchEverywhereDelegate {
                     .w_full()
                     .flex_none()
                     .h(CHECKBOX_ROW_HEIGHT)
-                    .px(TEXT_INSET)
+                    .px(inset)
                     .child(
                         h_flex()
                             .flex_none()
@@ -157,12 +148,11 @@ impl SearchEverywhereDelegate {
                     .w_full()
                     .flex_none()
                     .min_h(TABS_HEIGHT)
-                    .px(TEXT_INSET)
+                    .px(inset)
                     .pb(TABS_PADDING_BOTTOM)
                     .gap(SIDE_TAB_GAP)
                     .children(self.render_tabs(rest_tabs, cx))
-                    .child(checkbox)
-                    .children(scan),
+                    .child(checkbox),
             )
             .into_any_element()
     }
@@ -242,14 +232,20 @@ impl SearchEverywhereDelegate {
 
     fn render_file_row(
         &self,
-        file_name: String,
+        file_name: SharedString,
         file_name_positions: Vec<usize>,
-        directory: String,
+        directory: SharedString,
         directory_positions: Vec<usize>,
         icon: Option<SharedString>,
+        selected: bool,
         cx: &App,
     ) -> Div {
         let highlight_style = search_match_style(cx);
+        let name_color = if selected {
+            Color::Custom(ui::strong_text(cx))
+        } else {
+            Color::Default
+        };
         h_flex()
             .w_full()
             .min_w_0()
@@ -262,6 +258,7 @@ impl SearchEverywhereDelegate {
             .child(
                 div().min_w_0().max_w_full().child(
                     HighlightedLabel::new(file_name, file_name_positions)
+                        .color(name_color)
                         .single_line()
                         .truncate()
                         .highlight_style(highlight_style),
@@ -295,18 +292,21 @@ impl SearchEverywhereDelegate {
         &self,
         section: Section,
         index: usize,
+        selected: bool,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<AnyElement> {
         match section {
-            Section::RecentFiles => self.render_recent_file_row(index, cx),
-            Section::Files => self.render_file_match_row(index, cx),
-            Section::Classes | Section::Symbols => self.render_symbol_row(section, index, cx),
-            Section::Actions => self.render_action_row(index, cx),
+            Section::RecentFiles => self.render_recent_file_row(index, selected, cx),
+            Section::Files => self.render_file_match_row(index, selected, cx),
+            Section::Classes | Section::Symbols => {
+                self.render_symbol_row(section, index, selected, cx)
+            }
+            Section::Actions => self.render_action_row(index, selected, cx),
             Section::Text => self.render_text_row(index, cx),
         }
     }
 
-    fn render_recent_file_row(&self, index: usize, cx: &App) -> Option<AnyElement> {
+    fn render_recent_file_row(&self, index: usize, selected: bool, cx: &App) -> Option<AnyElement> {
         let found_path = self.recent_files.get(index)?;
         let file_name = found_path
             .absolute
@@ -327,41 +327,75 @@ impl SearchEverywhereDelegate {
             .then(|| FileIcons::get_icon(&found_path.absolute, cx))
             .flatten();
         Some(
-            self.render_file_row(file_name, Vec::new(), directory, Vec::new(), icon, cx)
-                .into_any_element(),
-        )
-    }
-
-    fn render_file_match_row(&self, index: usize, cx: &App) -> Option<AnyElement> {
-        let path_match = self.results.files.get(index)?;
-        let full_path = path_match.path_prefix.join(&path_match.path);
-        let file_name = full_path.file_name().unwrap_or_default().to_string();
-        let directory = self.folder_label(&path_match.path_prefix, &path_match.path, cx);
-        let path_style = self.project.read(cx).path_style(cx);
-        let (file_positions, directory_positions) =
-            labels::path_match_positions(path_match, &file_name, &directory, path_style);
-        let icon_path = Path::new(&file_name);
-        let icon = if path_match.is_dir {
-            FileIcons::get_folder_icon(false, icon_path, cx)
-        } else if ItemSettings::get_global(cx).file_icons {
-            FileIcons::get_icon(icon_path, cx)
-        } else {
-            None
-        };
-        Some(
             self.render_file_row(
-                file_name,
-                file_positions,
-                directory,
-                directory_positions,
+                file_name.into(),
+                Vec::new(),
+                directory.into(),
+                Vec::new(),
                 icon,
+                selected,
                 cx,
             )
             .into_any_element(),
         )
     }
 
-    fn render_symbol_row(&self, section: Section, index: usize, cx: &App) -> Option<AnyElement> {
+    pub(super) fn rebuild_file_rows(&mut self, cx: &App) {
+        let path_style = self.project.read(cx).path_style(cx);
+        let file_icons = ItemSettings::get_global(cx).file_icons;
+        let rows = self
+            .results
+            .files
+            .iter()
+            .map(|path_match| {
+                let full_path = path_match.path_prefix.join(&path_match.path);
+                let file_name = full_path.file_name().unwrap_or_default().to_string();
+                let directory = self.folder_label(&path_match.path_prefix, &path_match.path, cx);
+                let (file_name_positions, directory_positions) =
+                    labels::path_match_positions(path_match, &file_name, &directory, path_style);
+                let icon_path = Path::new(&file_name);
+                let icon = if path_match.is_dir {
+                    FileIcons::get_folder_icon(false, icon_path, cx)
+                } else if file_icons {
+                    FileIcons::get_icon(icon_path, cx)
+                } else {
+                    None
+                };
+                FileRow {
+                    file_name: file_name.into(),
+                    file_name_positions,
+                    directory: directory.into(),
+                    directory_positions,
+                    icon,
+                }
+            })
+            .collect();
+        self.results.file_rows = rows;
+    }
+
+    fn render_file_match_row(&self, index: usize, selected: bool, cx: &App) -> Option<AnyElement> {
+        let row = self.results.file_rows.get(index)?;
+        Some(
+            self.render_file_row(
+                row.file_name.clone(),
+                row.file_name_positions.clone(),
+                row.directory.clone(),
+                row.directory_positions.clone(),
+                row.icon.clone(),
+                selected,
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn render_symbol_row(
+        &self,
+        section: Section,
+        index: usize,
+        selected: bool,
+        cx: &App,
+    ) -> Option<AnyElement> {
         let string_match = match section {
             Section::Classes => self.results.classes.get(index),
             Section::Symbols => self.results.other_symbols.get(index),
@@ -390,15 +424,18 @@ impl SearchEverywhereDelegate {
                     div()
                         .min_w_0()
                         .max_w_full()
-                        .child(
-                            LabelLike::new()
-                                .truncate()
-                                .child(project_symbols::symbol_label(
-                                    symbol,
-                                    &string_match.positions,
-                                    cx,
-                                )),
-                        ),
+                        .child(LabelLike::new().truncate().child(
+                            project_symbols::symbol_label_with_color(
+                                symbol,
+                                &string_match.positions,
+                                if selected {
+                                    ui::strong_text(cx)
+                                } else {
+                                    cx.theme().colors().text
+                                },
+                                cx,
+                            ),
+                        )),
                 )
                 .child(
                     Label::new(location)
@@ -415,6 +452,7 @@ impl SearchEverywhereDelegate {
     fn render_action_row(
         &self,
         index: usize,
+        selected: bool,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<AnyElement> {
         let action_match = self.results.actions.get(index)?;
@@ -424,6 +462,7 @@ impl SearchEverywhereDelegate {
             let picker = cx.weak_entity();
             let action = command.action.boxed_clone();
             let previous_focus_handle = self.previous_focus_handle.clone();
+            let query_focus_handle = self.focus_handle.clone();
             Switch::new(
                 ("search-everywhere-action-switch", index),
                 if on {
@@ -433,7 +472,14 @@ impl SearchEverywhereDelegate {
                 },
             )
             .on_click(move |_, window, cx| {
-                toggles::dispatch_toggle(&*action, &previous_focus_handle, window, cx);
+                cx.stop_propagation();
+                toggles::dispatch_toggle(
+                    &*action,
+                    &previous_focus_handle,
+                    &query_focus_handle,
+                    window,
+                    cx,
+                );
                 picker.update(cx, |_, cx| cx.notify()).ok();
             })
             .into_any_element()
@@ -448,12 +494,26 @@ impl SearchEverywhereDelegate {
                 .gap(ROW_GAP)
                 .child(
                     HighlightedLabel::new(command.name.clone(), action_match.positions.clone())
+                        .color(if selected {
+                            Color::Custom(ui::strong_text(cx))
+                        } else {
+                            Color::Default
+                        })
                         .highlight_style(search_match_style(cx))
                         .single_line()
                         .truncate()
                         .flex_1(),
                 )
-                .child(h_flex().flex_none().child(end))
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .when(toggle.is_some(), |this| {
+                            this.debug_selector(move || {
+                                format!("search_everywhere_action_switch-{index}")
+                            })
+                        })
+                        .child(end),
+                )
                 .into_any_element(),
         )
     }
@@ -463,6 +523,7 @@ impl SearchEverywhereDelegate {
         let location = crate::text::location(self.project.read(cx), search_match, cx);
         Some(
             h_flex()
+                .text_ui(cx)
                 .w_full()
                 .min_w_0()
                 .gap(ROW_GAP)

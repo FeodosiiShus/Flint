@@ -34,7 +34,7 @@ pub(super) fn render_item<T, M: IntoIterator<Item = Range<usize>>>(
         outline_item.highlight_ranges.iter().cloned(),
     );
 
-    div().child(
+    div().text_ui(cx).min_w_0().truncate().child(
         StyledText::new(outline_item.text.clone()).with_default_highlights(&text_style, highlights),
     )
 }

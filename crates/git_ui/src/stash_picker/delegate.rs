@@ -12,7 +12,6 @@ use std::sync::Arc;
 use time::{OffsetDateTime, UtcOffset};
 use time_format;
 use ui::{Divider, HighlightedLabel, KeyBinding, ListItem, ListItemSpacing, Tooltip, prelude::*};
-use ui_input::ErasedEditor;
 use util::ResultExt;
 use workspace::Workspace;
 use workspace::notifications::DetachAndPromptErr;
@@ -35,7 +34,6 @@ pub struct StashListDelegate {
     pub(super) repo: Option<Entity<Repository>>,
     workspace: WeakEntity<Workspace>,
     selected_index: usize,
-    hovered_index: Option<usize>,
     last_query: String,
     pub(super) modifiers: Modifiers,
     pub(super) focus_handle: FocusHandle,
@@ -57,7 +55,6 @@ impl StashListDelegate {
             workspace,
             all_stash_entries: None,
             selected_index: 0,
-            hovered_index: None,
             last_query: Default::default(),
             modifiers: Default::default(),
             focus_handle: cx.focus_handle(),
@@ -184,16 +181,6 @@ impl PickerDelegate for StashListDelegate {
         self.selected_index = ix;
     }
 
-    fn set_hovered_index(
-        &mut self,
-        ix: usize,
-        window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) {
-        self.hovered_index = Some(ix);
-        self.set_selected_index(ix, window, cx);
-    }
-
     fn update_matches(
         &mut self,
         query: String,
@@ -289,34 +276,6 @@ impl PickerDelegate for StashListDelegate {
         cx.emit(DismissEvent);
     }
 
-    fn render_editor(
-        &self,
-        editor: &Arc<dyn ErasedEditor>,
-        window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) -> Option<Div> {
-        Some(
-            v_flex()
-                .w_full()
-                .child(
-                    h_flex()
-                        .h(px(40.))
-                        .pl(px(14.))
-                        .pr(px(10.))
-                        .gap(px(8.))
-                        .flex_none()
-                        .overflow_hidden()
-                        .child(
-                            Icon::new(IconName::MagnifyingGlass)
-                                .size(IconSize::Medium)
-                                .color(Color::Muted),
-                        )
-                        .child(div().flex_1().min_w_0().child(editor.render(window, cx))),
-                )
-                .child(Divider::horizontal()),
-        )
-    }
-
     fn render_match(
         &self,
         ix: usize,
@@ -340,13 +299,17 @@ impl PickerDelegate for StashListDelegate {
             .child(
                 Label::new(branch_name)
                     .truncate()
-                    .color(Color::Muted)
+                    .color(Color::Placeholder)
                     .size(LabelSize::Small),
             )
-            .child(Label::new("·").color(Color::Muted).size(LabelSize::Small))
+            .child(
+                Label::new("·")
+                    .color(Color::Placeholder)
+                    .size(LabelSize::Small),
+            )
             .child(
                 Label::new(entry_match.formatted_timestamp.clone())
-                    .color(Color::Muted)
+                    .color(Color::Placeholder)
                     .size(LabelSize::Small),
             );
 
@@ -392,8 +355,9 @@ impl PickerDelegate for StashListDelegate {
                 }))
         };
 
-        let show_actions = selected || self.hovered_index == Some(ix);
+        let show_actions = selected;
         let mut item = ListItem::new(format!("stash-{ix}"))
+            .popup_row_style(ui::PopupRowStyle::Picker)
             .inset(true)
             .spacing(ListItemSpacing::Sparse)
             .toggle_state(selected)
@@ -459,8 +423,8 @@ impl PickerDelegate for StashListDelegate {
                 .child(
                     h_flex()
                         .w_full()
-                        .h(px(36.))
-                        .px(px(8.))
+                        .h(px(35.))
+                        .px(px(7.))
                         .gap(px(2.))
                         .justify_end()
                         .items_center()

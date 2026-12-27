@@ -43,15 +43,15 @@ use crate::{
 
 const KEY_CONTEXT: &str = "ShowUsagesPopup";
 
-const HEADER_HEIGHT: Pixels = px(40.);
-const HEADER_PADDING_LEFT: Pixels = px(14.);
-const HEADER_PADDING_RIGHT: Pixels = px(10.);
+const HEADER_HEIGHT: Pixels = px(39.);
+const HEADER_PADDING_LEFT: Pixels = px(13.);
+const HEADER_PADDING_RIGHT: Pixels = px(9.);
 const HEADER_GAP: Pixels = px(8.);
 const HEADER_FREE_MIN_WIDTH: Pixels = px(12.);
 const SPINNER_SLOT_SIZE: Pixels = px(16.);
 
 const TOOLBAR_HEIGHT: Pixels = px(36.);
-const TOOLBAR_PADDING: Pixels = px(10.);
+const TOOLBAR_PADDING: Pixels = px(9.);
 const TOOLBAR_GAP: Pixels = px(2.);
 const TOOLBAR_SPACER: Pixels = px(8.);
 const TOOLBAR_BUTTON_SIZE: Pixels = px(22.);
@@ -71,10 +71,10 @@ const SECTION_LINES: Pixels = px(2.);
 
 const ROW_METRICS: PopupRowMetrics = PopupRowMetrics::for_style(PopupRowStyle::Menu);
 const ROW_HEIGHT: Pixels = ui::DENSE_ROW_HEIGHT;
-const ROW_INSET: Pixels = ROW_METRICS.pill_inset_x;
 const ROW_PADDING: Pixels = ROW_METRICS.content_padding_x;
 const SELECTION_RADIUS: Pixels = ROW_METRICS.pill_radius;
-const LIST_PADDING: Pixels = px(6.);
+const LIST_PADDING_X: Pixels = px(5.);
+const LIST_PADDING_Y: Pixels = px(6.);
 const LIST_VERTICAL_CHROME: Pixels = px(12.);
 const FILE_ICON_GAP: Pixels = px(8.);
 const LINE_NUMBER_PADDING: Pixels = px(8.);
@@ -92,16 +92,16 @@ const WINDOW_MARGIN: Pixels = px(8.);
 const BORDER_WIDTH: Pixels = px(1.);
 const MIN_POPUP_WIDTH: Pixels = px(240.);
 const MAX_POPUP_WIDTH: Pixels = px(680.);
-const FOOTER_HEIGHT: Pixels = px(28.);
-const FOOTER_PADDING_X: Pixels = px(14.);
+const FOOTER_HEIGHT: Pixels = px(27.);
+const FOOTER_PADDING_X: Pixels = px(13.);
 const PREVIEW_PADDING: Pixels = px(6.);
 
 const MAX_VISIBLE_ROWS: usize = 30;
 const MAX_VISIBLE_ROWS_WITH_PREVIEW: usize = 20;
 const MIN_PREVIEW_LINES: f32 = 5.;
-const DEFAULT_PREVIEW_RATIO: f32 = 0.6;
-const MIN_PREVIEW_RATIO: f32 = 0.1;
-const MAX_PREVIEW_RATIO: f32 = 0.9;
+const DEFAULT_SOURCE_RATIO: f32 = 0.6;
+const MIN_SOURCE_RATIO: f32 = 0.1;
+const MAX_SOURCE_RATIO: f32 = 0.9;
 const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(50);
 
 const SEARCHING_TEXT: &str = "Searching…";
@@ -918,7 +918,7 @@ impl ShowUsagesPopup {
                 let list_height = (drag.start_geometry.list_height + delta.y)
                     .max(minimum_list_height)
                     .min(maximum_list_height);
-                self.state.preview_ratio = preview_ratio((split - list_height) / split);
+                self.state.source_ratio = source_ratio((split - list_height) / split);
                 if self.manual_size.is_none() {
                     self.manual_size = Some(start_bounds.size);
                 }
@@ -974,9 +974,7 @@ impl ShowUsagesPopup {
 
     fn compute_geometry(&self, window: &Window, cx: &App) -> Geometry {
         let viewport = window.viewport_size();
-        let maximum_width = (viewport.width - WINDOW_MARGIN * 2.)
-            .min(MAX_POPUP_WIDTH)
-            .max(MIN_POPUP_WIDTH);
+        let maximum_width = (viewport.width - WINDOW_MARGIN * 2.).max(MIN_POPUP_WIDTH);
         let maximum_height = (viewport.height - WINDOW_MARGIN * 2.).max(ROW_HEIGHT);
         let chrome = self.chrome_height(cx);
         let preview_shown = self.preview_shown();
@@ -985,7 +983,7 @@ impl ShowUsagesPopup {
         } else {
             Pixels::ZERO
         };
-        let ratio = preview_ratio(self.state.preview_ratio);
+        let ratio = source_ratio(self.state.source_ratio);
         let minimum_list_height = ROW_HEIGHT + LIST_VERTICAL_CHROME;
 
         if let Some(size) = self.manual_size {
@@ -1011,7 +1009,11 @@ impl ShowUsagesPopup {
             };
         }
 
-        let width = self.natural_width.min(maximum_width).max(MIN_POPUP_WIDTH);
+        let width = self
+            .natural_width
+            .min(maximum_width)
+            .min(MAX_POPUP_WIDTH)
+            .max(MIN_POPUP_WIDTH);
         let row_count = self.display_count().max(1);
         let row_limit = if preview_shown {
             MAX_VISIBLE_ROWS_WITH_PREVIEW
@@ -1053,7 +1055,7 @@ impl ShowUsagesPopup {
         let style = RowStyle::new(window, cx);
         let columns = self.measure_columns(&style, cx.theme().syntax(), window);
         let table_width =
-            ROW_INSET * 2. + ROW_PADDING * 2. + columns.file + columns.line + columns.code;
+            LIST_PADDING_X * 2. + ROW_PADDING * 2. + columns.file + columns.line + columns.code;
         let content_width = table_width
             .max(self.measure_header(&style, window))
             .max(self.measure_toolbar(&style, window));
@@ -1487,8 +1489,8 @@ impl ShowUsagesPopup {
                 v_flex()
                     .size_full()
                     .min_w_0()
-                    .px(LIST_PADDING)
-                    .py(LIST_PADDING)
+                    .px(LIST_PADDING_X)
+                    .py(LIST_PADDING_Y)
                     .child(
                         uniform_list(
                             "show-usages-list",
@@ -1515,7 +1517,7 @@ impl ShowUsagesPopup {
             .debug_selector(|| "show-usages-speed-search".into())
             .absolute()
             .top(SPEED_SEARCH_OFFSET)
-            .left(ROW_INSET)
+            .left(LIST_PADDING_X)
             .h(SPEED_SEARCH_HEIGHT)
             .gap(SPEED_SEARCH_GAP)
             .px(SPEED_SEARCH_PADDING)
@@ -1806,7 +1808,7 @@ impl Render for ShowUsagesPopup {
                         .flex_none()
                         .w_full()
                         .h(geometry.preview_height)
-                        .px(LIST_PADDING)
+                        .px(LIST_PADDING_X)
                         .pb(PREVIEW_PADDING)
                         .overflow_hidden()
                         .child(preview_element),
@@ -1826,11 +1828,11 @@ fn min_preview_height(cx: &App) -> Pixels {
     settings.buffer_font_size(cx) * settings.line_height() * MIN_PREVIEW_LINES + PREVIEW_PADDING
 }
 
-fn preview_ratio(value: f32) -> f32 {
+fn source_ratio(value: f32) -> f32 {
     if value.is_finite() {
-        value.clamp(MIN_PREVIEW_RATIO, MAX_PREVIEW_RATIO)
+        value.clamp(MIN_SOURCE_RATIO, MAX_SOURCE_RATIO)
     } else {
-        DEFAULT_PREVIEW_RATIO
+        DEFAULT_SOURCE_RATIO
     }
 }
 

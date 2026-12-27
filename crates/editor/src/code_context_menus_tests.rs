@@ -32,6 +32,16 @@ fn completion_capabilities() -> lsp::ServerCapabilities {
     }
 }
 
+fn completion_labels(menu: &CompletionsMenu) -> Vec<String> {
+    let entries = menu.entries.borrow();
+    let completions = menu.completions.borrow();
+    entries
+        .iter()
+        .filter_map(|entry| entry.as_match())
+        .map(|mat| completions[mat.candidate_id].label.text.clone())
+        .collect()
+}
+
 #[gpui::test]
 async fn loading_placeholder_renders_and_handles_keys(cx: &mut TestAppContext) {
     init_test(cx, |settings| {
@@ -83,8 +93,9 @@ async fn loading_placeholder_renders_and_handles_keys(cx: &mut TestAppContext) {
     );
     cx.simulate_keystrokes("enter");
     cx.update_editor(|editor, _, _| assert!(!editor.context_menu_visible()));
-    cx.assert_editor_state("ˇ");
+    cx.assert_editor_state("\nˇ");
 
+    cx.set_state("ˇ");
     cx.dispatch_action(ShowCompletions);
     cx.background_executor
         .advance_clock(Duration::from_millis(250));
@@ -139,8 +150,9 @@ async fn no_suggestions_placeholder_renders_and_handles_keys(cx: &mut TestAppCon
     );
     cx.simulate_keystrokes("enter");
     cx.update_editor(|editor, _, _| assert!(!editor.context_menu_visible()));
-    cx.assert_editor_state("ˇ");
+    cx.assert_editor_state("\nˇ");
 
+    cx.set_state("ˇ");
     cx.dispatch_action(ShowCompletions);
     cx.run_until_parked();
     cx.condition(|editor, _| editor.context_menu_visible())
@@ -165,6 +177,159 @@ fn colored() -> HighlightStyle {
         fade_out: Some(0.5),
         ..Default::default()
     }
+}
+
+#[gpui::test]
+async fn typing_before_the_slow_server_answers_opens_filtered_completions(cx: &mut TestAppContext) {
+    init_test(cx, |settings| {
+        settings.defaults.show_completion_documentation = Some(true);
+        settings.defaults.completions = Some(CompletionSettingsContent {
+            words: Some(WordsCompletionMode::Disabled),
+            ..Default::default()
+        });
+    });
+    let mut cx = EditorLspTestContext::new_rust(completion_capabilities(), cx).await;
+    bind_default_keymap(&mut cx);
+    let _completion_requests =
+        cx.set_request_handler::<lsp::request::Completion, _, _>(move |_, _, cx| async move {
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+            Ok(Some(lsp::CompletionResponse::Array(vec![
+                lsp::CompletionItem {
+                    label: "abc".into(),
+                    ..Default::default()
+                },
+                lsp::CompletionItem {
+                    label: "xyz".into(),
+                    ..Default::default()
+                },
+            ])))
+        });
+
+    cx.set_state("ˇ");
+    cx.dispatch_action(ShowCompletions);
+    cx.background_executor
+        .advance_clock(Duration::from_millis(250));
+    cx.run_until_parked();
+    cx.condition(|editor, _| editor.context_menu_visible())
+        .await;
+    draw_window(&mut cx);
+    assert!(cx.debug_bounds("completion-placeholder-loading").is_some());
+
+    cx.simulate_input("ab");
+    cx.background_executor
+        .advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+    draw_window(&mut cx);
+    cx.editor(|editor, _, _| {
+        let open_menu = editor.context_menu().borrow();
+        let Some(CodeContextMenu::Completions(menu)) = open_menu.as_ref() else {
+            panic!("the completion menu should be open");
+        };
+        assert_eq!(completion_labels(menu), vec!["abc".to_string()]);
+    });
+    assert!(
+        cx.debug_bounds("completion-placeholder-loading").is_none(),
+        "the loading row goes away once results arrive"
+    );
+}
+
+#[gpui::test]
+async fn typing_after_no_suggestions_shows_a_fitting_answer(cx: &mut TestAppContext) {
+    init_test(cx, |settings| {
+        settings.defaults.show_completion_documentation = Some(true);
+        settings.defaults.completions = Some(CompletionSettingsContent {
+            words: Some(WordsCompletionMode::Disabled),
+            ..Default::default()
+        });
+    });
+    let mut cx = EditorLspTestContext::new_rust(completion_capabilities(), cx).await;
+    bind_default_keymap(&mut cx);
+    let _completion_requests =
+        cx.set_request_handler::<lsp::request::Completion, _, _>(move |_, params, _| async move {
+            if params.text_document_position.position.character == 0 {
+                Ok(Some(lsp::CompletionResponse::Array(Vec::new())))
+            } else {
+                Ok(Some(lsp::CompletionResponse::Array(vec![
+                    lsp::CompletionItem {
+                        label: "ab_comp".into(),
+                        ..Default::default()
+                    },
+                ])))
+            }
+        });
+
+    cx.set_state("ˇ");
+    cx.dispatch_action(ShowCompletions);
+    cx.run_until_parked();
+    cx.condition(|editor, _| editor.context_menu_visible())
+        .await;
+    draw_window(&mut cx);
+    assert!(
+        cx.debug_bounds("completion-placeholder-no-suggestions")
+            .is_some()
+    );
+
+    cx.simulate_input("ab");
+    cx.run_until_parked();
+    draw_window(&mut cx);
+    cx.editor(|editor, _, _| {
+        let open_menu = editor.context_menu().borrow();
+        let Some(CodeContextMenu::Completions(menu)) = open_menu.as_ref() else {
+            panic!("the completion menu should be open");
+        };
+        assert_eq!(
+            completion_labels(menu),
+            vec!["ab_comp".to_string()],
+            "typing after no suggestions asks again and shows what fits"
+        );
+    });
+    assert!(
+        cx.debug_bounds("completion-placeholder-no-suggestions")
+            .is_none()
+    );
+}
+
+#[gpui::test]
+async fn placeholder_arrows_and_enter_go_to_the_editor(cx: &mut TestAppContext) {
+    init_test(cx, |settings| {
+        settings.defaults.completions = Some(CompletionSettingsContent {
+            words: Some(WordsCompletionMode::Disabled),
+            ..Default::default()
+        });
+    });
+    let mut cx = EditorLspTestContext::new_rust(completion_capabilities(), cx).await;
+    bind_default_keymap(&mut cx);
+    let _completion_requests =
+        cx.set_request_handler::<lsp::request::Completion, _, _>(move |_, _, cx| async move {
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+            Ok(Some(lsp::CompletionResponse::Array(Vec::new())))
+        });
+
+    cx.set_state("oneˇ\ntwo\n");
+    cx.dispatch_action(ShowCompletions);
+    cx.background_executor
+        .advance_clock(Duration::from_millis(250));
+    cx.run_until_parked();
+    cx.condition(|editor, _| editor.context_menu_visible())
+        .await;
+    draw_window(&mut cx);
+    cx.simulate_keystrokes("down");
+    cx.assert_editor_state("one\ntwoˇ\n");
+
+    cx.set_state("oneˇ\ntwo\n");
+    cx.dispatch_action(ShowCompletions);
+    cx.background_executor
+        .advance_clock(Duration::from_millis(250));
+    cx.run_until_parked();
+    cx.condition(|editor, _| editor.context_menu_visible())
+        .await;
+    draw_window(&mut cx);
+    cx.simulate_keystrokes("enter");
+    cx.assert_editor_state("one\nˇ\ntwo\n");
 }
 
 #[test]

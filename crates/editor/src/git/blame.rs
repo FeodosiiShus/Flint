@@ -13,7 +13,7 @@ use git::{
     repository::RepoPath,
 };
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Hsla, Pixels, ScrollHandle, SharedString,
+    AnyElement, App, AppContext as _, Context, Entity, Pixels, ScrollHandle, SharedString,
     Subscription, Task, TextStyle, WeakEntity, Window,
 };
 use itertools::Itertools;
@@ -127,7 +127,9 @@ pub trait BlameRenderer {
         _: WeakEntity<Workspace>,
         _: Entity<Editor>,
         _: usize,
-        _: Hsla,
+        _: bool,
+        _: bool,
+        _: bool,
         window: &mut Window,
         _: &mut App,
     ) -> Option<AnyElement>;
@@ -188,7 +190,9 @@ impl BlameRenderer for () {
         _: WeakEntity<Workspace>,
         _: Entity<Editor>,
         _: usize,
-        _: Hsla,
+        _: bool,
+        _: bool,
+        _: bool,
         _: &mut Window,
         _: &mut App,
     ) -> Option<AnyElement> {

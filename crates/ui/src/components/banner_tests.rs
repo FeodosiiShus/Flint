@@ -1,5 +1,5 @@
 use super::*;
-use crate::{GLASS_RADIUS_MEDIUM, danger_color};
+use crate::{GLASS_RADIUS_MEDIUM, danger_color, waiting_color};
 use gpui::{Bounds, Hsla, Quad, TestAppContext, VisualTestContext};
 use settings::UiDensity;
 
@@ -76,7 +76,7 @@ fn a_banner_is_filled_with_10_percent_of_the_colour_of_its_severity(cx: &mut Tes
     let expected: [(Severity, fn(&App) -> Hsla); 4] = [
         (Severity::Info, |cx| cx.theme().colors().text_accent),
         (Severity::Success, |cx| cx.theme().status().success),
-        (Severity::Warning, |cx| cx.theme().status().warning),
+        (Severity::Warning, |cx| waiting_color(cx).color(cx)),
         (Severity::Error, danger_color),
     ];
     for (severity, color) in expected {

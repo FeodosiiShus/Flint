@@ -89,7 +89,7 @@ impl RenderOnce for EnumVariantDropdown {
 
         let menu_key = (
             self.id.clone(),
-            SharedString::from(format!("menu-{selected_index}")),
+            SharedString::new_static(current_value_label),
         );
         let menu = window.use_keyed_state(menu_key, cx, move |window, cx| {
             ContextMenu::new(window, cx, move |mut menu, _, _| {

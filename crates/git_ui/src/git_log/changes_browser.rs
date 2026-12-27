@@ -16,23 +16,24 @@ use git::repository::{CommitData, RepoPath};
 use git::status::{TreeDiff, TreeDiffStatus};
 use gpui::{
     Anchor, AnyElement, AnyWindowHandle, App, AsyncApp, ClickEvent, Context, DismissEvent, Entity,
-    EventEmitter, FocusHandle, Focusable, MouseDownEvent, Pixels, Point, ScrollStrategy,
-    SharedString, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, actions,
-    anchored, deferred, px, uniform_list,
+    EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, Point,
+    ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
+    actions, anchored, deferred, px, uniform_list,
 };
 use project::git_store::{CommitDataState, Repository};
 use ui::{
-    ContextMenu, IconButton, IconButtonShape, ListItem, LoadingGate, PopoverMenu, Tooltip,
-    prelude::*,
+    ButtonLink, ContextMenu, IconButton, IconButtonShape, ListItem, LoadingGate, PopoverMenu,
+    Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::Workspace;
 
+pub(crate) use self::model::ChangeKind;
 use self::model::{
-    Change, ChangeKind, ChangesData, ChangesState, CommitChanges, NodeKind, StatusAction, TreeNode,
-    TreeRow, affected_paths, all_container_ids, ancestors_of, build_tree, changes_state,
-    default_expanded, find_node, flatten, ids_of_changes, ids_of_path, merge_parent_changes,
-    parent_label, status_text,
+    Change, ChangesData, ChangesState, CommitChanges, NodeKind, StatusAction, TreeNode, TreeRow,
+    affected_paths, all_container_ids, ancestors_of, build_tree, changes_state, default_expanded,
+    find_node, flatten, ids_of_changes, ids_of_path, merge_parent_changes, parent_label,
+    status_text,
 };
 use super::properties::{LogAppProperties, LogTabProperties};
 use crate::commit_view::CommitView;
@@ -869,7 +870,9 @@ impl ChangesBrowser {
                             IconName::GeneralShow,
                         )
                         .shape(IconButtonShape::Square)
-                        .icon_size(IconSize::Medium),
+                        .icon_size(IconSize::Medium)
+                        .icon_color(Color::Muted)
+                        .selected_icon_color(Color::Default),
                         Tooltip::text("View Options"),
                     )
                     .menu(move |window, cx| {
@@ -929,11 +932,12 @@ impl ChangesBrowser {
             !self.tab_properties.filters.paths.is_empty(),
         )?;
         let link = status.link.map(|(text, action)| {
-            div()
-                .id("git-log-changes-status-link")
-                .cursor_pointer()
-                .child(Label::new(text).color(Color::Accent))
-                .on_click(cx.listener(move |this, _, _, cx| this.run_status_action(action, cx)))
+            let browser = cx.weak_entity();
+            ButtonLink::action("git-log-changes-status-link", text, move |_, _, cx| {
+                browser
+                    .update(cx, |this, cx| this.run_status_action(action, cx))
+                    .ok();
+            })
         });
         Some(
             v_flex()
@@ -992,20 +996,30 @@ impl ChangesBrowser {
     fn render_rows(
         &mut self,
         range: Range<usize>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         range
             .filter_map(|index| {
                 self.rows
                     .get(index)
-                    .map(|row| self.render_row(index, row, cx))
+                    .map(|row| self.render_row(index, row, window, cx))
             })
             .collect()
     }
 
-    fn render_row(&self, index: usize, row: &TreeRow, cx: &Context<Self>) -> AnyElement {
+    fn render_row(
+        &self,
+        index: usize,
+        row: &TreeRow,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let selected = self.selection.contains(&row.id);
+        let keyboard_focus = self.selection.last().is_some_and(|lead| lead == &row.id)
+            && self.focus_handle.contains_focused(window, cx)
+            && window.last_input_was_keyboard();
+        let grouped = self.app_properties.changes_group_by_directory;
         let (icon, label, extra) = match &row.kind {
             NodeKind::Directory { label, .. } => (
                 Some(
@@ -1021,18 +1035,13 @@ impl ChangesBrowser {
                 name,
                 parent_path,
             } => (
-                Some(
-                    FileIcons::get_icon(Path::new(change.path.as_unix_str()), cx)
-                        .map(Icon::from_path)
-                        .unwrap_or_else(|| Icon::new(IconName::File))
-                        .size(IconSize::Medium),
-                ),
+                Some(file_icon(&change.path, cx).size(IconSize::Medium)),
                 Label::new(name.clone())
                     .single_line()
-                    .color(change_color(change.kind)),
-                parent_path
-                    .as_ref()
-                    .map(|path| SharedString::from(format!(" \u{2009}{path}"))),
+                    .color(change_color(change.kind))
+                    .truncate()
+                    .flex_none(),
+                parent_path.clone(),
             ),
             NodeKind::Tag { label, .. } => (
                 None,
@@ -1040,15 +1049,16 @@ impl ChangesBrowser {
                 row.count_text.clone(),
             ),
         };
-        let click_id = row.id.clone();
-        let secondary_id = row.id.clone();
+        let left_id = row.id.clone();
+        let right_id = row.id.clone();
         let toggle_id = row.id.clone();
         let expanded = row.expanded;
         let item = ListItem::dense(("git-log-changes-item", index))
             .indent_level(row.depth)
             .toggle(row.has_children.then_some(row.expanded))
-            .when(!row.has_children, |this| this.leaf())
+            .when(grouped && !row.has_children, |this| this.leaf())
             .toggle_state(selected)
+            .focused(keyboard_focus)
             .when_some(icon, |this, icon| this.start_slot(icon))
             .child(label)
             .when_some(extra, |this, text| {
@@ -1056,7 +1066,8 @@ impl ChangesBrowser {
                     Label::new(text)
                         .size(LabelSize::Small)
                         .single_line()
-                        .color(Color::Placeholder),
+                        .color(Color::Placeholder)
+                        .truncate(),
                 )
             })
             .when(row.has_children, |this| {
@@ -1064,15 +1075,7 @@ impl ChangesBrowser {
                     cx.stop_propagation();
                     this.set_node_expanded(&toggle_id, !expanded, cx);
                 }))
-            })
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.row_click(&click_id, event, window, cx)
-            }))
-            .on_secondary_mouse_down(cx.listener(
-                move |this, event: &MouseDownEvent, window, cx| {
-                    this.row_secondary_mouse_down(&secondary_id, event, window, cx)
-                },
-            ));
+            });
         div()
             .id(("git-log-changes-row", index))
             .debug_selector(|| match &row.kind {
@@ -1084,29 +1087,36 @@ impl ChangesBrowser {
                 }
             })
             .w_full()
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.row_mouse_down(&left_id, event, window, cx)
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.row_secondary_mouse_down(&right_id, event, window, cx)
+                }),
+            )
             .child(item)
             .into_any_element()
     }
-
-    fn row_click(
-        &mut self,
-        id: &SharedString,
-        event: &ClickEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let ClickEvent::Mouse(mouse) = event {
-            self.row_mouse_down(id, &mouse.down, window, cx);
-        }
-    }
 }
 
-fn change_color(kind: ChangeKind) -> Color {
+pub(crate) fn change_color(kind: ChangeKind) -> Color {
     match kind {
         ChangeKind::Added => Color::VersionControlAdded,
         ChangeKind::Modified => Color::VersionControlModified,
         ChangeKind::Deleted => Color::VersionControlDeleted,
     }
+}
+
+pub(crate) fn file_icon(path: &RepoPath, cx: &App) -> Icon {
+    FileIcons::get_icon(Path::new(path.as_unix_str()), cx)
+        .map(Icon::from_path)
+        .unwrap_or_else(|| Icon::new(IconName::File))
 }
 
 fn toolbar_button(
@@ -1126,6 +1136,8 @@ fn toolbar_button(
             IconButton::new(id, icon)
                 .shape(IconButtonShape::Square)
                 .icon_size(IconSize::Medium)
+                .icon_color(Color::Muted)
+                .selected_icon_color(Color::Default)
                 .toggle_state(toggled)
                 .disabled(disabled)
                 .tooltip(Tooltip::text(tooltip))
@@ -1288,11 +1300,9 @@ impl Focusable for ChangesBrowser {
 
 impl Render for ChangesBrowser {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors();
         v_flex()
             .key_context(KEY_CONTEXT)
             .size_full()
-            .bg(colors.editor_background)
             .on_action(cx.listener(|this, _: &ShowDiff, window, cx| this.show_diff(window, cx)))
             .on_action(
                 cx.listener(|this, _: &ShowHistory, window, cx| this.show_history(window, cx)),

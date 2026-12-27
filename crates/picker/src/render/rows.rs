@@ -186,12 +186,16 @@ impl<D: PickerDelegate> Picker<D> {
             ListSizingBehavior::Infer
         };
         let border = self.surface_border();
-        let padding_top = if self.shell_style {
+        let padding_top = if self.without_list_padding {
+            gpui::px(0.)
+        } else if self.shell_style {
             SHELL_LIST_PADDING
         } else {
             PICKER_LIST_PADDING
         };
-        let padding_bottom = if self.shell_style {
+        let padding_bottom = if self.without_list_padding {
+            gpui::px(0.)
+        } else if self.shell_style {
             SHELL_LIST_PADDING
         } else if rows_touch_border {
             PICKER_LIST_PADDING - border

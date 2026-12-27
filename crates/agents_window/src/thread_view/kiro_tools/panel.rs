@@ -2,47 +2,63 @@ use gpui::{AnyElement, Context};
 use ui::{GLASS_RADIUS_SMALL, IconButton, Spinner, Tooltip, prelude::*};
 
 use super::super::composer::ComposerArea;
-use super::super::kiro_panel::muted;
+use super::super::kiro_panel::{foot, muted};
 use super::super::named;
 use crate::thread::ThreadEntry;
 
 const REWIND_PREVIEW_CHARS: usize = 120;
 
 impl ComposerArea {
-    pub(crate) fn render_kiro_knowledge(&self, cx: &Context<Self>) -> AnyElement {
+    pub(crate) fn render_kiro_knowledge(
+        &self,
+        cx: &Context<Self>,
+    ) -> (AnyElement, Option<AnyElement>) {
         let Some(kiro) = self.thread.read(cx).kiro() else {
-            return div().into_any_element();
+            return (div().into_any_element(), None);
         };
         let mut rows: Vec<AnyElement> = Vec::new();
         match &kiro.knowledge {
             None if self.harness_panel_loading.placeholder_visible() => rows.push(
                 h_flex()
                     .w_full()
-                    .h(px(24.))
+                    .min_w_0()
+                    .h(px(28.))
                     .px(px(8.))
                     .gap(px(8.))
                     .child(
-                        Spinner::new("kiro-knowledge-spinner")
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
+                        div()
+                            .size(px(16.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Spinner::new("kiro-knowledge-spinner")
+                                    .size(IconSize::Small)
+                                    .color(Color::Muted),
+                            ),
                     )
                     .child(
                         Label::new("Loading the knowledge bases…")
                             .size(LabelSize::Small)
-                            .color(Color::Placeholder),
+                            .color(Color::Placeholder)
+                            .truncate(),
                     )
                     .into_any_element(),
             ),
             None => {}
             Some(Err(error)) => rows.push(
-                div()
+                h_flex()
                     .debug_selector(|| "kiro-knowledge-error".into())
-                    .h(px(24.))
+                    .w_full()
+                    .min_w_0()
+                    .h(px(28.))
                     .px(px(8.))
                     .child(
                         Label::new(error.clone())
                             .size(LabelSize::Small)
-                            .color(Color::Custom(ui::danger_color(cx))),
+                            .color(Color::Custom(ui::danger_color(cx)))
+                            .truncate(),
                     )
                     .into_any_element(),
             ),
@@ -64,7 +80,7 @@ impl ComposerArea {
                             .children(entry.detail.clone().map(|detail| {
                                 Label::new(detail)
                                     .size(LabelSize::Small)
-                                    .color(Color::Muted)
+                                    .color(Color::Placeholder)
                                     .truncate()
                             }))
                             .child(div().flex_1())
@@ -86,14 +102,10 @@ impl ComposerArea {
                 }
             }
         }
-        rows.push(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .flex_wrap()
-                .gap(px(8.))
-                .pt(px(8.))
-                .child(named(
+        (
+            v_flex().w_full().children(rows).into_any_element(),
+            Some(foot(vec![
+                named(
                     "kiro-knowledge-add",
                     Button::new("kiro-knowledge-add", "Add…")
                         .style(ButtonStyle::Ghost)
@@ -102,8 +114,9 @@ impl ComposerArea {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.prefill_composer("/knowledge add ", window, cx)
                         })),
-                ))
-                .child(named(
+                )
+                .into_any_element(),
+                named(
                     "kiro-knowledge-clear",
                     Button::new("kiro-knowledge-clear", "Clear all")
                         .style(ButtonStyle::Ghost)
@@ -113,27 +126,16 @@ impl ComposerArea {
                                 thread.run_kiro_knowledge_command("clear", cx)
                             })
                         })),
-                ))
-                .child(named(
-                    "kiro-knowledge-refresh",
-                    Button::new("kiro-knowledge-refresh", "Refresh")
-                        .style(ButtonStyle::Ghost)
-                        .size(ButtonSize::Default)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.thread
-                                .update(cx, |thread, cx| thread.refresh_kiro_knowledge(cx))
-                        })),
-                ))
+                )
                 .into_any_element(),
-        );
-        v_flex()
-            .w_full()
-            .gap(px(2.))
-            .children(rows)
-            .into_any_element()
+            ])),
+        )
     }
 
-    pub(crate) fn render_kiro_rewind(&self, cx: &Context<Self>) -> AnyElement {
+    pub(crate) fn render_kiro_rewind(
+        &self,
+        cx: &Context<Self>,
+    ) -> (AnyElement, Option<AnyElement>) {
         let thread = self.thread.read(cx);
         let mut rows: Vec<AnyElement> = Vec::new();
         let turns: Vec<(usize, SharedString, bool)> = thread
@@ -156,7 +158,7 @@ impl ComposerArea {
                 h_flex()
                     .w_full()
                     .min_w_0()
-                    .min_h(px(24.))
+                    .h(px(24.))
                     .px(px(8.))
                     .gap(px(8.))
                     .rounded(GLASS_RADIUS_SMALL)
@@ -164,7 +166,7 @@ impl ComposerArea {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Label::new(preview).size(LabelSize::Small).truncate()),
+                            .child(Label::new(preview).truncate()),
                     )
                     .child(named(
                         format!("kiro-rewind-{index}"),
@@ -184,43 +186,39 @@ impl ComposerArea {
             );
         }
         let running = thread.status.is_running();
-        rows.push(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .flex_wrap()
-                .gap(px(8.))
-                .pt(px(8.))
-                .child(named(
-                    "kiro-new-session",
-                    Button::new("kiro-new-session", "New session")
+        let mut foot_items = vec![
+            named(
+                "kiro-new-session",
+                Button::new("kiro-new-session", "New session")
+                    .style(ButtonStyle::Ghost)
+                    .size(ButtonSize::Default)
+                    .disabled(running)
+                    .tooltip(Tooltip::text("Clear the conversation, as /clear does"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.thread
+                            .update(cx, |thread, cx| thread.new_conversation(cx))
+                    })),
+            )
+            .into_any_element(),
+        ];
+        if thread.can_resume() {
+            foot_items.push(
+                named(
+                    "kiro-past-sessions",
+                    Button::new("kiro-past-sessions", "Past sessions…")
                         .style(ButtonStyle::Ghost)
                         .size(ButtonSize::Default)
                         .disabled(running)
-                        .tooltip(Tooltip::text("Clear the conversation, as /clear does"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.thread
-                                .update(cx, |thread, cx| thread.new_conversation(cx))
-                        })),
-                ))
-                .when(thread.can_resume(), |row| {
-                    row.child(named(
-                        "kiro-past-sessions",
-                        Button::new("kiro-past-sessions", "Past sessions…")
-                            .style(ButtonStyle::Ghost)
-                            .size(ButtonSize::Default)
-                            .disabled(running)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.history_menu.show(window, cx)
-                            })),
-                    ))
-                })
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.history_menu.show(window, cx)),
+                        ),
+                )
                 .into_any_element(),
-        );
-        v_flex()
-            .w_full()
-            .gap(px(2.))
-            .children(rows)
-            .into_any_element()
+            );
+        }
+        (
+            v_flex().w_full().children(rows).into_any_element(),
+            Some(foot(foot_items)),
+        )
     }
 }

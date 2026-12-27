@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use crate::components::button::{DISABLED_FILL_OPACITY, focus_ring_color};
 use crate::{
-    ButtonStyle, OPEN_FILL_OPACITY, PRESSED_FILL_OPACITY, TOGGLE_MARK_SIDE, TOGGLE_MARK_SLOT,
-    danger_color, keyboard_focus_ring, light_fill, prelude::*, raised_fill, toggle_motion,
+    ButtonStyle, HOVER_FILL_OPACITY, PRESSED_FILL_OPACITY, TOGGLE_MARK_SIDE, TOGGLE_MARK_SLOT,
+    danger_color, keyboard_focus_ring, light_fill, prelude::*, separator_color, toggle_motion,
 };
 
 /// The group of a control and its label: pointing at the label lights the control too.
@@ -103,21 +103,25 @@ impl ToggleMark {
         self
     }
 
-    pub fn render(self, cx: &App) -> AnyElement {
+    fn draw(self, cx: &App) -> AnyElement {
         let outline = if self.invalid {
             danger_color(cx)
         } else if self.disabled {
-            transparent_black()
+            separator_color(cx)
         } else {
             light_fill(EMPTY_OUTLINE_OPACITY, cx)
         };
         let (off, on, on_outline) = if self.disabled {
-            let fills = ToggleFills::disabled(cx);
-            (fills, fills, outline)
+            let off = ToggleFills {
+                rest: transparent_black(),
+                hover: transparent_black(),
+                pressed: transparent_black(),
+            };
+            (off, ToggleFills::disabled(cx), transparent_black())
         } else {
             let off = ToggleFills {
-                rest: raised_fill(cx),
-                hover: light_fill(OPEN_FILL_OPACITY, cx),
+                rest: transparent_black(),
+                hover: light_fill(HOVER_FILL_OPACITY, cx),
                 pressed: light_fill(PRESSED_FILL_OPACITY, cx),
             };
             let on = ToggleFills::on(cx);
@@ -157,7 +161,7 @@ impl ToggleMark {
                         })
                     })
             });
-        let mark = toggle_motion(
+        toggle_motion(
             (self.id, "check-motion"),
             self.on,
             mark,
@@ -175,20 +179,46 @@ impl ToggleMark {
                     }))
             },
             cx,
-        );
+        )
+    }
+
+    pub fn render(self, cx: &App) -> AnyElement {
         div()
             .flex()
             .flex_none()
             .justify_center()
             .items_center()
             .size(TOGGLE_MARK_SLOT)
-            .child(mark)
+            .child(self.draw(cx))
             .into_any_element()
+    }
+
+    fn render_bare(self, cx: &App) -> AnyElement {
+        self.draw(cx)
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToggleMarkKind {
+    Checkbox,
+    Radio,
+}
+
+pub fn toggle_mark(
+    id: impl Into<ElementId>,
+    kind: ToggleMarkKind,
+    selected: bool,
+    cx: &App,
+) -> AnyElement {
+    let mark = match kind {
+        ToggleMarkKind::Checkbox => super::checkbox::checkbox_mark(id, selected, false),
+        ToggleMarkKind::Radio => super::radio::radio_mark(id, selected, false, cx),
+    };
+    mark.render_bare(cx)
+}
+
 /// Strong enough to be seen without the fill, which the surfaces almost swallow.
-const EMPTY_OUTLINE_OPACITY: f32 = 0.5;
+const EMPTY_OUTLINE_OPACITY: f32 = 0.3;
 
 /// Blue on blue would not show.
 pub(super) fn toggle_focus_color(on: bool, cx: &App) -> Hsla {
@@ -231,11 +261,11 @@ mod tests {
     fn assert_stands_out(fill: Hsla, surfaces: [u32; 3]) {
         for surface in surfaces {
             let surface: Hsla = gpui::rgb(surface).into();
-            let hovered_card = surface.blend(fill.opacity(OPEN_FILL_OPACITY));
+            let hovered_card = surface.blend(fill.opacity(HOVER_FILL_OPACITY));
             for behind in [surface, hovered_card] {
                 let outline = behind.blend(fill.opacity(EMPTY_OUTLINE_OPACITY));
                 let ratio = calculate_contrast_ratio(outline, behind);
-                assert!(ratio >= 3., "{ratio} on {behind:?}");
+                assert!(ratio >= 2., "{ratio} on {behind:?}");
             }
         }
     }

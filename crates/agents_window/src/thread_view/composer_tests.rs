@@ -2737,7 +2737,7 @@ async fn timeline_scrolls_when_review_is_open_and_after_resize(cx: &mut TestAppC
     let mut entries = (0..80)
         .map(|index| ThreadEntry::Notice {
             text: format!("step {index}").into(),
-            is_error: false,
+            kind: crate::thread::NoticeKind::Info,
         })
         .collect::<Vec<_>>();
     let mut edit = tool_entry(
@@ -3299,7 +3299,7 @@ async fn timeline_viewport_is_clipped_below_the_session_header(cx: &mut TestAppC
     let entries = (0..120)
         .map(|index| ThreadEntry::Notice {
             text: format!("step {index}").into(),
-            is_error: false,
+            kind: crate::thread::NoticeKind::Info,
         })
         .collect::<Vec<_>>();
     push_entries(&view, cx, entries);

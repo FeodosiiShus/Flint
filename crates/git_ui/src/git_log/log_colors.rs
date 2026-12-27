@@ -7,7 +7,15 @@ pub(crate) fn hovered_background_over(background: Hsla, cx: &App) -> Hsla {
 }
 
 pub(crate) fn current_branch_background(cx: &App) -> Hsla {
-    cx.theme().colors().element_selected
+    let colors = cx.theme().colors();
+    let opacity = if cx.theme().appearance().is_light() {
+        0.12
+    } else {
+        0.14
+    };
+    colors
+        .editor_background
+        .blend(colors.text_accent.opacity(opacity))
 }
 
 pub(crate) fn unmatched_foreground(cx: &App) -> Hsla {

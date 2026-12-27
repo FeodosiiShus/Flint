@@ -12809,7 +12809,7 @@ async fn test_delete_prompt_escapes_markdown_in_file_name(cx: &mut gpui::TestApp
 
     assert_eq!(
         message,
-        "Are you sure you want to permanently delete `__somefile__`?"
+        "Are you sure you want to permanently delete “__somefile__”?"
     );
 }
 
@@ -12848,7 +12848,7 @@ async fn test_restore_file_prompt_escapes_markdown_in_file_name(cx: &mut gpui::T
         .pending_prompt()
         .expect("restore should show a confirmation prompt");
 
-    assert_eq!(message, "Discard changes to `__init__.py`?");
+    assert_eq!(message, "Discard changes to “__init__.py”?");
 }
 
 #[gpui::test]
@@ -14627,16 +14627,19 @@ async fn test_project_panel_colors_files_by_local_changes_even_when_diffing_agai
     let mut statuses = Vec::new();
     panel.update_in(cx, |panel, window, cx| {
         panel.for_each_visible_entry(0..10, window, cx, &mut |_, details, _, _| {
-            statuses.push((details.filename.clone(), details.git_status.count));
+            statuses.push((
+                details.filename.clone(),
+                details.git_indicator.map(|(label, _)| label),
+            ));
         });
     });
     assert_eq!(
         statuses,
         [
-            ("root".to_string(), 1),
-            (".git".to_string(), 0),
-            ("changed.txt".to_string(), 1),
-            ("committed.txt".to_string(), 0),
+            ("root".to_string(), Some("M")),
+            (".git".to_string(), None),
+            ("changed.txt".to_string(), Some("M")),
+            ("committed.txt".to_string(), None),
         ],
         "the Project panel shows local changes against HEAD, like IntelliJ's Project view"
     );

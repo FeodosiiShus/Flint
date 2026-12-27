@@ -1,4 +1,4 @@
-use gpui::{Div, ElementId, StyledText};
+use gpui::{Div, ElementId, StyledText, TextStyle};
 use language::HighlightId;
 use theme_settings::ThemeSettings;
 use ui::{
@@ -79,27 +79,48 @@ pub(crate) fn field_between_lines_card(cx: &App) -> Div {
         .py(FIELD_PADDING_Y)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FieldBetweenLinesFont {
+    Ui,
+    Code,
+}
+
+fn field_between_lines_text_style(
+    cx: &App,
+    font: FieldBetweenLinesFont,
+    font_size: Pixels,
+    line_height: Pixels,
+    color: Hsla,
+) -> TextStyle {
+    let settings = ThemeSettings::get_global(cx);
+    let font = match font {
+        FieldBetweenLinesFont::Ui => &settings.ui_font,
+        FieldBetweenLinesFont::Code => &settings.buffer_font,
+    };
+    TextStyle {
+        font_family: font.family.clone(),
+        font_features: font.features.clone(),
+        font_fallbacks: font.fallbacks.clone(),
+        font_size: font_size.into(),
+        font_weight: font.weight,
+        font_style: FontStyle::Normal,
+        line_height: line_height.into(),
+        color,
+        ..Default::default()
+    }
+}
+
 pub(crate) fn field_between_lines_style(
     cx: &App,
     editor_style: &EditorStyle,
     text_color: Hsla,
+    font: FieldBetweenLinesFont,
 ) -> EditorStyle {
-    let settings = ThemeSettings::get_global(cx);
     let font_size = TextSize::Default.pixels(cx);
     EditorStyle {
         background: cx.theme().system().transparent,
         local_player: editor_style.local_player,
-        text: TextStyle {
-            font_family: settings.ui_font.family.clone(),
-            font_features: settings.ui_font.features.clone(),
-            font_fallbacks: settings.ui_font.fallbacks.clone(),
-            font_size: font_size.into(),
-            font_weight: settings.ui_font.weight,
-            font_style: FontStyle::Normal,
-            line_height: (font_size + px(7.)).into(),
-            color: text_color,
-            ..Default::default()
-        },
+        text: field_between_lines_text_style(cx, font, font_size, font_size + px(7.), text_color),
         syntax: editor_style.syntax.clone(),
         status: editor_style.status.clone(),
         scrollbar_width: editor_style.scrollbar_width,
@@ -291,7 +312,13 @@ impl Editor {
         let field_line_count =
             input.update(cx, |input, cx| input.max_point(cx).row().0 as usize + 1);
         let preview_height = rendered.as_ref().map_or(Pixels::ZERO, |rendered| {
-            rendered.height_in_lines as f32 * line_height + INLINE_INPUT_PREVIEW_BOTTOM_PADDING
+            let preview_line_height = if rendered.is_error {
+                px(18.)
+            } else {
+                line_height
+            };
+            rendered.height_in_lines as f32 * preview_line_height
+                + INLINE_INPUT_PREVIEW_BOTTOM_PADDING
         });
         let height = field_between_lines_rows(field_line_count, preview_height, line_height);
         state.preview = preview;
@@ -394,13 +421,19 @@ fn render_inline_input_block(
         let focus_ring =
             focused.then(|| field_between_lines_focus_ring("inline-input-focus", cx.app));
         let input_focus_handle = input.read(cx.app).focus_handle(cx.app);
+        let field_font = if input.read(cx.app).is_empty(cx.app) {
+            FieldBetweenLinesFont::Ui
+        } else {
+            FieldBetweenLinesFont::Code
+        };
         let confirm_focus_handle = input_focus_handle.clone();
         let cancel_focus_handle = input_focus_handle;
         let confirm_editor = editor.clone();
         let cancel_editor = editor.clone();
         let ui_font_size = ThemeSettings::get_global(cx.app).ui_font_size(cx.app);
         let text_color = ui::strong_text(cx.app);
-        let input_style = field_between_lines_style(cx.app, cx.editor_style, text_color);
+        let input_style =
+            field_between_lines_style(cx.app, cx.editor_style, text_color, field_font);
         let field = field_between_lines_card(cx.app)
             .flex_1()
             .min_w_0()
@@ -455,7 +488,17 @@ fn render_inline_input_block(
                     ),
             )
             .when_some(preview.as_ref(), |this, preview| {
-                let mut text_style = cx.editor_style.text.clone();
+                let mut text_style = if preview.is_error {
+                    field_between_lines_text_style(
+                        cx.app,
+                        FieldBetweenLinesFont::Ui,
+                        TextSize::Small.pixels(cx.app),
+                        px(18.),
+                        ui::danger_color(cx.app),
+                    )
+                } else {
+                    cx.editor_style.text.clone()
+                };
                 text_style.color = if preview.is_error {
                     ui::danger_color(cx.app)
                 } else {

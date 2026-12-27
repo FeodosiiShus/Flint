@@ -1,5 +1,6 @@
 use collections::HashSet;
 use editor::{Editor, EditorEvent, MultiBufferOffset};
+use futures::channel::oneshot;
 use git::repository::Branch;
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
@@ -251,7 +252,8 @@ pub fn validate_branch_name(
 pub fn open(
     context: &BranchContext,
     options: NewBranchDialogOptions,
-    on_submit: impl FnOnce(NewBranchRequest, &mut Window, &mut App) + 'static,
+    on_submit: impl FnOnce(NewBranchRequest, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>)
+    + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -261,7 +263,8 @@ pub fn open(
     });
 }
 
-type SubmitHandler = Box<dyn FnOnce(NewBranchRequest, &mut Window, &mut App)>;
+type SubmitHandler =
+    Box<dyn FnOnce(NewBranchRequest, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>)>;
 
 struct NewBranchDialog {
     title: SharedString,
@@ -277,6 +280,8 @@ struct NewBranchDialog {
     suggestions: Vec<RefSuggestion>,
     highlighted: Option<usize>,
     suppressed_text: Option<String>,
+    working: bool,
+    git_error: Option<SharedString>,
     _editor_subscription: Subscription,
 }
 
@@ -284,7 +289,12 @@ impl NewBranchDialog {
     fn new(
         options: NewBranchDialogOptions,
         existing: ExistingBranches,
-        on_submit: impl FnOnce(NewBranchRequest, &mut Window, &mut App) + 'static,
+        on_submit: impl FnOnce(
+            NewBranchRequest,
+            &mut Window,
+            &mut App,
+            oneshot::Sender<anyhow::Result<()>>,
+        ) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -295,6 +305,7 @@ impl NewBranchDialog {
             window,
             |this, editor, event: &EditorEvent, window, cx| {
                 if let EditorEvent::BufferEdited = event {
+                    this.git_error = None;
                     this.clean_up_typed_name(editor, window, cx);
                     this.refresh_suggestions(cx);
                     this.refresh_error(cx);
@@ -318,6 +329,8 @@ impl NewBranchDialog {
             suggestions: Vec::new(),
             highlighted: None,
             suppressed_text,
+            working: false,
+            git_error: None,
             _editor_subscription: editor_subscription,
         };
         dialog.refresh_error(cx);
@@ -350,7 +363,8 @@ impl NewBranchDialog {
         let message = self
             .problem(cx)
             .filter(|problem| !matches!(problem, BranchNameProblem::Empty))
-            .map(|problem| problem.message(&name));
+            .map(|problem| SharedString::from(problem.message(&name)))
+            .or_else(|| self.git_error.clone());
         self.input
             .update(cx, |input, cx| input.set_error(message, cx));
     }
@@ -440,6 +454,9 @@ impl NewBranchDialog {
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        if self.working {
+            return;
+        }
         if let Some(suggestion) =
             highlighted_suggestion(&self.suggestions, self.highlighted).cloned()
         {
@@ -450,7 +467,7 @@ impl NewBranchDialog {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.problem(cx).is_some() {
+        if self.working || self.problem(cx).is_some() {
             return;
         }
         let name = self.applied_name(cx);
@@ -462,9 +479,39 @@ impl NewBranchDialog {
         let Some(on_submit) = self.on_submit.take() else {
             return;
         };
-        cx.emit(DismissEvent);
-        let app: &mut App = cx;
-        on_submit(request, window, app);
+        self.working = true;
+        self.git_error = None;
+        self.input.update(cx, |input, cx| {
+            input.set_error(None::<SharedString>, cx);
+            input.set_disabled(true, cx);
+        });
+        let (sender, receiver) = oneshot::channel();
+        {
+            let app: &mut App = cx;
+            on_submit(request, window, app, sender);
+        }
+        cx.spawn(async move |this, cx| {
+            let result = receiver
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("The git operation was cancelled")));
+            this.update(cx, |this, cx| {
+                this.working = false;
+                match result {
+                    Ok(()) => cx.emit(DismissEvent),
+                    Err(error) => {
+                        this.git_error = Some(format!("{error:#}").into());
+                        this.input.update(cx, |input, cx| {
+                            input.set_disabled(false, cx);
+                        });
+                        this.refresh_error(cx);
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 }
 
@@ -483,7 +530,7 @@ impl Render for NewBranchDialog {
         let name = self.applied_name(cx);
         let problem = self.problem(cx);
         let overwrite_available = self.existing.has_local(&name);
-        let can_confirm = problem.is_none();
+        let can_confirm = !self.working && problem.is_none();
         let suggestion_list = (!self.suggestions.is_empty()).then(|| {
             render_suggestion_list(
                 &self.suggestions,
@@ -532,6 +579,7 @@ impl Render for NewBranchDialog {
                                                         self.checkout.into(),
                                                     )
                                                     .label("Checkout branch")
+                                                    .disabled(self.working)
                                                     .on_click(cx.listener(
                                                         |this, state: &ToggleState, _, cx| {
                                                             this.checkout = state.selected();
@@ -552,7 +600,7 @@ impl Render for NewBranchDialog {
                                                     (self.overwrite && overwrite_available).into(),
                                                 )
                                                 .label("Overwrite existing branch")
-                                                .disabled(!overwrite_available)
+                                                .disabled(!overwrite_available || self.working)
                                                 .on_click(cx.listener(
                                                     |this, state: &ToggleState, _, cx| {
                                                         this.overwrite = state.selected();
@@ -577,6 +625,7 @@ impl Render for NewBranchDialog {
                                     .size(ButtonSize::Medium)
                                     .style(ButtonStyle::Primary)
                                     .disabled(!can_confirm)
+                                    .loading(self.working)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.submit(window, cx)),
                                     ),
@@ -626,7 +675,13 @@ mod tests {
             show_checkout_option: true,
         };
         cx.add_window_view(|window, cx| {
-            NewBranchDialog::new(options, existing(&["main"], &[]), |_, _, _| {}, window, cx)
+            NewBranchDialog::new(
+                options,
+                existing(&["main"], &[]),
+                |_, _, _, _| {},
+                window,
+                cx,
+            )
         })
     }
 
@@ -910,3 +965,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod working_tests;

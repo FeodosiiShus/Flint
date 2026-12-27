@@ -418,7 +418,7 @@ async fn a_form_flint_cannot_show_is_answered_with_an_error(cx: &mut TestAppCont
         assert!(matches!(thread.status, ThreadStatus::Working { .. }));
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: true } if text.contains("cannot show")
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Error } if text.contains("cannot show")
         )));
     });
 }
@@ -795,7 +795,7 @@ async fn forking_goes_on_in_the_copy(cx: &mut TestAppContext) {
         assert_eq!(thread.session_id(), Some(fork_id.as_str()));
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: false } if text.starts_with("Forked")
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info } if text.starts_with("Forked")
         )));
     });
     thread.update(cx, |thread, cx| thread.send("next".into(), cx));
@@ -825,7 +825,7 @@ async fn a_failed_fork_keeps_the_session(cx: &mut TestAppContext) {
         assert_eq!(thread.session_id(), Some(session_id().as_str()));
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: true } if text.contains("Could not fork")
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Error } if text.contains("Could not fork")
         )));
     });
 }
@@ -2880,7 +2880,7 @@ fn user(text: &str) -> ThreadEntry {
 fn notice() -> ThreadEntry {
     ThreadEntry::Notice {
         text: "answer".into(),
-        is_error: false,
+        kind: crate::thread::NoticeKind::Info,
     }
 }
 
@@ -7569,7 +7569,7 @@ async fn omp_matrix_alias_providers_leads_to_setup_terminal(cx: &mut TestAppCont
         assert_eq!(thread.omp.wants_terminal.as_deref(), Some("setup"));
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: false }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
                 if text.contains("/setup runs only in omp's own terminal")
         )));
     });
@@ -7628,7 +7628,7 @@ async fn omp_matrix_alias_q_shows_quit_notice(cx: &mut TestAppContext) {
         assert_eq!(thread.omp.wants_terminal, None);
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: false }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
                 if text == "/quit quits omp's terminal. Close the session in the sidebar to stop it here."
         )));
     });
@@ -7643,7 +7643,7 @@ async fn omp_matrix_exit_shows_exit_notice(cx: &mut TestAppContext) {
     thread.read_with(cx, |thread, _| {
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: false }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
                 if text == "/exit quits omp's terminal. Close the session in the sidebar to stop it here."
         )));
     });
@@ -7658,7 +7658,7 @@ async fn omp_matrix_restart_shows_restart_notice(cx: &mut TestAppContext) {
     thread.read_with(cx, |thread, _| {
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: false }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
                 if text == "/restart restarts omp's terminal. This session keeps running; close it and pick it up with /resume to start omp afresh."
         )));
     });
@@ -7674,7 +7674,7 @@ async fn omp_matrix_resume_asks_for_the_list(cx: &mut TestAppContext) {
     thread.read_with(cx, |thread, _| {
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: false }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
                 if text == "Pick the session to resume from /resume's list."
         )));
     });
@@ -7729,7 +7729,7 @@ async fn omp_matrix_btw_without_extension_leads_to_terminal(cx: &mut TestAppCont
         assert_eq!(thread.omp.wants_terminal.as_deref(), Some("btw"));
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: false } if text.contains("/btw runs only")
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info } if text.contains("/btw runs only")
         )));
     });
 }
@@ -7747,7 +7747,7 @@ async fn omp_matrix_btw_with_extension_requires_question(cx: &mut TestAppContext
         assert_eq!(thread.status, ThreadStatus::Idle);
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: false } if text == "Usage: /btw <question>"
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info } if text == "Usage: /btw <question>"
         )));
     });
 }
@@ -7770,7 +7770,7 @@ async fn omp_matrix_btw_with_extension_answers_question(cx: &mut TestAppContext)
         )));
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: false }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
                 if text == "Side answer: it stays out of the conversation."
         )));
     });
@@ -7787,7 +7787,7 @@ async fn omp_matrix_btw_with_extension_error_notice(cx: &mut TestAppContext) {
         assert_eq!(thread.status, ThreadStatus::Idle);
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: true }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Error }
                 if text == "/btw failed: model down"
         )));
     });
@@ -7808,7 +7808,7 @@ async fn omp_matrix_btw_while_running_is_deferred(cx: &mut TestAppContext) {
         assert_eq!(thread.omp.extension.deferred, ["/btw later"]);
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: false }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
                 if text == "The side question waits for the turn to end."
         )));
     });
@@ -7827,7 +7827,7 @@ async fn omp_matrix_clear_with_extension_while_running_waits(cx: &mut TestAppCon
     thread.read_with(cx, |thread, _| {
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: false }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
                 if text == "Wait for the current response to finish or abort it before resetting the context."
         )));
         assert!(thread.entries.iter().any(|entry| matches!(
@@ -7864,7 +7864,7 @@ async fn omp_matrix_clear_extension_success_singular(cx: &mut TestAppContext) {
         assert_eq!(thread.entries.len(), 1);
         assert!(matches!(
             &thread.entries[0],
-            ThreadEntry::Notice { text, is_error: false }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
                 if text == "Context reset — 1 message dropped; session continues."
         ));
     });
@@ -7880,7 +7880,7 @@ async fn omp_matrix_clear_extension_success_plural(cx: &mut TestAppContext) {
     thread.read_with(cx, |thread, _| {
         assert!(matches!(
             thread.entries.last(),
-            Some(ThreadEntry::Notice { text, is_error: false })
+            Some(ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info })
                 if text == "Context reset — 2 messages dropped; session continues."
         ));
     });
@@ -7896,7 +7896,7 @@ async fn omp_matrix_clear_extension_error_notice(cx: &mut TestAppContext) {
     thread.read_with(cx, |thread, _| {
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: true }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Error }
                 if text == "Could not clear the context: nope"
         )));
     });
@@ -8184,10 +8184,7 @@ async fn omp_matrix_compaction_notices_follow_notifications(cx: &mut TestAppCont
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                ThreadEntry::Notice {
-                    text,
-                    is_error: false,
-                } => Some(text.to_string()),
+                ThreadEntry::Notice { text, kind } if !kind.is_error() => Some(text.to_string()),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -8218,7 +8215,7 @@ async fn omp_matrix_compaction_error_wins(cx: &mut TestAppContext) {
     thread.read_with(cx, |thread, _| {
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: true }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Error }
                 if text == "Compacting failed: boom"
         )));
     });
@@ -8261,7 +8258,7 @@ async fn omp_matrix_retry_notices_follow_notifications(cx: &mut TestAppContext) 
             .entries
             .iter()
             .filter_map(|entry| match entry {
-                ThreadEntry::Notice { text, is_error } => Some((text.to_string(), *is_error)),
+                ThreadEntry::Notice { text, kind } => Some((text.to_string(), kind.is_error())),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -8404,7 +8401,7 @@ async fn omp_matrix_loop_command_states(cx: &mut TestAppContext) {
         );
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: false } if text == "Loop mode enabled."
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info } if text == "Loop mode enabled."
         )));
     });
     thread.update(cx, |thread, cx| thread.send("/loop".into(), cx));
@@ -8414,7 +8411,7 @@ async fn omp_matrix_loop_command_states(cx: &mut TestAppContext) {
         assert_eq!(thread.omp.scheduling.loop_status(), None);
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: false } if text == "Loop mode disabled."
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info } if text == "Loop mode disabled."
         )));
     });
 }
@@ -8430,7 +8427,7 @@ async fn omp_matrix_loop_invalid_arguments_are_error_notices(cx: &mut TestAppCon
         assert!(!thread.omp.scheduling.loop_enabled);
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: true }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Error }
                 if text == "Loop count must be a positive integer."
         )));
     });
@@ -8529,7 +8526,7 @@ async fn omp_matrix_loop_condition_failure_disables_loop(cx: &mut TestAppContext
         assert_eq!(thread.omp.scheduling.loop_status(), None);
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: false }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
                 if text == "Loop condition `true` could not run: boom. Loop mode disabled."
         )));
     });
@@ -8545,7 +8542,7 @@ async fn omp_matrix_queue_usage_and_idle_send(cx: &mut TestAppContext) {
     thread.read_with(cx, |thread, _| {
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: false }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
                 if text == "Usage: /queue <message> (or start a prompt with -> / =>)"
         )));
     });
@@ -8622,7 +8619,7 @@ async fn omp_reports_on_background_jobs_are_not_the_users_words(cx: &mut TestApp
         assert_eq!(written, 1);
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: false }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
                 if text == "Background job sleep-4 finished after 15.0s: sleep 15"
         )));
     });
@@ -8923,7 +8920,7 @@ async fn omp_matrix_continue_in_terminal_marks_and_closes(cx: &mut TestAppContex
         assert_eq!(thread.omp.wants_terminal, None);
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: false }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
                 if text.starts_with("Continued in omp's terminal.")
         )));
     });
@@ -9002,7 +8999,7 @@ async fn omp_matrix_pick_up_from_terminal_keeps_state_when_resume_unavailable(
         )));
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: true }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Error }
                 if text.contains("cannot resume sessions")
         )));
     });
@@ -9020,7 +9017,7 @@ async fn omp_matrix_fork_while_running_refuses(cx: &mut TestAppContext) {
     thread.read_with(cx, |thread, _| {
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: false }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Info }
                 if text == "Stop the running turn before forking the session."
         )));
     });
@@ -9040,7 +9037,7 @@ async fn omp_matrix_fork_missing_session_id_is_error_notice(cx: &mut TestAppCont
         assert_eq!(thread.session_id(), Some(session_id().as_str()));
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: true }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Error }
                 if text.starts_with("Could not fork the session:")
                     && text.contains("the fork has no session id")
         )));
@@ -9064,7 +9061,7 @@ async fn omp_matrix_fork_invalid_config_options_is_error_notice(cx: &mut TestApp
         assert_eq!(thread.session_id(), Some(session_id().as_str()));
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: true }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Error }
                 if text.starts_with("Could not fork the session: reading the fork's options")
         )));
     });
@@ -9236,7 +9233,7 @@ async fn omp_matrix_pick_up_from_terminal_while_running_keeps_in_terminal_state(
         )));
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: true }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Error }
                 if text.contains("cannot resume sessions")
         )));
     });
@@ -9317,7 +9314,7 @@ async fn omp_matrix_pick_up_from_terminal_failure_restores_cost_credits_and_keep
         )));
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: true }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Error }
                 if text.contains("Could not resume the session:") && text.contains("load broke")
         )));
     });
@@ -9397,7 +9394,7 @@ async fn omp_matrix_new_conversation_failure_restores_cost_credits_and_transcrip
         )));
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: true }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Error }
                 if text.contains("Could not start a new conversation:") && text.contains("nope")
         )));
     });
@@ -9448,7 +9445,7 @@ async fn omp_matrix_resume_session_failure_restores_cost_credits_and_transcript(
         )));
         assert!(thread.entries.iter().any(|entry| matches!(
             entry,
-            ThreadEntry::Notice { text, is_error: true }
+            ThreadEntry::Notice { text, kind: crate::thread::NoticeKind::Error }
                 if text.contains("Could not resume the session:") && text.contains("resume broke")
         )));
     });

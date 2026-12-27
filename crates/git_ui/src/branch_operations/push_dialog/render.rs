@@ -3,8 +3,9 @@ use crate::branch_operations::delete_dialogs::render_commit_list;
 use gpui::{AnyElement, EventEmitter, IntoElement, Render};
 use ui::{
     Banner, Button, ButtonSize, ButtonStyle, Checkbox, DIALOG_METRICS, DialogWidth,
-    GatedSurface as _, Modal, ModalFooter, ModalHeader, Severity, Spinner, Tooltip, prelude::*,
-    waiting_color,
+    DynamicToggleButtonGroup, GatedSurface as _, Modal, ModalFooter, ModalHeader, Severity,
+    Spinner, ToggleButtonGroupSize, ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip,
+    prelude::*, waiting_color,
 };
 use workspace::ModalView;
 
@@ -35,21 +36,32 @@ impl PushDialog {
                 .unwrap_or_else(|| SharedString::from("no remote"));
             return Label::new(label).color(Color::Muted).into_any_element();
         }
-        h_flex()
-            .gap(px(2.))
-            .children(self.remotes.iter().enumerate().map(|(index, remote)| {
-                let selected = self.remote.as_ref() == Some(remote);
-                let remote = remote.clone();
-                Button::new(("push-remote", index), remote.clone())
-                    .size(ButtonSize::Medium)
-                    .natural_width()
-                    .style(ButtonStyle::Subtle)
-                    .toggle_state(selected)
-                    .on_click(cx.listener(move |this, _, _window, cx| {
-                        this.select_remote(remote.clone(), cx);
-                    }))
-            }))
-            .into_any_element()
+        let selected = self
+            .remotes
+            .iter()
+            .position(|remote| self.remote.as_ref() == Some(remote))
+            .unwrap_or(0);
+        DynamicToggleButtonGroup::new(
+            "push-remote",
+            self.remotes
+                .iter()
+                .map(|remote| {
+                    let remote = remote.clone();
+                    ToggleButtonSimple::new(
+                        remote.clone(),
+                        cx.listener(move |this, _, _, cx| {
+                            this.select_remote(remote.clone(), cx);
+                        }),
+                    )
+                })
+                .collect(),
+        )
+        .style(ToggleButtonGroupStyle::Outlined)
+        .size(ToggleButtonGroupSize::Medium)
+        .label_size(LabelSize::Default)
+        .auto_width()
+        .selected_index(selected)
+        .into_any_element()
     }
 
     fn render_outgoing(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -98,7 +110,6 @@ impl PushDialog {
                         commits,
                         "",
                         8,
-                        &self.commits_scroll_handle,
                         window,
                         cx,
                     ))
@@ -162,6 +173,7 @@ impl PushDialog {
                                 Button::new("force-push-cancel", "Cancel")
                                     .size(ButtonSize::Medium)
                                     .style(ButtonStyle::Secondary)
+                                    .tab_index(0isize)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.cancel(&Cancel, window, cx);
                                     })),
@@ -170,6 +182,7 @@ impl PushDialog {
                                 Button::new("force-push-confirm", FORCE_PUSH_TITLE)
                                     .size(ButtonSize::Medium)
                                     .style(ButtonStyle::Danger)
+                                    .tab_index(1isize)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm_force_push(window, cx);
                                     })),

@@ -27,9 +27,9 @@ mod rows;
 pub mod window_controls;
 
 use super::{
-    PICKER_CONTROL_GAP, PICKER_EMPTY_HEIGHT, PICKER_HEAD_HEIGHT, PICKER_HEAD_TRAILING_INSET,
-    PICKER_ICON_GAP, PICKER_LIST_PADDING, PICKER_SURFACE_BORDER, PICKER_TEXT_INSET,
-    SHELL_LIST_PADDING, SHELL_RADIUS, SHELL_ROW_HEIGHT, SHELL_TEXT_INSET,
+    PICKER_CONTROL_GAP, PICKER_EMPTY_HEIGHT, PICKER_HEAD_TRAILING_INSET, PICKER_ICON_GAP,
+    PICKER_LIST_PADDING, PICKER_SURFACE_BORDER, PICKER_TEXT_INSET, SHELL_LIST_PADDING,
+    SHELL_RADIUS, SHELL_ROW_HEIGHT, SHELL_TEXT_INSET,
 };
 use ui::{GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL};
 
@@ -148,7 +148,7 @@ impl<D: PickerDelegate> Picker<D> {
             })
             .child(
                 h_flex()
-                    .h(PICKER_HEAD_HEIGHT - border)
+                    .h(self.head_height - border)
                     .pl(PICKER_TEXT_INSET - border)
                     .pr(PICKER_HEAD_TRAILING_INSET - border)
                     .gap(PICKER_ICON_GAP)
@@ -430,17 +430,6 @@ impl<D: PickerDelegate> Picker<D> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let border = self.surface_border();
-        let radius = if self.shell_style {
-            GLASS_RADIUS_MEDIUM
-        } else {
-            GLASS_RADIUS_SMALL
-        };
-        let results = div()
-            .debug_selector(|| "picker_panel_results".into())
-            .flex_1()
-            .overflow_hidden()
-            .child(self.render_results(window, cx, true, false));
         let preview_container = div()
             .debug_selector(|| "picker_panel_preview".into())
             .flex_none()
@@ -448,29 +437,43 @@ impl<D: PickerDelegate> Picker<D> {
         match preview.layout {
             Layout::Right => h_flex()
                 .size_full()
-                .child(results.min_w_0().h_full())
+                .child(
+                    div()
+                        .debug_selector(|| "picker_panel_results".into())
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_hidden()
+                        .child(self.render_results(window, cx, true, false)),
+                )
                 .child(
                     preview_container
                         .w(relative(PANEL_PREVIEW_WIDTH_FRACTION))
                         .h_full()
-                        .pl(PICKER_LIST_PADDING)
-                        .pr(PICKER_LIST_PADDING - border)
-                        .pt(PICKER_LIST_PADDING - border)
-                        .pb(PICKER_LIST_PADDING - border)
-                        .child(preview.render(radius, cx)),
+                        .border_l_1()
+                        .border_color(ui::separator_color(cx))
+                        .child(preview.render(px(0.), cx)),
                 )
                 .into_any_element(),
             Layout::Below | Layout::Hidden => v_flex()
                 .size_full()
-                .child(results.min_h_0())
+                .child(
+                    div()
+                        .debug_selector(|| "picker_panel_results".into())
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(self.render_results(window, cx, false, true)),
+                )
                 .child(
                     preview_container
                         .h(relative(PANEL_PREVIEW_HEIGHT_FRACTION))
                         .w_full()
-                        .px(PICKER_LIST_PADDING - border)
-                        .pb(PICKER_LIST_PADDING)
-                        .child(preview.render(radius, cx)),
+                        .border_t_1()
+                        .border_color(ui::separator_color(cx))
+                        .child(preview.render(px(0.), cx)),
                 )
+                .children(self.render_footer(window, cx))
                 .into_any_element(),
         }
     }
@@ -487,17 +490,17 @@ impl<D: PickerDelegate> Picker<D> {
         } else {
             GLASS_RADIUS_SMALL
         };
-        let width = self
-            .shape
-            .width(Some(preview::Layout::Below), &self.size_bounds, window);
-        h_flex()
-            .relative()
+        let shape = self.shape_for_rendered_layout(Some(preview::Layout::Below));
+        let width = shape.width(Some(preview::Layout::Below), &self.size_bounds, window);
+        v_flex()
+            .w(width)
+            .h(shape.height(Some(preview::Layout::Below), &self.size_bounds, window))
             .child(
                 v_flex()
-                    .w(width)
-                    .h(self
-                        .shape
-                        .height(Some(preview::Layout::Below), &self.size_bounds, window))
+                    .relative()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
                     .child(
                         div()
                             .flex_1()
@@ -508,8 +511,9 @@ impl<D: PickerDelegate> Picker<D> {
                     )
                     .child(
                         div()
+                            .debug_selector(|| "picker_preview".into())
                             .w_full()
-                            .h(self.shape.preview_height(
+                            .h(shape.preview_height(
                                 preview::Layout::Below,
                                 &self.size_bounds,
                                 window,
@@ -519,15 +523,15 @@ impl<D: PickerDelegate> Picker<D> {
                             .overflow_hidden()
                             .child(preview.render(radius, cx)),
                     )
-                    .children(self.render_footer(window, cx)),
+                    .when(self.is_resizable(), |this| {
+                        this.child(self.render_resize(
+                            window_controls::Middle(preview::Layout::Below),
+                            window,
+                            cx,
+                        ))
+                    }),
             )
-            .when(self.is_resizable(), |this| {
-                this.child(self.render_resize(
-                    window_controls::Middle(preview::Layout::Below),
-                    window,
-                    cx,
-                ))
-            })
+            .children(self.render_footer(window, cx))
     }
 
     pub(crate) fn render_with_preview_right(
@@ -559,6 +563,7 @@ impl<D: PickerDelegate> Picker<D> {
                     )
                     .child(
                         div()
+                            .debug_selector(|| "picker_preview".into())
                             .w(self
                                 .shape
                                 .preview_width(Layout::Right, &self.size_bounds, window))

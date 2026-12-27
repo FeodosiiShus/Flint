@@ -1065,8 +1065,8 @@ async fn preview_style_uses_reading_measures(cx: &mut TestAppContext) {
     let style = cx.update(|window, cx| {
         crate::reading_page::style(MarkdownStyle::themed(MarkdownFont::Preview, window, cx), cx)
     });
-    assert_eq!(style.paragraph_spacing, px(14.));
-    assert_eq!(style.paragraph_line_height, gpui::relative(1.6));
+    assert_eq!(style.paragraph_spacing, px(12.));
+    assert_eq!(style.paragraph_line_height, gpui::relative(23. / 15.));
     assert_eq!(style.table_cell_padding, point(px(12.), px(8.)));
     assert_eq!(
         style.heading.margin.top,
@@ -1092,7 +1092,7 @@ async fn preview_style_uses_reading_measures(cx: &mut TestAppContext) {
     assert_eq!(reading.list_item_spacing, px(6.));
     assert_eq!(reading.list_marker_width, px(24.));
     assert_eq!(reading.table.corner_radius, px(8.));
-    assert_eq!(reading.table.max_cell_width, Some(px(320.)));
+    assert_eq!(reading.table.max_cell_width, None);
     assert_eq!(reading.block_quote.padding, px(12.));
     assert_eq!(reading.block_quote.margin, px(16.));
     assert_eq!(reading.image_spacing, px(16.));

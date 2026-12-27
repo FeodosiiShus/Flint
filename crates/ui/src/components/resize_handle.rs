@@ -17,6 +17,7 @@ pub struct ResizeHandle {
     group: SharedString,
     shows_line: bool,
     dragging: bool,
+    full_length: bool,
 }
 
 impl ResizeHandle {
@@ -39,6 +40,7 @@ impl ResizeHandle {
             group: id.into(),
             shows_line: false,
             dragging: false,
+            full_length: false,
         }
     }
 
@@ -50,6 +52,11 @@ impl ResizeHandle {
 
     pub fn dragging(mut self, dragging: bool) -> Self {
         self.dragging = dragging;
+        self
+    }
+
+    pub fn full_length(mut self) -> Self {
+        self.full_length = true;
         self
     }
 }
@@ -68,13 +75,14 @@ impl RenderOnce for ResizeHandle {
         let group = self.group;
         let dragging = self.dragging;
         let is_horizontal = self.axis == Axis::Horizontal;
+        let end_inset = if self.full_length { px(0.) } else { END_INSET };
         let line = |width: Pixels| {
             let offset = (GRAB_WIDTH - width) / 2.;
             div().absolute().map(|this| {
                 if is_horizontal {
-                    this.top(END_INSET).bottom(END_INSET).left(offset).w(width)
+                    this.top(end_inset).bottom(end_inset).left(offset).w(width)
                 } else {
-                    this.left(END_INSET).right(END_INSET).top(offset).h(width)
+                    this.left(end_inset).right(end_inset).top(offset).h(width)
                 }
             })
         };
@@ -144,10 +152,20 @@ impl Component for ResizeHandle {
             ))
             .child(example_group_with_title(
                 "Nothing else separates them",
-                vec![single_example(
-                    "Rest, with a line",
-                    columns(ResizeHandle::between_columns("line").line()),
-                )],
+                vec![
+                    single_example(
+                        "Rest, with a line",
+                        columns(ResizeHandle::between_columns("line").line()),
+                    ),
+                    single_example(
+                        "Full length",
+                        columns(
+                            ResizeHandle::between_columns("full-length")
+                                .line()
+                                .full_length(),
+                        ),
+                    ),
+                ],
             ))
             .into_any_element()
     }

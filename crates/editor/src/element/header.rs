@@ -187,7 +187,7 @@ impl EditorElement {
         let backdrop = if window.on_glass_surface() {
             backdrop.child(ui::island_cover_layer())
         } else {
-            backdrop.bar_surface(editor_bg_color, cx)
+            backdrop.bg(editor_bg_color)
         };
 
         let mut header = v_flex()
@@ -812,8 +812,10 @@ pub(crate) fn render_buffer_header(
                                             ButtonLike::new("filename-button")
                                                 .style(ButtonStyle::Transparent)
                                                 .hug_content()
+                                                .shrinkable()
                                                 .child(
                                                     h_flex()
+                                                        .min_w_0()
                                                         .gap(px(8.))
                                                         .when(
                                                             ItemSettings::get_global(cx).file_icons,
@@ -868,18 +870,12 @@ pub(crate) fn render_buffer_header(
                                         )
                                         .when_some(parent_path, |then, path| {
                                             then.child(
-                                                Label::new(path)
-                                                    .size(LabelSize::Small)
-                                                    .truncate_start()
-                                                    .color(
-                                                        if file_status
-                                                            .is_some_and(FileStatus::is_deleted)
-                                                        {
-                                                            Color::Disabled
-                                                        } else {
-                                                            Color::Placeholder
-                                                        },
-                                                    ),
+                                                div().min_w_0().flex_shrink(1000.).child(
+                                                    Label::new(path)
+                                                        .size(LabelSize::Small)
+                                                        .truncate()
+                                                        .color(Color::Placeholder),
+                                                ),
                                             )
                                         })
                                         .when(!is_read_only, |then| {
@@ -891,17 +887,13 @@ pub(crate) fn render_buffer_header(
                                             el.child(
                                                 Icon::new(IconName::FileLock)
                                                     .size(header_geometry.lock_size)
-                                                    .color(Color::Muted),
+                                                    .color(Color::Placeholder),
                                             )
                                         })
                                         .when_some(breadcrumbs, |then, breadcrumbs| {
-                                            let font =
-                                                theme_settings::ThemeSettings::get_global(cx)
-                                                    .buffer_font
-                                                    .clone();
                                             then.child(render_breadcrumb_text(
                                                 breadcrumbs,
-                                                Some(font),
+                                                None,
                                                 None,
                                                 editor_handle,
                                                 true,
@@ -927,7 +919,8 @@ pub(crate) fn render_buffer_header(
                                 .when(show_open_file_button, |this| {
                                     this.child(
                                         Button::new("open-file-button", "Open File")
-                                            .style(ButtonStyle::Secondary)
+                                            .style(ButtonStyle::Ghost)
+                                            .color(Color::Muted)
                                             .when(is_selected, |this| {
                                                 this.key_binding(KeyBinding::for_action_in(
                                                     &OpenExcerpts,
@@ -947,19 +940,28 @@ pub(crate) fn render_buffer_header(
                                                 }
                                             })),
                                     )
-                                }),
+                                })
+                                .children(
+                                    editor_read
+                                        .addons
+                                        .values()
+                                        .filter_map(|addon| {
+                                            addon.render_buffer_header_trailing_controls(
+                                                for_excerpt,
+                                                buffer,
+                                                window,
+                                                cx,
+                                            )
+                                        })
+                                        .take(1),
+                                ),
                         )
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(window.listener_for(editor, {
                             let buffer_id = for_excerpt.buffer_id();
                             move |editor, e: &ClickEvent, window, cx| {
                                 if e.modifiers().alt {
-                                    editor.open_excerpts_common(
-                                        Some(jump_data.clone()),
-                                        e.modifiers().secondary(),
-                                        window,
-                                        cx,
-                                    );
+                                    editor.toggle_fold_all(&ToggleFoldAll, window, cx);
                                     return;
                                 }
 

@@ -19,8 +19,16 @@ use gpui::{
 use image::{DynamicImage, ImageBuffer, ImageDecoder, ImageFormat, ImageReader, Rgba, RgbaImage};
 use project::DirectoryLister;
 use settings::{BackgroundImageAnchor, BackgroundImageFill, Settings as _, SettingsLocation};
+use theme::ActiveTheme as _;
 use ui::{BackgroundImageLayers, BackgroundImagePaintLayer, BackgroundImageTarget};
 use util::{paths::PathExt as _, rel_path::RelPath};
+
+#[path = "background_image_brightness.rs"]
+mod brightness;
+
+#[cfg(test)]
+#[path = "background_image_cover_tests.rs"]
+mod cover_tests;
 
 use crate::{
     BackgroundImageLayerSettings, BackgroundImageSettings, Workspace,
@@ -86,6 +94,7 @@ struct BackgroundImageKey {
     flip_horizontal: bool,
     flip_vertical: bool,
     cover_target: Option<CoverTarget>,
+    is_light: bool,
 }
 
 impl BackgroundImageKey {
@@ -93,6 +102,7 @@ impl BackgroundImageKey {
         layer: &BackgroundImageLayerSettings,
         mtime: MTime,
         cover_target: Option<CoverTarget>,
+        is_light: bool,
     ) -> Self {
         Self {
             path: layer.path.clone(),
@@ -101,6 +111,7 @@ impl BackgroundImageKey {
             flip_horizontal: layer.flip_horizontal,
             flip_vertical: layer.flip_vertical,
             cover_target,
+            is_light,
         }
     }
 }
@@ -183,6 +194,7 @@ pub(crate) struct BackgroundImageState {
     editor_and_tools: BackgroundImageTargetState,
     empty_frame: BackgroundImageTargetState,
     settings: Option<BackgroundImageSettings>,
+    is_light: Option<bool>,
     published_window: Option<WindowId>,
 }
 
@@ -232,16 +244,22 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let settings = self.resolve_background_image_settings(cx);
-        if !reload && self.background_image.settings.as_ref() == Some(&settings) {
+        let is_light = cx.theme().appearance().is_light();
+        if !reload
+            && self.background_image.settings.as_ref() == Some(&settings)
+            && self.background_image.is_light == Some(is_light)
+        {
             return;
         }
         let mut retired_images = Vec::new();
         for target in BACKGROUND_IMAGE_TARGETS {
             let layer = background_image_layer_settings(&settings, target).cloned();
-            let retired_image = self.refresh_background_image_target(target, layer, window, cx);
+            let retired_image =
+                self.refresh_background_image_target(target, layer, is_light, window, cx);
             retired_images.extend(retired_image);
         }
         self.background_image.settings = Some(settings);
+        self.background_image.is_light = Some(is_light);
         self.publish_background_images(window, cx);
         for image in retired_images {
             drop_unshared_background_image(image, Some(&mut *window), cx);
@@ -379,6 +397,7 @@ impl Workspace {
         &mut self,
         target: BackgroundImageTarget,
         layer: Option<BackgroundImageLayerSettings>,
+        is_light: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<DecodedBackgroundImage> {
@@ -401,6 +420,7 @@ impl Workspace {
             layer.clone(),
             cached_key,
             cover_target,
+            is_light,
         ));
         state.load_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = load.await;
@@ -646,6 +666,7 @@ async fn load_background_image(
     layer: BackgroundImageLayerSettings,
     cached_key: Option<BackgroundImageKey>,
     cover_target: Option<CoverTarget>,
+    is_light: bool,
 ) -> Result<BackgroundImageLoad> {
     validate_background_image_path(&layer.path)?;
     let metadata = fs
@@ -656,7 +677,7 @@ async fn load_background_image(
     if metadata.is_dir {
         bail!("Background image is a directory: {}", layer.path.display());
     }
-    let key = BackgroundImageKey::new(&layer, metadata.mtime, cover_target);
+    let key = BackgroundImageKey::new(&layer, metadata.mtime, cover_target, is_light);
     if cached_key.as_ref() == Some(&key) {
         return Ok(BackgroundImageLoad::Unchanged);
     }
@@ -675,8 +696,11 @@ async fn load_background_image(
         .load_bytes(&layer.path)
         .await
         .with_context(|| format!("Failed to read background image {}", layer.path.display()))?;
-    let decoded = decode_background_image(&bytes, &layer, cover_target, &svg_renderer)
-        .with_context(|| format!("Failed to decode background image {}", layer.path.display()))?;
+    let decoded =
+        decode_background_image_in_theme(&bytes, &layer, cover_target, &svg_renderer, is_light)
+            .with_context(|| {
+                format!("Failed to decode background image {}", layer.path.display())
+            })?;
     decoded_images.insert(key.clone(), decoded.downgrade());
     Ok(BackgroundImageLoad::Loaded(LoadedBackgroundImage {
         key,
@@ -684,11 +708,22 @@ async fn load_background_image(
     }))
 }
 
+#[cfg(test)]
 fn decode_background_image(
     bytes: &[u8],
     layer: &BackgroundImageLayerSettings,
     cover_target: Option<CoverTarget>,
     svg_renderer: &SvgRenderer,
+) -> Result<DecodedBackgroundImage> {
+    decode_background_image_in_theme(bytes, layer, cover_target, svg_renderer, false)
+}
+
+fn decode_background_image_in_theme(
+    bytes: &[u8],
+    layer: &BackgroundImageLayerSettings,
+    cover_target: Option<CoverTarget>,
+    svg_renderer: &SvgRenderer,
+    is_light: bool,
 ) -> Result<DecodedBackgroundImage> {
     let mut image = if is_svg_background_image(&layer.path) {
         rasterize_svg(bytes, svg_renderer)?
@@ -721,7 +756,8 @@ fn decode_background_image(
     if layer.fill == BackgroundImageFill::Tile {
         buffer = expand_for_tiling(buffer);
     }
-    let blurred = blur_background_image(&buffer, layer.fill, cover_target);
+    let mut blurred = blur_background_image(&buffer, layer.fill, cover_target);
+    brightness::limit_brightness(&mut buffer, &mut blurred, is_light);
     Ok(DecodedBackgroundImage {
         image: render_image(buffer),
         blurred: render_image(blurred),
@@ -910,8 +946,7 @@ mod tests {
     use util::rel_path::RelPath;
 
     use super::{
-        cover_dimensions, decode_background_image, is_supported_background_image,
-        validate_background_image_path,
+        decode_background_image, is_supported_background_image, validate_background_image_path,
     };
     use crate::{BackgroundImageLayerSettings, BackgroundImageSettings};
 
@@ -1058,11 +1093,11 @@ mod tests {
 
     #[test]
     fn test_background_image_blurred_is_a_quarter_and_spreads_edges_without_bleeding_colors() {
-        let source = RgbaImage::from_fn(80, 40, |x, _| {
-            if x < 40 {
-                Rgba([255, 0, 0, 255])
+        let source = RgbaImage::from_fn(160, 40, |x, _| {
+            if x < 80 {
+                Rgba([100, 0, 0, 255])
             } else {
-                Rgba([0, 255, 0, 0])
+                Rgba([0, 100, 0, 0])
             }
         });
         let decoded = decode_background_image(
@@ -1076,22 +1111,22 @@ mod tests {
         assert_eq!(
             decoded.blurred.size(0),
             Size {
-                width: DevicePixels(20),
+                width: DevicePixels(40),
                 height: DevicePixels(10),
             }
         );
-        assert_eq!(pixel(&decoded.blurred, 0, 5), [0, 0, 255, 255]);
-        assert_eq!(pixel(&decoded.blurred, 19, 5)[3], 0);
-        let inside = pixel(&decoded.blurred, 7, 5);
-        let outside = pixel(&decoded.blurred, 12, 5);
+        assert_eq!(pixel(&decoded.blurred, 0, 5), [0, 0, 100, 255]);
+        assert_eq!(pixel(&decoded.blurred, 39, 5)[3], 0);
+        let inside = pixel(&decoded.blurred, 15, 5);
+        let outside = pixel(&decoded.blurred, 24, 5);
         assert!(
             (160..255).contains(&inside[3]) && (1..96).contains(&outside[3]),
             "the edge spreads to both sides, got {inside:?} and {outside:?}"
         );
-        assert_eq!(&inside[..3], [0, 0, 255]);
+        assert_eq!(&inside[..3], [0, 0, 100]);
         assert_eq!(
             &outside[..3],
-            [0, 0, 255],
+            [0, 0, 100],
             "the colour of fully transparent pixels takes no part in the blur"
         );
     }
@@ -1102,7 +1137,7 @@ mod tests {
             if x < 160 {
                 Rgba([0, 0, 0, 255])
             } else {
-                Rgba([255, 255, 255, 255])
+                Rgba([80, 80, 80, 255])
             }
         });
         let decoded = decode_background_image(
@@ -1116,7 +1151,7 @@ mod tests {
         let first = pixel(&decoded.blurred, 0, 40)[0];
         let last = pixel(&decoded.blurred, 79, 40)[0];
         assert!(
-            first > 60 && last < 195 && first.abs_diff(last) < 60,
+            first > 15 && last < 70 && first.abs_diff(last) < 20,
             "opposite edges of a tile continue into each other, got {first} and {last}"
         );
     }
@@ -1124,8 +1159,8 @@ mod tests {
     #[test]
     fn test_background_image_decode_flips_and_keeps_alpha() {
         let mut source = RgbaImage::new(2, 1);
-        source.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
-        source.put_pixel(1, 0, Rgba([0, 255, 0, 200]));
+        source.put_pixel(0, 0, Rgba([100, 0, 0, 255]));
+        source.put_pixel(1, 0, Rgba([0, 100, 0, 200]));
         let decoded = decode_background_image(
             &encode_png(source),
             &layer_settings(50, BackgroundImageFill::Scale, true),
@@ -1137,7 +1172,7 @@ mod tests {
             .as_ref()
             .ok()
             .and_then(|decoded| decoded.image.as_bytes(0).map(<[u8]>::to_vec));
-        assert_eq!(bytes, Some(vec![0, 255, 0, 200, 0, 0, 255, 255]));
+        assert_eq!(bytes, Some(vec![0, 100, 0, 200, 0, 0, 100, 255]));
     }
 
     #[test]
@@ -1218,60 +1253,6 @@ mod tests {
                 height: DevicePixels(2),
             })
         );
-    }
-
-    #[test]
-    fn test_background_image_cover_dimensions_keep_aspect_and_cover_target() {
-        assert_eq!(
-            cover_dimensions((5120, 2880), (2560, 1440)),
-            Some((2560, 1440))
-        );
-        assert_eq!(
-            cover_dimensions((4000, 3000), (1000, 1000)),
-            Some((1334, 1000))
-        );
-        assert_eq!(
-            cover_dimensions((3000, 4000), (1000, 1000)),
-            Some((1000, 1334))
-        );
-
-        let cases = [
-            ((5120, 2880), (3024, 1964)),
-            ((6000, 4000), (2560, 1600)),
-            ((1001, 501), (500, 250)),
-            ((3, 2), (1, 1)),
-            ((9999, 7), (3, 5)),
-        ];
-        for (source, target) in cases {
-            let Some((width, height)) = cover_dimensions(source, target) else {
-                panic!("{source:?} should shrink to cover {target:?}");
-            };
-            assert!(width >= target.0 && height >= target.1);
-            assert!(width <= source.0 && height <= source.1);
-            let tolerance = u64::from(source.0.max(source.1));
-            assert!(
-                (u64::from(width) * u64::from(source.1))
-                    .abs_diff(u64::from(height) * u64::from(source.0))
-                    <= tolerance,
-                "{source:?} to {width}x{height} should keep the aspect ratio"
-            );
-        }
-    }
-
-    #[test]
-    fn test_background_image_cover_dimensions_round_up() {
-        assert_eq!(cover_dimensions((1001, 501), (500, 250)), Some((500, 251)));
-        assert_eq!(cover_dimensions((9999, 7), (3, 5)), Some((7143, 5)));
-    }
-
-    #[test]
-    fn test_background_image_cover_dimensions_never_upscale() {
-        assert_eq!(cover_dimensions((100, 100), (200, 200)), None);
-        assert_eq!(cover_dimensions((100, 100), (100, 100)), None);
-        assert_eq!(cover_dimensions((4000, 500), (1000, 1000)), None);
-        assert_eq!(cover_dimensions((500, 4000), (1000, 1000)), None);
-        assert_eq!(cover_dimensions((0, 100), (50, 50)), None);
-        assert_eq!(cover_dimensions((100, 100), (0, 50)), None);
     }
 
     #[test]

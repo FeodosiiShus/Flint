@@ -14,9 +14,7 @@ use super::content_tabs::{
     CONSOLE_TAB_ORDER_WEIGHT, ContentTabKey, ContentTabs, TabSlot, layout_tab_strip,
     order_weight_for_tab_name,
 };
-use super::header::{
-    TabMenuCommand, TabMenuItem, pill_vertical_geometry, tab_decoration, tab_menu_items, tab_width,
-};
+use super::header::{TabMenuCommand, TabMenuItem, tab_menu_items, tab_width};
 use super::persistence::{self, PersistedLogTab, PersistedTabs, restore_plan, uuid_from_random};
 use super::*;
 
@@ -311,27 +309,9 @@ fn tab_strip_drops_non_selected_tabs_from_the_edges_and_squeezes_the_last_one() 
 
 #[test]
 fn tab_metrics_follow_content_label() {
-    assert_eq!(tab_width(px(40.), false), px(62.));
-    assert_eq!(tab_width(px(40.), true), px(81.));
+    assert_eq!(tab_width(px(40.), false), px(60.));
+    assert_eq!(tab_width(px(40.), true), px(78.));
     assert_eq!(tab_width(px(1000.), false), px(400.));
-    assert_eq!(pill_vertical_geometry(px(40.)), (px(6.), px(28.)));
-    assert_eq!(pill_vertical_geometry(px(32.)), (px(4.), px(24.)));
-}
-
-#[gpui::test]
-fn header_tabs_fill_the_open_one_without_an_outline(cx: &mut TestAppContext) {
-    init_test(cx);
-    cx.update(|cx| {
-        let fills = ui::window_fills(cx);
-
-        let open = tab_decoration(true, cx);
-        assert_eq!(open.fill, Some(fills.open));
-        assert_eq!(open.hover_fill, None);
-
-        let other = tab_decoration(false, cx);
-        assert_eq!(other.fill, None);
-        assert_eq!(other.hover_fill, Some(fills.hover));
-    });
 }
 
 #[test]

@@ -38,10 +38,15 @@ impl ProgressBar {
         Self {
             id: id.into(),
             progress,
-            track_color: cx.theme().colors().border,
+            track_color: crate::light_fill(0.18, cx),
             done_color: cx.theme().colors().text_accent,
             over_color: danger_color(cx),
         }
+    }
+
+    pub fn fill_color(mut self, color: Hsla) -> Self {
+        self.done_color = color;
+        self
     }
 }
 

@@ -1,3 +1,4 @@
+use super::super::kiro_panel::muted;
 use super::*;
 use crate::thread::omp::extension::TreeEntryKind;
 
@@ -5,27 +6,24 @@ impl ComposerArea {
     pub(super) fn render_tree(&self, cx: &Context<Self>) -> AnyElement {
         let thread = self.thread.read(cx);
         if !thread.has_flint_extension() {
-            return Label::new(
-                "The session tree needs Flint's omp extension, which omp did not load.",
-            )
-            .size(LabelSize::Small)
-            .color(Color::Muted)
-            .into_any_element();
+            return muted("The session tree needs Flint's omp extension, which omp did not load.");
         }
         let extension = &thread.omp.extension;
         let fills = ui::window_fills(cx);
         let mut rows: Vec<AnyElement> = Vec::new();
         if let Some(error) = extension.tree_error.clone() {
             rows.push(
-                div()
+                h_flex()
                     .debug_selector(|| "omp-tree-error".into())
                     .w_full()
-                    .h(px(24.))
+                    .min_w_0()
+                    .h(px(28.))
                     .px(px(8.))
                     .child(
                         Label::new(error)
                             .size(LabelSize::Small)
-                            .color(Color::Custom(ui::danger_color(cx))),
+                            .color(Color::Custom(ui::danger_color(cx)))
+                            .truncate(),
                     )
                     .into_any_element(),
             );
@@ -35,35 +33,35 @@ impl ComposerArea {
             rows.push(
                 h_flex()
                     .w_full()
-                    .h(px(24.))
+                    .min_w_0()
+                    .h(px(28.))
                     .px(px(8.))
                     .gap(px(8.))
                     .child(
-                        Spinner::new("omp-tree-spinner")
-                            .size(IconSize::Small)
-                            .color(Color::Muted),
+                        div()
+                            .size(px(16.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Spinner::new("omp-tree-spinner")
+                                    .size(IconSize::Small)
+                                    .color(Color::Muted),
+                            ),
                     )
                     .child(
                         Label::new("Reading omp's session tree…")
                             .size(LabelSize::Small)
-                            .color(Color::Placeholder),
+                            .color(Color::Placeholder)
+                            .truncate(),
                     )
                     .into_any_element(),
             );
         }
         if let Some(tree) = &extension.tree {
             if tree.entries.is_empty() {
-                rows.push(
-                    div()
-                        .h(px(24.))
-                        .px(px(8.))
-                        .child(
-                            Label::new("The session tree is empty.")
-                                .size(LabelSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .into_any_element(),
-                );
+                rows.push(muted("The session tree is empty."));
             }
             for (index, entry) in tree.entries.iter().enumerate() {
                 let id = entry.id.clone();
@@ -108,7 +106,6 @@ impl ComposerArea {
                         .child(
                             Label::new(label)
                                 .flex_1()
-                                .size(LabelSize::Small)
                                 .color(if entry.on_path {
                                     Color::Custom(ui::strong_text(cx))
                                 } else {
@@ -134,17 +131,8 @@ impl ComposerArea {
                 );
             }
         } else if !extension.tree_loading {
-            rows.push(
-                Label::new("No session tree yet.")
-                    .size(LabelSize::Small)
-                    .color(Color::Muted)
-                    .into_any_element(),
-            );
+            rows.push(muted("No session tree yet."));
         }
-        v_flex()
-            .w_full()
-            .gap(px(2.))
-            .children(rows)
-            .into_any_element()
+        v_flex().w_full().children(rows).into_any_element()
     }
 }

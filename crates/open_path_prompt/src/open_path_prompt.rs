@@ -12,6 +12,9 @@ mod replace_confirmation;
 mod open_path_prompt_tests;
 
 #[cfg(test)]
+mod replace_confirmation_tests;
+
+#[cfg(test)]
 mod open_path_prompt_extra_tests;
 
 use futures::channel::oneshot;
@@ -828,7 +831,7 @@ impl PickerDelegate for OpenPathDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<AnyElement> {
-        if let Some(confirmation) = self.render_replace_confirmation(cx) {
+        if let Some(confirmation) = self.render_replace_confirmation(window, cx) {
             return Some(confirmation);
         }
         (self.render_footer)(window, cx)

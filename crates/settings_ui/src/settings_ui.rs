@@ -36,9 +36,9 @@ use std::{
 };
 use theme_settings::ThemeSettings;
 use ui::{
-    Banner, ButtonLike, CloseButton, CloseButtonSize, ContextMenu, EmptyState, ListItem,
-    PopoverMenu, PopoverMenuHandle, SIDEBAR_INSET, SIDEBAR_WIDTH, Scrollbars, SidebarButton,
-    Switch, Tooltip, WithScrollbar, prelude::*, strong_text,
+    Banner, ButtonLike, ContextMenu, EmptyState, HighlightedLabel, ListItem, PopoverMenu,
+    PopoverMenuHandle, SIDEBAR_INSET, SIDEBAR_WIDTH, Scrollbars, SidebarButton, Switch, Tooltip,
+    WithScrollbar, prelude::*, strong_text,
 };
 use ui_input::InputField;
 
@@ -91,6 +91,63 @@ const SETTING_TITLE_LINE_HEIGHT: Pixels = px(28.);
 const SETTING_ROW_MAX_WIDTH: Pixels = px(868.);
 const SETTING_ROW_BUTTON_GAP: Pixels = px(2.);
 const SUB_FIELD_INDENT: Pixels = px(24.);
+const SETTINGS_SCOPE_MAX_WIDTH: Pixels = px(200.);
+
+fn page_item_key(item_index: usize, file_slot: usize) -> u64 {
+    ((item_index as u64) << 32) | (file_slot as u64)
+}
+
+fn query_highlight_terms(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .map(|word| word.to_lowercase())
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+fn prefix_bytes(word: &str, term: &str) -> Option<usize> {
+    let mut word_chars = word.char_indices();
+    for term_char in term.chars() {
+        let (_, word_char) = word_chars.next()?;
+        if !word_char.to_lowercase().eq(term_char.to_lowercase()) {
+            return None;
+        }
+    }
+    Some(word_chars.next().map_or(word.len(), |(index, _)| index))
+}
+
+fn search_match_positions(text: &str, terms: &[String]) -> Vec<usize> {
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let mut positions = Vec::new();
+    let mut word_start = None;
+    for (index, character) in text
+        .char_indices()
+        .chain(std::iter::once((text.len(), '\0')))
+    {
+        if character.is_alphanumeric() {
+            if word_start.is_none() {
+                word_start = Some(index);
+            }
+        } else if let Some(start) = word_start.take() {
+            let word = &text[start..index];
+            let matched = terms
+                .iter()
+                .filter_map(|term| prefix_bytes(word, term))
+                .max()
+                .unwrap_or(0);
+            if matched > 0 {
+                positions.extend(
+                    word[..matched]
+                        .char_indices()
+                        .map(|(offset, _)| start + offset),
+                );
+            }
+        }
+    }
+    positions
+}
 
 actions!(
     settings_editor,
@@ -120,7 +177,8 @@ actions!(
         /// Focuses and opens the next navigation entry without moving focus to content.
         FocusNextNavEntry,
         /// Focuses and opens the previous navigation entry without moving focus to content.
-        FocusPreviousNavEntry
+        FocusPreviousNavEntry,
+        ClearSearchOrClose
     ]
 );
 
@@ -291,6 +349,7 @@ struct SettingFieldRenderer {
                         SettingsUiFile,
                         Option<&SettingsFieldMetadata>,
                         bool,
+                        bool,
                         &mut Window,
                         &mut Context<SettingsWindow>,
                     ) -> Stateful<Div>,
@@ -303,6 +362,56 @@ struct SettingFieldRenderer {
 impl Global for SettingFieldRenderer {}
 
 impl SettingFieldRenderer {
+    fn add_checkbox_renderer(&mut self) -> &mut Self {
+        self.add_renderer(
+            move |settings_window: &SettingsWindow,
+                  item: &SettingItem,
+                  field: SettingField<bool>,
+                  settings_file: SettingsUiFile,
+                  metadata: Option<&SettingsFieldMetadata>,
+                  sub_field: bool,
+                  row_focused: bool,
+                  window: &mut Window,
+                  cx: &mut Context<SettingsWindow>| {
+                let (_, value) = SettingsStore::global(cx)
+                    .get_value_from_file(settings_file.to_settings(), field.pick);
+                let is_checked = value.copied().unwrap_or(false);
+                let control = render_checkbox(
+                    field,
+                    settings_file.clone(),
+                    metadata,
+                    item.title,
+                    item.description,
+                    window,
+                    cx,
+                );
+                let settings_file_for_click = settings_file.clone();
+                let on_title_click = Box::new(move |window: &mut Window, cx: &mut App| {
+                    let new_value = !is_checked;
+                    update_settings_file(
+                        settings_file_for_click.clone(),
+                        window,
+                        cx,
+                        move |settings, app| {
+                            (field.write)(settings, Some(new_value), app);
+                        },
+                    )
+                    .log_err();
+                });
+                render_settings_item(
+                    settings_window,
+                    item,
+                    settings_file,
+                    control,
+                    sub_field,
+                    row_focused,
+                    Some(on_title_click),
+                    cx,
+                )
+            },
+        )
+    }
+
     fn add_basic_renderer<T: 'static>(
         &mut self,
         render_control: impl Fn(
@@ -339,6 +448,7 @@ impl SettingFieldRenderer {
                   settings_file: SettingsUiFile,
                   metadata: Option<&SettingsFieldMetadata>,
                   sub_field: bool,
+                  row_focused: bool,
                   window: &mut Window,
                   cx: &mut Context<SettingsWindow>| {
                 let control = render_control(
@@ -350,7 +460,16 @@ impl SettingFieldRenderer {
                     window,
                     cx,
                 );
-                render_settings_item(settings_window, item, settings_file, control, sub_field, cx)
+                render_settings_item(
+                    settings_window,
+                    item,
+                    settings_file,
+                    control,
+                    sub_field,
+                    row_focused,
+                    None,
+                    cx,
+                )
             },
         )
     }
@@ -365,6 +484,7 @@ impl SettingFieldRenderer {
             SettingsUiFile,
             Option<&SettingsFieldMetadata>,
             bool,
+            bool,
             &mut Window,
             &mut Context<SettingsWindow>,
         ) -> Stateful<Div>
@@ -378,6 +498,7 @@ impl SettingFieldRenderer {
                       settings_file: SettingsUiFile,
                       metadata: Option<&SettingsFieldMetadata>,
                       sub_field: bool,
+                      row_focused: bool,
                       window: &mut Window,
                       cx: &mut Context<SettingsWindow>| {
                     let field = *item
@@ -393,6 +514,7 @@ impl SettingFieldRenderer {
                         settings_file,
                         metadata,
                         sub_field,
+                        row_focused,
                         window,
                         cx,
                     )
@@ -410,6 +532,7 @@ impl SettingFieldRenderer {
                 &SettingItem,
                 SettingsUiFile,
                 Option<&SettingsFieldMetadata>,
+                bool,
                 bool,
                 &mut Window,
                 &mut Context<SettingsWindow>,
@@ -513,7 +636,7 @@ pub fn init(cx: &mut App) {
 fn init_renderers(cx: &mut App) {
     cx.default_global::<SettingFieldRenderer>()
         .add_renderer::<UnimplementedSettingField>(
-            |settings_window, item, _, settings_file, _, sub_field, _, cx| {
+            |settings_window, item, _, settings_file, _, sub_field, row_focused, _, cx| {
                 render_settings_item(
                     settings_window,
                     item,
@@ -530,11 +653,13 @@ fn init_renderers(cx: &mut App) {
                         }))
                         .into_any_element(),
                     sub_field,
+                    row_focused,
+                    None,
                     cx,
                 )
             },
         )
-        .add_basic_renderer::<bool>(render_checkbox)
+        .add_checkbox_renderer()
         .add_basic_renderer::<String>(render_text_field)
         .add_basic_renderer::<SharedString>(render_text_field)
         .add_basic_renderer::<settings::CursorShape>(render_dropdown)
@@ -925,6 +1050,7 @@ pub struct SettingsWindow {
     navbar_focus_subscriptions: Vec<gpui::Subscription>,
     filter_table: Vec<Vec<bool>>,
     has_query: bool,
+    search_highlight_terms: Vec<String>,
     content_handles: Vec<Vec<Entity<NonFocusableHandle>>>,
     focus_handle: FocusHandle,
     navbar_focus_handle: Entity<NonFocusableHandle>,
@@ -1046,6 +1172,7 @@ impl SettingsPageItem {
         settings_window: &SettingsWindow,
         item_index: usize,
         is_first_visible: bool,
+        row_focused: bool,
         window: &mut Window,
         cx: &mut Context<SettingsWindow>,
     ) -> AnyElement {
@@ -1070,17 +1197,24 @@ impl SettingsPageItem {
                     });
 
                 let field = match field_renderer_or_warning {
-                    Ok(field_renderer) => window.with_id(item_index, |window| {
-                        field_renderer(
-                            settings_window,
-                            setting_item,
-                            file.clone(),
-                            setting_item.metadata.as_deref(),
-                            sub_field,
-                            window,
-                            cx,
-                        )
-                    }),
+                    Ok(field_renderer) => window.with_id(
+                        (
+                            "settings-page-item-fields",
+                            page_item_key(item_index, settings_window.current_file_slot()),
+                        ),
+                        |window| {
+                            field_renderer(
+                                settings_window,
+                                setting_item,
+                                file.clone(),
+                                setting_item.metadata.as_deref(),
+                                sub_field,
+                                row_focused,
+                                window,
+                                cx,
+                            )
+                        },
+                    ),
                     Err(warning) => render_settings_item(
                         settings_window,
                         setting_item,
@@ -1093,6 +1227,8 @@ impl SettingsPageItem {
                             .tooltip(Tooltip::text(setting_item.field.type_name()))
                             .into_any_element(),
                         sub_field,
+                        row_focused,
+                        None,
                         cx,
                     ),
                 };
@@ -1104,6 +1240,10 @@ impl SettingsPageItem {
             SettingsPageItem::SectionHeader(header) => {
                 SettingsSectionHeader::new(SharedString::new_static(header))
                     .first(is_first_visible)
+                    .highlight_positions(search_match_positions(
+                        header,
+                        &settings_window.search_highlight_terms,
+                    ))
                     .into_any_element()
             }
             SettingsPageItem::SettingItem(setting_item) => {
@@ -1161,6 +1301,7 @@ impl SettingsPageItem {
                             sub_page_link.title.clone(),
                             sub_page_link.json_path,
                             false,
+                            row_focused,
                             settings_window,
                             cx,
                         )),
@@ -1215,6 +1356,8 @@ impl SettingsPageItem {
                     None,
                     None,
                     false,
+                    row_focused,
+                    None,
                     settings_window,
                     cx,
                 )
@@ -1241,6 +1384,8 @@ fn render_setting_row(
     modified_in: Option<String>,
     json_path: Option<&'static str>,
     sub_field: bool,
+    row_focused: bool,
+    on_title_click: Option<Box<dyn Fn(&mut Window, &mut App)>>,
     settings_window: &SettingsWindow,
     cx: &mut Context<'_, SettingsWindow>,
 ) -> Stateful<Div> {
@@ -1253,13 +1398,27 @@ fn render_setting_row(
         .min_w_0()
         .h(SETTING_TITLE_LINE_HEIGHT)
         .gap(px(8.))
-        .child(Label::new(title.clone()).single_line().truncate());
+        .child(
+            div()
+                .id(("setting-title", 0usize))
+                .flex_none()
+                .max_w_full()
+                .when_some(on_title_click, |this, on_click| {
+                    this.cursor_pointer().on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        on_click(window, cx);
+                    })
+                })
+                .child(Label::new(title.clone()).single_line().truncate()),
+        );
     if let Some(modified_in) = modified_in {
         title_line = title_line.child(
-            Label::new(format!("Modified in {modified_in}"))
-                .size(LabelSize::Small)
-                .color(Color::Placeholder)
-                .truncate(),
+            div().min_w_0().flex_initial().child(
+                Label::new(format!("Modified in {modified_in}"))
+                    .size(LabelSize::Small)
+                    .color(Color::Placeholder)
+                    .truncate(),
+            ),
         );
     }
     let mut row_buttons = h_flex().flex_none().gap(SETTING_ROW_BUTTON_GAP);
@@ -1270,16 +1429,18 @@ fn render_setting_row(
                 .icon_size(IconSize::Medium)
                 .aria_label("Reset to Default")
                 .tooltip(Tooltip::text("Reset to Default"))
+                .tab_index(0isize)
                 .on_click(move |_, window, cx| {
                     reset_to_default(window, cx);
                 }),
         );
     }
-    if settings_window.sub_page_stack.is_empty() {
+    if settings_window.sub_page_stack.is_empty() && json_path.is_some() {
         row_buttons = row_buttons.child(render_settings_item_link(
             title.clone(),
             json_path,
             sub_field,
+            row_focused,
             settings_window,
             cx,
         ));
@@ -1317,6 +1478,8 @@ fn render_settings_item(
     file: SettingsUiFile,
     control: AnyElement,
     sub_field: bool,
+    row_focused: bool,
+    on_title_click: Option<Box<dyn Fn(&mut Window, &mut App)>>,
     cx: &mut Context<'_, SettingsWindow>,
 ) -> Stateful<Div> {
     let (found_in_file, _) = setting_item.field.file_set_in(file.clone(), cx);
@@ -1343,6 +1506,8 @@ fn render_settings_item(
         modified_in,
         setting_item.field.json_path(),
         sub_field,
+        row_focused,
+        on_title_click,
         settings_window,
         cx,
     )
@@ -1352,6 +1517,7 @@ fn render_settings_item_link(
     id: impl Into<ElementId>,
     json_path: Option<&'static str>,
     sub_field: bool,
+    row_focused: bool,
     settings_window: &SettingsWindow,
     cx: &mut Context<'_, SettingsWindow>,
 ) -> impl IntoElement {
@@ -1366,10 +1532,12 @@ fn render_settings_item_link(
 
     div()
         .flex_none()
-        .visible_on_hover(if sub_field {
-            "setting-sub-item"
-        } else {
-            "setting-item"
+        .when(!row_focused, |this| {
+            this.visible_on_hover(if sub_field {
+                "setting-sub-item"
+            } else {
+                "setting-item"
+            })
         })
         .child(
             IconButton::new((id.into(), "copy-link-btn"), link_icon)
@@ -1377,6 +1545,7 @@ fn render_settings_item_link(
                 .icon_size(IconSize::Medium)
                 .aria_label("Copy Link")
                 .tooltip(Tooltip::text("Copy Link"))
+                .tab_index(0isize)
                 .when_some(json_path, |this, path| {
                     this.on_click(cx.listener(move |this, _, _, cx| {
                         let link = format!("flint://settings/{}", path);
@@ -1584,6 +1753,7 @@ impl SettingsWindow {
             InputField::new(window, cx, SEARCH_PLACEHOLDER)
                 .search()
                 .sidebar()
+                .key_hint(ui::KeyBinding::for_action(&search::FocusSearch, cx))
         });
 
         let mut ui_font_size = ThemeSettings::get_global(cx).ui_font_size(cx);
@@ -1725,6 +1895,7 @@ impl SettingsWindow {
             search_task: None,
             filter_table: vec![],
             has_query: false,
+            search_highlight_terms: Vec::new(),
             content_handles: vec![],
             focus_handle: cx.focus_handle(),
             navbar_focus_handle: NonFocusableHandle::new(
@@ -1785,6 +1956,7 @@ impl SettingsWindow {
             self.search_field.update(cx, |field, cx| {
                 field.set_text("", window, cx);
             });
+            self.search_highlight_terms.clear();
         }
     }
 
@@ -1793,7 +1965,7 @@ impl SettingsWindow {
     }
 
     fn has_search_query(&self, cx: &App) -> bool {
-        !self.search_text(cx).is_empty()
+        self.search_field.read(cx).editor().has_text(cx)
     }
 
     fn handle_project_event(
@@ -2038,6 +2210,7 @@ impl SettingsWindow {
             page[item_index] = true;
         }
         self.has_query = true;
+        self.search_highlight_terms = query_highlight_terms(query);
         self.filter_matches_to_file();
         let query_lower = query.to_lowercase();
         let query_words: Vec<&str> = query_lower.split_whitespace().collect();
@@ -2050,6 +2223,7 @@ impl SettingsWindow {
     fn update_matches(&mut self, cx: &mut Context<SettingsWindow>) {
         self.search_task.take();
         let query = self.search_text(cx);
+        self.search_highlight_terms = query_highlight_terms(&query);
         if query.is_empty() || self.search_index.is_none() {
             for page in &mut self.filter_table {
                 page.fill(true);
@@ -2595,11 +2769,17 @@ impl SettingsWindow {
                             .child(self.render_file_scope_selector(cx))
                             .when(show_close, |this| {
                                 this.child(
-                                    CloseButton::new("settings-close", CloseButtonSize::Header)
-                                        .tooltip(Tooltip::text("Close"))
-                                        .on_click(cx.listener(|_, _, window, _| {
+                                    ui::tab_row_button(
+                                        IconButton::new("settings-close", IconName::Close)
+                                            .aria_label("Close")
+                                            .tooltip(Tooltip::text("Close")),
+                                        cx,
+                                    )
+                                    .on_click(cx.listener(
+                                        |_, _, window, _| {
                                             window.remove_window();
-                                        })),
+                                        },
+                                    )),
                                 )
                             }),
                     ),
@@ -2659,11 +2839,13 @@ impl SettingsWindow {
             .role(Role::SearchInput)
             .aria_label("Search Settings")
             .child(self.search_field.clone())
-            .on_action(cx.listener(|this, _: &menu::Cancel, window, cx| {
+            .on_action(cx.listener(|this, _: &ClearSearchOrClose, window, cx| {
                 if this.has_search_query(cx) {
                     this.clear_search(window, cx);
                     window.focus(&this.search_field.focus_handle(cx), cx);
                     cx.notify();
+                } else {
+                    cx.propagate();
                 }
             }))
     }
@@ -2718,6 +2900,26 @@ impl SettingsWindow {
                 .into_any_element()
         };
 
+        let title = if self.search_highlight_terms.is_empty() {
+            Label::new(entry.title)
+                .flex_1()
+                .color(title_color)
+                .single_line()
+                .truncate()
+                .into_any_element()
+        } else {
+            HighlightedLabel::new(
+                entry.title,
+                search_match_positions(entry.title, &self.search_highlight_terms),
+            )
+            .marked()
+            .flex_1()
+            .color(title_color)
+            .single_line()
+            .truncate()
+            .into_any_element()
+        };
+
         let row = div()
             .id(("settings-ui-navbar-entry", entry_index))
             .debug_selector(|| {
@@ -2727,11 +2929,6 @@ impl SettingsWindow {
                     NAV_SECTION_ROW_DEBUG_SELECTOR.into()
                 }
             })
-            .role(Role::TreeItem)
-            .aria_label(entry.title)
-            .aria_selected(selected)
-            .aria_level(if is_root { 1 } else { 2 })
-            .when(is_root, |this| this.aria_expanded(expanded))
             .w_full()
             .min_w_0()
             .child(
@@ -2740,19 +2937,17 @@ impl SettingsWindow {
                     .indent_level(if is_root { 0 } else { 1 })
                     .indent_step_size(NAV_INDENT_PER_LEVEL)
                     .track_focus(&entry.focus_handle)
+                    .aria_role(Role::TreeItem)
+                    .aria_label(entry.title)
+                    .aria_level(if is_root { 1 } else { 2 })
+                    .when(is_root, |this| this.aria_expanded(expanded))
                     .child(
                         h_flex()
                             .flex_1()
                             .min_w_0()
                             .gap(NAV_ROW_GAP)
                             .child(leading)
-                            .child(
-                                Label::new(entry.title)
-                                    .flex_1()
-                                    .color(title_color)
-                                    .single_line()
-                                    .truncate(),
-                            ),
+                            .child(title),
                     )
                     .on_click(
                         cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -2794,7 +2989,6 @@ impl SettingsWindow {
         }
 
         v_flex()
-            .key_context(key_context)
             .on_action(cx.listener(|this, _: &CollapseNavEntry, window, cx| {
                 let Some(focused_entry) = this.focused_nav_entry(window, cx) else {
                     return;
@@ -2914,37 +3108,44 @@ impl SettingsWindow {
             .w(SIDEBAR_WIDTH)
             .h_full()
             .flex_none()
-            .child(self.render_search(cx))
             .child(
                 v_flex()
-                    .id("settings-ui-nav")
-                    .role(Role::Tree)
-                    .aria_label("Settings Navigation")
+                    .key_context(key_context)
+                    .w_full()
                     .flex_1()
                     .min_h_0()
-                    .pt(px(8.))
-                    .overflow_hidden()
-                    .track_focus(&self.navbar_focus_handle.focus_handle(cx))
-                    .tab_group()
-                    .tab_index(NAVBAR_GROUP_TAB_INDEX)
+                    .child(self.render_search(cx))
                     .child(
-                        uniform_list(
-                            "settings-ui-nav-bar",
-                            visible_count + 1,
-                            cx.processor(move |this, range: Range<usize>, _, cx| {
-                                this.visible_navbar_entries()
-                                    .skip(range.start.saturating_sub(1))
-                                    .take(range.len())
-                                    .map(|(entry_index, entry)| {
-                                        this.render_nav_entry(entry_index, entry, cx)
-                                    })
-                                    .collect()
-                            }),
-                        )
-                        .size_full()
-                        .track_scroll(&self.navbar_scroll_handle),
-                    )
-                    .vertical_scrollbar_for(&self.navbar_scroll_handle, window, cx),
+                        v_flex()
+                            .id("settings-ui-nav")
+                            .role(Role::Tree)
+                            .aria_label("Settings Navigation")
+                            .flex_1()
+                            .min_h_0()
+                            .pt(px(8.))
+                            .overflow_hidden()
+                            .track_focus(&self.navbar_focus_handle.focus_handle(cx))
+                            .tab_group()
+                            .tab_index(NAVBAR_GROUP_TAB_INDEX)
+                            .child(
+                                uniform_list(
+                                    "settings-ui-nav-bar",
+                                    visible_count + 1,
+                                    cx.processor(move |this, range: Range<usize>, _, cx| {
+                                        this.visible_navbar_entries()
+                                            .skip(range.start.saturating_sub(1))
+                                            .take(range.len())
+                                            .map(|(entry_index, entry)| {
+                                                this.render_nav_entry(entry_index, entry, cx)
+                                            })
+                                            .collect()
+                                    }),
+                                )
+                                .size_full()
+                                .track_scroll(&self.navbar_scroll_handle),
+                            )
+                            .vertical_scrollbar_for(&self.navbar_scroll_handle, window, cx),
+                    ),
             )
             .child(
                 h_flex()
@@ -3156,7 +3357,11 @@ impl SettingsWindow {
                     .into_iter()
                     .enumerate()
                     .map(|(position, (title, target_depth))| {
-                        let mut crumb = h_flex().flex_none().min_w_0();
+                        let link = target_depth.is_some();
+                        let mut crumb = h_flex()
+                            .when(link, |this| this.flex_initial().min_w_0())
+                            .when(!link, |this| this.flex_none().min_w_0())
+                            .gap(px(4.));
                         if position > 0 {
                             crumb = crumb.child(
                                 Icon::new(IconName::ChevronRight)
@@ -3173,6 +3378,7 @@ impl SettingsWindow {
                                     .size(ButtonSize::None)
                                     .height(px(20.).into())
                                     .tab_index(0isize)
+                                    .shrinkable()
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.pop_sub_pages_to(depth, window, cx);
                                     }))
@@ -3225,10 +3431,15 @@ impl SettingsWindow {
             "Settings File",
             "",
             &handle,
-        );
+        )
+        .shrinkable();
         if let Some(focus_handle) = &current_file_handle {
             trigger = trigger.track_focus(focus_handle);
         }
+        let trigger = ScopeTrigger {
+            button: trigger,
+            max_width: SETTINGS_SCOPE_MAX_WIDTH,
+        };
         let this = cx.entity();
 
         PopoverMenu::new("settings-file-scope-popover")
@@ -3259,10 +3470,6 @@ impl SettingsWindow {
             .trigger(trigger)
             .anchor(Anchor::TopRight)
             .attach(Anchor::BottomRight)
-            .offset(gpui::Point {
-                x: px(0.0),
-                y: px(4.0),
-            })
     }
 
     fn render_no_results(&self, cx: &App) -> impl IntoElement {
@@ -3305,14 +3512,23 @@ impl SettingsWindow {
                     let item_focus_handle = this.content_handles[current_page_index]
                         [actual_item_index]
                         .focus_handle(cx);
+                    let row_focused = item_focus_handle.contains_focused(window, cx);
+                    let item_key = page_item_key(actual_item_index, this.current_file_slot());
 
                     v_flex()
-                        .id(("settings-page-item", actual_item_index))
+                        .id(("settings-page-item", item_key))
                         .track_focus(&item_focus_handle)
                         .w_full()
                         .min_w_0()
                         .px(CONTENT_PADDING_SIDE)
-                        .child(item.render(this, actual_item_index, index == 1, window, cx))
+                        .child(item.render(
+                            this,
+                            actual_item_index,
+                            index == 1,
+                            row_focused,
+                            window,
+                            cx,
+                        ))
                         .into_any_element()
                 }),
             );
@@ -3359,16 +3575,35 @@ impl SettingsWindow {
         if has_no_results {
             page_content.child(self.render_no_results(cx))
         } else {
+            let file_slot = self.current_file_slot();
             page_content
                 .pt(CONTENT_PADDING_TOP)
                 .px(CONTENT_PADDING_SIDE)
                 .children(items.into_iter().enumerate().map(
                     |(position, (actual_item_index, item))| {
+                        let item_key = page_item_key(actual_item_index, file_slot);
+                        let focus_handle = window
+                            .use_keyed_state(
+                                ("settings-subpage-item-focus", item_key),
+                                cx,
+                                |_, cx| cx.focus_handle().tab_index(0).tab_stop(false),
+                            )
+                            .read(cx)
+                            .clone();
+                        let row_focused = focus_handle.contains_focused(window, cx);
                         v_flex()
                             .w_full()
                             .min_w_0()
-                            .id(("settings-page-item", actual_item_index))
-                            .child(item.render(self, actual_item_index, position == 0, window, cx))
+                            .id(("settings-page-item", item_key))
+                            .track_focus(&focus_handle)
+                            .child(item.render(
+                                self,
+                                actual_item_index,
+                                position == 0,
+                                row_focused,
+                                window,
+                                cx,
+                            ))
                     },
                 ))
         }
@@ -3397,10 +3632,11 @@ impl SettingsWindow {
             fn banner(
                 label: &'static str,
                 error: String,
+                severity: Severity,
                 cx: &mut Context<SettingsWindow>,
             ) -> impl IntoElement {
                 Banner::new()
-                    .severity(Severity::Warning)
+                    .severity(severity)
                     .child(
                         v_flex()
                             .gap(px(2.))
@@ -3414,6 +3650,7 @@ impl SettingsWindow {
                                 .natural_width()
                                 .aria_role(Role::Link)
                                 .color(Color::Accent)
+                                .tab_index(0isize)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_current_settings_file(window, cx);
                                 })),
@@ -3430,6 +3667,7 @@ impl SettingsWindow {
                     this.child(banner(
                         "Failed to load your settings. Some values may be incorrect and changes may be lost.",
                         err,
+                        Severity::Error,
                         cx,
                     ))
                 })
@@ -3440,12 +3678,14 @@ impl SettingsWindow {
                             SettingsUiFile::User => "They can be automatically migrated to the latest version.",
                             SettingsUiFile::Project(_) => "They must be manually migrated to the latest version."
                         }.to_string(),
+                        Severity::Warning,
                         cx,
                     )),
                     settings::MigrationStatus::Failed { error: err } if !parse_failed => this
                         .child(banner(
                             "Your settings file is out of date, automatic migration failed",
                             err.clone(),
+                            Severity::Warning,
                             cx,
                         )),
                     _ => this,
@@ -3488,6 +3728,7 @@ impl SettingsWindow {
                             .natural_width()
                             .aria_role(Role::Link)
                             .color(Color::Accent)
+                            .tab_index(0isize)
                             .on_click(cx.listener(move |_this, _, window, cx| {
                                     if let Some(original_window) = original_window {
                                         original_window
@@ -3754,6 +3995,13 @@ impl SettingsWindow {
         }
 
         self.navbar_entries[self.navbar_entry].page_index
+    }
+
+    fn current_file_slot(&self) -> usize {
+        self.files
+            .iter()
+            .position(|(file, _)| file == &self.current_file)
+            .unwrap_or(self.files.len())
     }
 
     fn current_page(&self) -> &SettingsPage {
@@ -4402,19 +4650,23 @@ fn render_checkbox<B: Into<bool> + From<bool> + Copy>(
         ToggleState::Unselected
     };
 
-    Switch::new("toggle_button", toggle_state)
-        .tab_index(0isize)
-        .aria_label(title)
-        .when(!description.is_empty(), |this| {
-            this.aria_description(description)
-        })
-        .on_click(move |state, window, cx| {
-            let new_value = *state == ToggleState::Selected;
-            update_settings_file(file.clone(), window, cx, move |settings, app| {
-                (field.write)(settings, Some(new_value.into()), app);
-            })
-            .log_err(); // todo(settings_ui) don't log err
-        })
+    div()
+        .mr(px(-3.))
+        .child(
+            Switch::new("toggle_button", toggle_state)
+                .tab_index(0isize)
+                .aria_label(title)
+                .when(!description.is_empty(), |this| {
+                    this.aria_description(description)
+                })
+                .on_click(move |state, window, cx| {
+                    let new_value = *state == ToggleState::Selected;
+                    update_settings_file(file.clone(), window, cx, move |settings, app| {
+                        (field.write)(settings, Some(new_value.into()), app);
+                    })
+                    .log_err(); // todo(settings_ui) don't log err
+                }),
+        )
         .into_any_element()
 }
 
@@ -4428,7 +4680,8 @@ fn render_editable_number_field<T: NumberFieldType + Send + Sync>(
     cx: &mut App,
 ) -> AnyElement {
     let (_, value) = SettingsStore::global(cx).get_value_from_file(file.to_settings(), field.pick);
-    let value = value.copied().unwrap_or_else(T::min_value);
+    let value = value.copied();
+    let default_value = (field.pick)(SettingsStore::global(cx).raw_default_settings()).copied();
 
     let id = field
         .json_path
@@ -4436,6 +4689,8 @@ fn render_editable_number_field<T: NumberFieldType + Send + Sync>(
         .unwrap_or_else(|| "numeric_stepper".to_string());
 
     NumberField::new(id, value, window, cx)
+        .placeholder("Default")
+        .start_value(default_value.unwrap_or_else(T::min_value))
         .mode(NumberFieldMode::Edit, cx)
         .tab_index(0_isize)
         .aria_label(title)
@@ -4496,19 +4751,56 @@ where
     .into_any_element()
 }
 
+struct ScopeTrigger {
+    button: ButtonLike,
+    max_width: Pixels,
+}
+
+impl IntoElement for ScopeTrigger {
+    type Element = AnyElement;
+
+    fn into_element(self) -> Self::Element {
+        h_flex()
+            .max_w(self.max_width)
+            .min_w_0()
+            .flex_none()
+            .child(self.button)
+            .into_any_element()
+    }
+}
+
+impl Toggleable for ScopeTrigger {
+    fn toggle_state(mut self, selected: bool) -> Self {
+        self.button = self.button.toggle_state(selected);
+        self
+    }
+}
+
+impl Clickable for ScopeTrigger {
+    fn on_click(
+        mut self,
+        handler: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.button = self.button.on_click(handler);
+        self
+    }
+
+    fn cursor_style(mut self, cursor_style: gpui::CursorStyle) -> Self {
+        self.button = self.button.cursor_style(cursor_style);
+        self
+    }
+}
+
 fn render_picker_trigger<M: gpui::ManagedView>(
     id: &'static str,
     label: SharedString,
     title: &'static str,
     description: &'static str,
     handle: &PopoverMenuHandle<M>,
-) -> Button {
+) -> ButtonLike {
     let show_handle = handle.clone();
     let hide_handle = handle.clone();
-    Button::new(id, label)
-        .style(ButtonStyle::Field)
-        .size(ButtonSize::Medium)
-        .natural_width()
+    ui::dropdown_trigger(id, label)
         .aria_role(Role::ComboBox)
         .aria_label(title)
         .aria_expanded(handle.is_deployed())
@@ -4522,13 +4814,6 @@ fn render_picker_trigger<M: gpui::ManagedView>(
             hide_handle.hide(cx);
         })
         .tab_index(0isize)
-        .truncate(true)
-        .icon_gap(px(8.))
-        .end_icon(
-            Icon::new(IconName::ChevronDown)
-                .size(IconSize::Medium)
-                .color(Color::Muted),
-        )
 }
 
 fn render_font_picker(
@@ -4575,10 +4860,6 @@ fn render_font_picker(
         })
         .anchor(Anchor::TopLeft)
         .attach(Anchor::BottomLeft)
-        .offset(gpui::Point {
-            x: px(0.0),
-            y: px(4.0),
-        })
         .with_handle(handle)
         .into_any_element()
 }
@@ -4630,10 +4911,6 @@ fn render_theme_picker(
         })
         .anchor(Anchor::TopLeft)
         .attach(Anchor::BottomLeft)
-        .offset(gpui::Point {
-            x: px(0.0),
-            y: px(4.0),
-        })
         .with_handle(handle)
         .into_any_element()
 }
@@ -4685,10 +4962,6 @@ fn render_icon_theme_picker(
         })
         .anchor(Anchor::TopLeft)
         .attach(Anchor::BottomLeft)
-        .offset(gpui::Point {
-            x: px(0.0),
-            y: px(4.0),
-        })
         .with_handle(handle)
         .into_any_element()
 }
@@ -4736,6 +5009,7 @@ pub mod test {
                 navbar_focus_subscriptions: Vec::default(),
                 filter_table: Vec::default(),
                 has_query: false,
+                search_highlight_terms: Vec::new(),
                 content_handles: Vec::default(),
                 search_task: None,
                 sub_page_stack: Vec::default(),
@@ -4867,6 +5141,7 @@ pub mod test {
             sub_page_stack: vec![],
             opening_link: false,
             has_query: false,
+            search_highlight_terms: Vec::new(),
             content_handles: vec![],
             search_task: None,
             focus_handle: cx.focus_handle(),

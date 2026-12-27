@@ -3,6 +3,7 @@
     expect(file_too_long, reason = "at most 1168 lines")
 )]
 mod islands;
+mod jump_to_latest;
 pub(crate) use islands::{needs_ticks, present_island};
 use std::{cell::Cell, rc::Rc};
 
@@ -20,7 +21,7 @@ use ui::{IslandMetrics, PanelEdge, SurfacePresence, outlined_island, prelude::*}
 use workspace::AppState;
 
 use crate::{
-    StopTurn, ToggleReview, floating_card,
+    StopTurn, ToggleReview,
     inspector::{Folder, Inspector, InspectorEvent},
     open_in_editor,
     thread::{AgentThread, ThreadEntry, ThreadStatus},
@@ -131,7 +132,6 @@ actions!(
 /// How far a line key scrolls.
 const SCROLLED_LINES: f32 = 3.;
 
-const JUMP_TO_LATEST_HEIGHT: f32 = 30.;
 const JUMP_TO_LATEST_GAP: Pixels = px(8.);
 /// How much of the conversation's height the composer and the cards above it may take, so that
 /// some of the transcript always stays readable.
@@ -932,26 +932,6 @@ impl Conversation {
         layout.measured_for.set(Some(measured_for));
         (composer_area, height != previous_height)
     }
-
-    fn render_jump_to_latest(&self, cx: &App) -> AnyElement {
-        let view = self.view.clone();
-        floating_card(cx)
-            .debug_selector(|| "thread-jump-to-latest".into())
-            .w_auto()
-            .rounded(px(JUMP_TO_LATEST_HEIGHT / 2.))
-            .h(px(JUMP_TO_LATEST_HEIGHT))
-            .justify_center()
-            .px_1()
-            .child(
-                Button::new("jump-to-latest", "Jump to latest")
-                    .label_size(LabelSize::Small)
-                    .start_icon(Icon::new(IconName::ArrowDown).size(IconSize::Small))
-                    .on_click(move |_, _, cx| {
-                        view.update(cx, |view, cx| view.jump_to_latest(cx)).ok();
-                    }),
-            )
-            .into_any_element()
-    }
 }
 
 impl IntoElement for Conversation {
@@ -1021,7 +1001,7 @@ impl Element for Conversation {
         );
 
         let jump_to_latest = self.timeline.read(cx).is_scrolled_back().then(|| {
-            let mut jump_to_latest = self.render_jump_to_latest(cx);
+            let mut jump_to_latest = jump_to_latest::render_jump_to_latest(self.view.clone(), cx);
             let size = jump_to_latest.layout_as_root(AvailableSpace::min_size(), window, cx);
             jump_to_latest.prepaint_at(
                 point(

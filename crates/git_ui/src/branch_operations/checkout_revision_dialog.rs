@@ -1,4 +1,5 @@
 use editor::EditorEvent;
+use futures::channel::oneshot;
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Subscription, Task,
     Window,
@@ -32,7 +33,7 @@ pub fn normalize_revision_input(text: &str) -> Option<String> {
 
 pub fn open(
     context: &BranchContext,
-    on_submit: impl FnOnce(String, &mut Window, &mut App) + 'static,
+    on_submit: impl FnOnce(String, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -42,7 +43,8 @@ pub fn open(
     });
 }
 
-type SubmitHandler = Box<dyn FnOnce(String, &mut Window, &mut App)>;
+type SubmitHandler =
+    Box<dyn FnOnce(String, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>)>;
 
 struct CheckoutRevisionDialog {
     input: Entity<InputField>,
@@ -54,6 +56,7 @@ struct CheckoutRevisionDialog {
     suggestions: Vec<RefSuggestion>,
     highlighted: Option<usize>,
     suppressed_text: Option<String>,
+    working: bool,
     _load_tags_task: Task<()>,
     _editor_subscription: Subscription,
 }
@@ -61,7 +64,8 @@ struct CheckoutRevisionDialog {
 impl CheckoutRevisionDialog {
     fn new(
         repository: Entity<Repository>,
-        on_submit: impl FnOnce(String, &mut Window, &mut App) + 'static,
+        on_submit: impl FnOnce(String, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>)
+        + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -70,6 +74,8 @@ impl CheckoutRevisionDialog {
         let editor_subscription =
             cx.subscribe_in(&editor, window, |this, _, event: &EditorEvent, _, cx| {
                 if let EditorEvent::BufferEdited = event {
+                    this.input
+                        .update(cx, |input, cx| input.set_error(None::<SharedString>, cx));
                     this.refresh_suggestions(cx);
                     cx.notify();
                 }
@@ -110,6 +116,7 @@ impl CheckoutRevisionDialog {
             suggestions: Vec::new(),
             highlighted: None,
             suppressed_text: None,
+            working: false,
             _load_tags_task: load_tags_task,
             _editor_subscription: editor_subscription,
         };
@@ -207,6 +214,9 @@ impl CheckoutRevisionDialog {
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        if self.working {
+            return;
+        }
         if let Some(suggestion) =
             highlighted_suggestion(&self.suggestions, self.highlighted).cloned()
         {
@@ -217,15 +227,47 @@ impl CheckoutRevisionDialog {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.working {
+            return;
+        }
         let Some(revision) = self.revision(cx) else {
             return;
         };
         let Some(on_submit) = self.on_submit.take() else {
             return;
         };
-        cx.emit(DismissEvent);
-        let app: &mut App = cx;
-        on_submit(revision, window, app);
+        let (sender, receiver) = oneshot::channel();
+        self.working = true;
+        self.input.update(cx, |input, cx| {
+            input.set_error(None::<SharedString>, cx);
+            input.set_disabled(true, cx);
+        });
+        {
+            let app: &mut App = cx;
+            on_submit(revision, window, app, sender);
+        }
+        cx.spawn(async move |this, cx| {
+            let result = receiver
+                .await
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("The git operation was cancelled")));
+            this.update(cx, |this, cx| {
+                this.working = false;
+                match result {
+                    Ok(()) => cx.emit(DismissEvent),
+                    Err(error) => {
+                        let message = format!("{error:#}");
+                        this.input.update(cx, |input, cx| {
+                            input.set_disabled(false, cx);
+                            input.set_error(Some(message), cx);
+                        });
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 }
 
@@ -241,7 +283,7 @@ impl Focusable for CheckoutRevisionDialog {
 
 impl Render for CheckoutRevisionDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let can_confirm = self.revision(cx).is_some();
+        let can_confirm = !self.working && self.revision(cx).is_some();
         let suggestion_list = (!self.suggestions.is_empty()).then(|| {
             render_suggestion_list(
                 &self.suggestions,
@@ -287,6 +329,7 @@ impl Render for CheckoutRevisionDialog {
                                     .size(ButtonSize::Medium)
                                     .style(ButtonStyle::Primary)
                                     .disabled(!can_confirm)
+                                    .loading(self.working)
                                     .on_click(
                                         cx.listener(|this, _, window, cx| this.submit(window, cx)),
                                     ),

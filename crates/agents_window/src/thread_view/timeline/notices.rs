@@ -1,27 +1,45 @@
 use gpui::{AnyElement, App};
 use ui::{EmptyState, VisibleOnHover as _, prelude::*};
 
-use super::super::{code_blocks::copy_button, named};
+use super::super::{code_blocks::copy_button, named, pulse::Pulses};
 use crate::{
     harness::Harness,
     text_style::{AgentText, StyledAgentText as _},
+    thread::NoticeKind,
 };
 
 pub(super) fn render_notice_row(
     index: usize,
     text: &SharedString,
-    is_error: bool,
+    kind: NoticeKind,
+    pulses: &Pulses,
     cx: &App,
 ) -> AnyElement {
-    let color = if is_error {
-        Color::Custom(ui::danger_color(cx))
-    } else {
-        Color::Muted
+    let colors = cx.theme().colors();
+    let (icon, icon_color, text_color) = match kind {
+        NoticeKind::Error => (
+            IconName::XCircle,
+            Color::Custom(ui::danger_color(cx)),
+            ui::danger_color(cx),
+        ),
+        NoticeKind::LimitReached => (IconName::Clock, ui::waiting_color(cx), colors.text),
+        NoticeKind::Compacting | NoticeKind::Info => {
+            (IconName::Info, Color::Muted, colors.text_muted)
+        }
     };
-    let icon = if is_error {
-        IconName::XCircle
-    } else {
-        IconName::Info
+    let mark = match kind {
+        NoticeKind::Compacting => h_flex()
+            .w(px(16.))
+            .h(px(16.))
+            .flex_none()
+            .justify_center()
+            .items_center()
+            .child(pulses.spinner(IconSize::Small, Color::Muted, cx))
+            .into_any_element(),
+        NoticeKind::Error | NoticeKind::LimitReached | NoticeKind::Info => Icon::new(icon)
+            .size(IconSize::Medium)
+            .color(icon_color)
+            .into_any_element(),
     };
     let group = SharedString::from(format!("notice-{index}"));
     h_flex()
@@ -31,13 +49,7 @@ pub(super) fn render_notice_row(
         .min_w_0()
         .min_h(px(23.))
         .gap(px(8.))
-        .child(
-            h_flex()
-                .h(px(23.))
-                .flex_none()
-                .items_center()
-                .child(Icon::new(icon).size(IconSize::Medium).color(color)),
-        )
+        .child(h_flex().h(px(23.)).flex_none().items_center().child(mark))
         .child(
             div()
                 .flex_1()
@@ -45,10 +57,10 @@ pub(super) fn render_notice_row(
                 .whitespace_normal()
                 .debug_selector(move || format!("notice-text-{index}"))
                 .agent_text(AgentText::Message, cx)
-                .text_color(color.color(cx))
+                .text_color(text_color)
                 .child(text.clone()),
         )
-        .when(is_error, |this| {
+        .when(kind == NoticeKind::Error, |this| {
             this.child(
                 named(
                     format!("copy-notice-{index}"),
@@ -69,7 +81,8 @@ pub(super) fn render_empty(harness: Harness) -> AnyElement {
         .justify_center()
         .child(
             EmptyState::new(harness.icon(), format!("Ask {} anything", harness.name()))
-                .detail("Type below; / lists commands, @ adds files."),
+                .detail("Type below; / lists commands, @ adds files.")
+                .icon_color(Color::Placeholder),
         )
         .into_any_element()
 }

@@ -9,7 +9,7 @@ use crate::{
     ToggleCaseSensitive, ToggleIncludeIgnored, ToggleRegex, ToggleReplace, ToggleWholeWord,
     buffer_search::Deploy,
     search_bar::{
-        ActionButtonState, HistoryNavigationDirection, alignment_element, input_error_line,
+        ActionButtonState, HistoryNavigationDirection, NARROW_LAYOUT_MAX_WIDTH, alignment_element,
         input_field_editor, render_action_button, search_field, should_navigate_history,
     },
     text_finder::TextFinder,
@@ -26,9 +26,10 @@ use editor::{
 };
 use futures::{StreamExt, stream::FuturesOrdered};
 use gpui::{
-    Action, App, AsyncApp, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Global,
-    InteractiveElement, IntoElement, KeyContext, ParentElement, Point, Render, SharedString,
-    Styled, Subscription, Task, TaskExt, UpdateGlobal, WeakEntity, Window, actions, div,
+    Action, AnyElement, App, AsyncApp, Context, Entity, EntityId, EventEmitter, FocusHandle,
+    Focusable, Global, InteractiveElement, IntoElement, KeyContext, ParentElement, Point, Render,
+    ScrollHandle, SharedString, Styled, Subscription, Task, TaskExt, UpdateGlobal, WeakEntity,
+    Window, actions, canvas, div,
 };
 use itertools::Itertools;
 use language::{Buffer, Language};
@@ -55,7 +56,7 @@ use std::{
 use text::OffsetRangeExt;
 use ui::{
     Divider, IconButtonShape, LoadingGate, Spinner, SurfaceMotion, SurfacePresence, Toggleable,
-    Tooltip, prelude::*, utils::SearchInputWidth,
+    Tooltip, prelude::*,
 };
 use ui_input::{ErasedEditor, InputField};
 use util::paths::PathMatcher;
@@ -67,7 +68,10 @@ use workspace::{
     searchable::{Direction, SearchEvent, SearchToken, SearchableItem, SearchableItemHandle},
 };
 
+mod bar;
 mod landing;
+#[cfg(test)]
+mod layout_tests;
 
 actions!(
     project_search,
@@ -386,6 +390,8 @@ pub struct ProjectSearchBar {
     replace_entrance: SurfacePresence,
     /// The search whose replace row `replace_entrance` follows.
     replace_entrance_view: Option<EntityId>,
+    scroll_handle: ScrollHandle,
+    narrow_layout: bool,
 }
 
 impl ProjectSearch {
@@ -1547,7 +1553,12 @@ impl ProjectSearchView {
             },
         ));
         let replacement_input = cx.new(|cx| {
-            let input = InputField::new(window, cx, REPLACE_PLACEHOLDER).lines(1..=4);
+            let input = InputField::new(window, cx, REPLACE_PLACEHOLDER)
+                .lines(1..=4)
+                .text_style(ui_input::FieldTextStyle {
+                    code_font: true,
+                    font_size: None,
+                });
             if let Some(text) = replacement_text {
                 input.set_text(&text, window, cx);
             }
@@ -1583,8 +1594,14 @@ impl ProjectSearchView {
             |_this, _editor, _event: &SearchEvent, cx| cx.notify(),
         ));
 
-        let included_input =
-            cx.new(|cx| InputField::new(window, cx, INCLUDE_PLACEHOLDER).label_min_width(px(0.)));
+        let included_input = cx.new(|cx| {
+            InputField::new(window, cx, INCLUDE_PLACEHOLDER)
+                .label_min_width(px(0.))
+                .text_style(ui_input::FieldTextStyle {
+                    code_font: true,
+                    font_size: None,
+                })
+        });
         let included_files_editor = input_field_editor(included_input.read(cx));
         // Subscribe to include_files_editor in order to reraise editor events for workspace item activation purposes
         subscriptions.push(cx.subscribe(
@@ -1595,8 +1612,14 @@ impl ProjectSearchView {
             },
         ));
 
-        let excluded_input =
-            cx.new(|cx| InputField::new(window, cx, EXCLUDE_PLACEHOLDER).label_min_width(px(0.)));
+        let excluded_input = cx.new(|cx| {
+            InputField::new(window, cx, EXCLUDE_PLACEHOLDER)
+                .label_min_width(px(0.))
+                .text_style(ui_input::FieldTextStyle {
+                    code_font: true,
+                    font_size: None,
+                })
+        });
         let excluded_files_editor = input_field_editor(excluded_input.read(cx));
         // Subscribe to excluded_files_editor in order to reraise editor events for workspace item activation purposes
         subscriptions.push(cx.subscribe(
@@ -1907,8 +1930,8 @@ impl ProjectSearchView {
                 let result_channel = this.update_in(cx, |_, window, cx| {
                     window.prompt(
                         gpui::PromptLevel::Warning,
-                        "Project search buffer contains unsaved edits. Do you want to save it?",
-                        None,
+                        "Do you want to save it?",
+                        Some("Project search buffer contains unsaved edits."),
                         options,
                         cx,
                     )
@@ -2112,12 +2135,11 @@ impl ProjectSearchView {
                         included_files
                     }
                     Err(e) => {
-                        let error = e.to_string();
                         let should_mark_error = self
                             .panels_with_errors
-                            .insert(InputPanel::Include, error.clone());
+                            .insert(InputPanel::Include, e.to_string());
                         self.included_input
-                            .update(cx, |input, cx| input.set_error(Some(error), cx));
+                            .update(cx, |input, cx| input.set_error(None::<String>, cx));
                         if should_mark_error.is_none() {
                             cx.notify();
                         }
@@ -2142,12 +2164,11 @@ impl ProjectSearchView {
                         excluded_files
                     }
                     Err(e) => {
-                        let error = e.to_string();
                         let should_mark_error = self
                             .panels_with_errors
-                            .insert(InputPanel::Exclude, error.clone());
+                            .insert(InputPanel::Exclude, e.to_string());
                         self.excluded_input
-                            .update(cx, |input, cx| input.set_error(Some(error), cx));
+                            .update(cx, |input, cx| input.set_error(None::<String>, cx));
                         if should_mark_error.is_none() {
                             cx.notify();
                         }
@@ -2568,6 +2589,8 @@ impl ProjectSearchBar {
             subscription: None,
             replace_entrance: SurfacePresence::new(),
             replace_entrance_view: None,
+            scroll_handle: ScrollHandle::new(),
+            narrow_layout: false,
         }
     }
 
@@ -2952,8 +2975,13 @@ impl Render for ProjectSearchBar {
         let focus_handle = search.focus_handle(cx);
         let query_focus = search.query_editor.focus_handle(cx);
 
-        let container_width = window.viewport_size().width;
-        let field_width = SearchInputWidth::calc_width(container_width).min(px(420.));
+        let bar_width = self.scroll_handle.bounds().size.width;
+        let narrow_layout = if bar_width > px(0.) {
+            bar_width < NARROW_LAYOUT_MAX_WIDTH
+        } else {
+            self.narrow_layout
+        };
+        self.narrow_layout = narrow_layout;
         let project_search = search.entity.read(cx);
         let limit_reached = project_search.search_state.limit_reached();
         let is_search_underway = project_search.pending_search.is_some();
@@ -3019,7 +3047,11 @@ impl Render for ProjectSearchBar {
             window,
             cx,
         )
-        .w(field_width)
+        .when(narrow_layout, |this| this.flex_1().min_w_0())
+        .when(!narrow_layout, |this| {
+            this.w(px(420.)).flex_shrink_1().min_w_0()
+        })
+        .debug_selector(|| "project-search-query".into())
         .on_action(cx.listener(|this, action, window, cx| this.confirm(action, window, cx)))
         .on_action(
             cx.listener(|this, action, window, cx| this.previous_history_query(action, window, cx)),
@@ -3080,42 +3112,36 @@ impl Render for ProjectSearchBar {
                         .child(Spinner::new("project-search-spinner").color(Color::Accent)),
                 )
             });
-        let mode_column = h_flex()
-            .gap(px(8.))
+        let mode_buttons = h_flex()
+            .flex_none()
+            .gap(px(2.))
             .child(
-                h_flex()
-                    .gap(px(2.))
-                    .child(
-                        IconButton::new("project-search-filter-button", IconName::Filter)
-                            .shape(IconButtonShape::Square)
-                            .toggle_state(filters_enabled)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_filters(window, cx);
-                            }))
-                            .tooltip({
-                                let focus_handle = focus_handle.clone();
-                                move |_window, cx| {
-                                    Tooltip::for_action_in(
-                                        "Toggle Filters",
-                                        &ToggleFilters,
-                                        &focus_handle,
-                                        cx,
-                                    )
-                                }
-                            }),
-                    )
-                    .child(render_action_button(
-                        "project-search",
-                        IconName::Replace,
-                        replace_enabled.then_some(ActionButtonState::Toggled),
-                        "Toggle Replace",
-                        &ToggleReplace,
-                        focus_handle.clone(),
-                    )),
+                IconButton::new("project-search-filter-button", IconName::Filter)
+                    .shape(IconButtonShape::Square)
+                    .toggle_state(filters_enabled)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_filters(window, cx);
+                    }))
+                    .tooltip({
+                        let focus_handle = focus_handle.clone();
+                        move |_window, cx| {
+                            Tooltip::for_action_in(
+                                "Toggle Filters",
+                                &ToggleFilters,
+                                &focus_handle,
+                                cx,
+                            )
+                        }
+                    }),
             )
-            .child(Divider::vertical())
-            .child(nav_buttons)
-            .child(matches);
+            .child(render_action_button(
+                "project-search",
+                IconName::Replace,
+                replace_enabled.then_some(ActionButtonState::Toggled),
+                "Toggle Replace",
+                &ToggleReplace,
+                focus_handle.clone(),
+            ));
 
         let is_collapsed = search.results_editor.read(cx).has_any_buffer_folded(cx);
         let (icon, tooltip_label) = if is_collapsed {
@@ -3141,18 +3167,50 @@ impl Render for ProjectSearchBar {
                 }
             }));
 
-        let search_line = h_flex()
-            .w_full()
-            .gap(px(8.))
-            .child(expand_button)
-            .child(query_field)
-            .child(mode_column);
+        let (search_line, nav_row): (AnyElement, Option<AnyElement>) = if narrow_layout {
+            let search_line = h_flex()
+                .w_full()
+                .gap(px(8.))
+                .child(expand_button)
+                .child(query_field)
+                .child(mode_buttons)
+                .into_any_element();
+            let nav_row = h_flex()
+                .w_full()
+                .gap(px(8.))
+                .child(alignment_element())
+                .child(Divider::vertical())
+                .child(nav_buttons)
+                .child(matches)
+                .into_any_element();
+            (search_line, Some(nav_row))
+        } else {
+            let search_line = h_flex()
+                .w_full()
+                .gap(px(8.))
+                .child(expand_button)
+                .child(query_field)
+                .child(mode_buttons)
+                .child(Divider::vertical())
+                .child(nav_buttons)
+                .child(matches)
+                .into_any_element();
+            (search_line, None)
+        };
 
         let replace_line = replace_enabled.then(|| {
-            let replace_column = div()
-                .w(field_width)
-                .flex_none()
-                .child(search.replacement_input.clone());
+            let replace_column = if narrow_layout {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(search.replacement_input.clone())
+            } else {
+                div()
+                    .w(px(420.))
+                    .flex_shrink_1()
+                    .min_w_0()
+                    .child(search.replacement_input.clone())
+            };
             let focus_handle = search.replacement_editor.read(cx).focus_handle(cx);
             let replace_actions = h_flex()
                 .gap(px(2.))
@@ -3183,6 +3241,7 @@ impl Render for ProjectSearchBar {
 
         let filter_line = filters_enabled.then(|| {
             let include = div()
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .on_action(cx.listener(|this, action, window, cx| {
@@ -3191,8 +3250,13 @@ impl Render for ProjectSearchBar {
                 .on_action(cx.listener(|this, action, window, cx| {
                     this.next_history_query(action, window, cx)
                 }))
-                .child(search.included_input.clone());
+                .child(search.included_input.clone())
+                .when(
+                    search.panels_with_errors.contains_key(&InputPanel::Include),
+                    |this| this.child(bar::path_error_outline(cx)),
+                );
             let exclude = div()
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .on_action(cx.listener(|this, action, window, cx| {
@@ -3201,7 +3265,11 @@ impl Render for ProjectSearchBar {
                 .on_action(cx.listener(|this, action, window, cx| {
                     this.next_history_query(action, window, cx)
                 }))
-                .child(search.excluded_input.clone());
+                .child(search.excluded_input.clone())
+                .when(
+                    search.panels_with_errors.contains_key(&InputPanel::Exclude),
+                    |this| this.child(bar::path_error_outline(cx)),
+                );
             let mode_column = h_flex()
                 .gap(px(2.))
                 .child(
@@ -3219,18 +3287,27 @@ impl Render for ProjectSearchBar {
                     focus_handle,
                 ));
 
-            h_flex()
+            let filter_row = h_flex()
                 .w_full()
                 .gap(px(8.))
                 .child(alignment_element())
                 .child(
                     h_flex()
-                        .w(field_width)
                         .gap(px(8.))
+                        .when(narrow_layout, |this| this.flex_1().min_w_0())
+                        .when(!narrow_layout, |this| {
+                            this.w(px(420.)).flex_shrink_1().min_w_0()
+                        })
                         .child(include)
                         .child(exclude),
                 )
-                .child(mode_column)
+                .child(mode_column);
+            let path_error = bar::path_error_line(&search.panels_with_errors, cx);
+            v_flex()
+                .w_full()
+                .gap(px(4.))
+                .child(filter_row)
+                .children(path_error)
         });
 
         let replace_line = replace_line.map(|row| {
@@ -3253,21 +3330,36 @@ impl Render for ProjectSearchBar {
             key_context.add("in_replace");
         }
 
-        let query_error_line = search
-            .panels_with_errors
-            .get(&InputPanel::Query)
-            .map(|error| {
-                input_error_line(("project-search-query-error", cx.entity_id()), error, cx)
-            });
+        let query_error_line = bar::query_error_line(&search.panels_with_errors, cx);
         let find_section = v_flex()
             .w_full()
-            .gap(px(4.))
             .child(search_line)
-            .children(query_error_line);
+            .children(nav_row.map(|row| div().w_full().pt(px(8.)).child(row)))
+            .children(query_error_line.map(|line| div().w_full().pt(px(4.)).child(line)));
 
+        let project_search_bar = cx.entity().downgrade();
+        let rendered_narrow_layout = narrow_layout;
         v_flex()
+            .id("project-search-bar")
+            .relative()
             .gap(px(8.))
             .w_full()
+            .track_scroll(&self.scroll_handle)
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        let bounds_narrow = bounds.size.width < NARROW_LAYOUT_MAX_WIDTH;
+                        if bounds.size.width > px(0.) && bounds_narrow != rendered_narrow_layout {
+                            window.on_next_frame(move |_, cx| {
+                                project_search_bar.update(cx, |_, cx| cx.notify()).ok();
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .key_context(key_context)
             .on_action(cx.listener(|this, _: &ToggleFocus, window, cx| {
                 this.move_focus_to_results(window, cx)
@@ -3319,6 +3411,10 @@ impl Render for ProjectSearchBar {
 impl EventEmitter<ToolbarItemEvent> for ProjectSearchBar {}
 
 impl ToolbarItemView for ProjectSearchBar {
+    fn inset(&self) -> workspace::ToolbarInset {
+        workspace::ToolbarInset::Search
+    }
+
     fn set_active_pane_item(
         &mut self,
         active_pane_item: Option<&dyn ItemHandle>,
@@ -6995,8 +7091,12 @@ pub mod tests {
 
         set_search_inputs(search_view, "two", "replaced", "", cx);
         dispatch_replace_all(search_view, cx);
-        assert!(
-            cx.has_pending_prompt(),
+        assert_eq!(
+            cx.pending_prompt(),
+            Some((
+                "Do you want to save it?".to_string(),
+                "Project search buffer contains unsaved edits.".to_string(),
+            )),
             "the unsaved replacements would leave the results without a question"
         );
         cx.simulate_prompt_answer("Save");
@@ -7032,7 +7132,7 @@ pub mod tests {
         );
     }
 
-    fn set_search_inputs(
+    pub(super) fn set_search_inputs(
         search_view: &Entity<ProjectSearchView>,
         query: &str,
         replacement: &str,
@@ -7054,7 +7154,10 @@ pub mod tests {
         cx.run_until_parked();
     }
 
-    fn dispatch_replace_all(search_view: &Entity<ProjectSearchView>, cx: &mut VisualTestContext) {
+    pub(super) fn dispatch_replace_all(
+        search_view: &Entity<ProjectSearchView>,
+        cx: &mut VisualTestContext,
+    ) {
         search_view.update_in(cx, |view, window, cx| {
             window.focus(&view.replacement_editor.focus_handle(cx), cx);
         });
@@ -7086,7 +7189,7 @@ pub mod tests {
         cx.run_until_parked();
     }
 
-    async fn read_files(
+    pub(super) async fn read_files(
         project: &Entity<Project>,
         paths: &[&str],
         cx: &mut VisualTestContext,
@@ -7195,7 +7298,7 @@ pub mod tests {
         });
     }
 
-    fn init_test(cx: &mut TestAppContext) {
+    pub(super) fn init_test(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let settings = SettingsStore::test(cx);
             cx.set_global(settings);
@@ -9428,6 +9531,10 @@ pub mod tests {
         cx.executor().advance_clock(ui::LOADING_SHOW_DELAY);
         cx.run_until_parked();
         assert!(!heading_is_blank(cx));
+        assert!(
+            cx.debug_bounds("SPINNER").is_none(),
+            "Searching… is muted text only, without a spinner"
+        );
 
         search.update(cx, |search, cx| {
             search.search_state = SearchState::Completed(SearchCompletion::NoResults);
@@ -10048,15 +10155,15 @@ pub mod tests {
         .expect("Search view expected to appear after new search event trigger")
     }
 
-    struct SearchBarTest {
-        project: Entity<Project>,
-        window: WindowHandle<MultiWorkspace>,
-        search_bar: Entity<ProjectSearchBar>,
-        search_view: Entity<ProjectSearchView>,
-        cx: VisualTestContext,
+    pub(super) struct SearchBarTest {
+        pub(super) project: Entity<Project>,
+        pub(super) window: WindowHandle<MultiWorkspace>,
+        pub(super) search_bar: Entity<ProjectSearchBar>,
+        pub(super) search_view: Entity<ProjectSearchView>,
+        pub(super) cx: VisualTestContext,
     }
 
-    async fn setup_search_bar_test(
+    pub(super) async fn setup_search_bar_test(
         files: serde_json::Value,
         cx: &mut TestAppContext,
     ) -> SearchBarTest {

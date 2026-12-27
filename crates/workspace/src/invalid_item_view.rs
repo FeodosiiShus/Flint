@@ -4,7 +4,7 @@ use gpui::{EventEmitter, FocusHandle, Focusable};
 use ui::{
     App, Button, ButtonCommon, ButtonSize, ButtonStyle, Clickable, Context, EmptyState, IconName,
     InteractiveElement, KeyBinding, ParentElement, Render, SharedString, Styled as _, Window,
-    v_flex,
+    v_flex, waiting_color,
 };
 use zed_actions::workspace::OpenWithSystem;
 
@@ -78,10 +78,11 @@ impl Focusable for InvalidItemView {
 impl Render for InvalidItemView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         let abs_path = self.abs_path.clone();
-        let mut empty_state =
-            EmptyState::new(IconName::Warning, "Could not open file").detail(self.error.clone());
-        if self.is_local {
-            empty_state = empty_state.error(|_, _, _| {}).action(
+        let empty_state = EmptyState::new(IconName::XCircle, "Could not open file")
+            .icon_color(waiting_color(cx))
+            .detail(self.error.clone());
+        let empty_state = if self.is_local {
+            empty_state.action(
                 Button::new("open-with-system", "Open in Default App")
                     .size(ButtonSize::Medium)
                     .style(ButtonStyle::Secondary)
@@ -89,8 +90,10 @@ impl Render for InvalidItemView {
                         crate::system_open::open_with_system(&abs_path, cx);
                     })
                     .key_binding(KeyBinding::for_action(&OpenWithSystem, cx)),
-            );
-        }
+            )
+        } else {
+            empty_state
+        };
         v_flex()
             .size_full()
             .track_focus(&self.focus_handle(cx))

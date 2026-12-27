@@ -1,4 +1,5 @@
 use editor::{Editor, EditorEvent};
+use futures::channel::oneshot;
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render,
     SharedString, Subscription, Window,
@@ -13,7 +14,7 @@ use workspace::ModalView;
 
 use super::BranchContext;
 use super::input_helpers::input_field_editor;
-use super::manage::perform_rename;
+use super::manage::perform_rename_with_completion;
 use super::new_branch_dialog::{
     BranchNameProblem, branch_name_input, clean_up_branch_name_on_apply,
     clean_up_typed_name_in_editor, has_lock_suffix,
@@ -86,6 +87,8 @@ pub struct RenameBranchDialog {
     unset_upstream: bool,
     local_branches: Vec<SharedString>,
     remote_branches: Vec<SharedString>,
+    working: bool,
+    git_error: Option<SharedString>,
     _editor_subscription: Subscription,
 }
 
@@ -122,6 +125,7 @@ impl RenameBranchDialog {
                 if !matches!(event, EditorEvent::BufferEdited) {
                     return;
                 }
+                this.git_error = None;
                 editor.update(cx, |editor, cx| {
                     clean_up_typed_name_in_editor(editor, window, cx)
                 });
@@ -139,6 +143,8 @@ impl RenameBranchDialog {
             unset_upstream: false,
             local_branches,
             remote_branches,
+            working: false,
+            git_error: None,
             _editor_subscription: editor_subscription,
         };
         dialog.refresh_error(cx);
@@ -148,10 +154,13 @@ impl RenameBranchDialog {
     fn refresh_error(&mut self, cx: &mut Context<Self>) {
         let raw = self.editor.read(cx).text(cx);
         let name = clean_up_branch_name_on_apply(&raw);
-        let message = match self.validation(cx) {
-            RenameValidation::Invalid(message) if name != self.old_name.as_ref() => Some(message),
+        let message: Option<SharedString> = match self.validation(cx) {
+            RenameValidation::Invalid(message) if name != self.old_name.as_ref() => {
+                Some(message.into())
+            }
             RenameValidation::Invalid(_) | RenameValidation::Valid(_) => None,
         };
+        let message = message.or_else(|| self.git_error.clone());
         self.input
             .update(cx, |input, cx| input.set_error(message, cx));
     }
@@ -170,17 +179,52 @@ impl RenameBranchDialog {
     }
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        if self.working {
+            return;
+        }
         match self.validation(cx) {
             RenameValidation::Valid(new_name) => {
-                perform_rename(
-                    self.context.clone(),
-                    self.old_name.clone(),
-                    new_name.into(),
-                    self.has_upstream && self.unset_upstream,
-                    window,
-                    cx,
-                );
-                cx.emit(DismissEvent);
+                self.working = true;
+                self.git_error = None;
+                self.input.update(cx, |input, cx| {
+                    input.set_error(None::<SharedString>, cx);
+                    input.set_disabled(true, cx);
+                });
+                let (sender, receiver) = oneshot::channel();
+                {
+                    let app: &mut App = cx;
+                    perform_rename_with_completion(
+                        self.context.clone(),
+                        self.old_name.clone(),
+                        new_name.into(),
+                        self.has_upstream && self.unset_upstream,
+                        window,
+                        app,
+                        Some(sender),
+                    );
+                }
+                cx.spawn(async move |this, cx| {
+                    let result = receiver.await.unwrap_or_else(|_| {
+                        Err(anyhow::anyhow!("The git operation was cancelled"))
+                    });
+                    this.update(cx, |this, cx| {
+                        this.working = false;
+                        match result {
+                            Ok(()) => cx.emit(DismissEvent),
+                            Err(error) => {
+                                this.git_error = Some(format!("{error:#}").into());
+                                this.input.update(cx, |input, cx| {
+                                    input.set_disabled(false, cx);
+                                });
+                                this.refresh_error(cx);
+                                cx.notify();
+                            }
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+                cx.notify();
             }
             RenameValidation::Invalid(_) => {}
         }
@@ -200,7 +244,7 @@ impl Focusable for RenameBranchDialog {
 impl Render for RenameBranchDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let validation = self.validation(cx);
-        let can_rename = matches!(validation, RenameValidation::Valid(_));
+        let can_rename = !self.working && matches!(validation, RenameValidation::Valid(_));
 
         v_flex()
             .key_context("RenameBranchDialog")
@@ -232,6 +276,7 @@ impl Render for RenameBranchDialog {
                                                 self.unset_upstream.into(),
                                             )
                                             .label("Unset upstream branch")
+                                            .disabled(self.working)
                                             .on_click(
                                                 cx.listener(
                                                     |this, state: &ToggleState, _window, cx| {
@@ -259,6 +304,7 @@ impl Render for RenameBranchDialog {
                                     .size(ButtonSize::Medium)
                                     .style(ButtonStyle::Primary)
                                     .disabled(!can_rename)
+                                    .loading(self.working)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.confirm(&Confirm, window, cx);
                                     })),

@@ -31,7 +31,7 @@ use gpui::{
     Render, Task, UniformListScrollHandle, Window, px, size,
 };
 use project::{Project, git_store::Repository};
-use ui::{DialogWidth, ModalHeader, Tooltip, prelude::*};
+use ui::{DIALOG_METRICS, ModalHeader, Tooltip, prelude::*};
 use util::ResultExt as _;
 
 use self::menus::RowContextMenu;
@@ -58,7 +58,7 @@ const FEW_FILES_LIMIT: usize = 6;
 const BOUNDS_KEY: &str = "MultipleFileMergeDialog";
 const SOUTH_BUTTON_GAP: f32 = 8.;
 const CONTROLS_GAP: f32 = 8.;
-const ALL_RESOLVED_ICON_GAP: f32 = 4.;
+const ALL_RESOLVED_ICON_GAP: f32 = 8.;
 const ALL_RESOLVED_ICON_DEBUG_SELECTOR: &str = "conflicts-all-resolved-icon";
 pub(crate) const RESOLVE_ALL_DEBUG_SELECTOR: &str = "conflicts-resolve-all";
 const ALL_RESOLVED_TEXT_DEBUG_SELECTOR: &str = "conflicts-all-resolved-text";
@@ -469,11 +469,18 @@ impl Render for ConflictsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let all_reviewed = self.state.derived().all_files_resolved_and_reviewed;
         let title = self.texts.dialog_title.clone();
+        let title_inset = if PlatformStyle::platform() == PlatformStyle::Mac
+            && !window.is_fullscreen()
+            && !window.is_simple_fullscreen()
+        {
+            px((ui::utils::TRAFFIC_LIGHT_PADDING - f32::from(DIALOG_METRICS.padding_x)).max(0.))
+        } else {
+            px(0.)
+        };
         v_flex()
             .id("conflicts-dialog")
             .key_context("ConflictsDialog")
             .track_focus(&self.focus_handle)
-            .dialog_surface(DialogWidth::Large, window, cx)
             .size_full()
             .max_h_full()
             .on_action(cx.listener(Self::select_next))
@@ -501,6 +508,7 @@ impl Render for ConflictsDialog {
                     .id("conflicts-dialog-title-row")
                     .w_full()
                     .flex_none()
+                    .pl(title_inset)
                     .child(ModalHeader::new().headline(title).show_dismiss_button(true)),
             ))
             .child(

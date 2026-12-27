@@ -23,14 +23,15 @@ use menu::{
 use theme::ActiveTheme as _;
 use ui::{
     ActivityIndicator, ActivityIndicatorKind, AgentThreadStatus, CloseButton, CloseButtonSize,
-    ContextMenu, DENSE_ROW_HEIGHT, GLASS_RADIUS_SMALL, HighlightedLabel, ScrollAxes, Scrollbars,
-    Spinner, SurfaceMotion, SurfacePresence, ThreadItem, ThreadItemWorktreeInfo,
-    ToolbarWidgetColors, Tooltip, WithScrollbar as _, WorktreeKind, prelude::*, right_click_menu,
+    ContextMenu, DENSE_ROW_HEIGHT, GLASS_RADIUS_SMALL, HighlightedLabel, PRESSED_FILL_OPACITY,
+    ScrollAxes, Scrollbars, SurfaceMotion, SurfacePresence, ThreadItem, ThreadItemWorktreeInfo,
+    ToolbarWidgetColors, Tooltip, WithScrollbar as _, WorktreeKind, keyboard_focus_ring,
+    light_fill, prelude::*, right_click_menu,
 };
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use crate::{
-    ArchiveSelectedSession, RenameSelectedSession, ToggleHistory,
+    ArchiveSelectedSession, CloseSession, OpenSessionFolder, RenameSelectedSession, ToggleHistory,
     harness::Harness,
     history::{HistoryEvent, HistoryView},
     session_worktree,
@@ -319,24 +320,36 @@ impl AgentsSidebar {
             let rename = sidebar.clone();
             let open = sidebar.clone();
             let close = sidebar.clone();
-            menu.entry("Rename", None, move |window, cx| {
-                rename
-                    .update(cx, |this, cx| this.start_renaming(id, window, cx))
-                    .ok();
-            })
-            .entry("Open Folder in Editor", None, move |_, cx| {
-                open.update(cx, |_, cx| cx.emit(AgentsSidebarEvent::OpenFolder(id)))
-                    .ok();
-            })
+            menu.entry(
+                "Rename",
+                Some(Box::new(RenameSelectedSession)),
+                move |window, cx| {
+                    rename
+                        .update(cx, |this, cx| this.start_renaming(id, window, cx))
+                        .ok();
+                },
+            )
+            .entry(
+                "Open Folder in Editor",
+                Some(Box::new(OpenSessionFolder)),
+                move |_, cx| {
+                    open.update(cx, |_, cx| cx.emit(AgentsSidebarEvent::OpenFolder(id)))
+                        .ok();
+                },
+            )
             .entry("Copy Title", None, move |_, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(title.to_string()));
             })
             .separator()
-            .entry("Close Session", None, move |_, cx| {
-                close
-                    .update(cx, |_, cx| cx.emit(AgentsSidebarEvent::Archive(id)))
-                    .ok();
-            })
+            .entry(
+                "Close Session",
+                Some(Box::new(CloseSession)),
+                move |_, cx| {
+                    close
+                        .update(cx, |_, cx| cx.emit(AgentsSidebarEvent::Archive(id)))
+                        .ok();
+                },
+            )
         })
     }
 
@@ -380,6 +393,11 @@ impl AgentsSidebar {
         }
         if snapshot.active_session != self.snapshot.active_session {
             self.reveal_active_session = snapshot.active_session.is_some();
+            if let Some((history, _)) = &self.history {
+                history.update(cx, |history, cx| {
+                    history.set_active_session(snapshot.active_session, cx)
+                });
+            }
         }
         self.snapshot = snapshot;
         if let Some(Renaming { id, .. }) = self.renaming
@@ -907,7 +925,8 @@ impl AgentsSidebar {
         }
         self.finish_renaming(true, window, cx);
         let problem = self.problem.take();
-        let history = cx.new(|cx| HistoryView::new(store, window, cx));
+        let active_session = self.snapshot.active_session;
+        let history = cx.new(|cx| HistoryView::new(store, active_session, window, cx));
         if let Some(problem) = problem {
             history.update(cx, |history, cx| history.report_problem(problem, cx));
         }
@@ -1011,6 +1030,7 @@ impl AgentsSidebar {
                 .into_any_element()
         } else {
             HighlightedLabel::new(header.label.clone(), header.highlight_positions.clone())
+                .marked()
                 .size(LabelSize::Small)
                 .color(Color::Placeholder)
                 .truncate()
@@ -1047,11 +1067,7 @@ impl AgentsSidebar {
                     .into_any_element(),
             ))
         } else if header.has_running_sessions {
-            Some((
-                "running",
-                Spinner::new(SharedString::from(format!("agent-project-spinner-{path}")))
-                    .into_any_element(),
-            ))
+            Some(("running", ring::turning_ring_place().into_any_element()))
         } else if header.has_notifications {
             Some((
                 "finished",
@@ -1072,6 +1088,7 @@ impl AgentsSidebar {
         });
         let fills = row_fills(cx);
         let focus_border = colors.panel_focused_border;
+        let pressed = light_fill(PRESSED_FILL_OPACITY, cx);
 
         let row = h_flex()
             .id(id.clone())
@@ -1086,16 +1103,13 @@ impl AgentsSidebar {
             .pr(px(8.))
             .gap(px(4.))
             .rounded(GLASS_RADIUS_SMALL)
-            .border_1()
-            .border_color(if has_keyboard_cursor {
-                focus_border
-            } else {
-                gpui::transparent_black()
+            .when(has_keyboard_cursor, |this| {
+                this.shadow(vec![keyboard_focus_ring(focus_border)])
             })
             .when(!has_filter, |this| {
                 this.cursor_pointer()
                     .hover(move |style| style.bg(fills.hover))
-                    .active(move |style| style.bg(fills.open))
+                    .active(move |style| style.bg(pressed))
             })
             .child(
                 h_flex()
@@ -1255,9 +1269,12 @@ impl AgentsSidebar {
         )
         .one_line(true)
         .fills(row_fills(cx))
-        .when_some(summary.activity, |this, activity| {
-            this.status_slot(render_activity(id, activity))
-        })
+        .when_some(
+            summary
+                .activity
+                .filter(|activity| *activity != ActivityIndicatorKind::Closed),
+            |this, activity| this.status_slot(render_activity(id, activity)),
+        )
         .timestamp(session.timestamp.clone())
         .highlight_positions(session.highlight_positions.clone())
         .selected(selected)
@@ -1296,10 +1313,10 @@ impl AgentsSidebar {
         let sidebar = cx.weak_entity();
         let row = div().px(SIDE_INSET).pb(px(2.)).child(
             right_click_menu(SharedString::from(format!("agent-session-row-menu-{id}")))
-                .trigger(move |_, _, _| {
+                .trigger(move |menu_open, _, _| {
                     div()
                         .debug_selector(move || format!("agent-session-row-{id}"))
-                        .child(item)
+                        .child(item.hovered(is_hovered || menu_open))
                 })
                 .maybe_menu(move |window, cx| {
                     sidebar
@@ -1533,7 +1550,6 @@ impl Render for AgentsSidebar {
                     .w_full()
                     .flex_1()
                     .min_h_0()
-                    .pt(px(8.))
                     .child(list)
                     .children(self.render_problem(cx))
                     .child(self.render_bottom_bar(cx)),
@@ -1722,7 +1738,7 @@ pub(crate) fn session_item(
 }
 
 /// The glyph the title bar's project tabs show for the same activity.
-fn render_activity(id: ThreadId, activity: ActivityIndicatorKind) -> impl IntoElement {
+pub(crate) fn render_activity(id: ThreadId, activity: ActivityIndicatorKind) -> impl IntoElement {
     let label = match activity {
         ActivityIndicatorKind::Running => "snake",
         ActivityIndicatorKind::Completed => "completed",
@@ -1733,7 +1749,7 @@ fn render_activity(id: ThreadId, activity: ActivityIndicatorKind) -> impl IntoEl
     div()
         .debug_selector(move || format!("agent-session-{label}-{id}"))
         .map(|this| match activity {
-            ActivityIndicatorKind::Running => this.child(turning_ring()),
+            ActivityIndicatorKind::Running => this.child(ring::turning_ring_place()),
             ActivityIndicatorKind::Completed
             | ActivityIndicatorKind::NeedsAttention
             | ActivityIndicatorKind::Failed
@@ -1745,7 +1761,7 @@ fn render_activity(id: ThreadId, activity: ActivityIndicatorKind) -> impl IntoEl
 
 /// A ring with a bright arc going round it. The arc is dots the renderer moves on their orbit,
 /// so that a working session asks for no frames of its own.
-fn turning_ring() -> impl IntoElement {
+pub(crate) fn turning_ring() -> impl IntoElement {
     ring::turning_ring()
 }
 
@@ -1800,3 +1816,6 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 mod look_tests;
+
+#[cfg(test)]
+mod redraw_tests;

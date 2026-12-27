@@ -4,8 +4,8 @@ use collections::{HashMap, HashSet};
 use gpui::{
     AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, Context, Div, DragMoveEvent, Element,
     Entity, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Length,
-    ParentElement, Pixels, StatefulInteractiveElement, Styled, TextStyleRefinement, Window,
-    deferred, div, point, px, size,
+    ParentElement, Pixels, StatefulInteractiveElement, Styled, TextStyleRefinement, Window, div,
+    point, px, size,
 };
 use multi_buffer::{Anchor, ExcerptBoundaryInfo};
 use smallvec::smallvec;
@@ -105,13 +105,13 @@ impl SplitEditorView {
     }
 }
 
-fn sticky_header_backdrop(editor_background: Hsla, width: Pixels, height: Pixels, cx: &App) -> Div {
+fn sticky_header_backdrop(editor_background: Hsla, width: Pixels, height: Pixels) -> Div {
     div()
         .w(width)
         .h(height)
         .absolute()
         .top_0()
-        .bar_surface(editor_background, cx)
+        .bg(editor_background)
 }
 
 impl RenderOnce for SplitEditorView {
@@ -137,27 +137,26 @@ impl RenderOnce for SplitEditorView {
         let right_ratio = self.split_state.read(cx).right_ratio();
         let state_for_click = self.split_state.clone();
 
-        let resize_handle = deferred(
-            div()
-                .absolute()
-                .top_0()
-                .h_full()
-                .left(relative(left_ratio))
-                .ml(-(ResizeHandle::GRAB_WIDTH / 2.))
-                .child(
-                    ResizeHandle::between_columns("split-resize-handle")
-                        .line()
-                        .on_click(move |event, _, cx| {
-                            if event.click_count() >= 2 {
-                                state_for_click.update(cx, |state, _| {
-                                    state.on_double_click();
-                                });
-                            }
-                            cx.stop_propagation();
-                        })
-                        .on_drag(DraggedSplitHandle, |_, _, _, cx| cx.new(|_| gpui::Empty)),
-                ),
-        );
+        let resize_handle = div()
+            .absolute()
+            .top_0()
+            .h_full()
+            .left(relative(left_ratio))
+            .ml(-(ResizeHandle::GRAB_WIDTH / 2.))
+            .child(
+                ResizeHandle::between_columns("split-resize-handle")
+                    .line()
+                    .full_length()
+                    .on_click(move |event, _, cx| {
+                        if event.click_count() >= 2 {
+                            state_for_click.update(cx, |state, _| {
+                                state.on_double_click();
+                            });
+                        }
+                        cx.stop_propagation();
+                    })
+                    .on_drag(DraggedSplitHandle, |_, _, _, cx| cx.new(|_| gpui::Empty)),
+            );
 
         let state_for_drag = self.split_state.downgrade();
         let state_for_drop = self.split_state.downgrade();
@@ -561,7 +560,6 @@ impl SplitBufferHeadersElement {
                 editor_bg_color,
                 available_width,
                 header_geometry.height,
-                cx,
             ))
             .child(
                 render_buffer_header(

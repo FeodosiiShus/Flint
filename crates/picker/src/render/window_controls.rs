@@ -163,6 +163,7 @@ impl Side for Left {
     }
     fn revert_to_default_size(&self, shape: &mut Shape, default: &Centered, _window: &Window) {
         shape.reset_width(default);
+        shape.reset_preview_size(default);
     }
 }
 #[derive(Clone, Copy)]
@@ -205,6 +206,7 @@ impl Side for Right {
     }
     fn revert_to_default_size(&self, shape: &mut Shape, default: &Centered, _window: &Window) {
         shape.reset_width(default);
+        shape.reset_preview_size(default);
     }
 }
 
@@ -235,13 +237,13 @@ impl Side for Middle {
                 unreachable!("This resize handle is not drawn when the preview is hidden")
             }
             Layout::Below => div
-                .left(Self::corner_clearance(window))
-                .right(Self::corner_clearance(window))
+                .left_0()
+                .right_0()
                 .h(Self::handle_width(window))
                 .bottom(shape.preview - Self::handle_offset(window)),
             Layout::Right => div
-                .top(Self::corner_clearance(window))
-                .bottom(Self::corner_clearance(window))
+                .top_0()
+                .bottom_0()
                 .w(Self::handle_width(window))
                 .right(shape.preview - Self::handle_offset(window)),
         }
@@ -271,8 +273,8 @@ impl Side for Middle {
         // The divider only moves the preview; the outer edges are unchanged.
         bounds.clamp_divider(working, layout, window);
     }
-    fn revert_to_default_size(&self, shape: &mut Shape, _default: &Centered, window: &Window) {
-        shape.center_divider(self.0, window);
+    fn revert_to_default_size(&self, shape: &mut Shape, default: &Centered, _window: &Window) {
+        shape.reset_preview_size(default);
     }
 }
 
@@ -316,6 +318,7 @@ impl Side for Bottom {
     }
     fn revert_to_default_size(&self, shape: &mut Shape, default: &Centered, _window: &Window) {
         shape.reset_height(default);
+        shape.reset_preview_size(default);
     }
 }
 #[derive(Clone, Copy)]
@@ -363,6 +366,7 @@ impl Side for LeftCorner {
     fn revert_to_default_size(&self, shape: &mut Shape, default: &Centered, _window: &Window) {
         shape.reset_width(default);
         shape.reset_height(default);
+        shape.reset_preview_size(default);
     }
 }
 #[derive(Clone, Copy)]
@@ -410,6 +414,7 @@ impl Side for RightCorner {
     fn revert_to_default_size(&self, shape: &mut Shape, default: &Centered, _window: &Window) {
         shape.reset_width(default);
         shape.reset_height(default);
+        shape.reset_preview_size(default);
     }
 }
 
@@ -458,9 +463,9 @@ impl<D: PickerDelegate> Picker<D> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let shape = self.shape;
         let bounds = &self.size_bounds;
         let layout = self.preview_layout_rendered(window);
+        let shape = self.shape_for_rendered_layout(layout);
         if side.is_divider() {
             let clamped = shape.clamped_position_and_size(layout, bounds, window);
             let divider = match layout {
@@ -511,7 +516,11 @@ impl<D: PickerDelegate> Picker<D> {
         if event.click_count() < 2 {
             return;
         }
-        side.revert_to_default_size(&mut self.shape, &self.default_shape, window);
+        let layout = self
+            .preview_layout_rendered(window)
+            .unwrap_or(Layout::Hidden);
+        let default = self.default_shape_for_layout(layout);
+        side.revert_to_default_size(&mut self.shape, &default, window);
         let pos = self.shape.clamped_position_and_size(
             self.preview_layout_rendered(window),
             &self.size_bounds,

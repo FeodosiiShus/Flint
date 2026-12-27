@@ -35,7 +35,7 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, DismissEvent, Entity, EntityId, Focusable,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
     Render, ScrollHandle, Styled, Subscription, Task, TaskExt as _, WeakEntity, Window, actions,
-    anchored, deferred, div, point, px,
+    anchored, deferred, div, px,
 };
 use project::{
     Project,
@@ -76,6 +76,7 @@ const VERSION_CONTROL_SLOT_SHRINK: f32 = 1000.;
 /// Between the last button and the project tabs; with the sidebar shown, the tabs start this far
 /// right of its edge, which is where the editor begins.
 const PROJECT_TABS_START_GAP: Pixels = px(8.);
+const PROJECT_TABS_END_GAP: Pixels = px(24.);
 pub const SIDEBAR_BUTTON_DEBUG_SELECTOR: &str = "title_bar_sidebar_button";
 pub const SEARCH_BUTTON_DEBUG_SELECTOR: &str = "title_bar_search_button";
 pub const TOOL_WINDOWS_BUTTON_DEBUG_SELECTOR: &str = "title_bar_tool_windows_button";
@@ -451,7 +452,7 @@ impl Render for TitleBar {
                         .min_w(VERSION_CONTROL_SLOT_MIN_WIDTH * icon_scale)
                         .justify_end()
                         .gap(px(4.))
-                        .pl(PROJECT_TABS_START_GAP)
+                        .pl(PROJECT_TABS_END_GAP)
                         .pr(ui::TITLE_ROW_EDGE_PADDING)
                         .children(self.render_restricted_mode(window, cx))
                         .when_some(repository.filter(|_| is_git_enabled), |end, repository| {
@@ -847,7 +848,6 @@ impl TitleBar {
             let pill = PillTab::new(("project_tab", workspace_id.as_u64()))
                 .shrinkable()
                 .toggle_state(is_active)
-                .backdrop(cx.theme().colors().title_bar_background)
                 .close_slot(TabCloseSlot::over_name(icon_scale).content(close_button))
                 .debug_selector(move || format!("PROJECT_TAB-{debug_title}"))
                 .tooltip(Tooltip::text(tooltip))
@@ -855,6 +855,7 @@ impl TitleBar {
                     let multi_workspace = weak_multi_workspace.clone();
                     let workspace = tab.workspace.clone();
                     move |_, window, cx| {
+                        cx.stop_propagation();
                         let workspace = workspace.clone();
                         // The click arrives in the title bar of the workspace being left, so the
                         // switch waits until this event is done with it.
@@ -1158,8 +1159,7 @@ impl TitleBar {
                                 Tooltip::simple("Configure a version control for the project", cx)
                             }),
                     )
-                    .anchor(gpui::Anchor::TopRight)
-                    .offset(point(px(0.), px(4.))),
+                    .anchor(gpui::Anchor::TopRight),
             )
     }
 
@@ -1270,7 +1270,6 @@ impl TitleBar {
                     }),
                 )
                 .anchor(gpui::Anchor::TopRight)
-                .offset(point(px(0.), px(4.)))
         });
 
         let branch_picker = presentation.and_then(|presentation| {
@@ -1329,7 +1328,6 @@ impl TitleBar {
                     })
                     .trigger(trigger)
                     .anchor(gpui::Anchor::TopRight)
-                    .offset(point(px(0.), px(4.)))
             })
         });
 
@@ -1496,6 +1494,7 @@ fn incoming_outgoing_tooltip(incoming: u32, outgoing: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     mod close_room;
+    mod project_tabs;
 
     use super::*;
     use git::repository::{UpstreamTracking, UpstreamTrackingStatus};

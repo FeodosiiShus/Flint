@@ -15,13 +15,11 @@ async fn fetching_from_the_branches_pane_shows_the_new_remote_commits(cx: &mut T
     let published = commit_file(&publisher, "p.txt", "published\n", "published work");
     git(&publisher, &["push", "-q", "origin", "main"]);
 
-    // Fetch ignores clicks until the remotes are loaded, which the branch rows don't
-    // wait for. Update is only drawn once they are.
-    scenario.center_of("ICON-VcsUpdate").await;
-    scenario.click("ICON-Fetch", Modifiers::none()).await;
-
+    let fetch = scenario.center_of("ICON-Fetch").await;
     scenario
-        .wait_for("the fetch", |_| {
+        .wait_for("the fetch", |scenario| {
+            scenario.cx.simulate_click(fetch, Modifiers::none());
+            scenario.cx.run_until_parked();
             git(&repository, &["rev-parse", "refs/remotes/origin/main"]) == published
         })
         .await;

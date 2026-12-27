@@ -34,6 +34,10 @@ pub(super) struct Attached {
 }
 
 impl Attached {
+    pub(super) fn is_busy(&self) -> bool {
+        self.reading > 0 || self.saving.is_some()
+    }
+
     pub(super) fn new(fields: usize) -> Self {
         Self {
             images: vec![Vec::new(); fields],
@@ -100,7 +104,7 @@ impl ElicitationCard {
                 hide_image_markers(&editor, images, window, cx);
                 window.focus(&editor.focus_handle(cx), cx);
                 this.notify_answer_field(field_index, cx);
-                this.error = None;
+                this.clear_error(cx);
                 cx.notify();
             },
         );
@@ -199,7 +203,7 @@ impl ElicitationCard {
                                         && index < files.len()
                                     {
                                         files.remove(index);
-                                        this.error = None;
+                                        this.clear_error(cx);
                                         cx.notify();
                                     }
                                 },
@@ -334,9 +338,10 @@ impl ElicitationCard {
             return true;
         }
         if self.attached.reading > 0 {
-            self.error = Some(SharedString::new_static(
-                "The files are still being attached",
-            ));
+            self.set_error(
+                SharedString::new_static("The files are still being attached"),
+                cx,
+            );
             cx.notify();
             return true;
         }
@@ -386,7 +391,7 @@ impl ElicitationCard {
             Ok(content) => content,
             Err(error) => {
                 self.attached.from_message = None;
-                self.error = Some(error.into());
+                self.set_error(error.into(), cx);
                 cx.notify();
                 return false;
             }
@@ -414,7 +419,7 @@ impl ElicitationCard {
                 match written {
                     Ok(()) => this.respond(ElicitationResponse::Accept(content), cx),
                     Err(error) => {
-                        this.error = Some(format!("Could not save the picture: {error}").into());
+                        this.set_error(format!("Could not save the picture: {error}").into(), cx);
                         this.attached.unsaved = from_message;
                         cx.notify();
                     }

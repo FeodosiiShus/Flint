@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    FontWeight, KeyDownEvent, MouseDownEvent, Pixels, Point, SharedString, Subscription, Window,
-    anchored, canvas, deferred, point, px,
+    FontWeight, HighlightStyle, KeyDownEvent, MouseDownEvent, Pixels, Point, SharedString,
+    Subscription, Window, anchored, canvas, deferred, point, px,
 };
 use ui::{
     HighlightedLabel, ListItem, POPUP_MENU_METRICS, PopupRowMetrics, PopupRowStyle, SurfaceMotion,
@@ -18,6 +18,7 @@ pub(super) type FavoriteHandler = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
 
 const KEY_CONTEXT: &str = "GitLogFilterPopup";
 const POPUP_PADDING: Pixels = px(6.);
+const SUBMENU_GAP: Pixels = px(4.);
 const FOOT_HEIGHT: Pixels = px(30.);
 const FOOT_HORIZONTAL_PADDING: Pixels = px(14.);
 const QUERY_ROW_HEIGHT: Pixels = px(28.);
@@ -327,9 +328,17 @@ impl FilterPopup {
         let row_bounds = self.row_bounds.borrow().get(row).copied().flatten();
         let popup_bounds = *self.bounds.borrow();
         let position = match (row_bounds, popup_bounds) {
-            (Some(row_bounds), Some(popup_bounds)) => point(popup_bounds.right(), row_bounds.top()),
-            (Some(row_bounds), None) => row_bounds.top_right(),
-            (None, Some(popup_bounds)) => popup_bounds.top_right(),
+            (Some(row_bounds), Some(popup_bounds)) => point(
+                popup_bounds.right() + SUBMENU_GAP,
+                row_bounds.top() - POPUP_PADDING,
+            ),
+            (Some(row_bounds), None) => point(
+                row_bounds.right() + SUBMENU_GAP,
+                row_bounds.top() - POPUP_PADDING,
+            ),
+            (None, Some(popup_bounds)) => {
+                point(popup_bounds.right() + SUBMENU_GAP, popup_bounds.top())
+            }
             (None, None) => Point::default(),
         };
         let performed = cx.subscribe_in(&popup, window, |this, _, _: &FilterPopupEvent, _, cx| {
@@ -507,6 +516,10 @@ impl FilterPopup {
                     Label::new(action.text.clone()).into_any_element()
                 } else {
                     HighlightedLabel::new(action.text.clone(), highlights.clone())
+                        .highlight_style(HighlightStyle {
+                            background_color: Some(cx.theme().colors().search_match_background),
+                            ..Default::default()
+                        })
                         .into_any_element()
                 };
                 let tooltip = action.tooltip.clone();

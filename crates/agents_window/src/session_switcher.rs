@@ -5,13 +5,12 @@ use gpui::{
 };
 use menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use ui::{
-    ActivityIndicator, PopupRowMetrics, PopupRowStyle, SurfaceMotion, WithScrollbar as _,
-    prelude::*,
+    ActivityIndicatorKind, GLASS_RADIUS_SMALL, SurfaceMotion, WithScrollbar as _, prelude::*,
 };
 use zed_actions::agents_window::ToggleSessionSwitcher;
 
 use crate::{
-    sidebar::{SessionSummary, format_timestamp, session_item},
+    sidebar::{SessionSummary, format_timestamp, render_activity, row_fills, session_item},
     thread_store::ThreadId,
 };
 
@@ -214,11 +213,16 @@ impl SessionSwitcher {
             .on_aux_click(cx.listener(move |this, _, _, cx| choose(this, cx)))
             .child(
                 session_item(id.element("session-switcher-item"), session, Vec::new())
+                    .fills(row_fills(cx))
+                    .radius(GLASS_RADIUS_SMALL)
                     .project_name(entry.project_name.clone())
                     .timestamp(format_timestamp(session.last_interaction, Utc::now()))
-                    .when_some(session.activity, |this, activity| {
-                        this.status_slot(ActivityIndicator::new(activity).size(IconSize::XSmall))
-                    })
+                    .when_some(
+                        session
+                            .activity
+                            .filter(|activity| *activity != ActivityIndicatorKind::Closed),
+                        |this, activity| this.status_slot(render_activity(id, activity)),
+                    )
                     .selected(index == self.selected_index)
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         if *hovered {
@@ -253,13 +257,13 @@ impl Render for SessionSwitcher {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .w(SWITCHER_WIDTH)
-            .p(PopupRowMetrics::for_style(PopupRowStyle::Menu).pill_inset_x)
+            .p(px(5.))
             .popup_surface(cx)
             .child(
                 v_flex()
                     .id("session-switcher-list")
                     .gap(px(2.))
-                    .max_h(SWITCHER_MAX_HEIGHT)
+                    .max_h(SWITCHER_MAX_HEIGHT - px(12.))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll_handle)
                     .children(rows),

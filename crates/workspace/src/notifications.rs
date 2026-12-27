@@ -6,6 +6,7 @@ use gpui::{
     AnyEntity, AnyView, App, AppContext as _, AsyncApp, AsyncWindowContext, ClickEvent, Context,
     DismissEvent, EdgesRefinement, Entity, EventEmitter, FocusHandle, Focusable, PromptLevel,
     Render, ScrollHandle, StyleRefinement, Task, TextStyleRefinement, UnderlineStyle, WeakEntity,
+    px,
 };
 use markdown::{CopyButtonVisibility, Markdown, MarkdownElement, MarkdownStyle};
 use parking_lot::Mutex;
@@ -402,6 +403,8 @@ impl Render for LanguageServerPrompt {
                 if suppress {
                     balloon.header_button(
                         IconButton::new("suppress", IconName::Minimize)
+                            .box_size(px(20.))
+                            .corner_radius(px(10.))
                             .tooltip(|_window, cx| {
                                 Tooltip::with_meta(
                                     "Suppress",
@@ -506,6 +509,7 @@ pub fn markdown_style(window: &Window, cx: &App) -> MarkdownStyle {
 }
 
 pub mod simple_message_notification;
+pub(crate) mod stack;
 
 static GLOBAL_APP_NOTIFICATIONS: LazyLock<Mutex<AppNotifications>> = LazyLock::new(|| {
     Mutex::new(AppNotifications {

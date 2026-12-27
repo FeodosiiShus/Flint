@@ -1,11 +1,11 @@
-use gpui::{AnyElement, App, ElementId};
-use ui::{Spinner, prelude::*};
+use gpui::{AnyElement, App};
+use ui::prelude::*;
 
-use super::super::child_session_view::SubagentState;
+use super::super::{child_session_view::SubagentState, pulse::Pulses};
 
 pub(in crate::thread_view) fn state_icon(
     state: SubagentState,
-    id: impl Into<ElementId>,
+    pulses: &Pulses,
     cx: &App,
 ) -> AnyElement {
     let place = div()
@@ -16,7 +16,7 @@ pub(in crate::thread_view) fn state_icon(
         .justify_center();
     match state {
         SubagentState::Running => place
-            .child(Spinner::new(id).color(Color::Muted))
+            .child(pulses.spinner(IconSize::Small, Color::Muted, cx))
             .into_any_element(),
         SubagentState::Pending
         | SubagentState::NeedsInput

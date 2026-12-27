@@ -75,12 +75,12 @@ use futures::{
 };
 use gpui::{
     Action, AnyEntity, AnyView, AnyWeakView, AnyWindowHandle, App, AppContext, AsyncApp,
-    AsyncWindowContext, Axis, Bounds, ClipboardItem, Context, CursorStyle, Decorations,
+    AsyncWindowContext, Axis, Bounds, ClipboardItem, Context, CursorStyle, Decorations, Div,
     DragMoveEvent, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Global, HitboxBehavior,
     Hsla, KeyContext, Keystroke, ManagedView, MouseButton, PathPromptOptions, Point, PromptLevel,
-    Render, ResizeEdge, Size, Stateful, StyleRefinement, Subscription, SystemWindowTabController,
-    Task, TaskExt, Tiling, WeakEntity, WindowBounds, WindowHandle, WindowId, WindowOptions,
-    actions, canvas, point, relative, size, transparent_black,
+    Render, ResizeEdge, ScrollHandle, Size, Stateful, StyleRefinement, Subscription,
+    SystemWindowTabController, Task, TaskExt, Tiling, WeakEntity, WindowBounds, WindowHandle,
+    WindowId, WindowOptions, actions, canvas, point, relative, size, transparent_black,
 };
 pub use history_manager::*;
 pub use item::{
@@ -154,13 +154,11 @@ use theme::{ActiveTheme, ClientDecorationsExt, SystemAppearance};
 use theme_settings::ThemeSettings;
 pub use tool_window_bar::stripe_separator_color;
 pub use toolbar::{
-    PaneSearchBarCallbacks, Toolbar, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
+    PaneSearchBarCallbacks, Toolbar, ToolbarInset, ToolbarItemEvent, ToolbarItemLocation,
+    ToolbarItemView,
 };
 pub use ui;
-use ui::{
-    BALLOON_METRICS, BackgroundImageArea, BackgroundImageTarget, Window, background_image_layer,
-    prelude::*,
-};
+use ui::{BackgroundImageArea, BackgroundImageTarget, Window, background_image_layer, prelude::*};
 use url::Url;
 use util::{
     ResultExt, TryFutureExt,
@@ -1589,6 +1587,8 @@ pub struct Workspace {
     titlebar_focus_handle: FocusHandle,
     region_focus_handles: RegionFocusHandles,
     notifications: Notifications,
+    notification_scroll_handle: ScrollHandle,
+    notification_stack: notifications::stack::StackState,
     suppressed_notifications: HashSet<NotificationId>,
     background_tasks: BackgroundTasks,
     project: Entity<Project>,
@@ -2047,6 +2047,8 @@ impl Workspace {
             titlebar_focus_handle: cx.focus_handle(),
             region_focus_handles: RegionFocusHandles::new(cx),
             notifications: Notifications::default(),
+            notification_scroll_handle: ScrollHandle::new(),
+            notification_stack: notifications::stack::StackState::default(),
             suppressed_notifications: HashSet::default(),
             background_tasks: BackgroundTasks::default(),
             left_dock,
@@ -6584,32 +6586,12 @@ impl Workspace {
         self.update_window_edited(window);
     }
 
-    fn render_notifications(&self, _window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
-        let background_tasks = self.render_background_tasks(cx);
-        let toast = self
-            .toast_layer
-            .read(cx)
-            .is_toast_mounted()
-            .then(|| self.toast_layer.clone());
-        if !self.notifications.is_any_mounted() && background_tasks.is_none() && toast.is_none() {
-            return None;
-        }
-
-        Some(
-            div()
-                .absolute()
-                .right(BALLOON_METRICS.window_inset)
-                .bottom(BALLOON_METRICS.window_inset)
-                .w(BALLOON_METRICS.width)
-                .flex()
-                .flex_col()
-                .justify_end()
-                .items_end()
-                .gap(BALLOON_METRICS.stack_gap)
-                .children(background_tasks)
-                .children(self.notifications.render(cx))
-                .children(toast),
-        )
+    fn render_notifications(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        notifications::stack::render(self, window, cx)
     }
 
     fn handle_agent_location_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -8805,6 +8787,7 @@ impl Render for Workspace {
 
         let theme = cx.theme().clone();
         let colors = theme.colors();
+        let notifications = self.render_notifications(window, cx);
         let notification_entities = self
             .notifications
             .shown()
@@ -9295,18 +9278,9 @@ impl Render for Workspace {
                                                 .debug_selector(|| "zoomed_island".into()),
                                         );
 
-                                    if !WorkspaceSettings::get_global(cx).zoomed_padding {
-                                        return overlay;
-                                    }
-
-                                    match self.zoomed_position {
-                                        Some(DockPosition::Left) => overlay.right_2(),
-                                        Some(DockPosition::Right) => overlay.left_2(),
-                                        Some(DockPosition::Bottom) => overlay.top_2(),
-                                        None => overlay.top_2().bottom_2().left_2().right_2(),
-                                    }
+                                    overlay
                                 }))
-                                .children(self.render_notifications(window, cx)),
+                                .children(notifications),
                             cx,
                         ),
                     ),

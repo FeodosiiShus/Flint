@@ -571,7 +571,7 @@ async fn the_reason_of_a_failed_turn_has_no_terminal_codes(cx: &mut TestAppConte
         let notice = thread.entries.iter().find_map(|entry| match entry {
             ThreadEntry::Notice {
                 text,
-                is_error: true,
+                kind: crate::thread::NoticeKind::Error,
             } => Some(text.to_string()),
             _ => None,
         });

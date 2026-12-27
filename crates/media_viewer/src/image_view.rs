@@ -1,39 +1,98 @@
 use std::{
     cell::RefCell,
     future::Future,
+    hash::{Hash, Hasher},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
 };
 
 use gpui::{
-    Asset, Bounds, Entity, EntityId, EventEmitter, FocusHandle, Focusable, Image,
-    ImgResourceLoader, MouseButton, ObjectFit, Resource, StyledImage, Subscription, Task, Window,
-    canvas, fill, img, point, px, size,
+    Asset, AssetLogger, DevicePixels, DispatchPhase, Entity, EntityId, EventEmitter, FocusHandle,
+    Focusable, Image, ImageId, ImgResourceLoader, MouseButton, MouseDownEvent, ObjectFit, Resource,
+    Size, StyledImage, Subscription, Task, Window, canvas, checkerboard, fill, img, px,
 };
 use project::{ImageItem, Project, image_store::ImageItemEvent};
-use ui::{LoadingGate, Spinner, light_fill, prelude::*};
+use ui::{KeyBinding, LoadingGate, Spinner, light_fill, prelude::*};
 use util::truncate_and_trailoff;
 use workspace::{
     Pane, WorkspaceId,
     invalid_item_view::InvalidItemView,
     item::{Item, ItemBufferKind, ItemEvent, ProjectItem, TabContentParams},
 };
+use zed_actions::workspace::OpenWithSystem;
 
 use crate::{MediaViewerEvent, error_state::media_error_state};
+
+#[derive(Clone)]
+struct DecodedImage {
+    render_image: Arc<gpui::RenderImage>,
+    has_alpha: bool,
+}
+
+impl DecodedImage {
+    fn new(render_image: Arc<gpui::RenderImage>) -> Self {
+        let has_alpha = image_has_alpha(&render_image);
+        Self {
+            render_image,
+            has_alpha,
+        }
+    }
+}
+
+fn image_has_alpha(image: &gpui::RenderImage) -> bool {
+    (0..image.frame_count()).any(|frame_index| {
+        image
+            .as_bytes(frame_index)
+            .is_some_and(|bytes| bytes.chunks_exact(4).any(|pixel| pixel[3] != u8::MAX))
+    })
+}
 
 struct DecodedImageAsset;
 
 impl Asset for DecodedImageAsset {
     type Source = Arc<Image>;
-    type Output = Result<Arc<gpui::RenderImage>, gpui::ImageCacheError>;
+    type Output = Result<DecodedImage, gpui::ImageCacheError>;
 
     fn load(
         source: Self::Source,
         cx: &mut App,
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         let renderer = cx.svg_renderer();
-        async move { source.to_image_data(renderer).map_err(Into::into) }
+        async move {
+            source
+                .to_image_data(renderer)
+                .map(DecodedImage::new)
+                .map_err(Into::into)
+        }
+    }
+}
+
+type DecodedImageLoader = AssetLogger<DecodedImageAsset>;
+
+#[derive(Clone)]
+struct AlphaSource {
+    id: ImageId,
+    image: Arc<gpui::RenderImage>,
+}
+
+impl Hash for AlphaSource {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
+struct ImageAlphaAsset;
+
+impl Asset for ImageAlphaAsset {
+    type Source = AlphaSource;
+    type Output = bool;
+
+    fn load(
+        source: Self::Source,
+        _cx: &mut App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
+        async move { image_has_alpha(&source.image) }
     }
 }
 
@@ -110,24 +169,35 @@ impl Focusable for ImageView {
 }
 
 impl Render for ImageView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let path = match &self.source {
             ImageSource::Item(image) => image.read(cx).abs_path(cx),
             ImageSource::File(path) => Some(path.clone()),
             ImageSource::Data(_) => None,
         };
         let error_reason = Rc::new(RefCell::new(None));
-        let (source, load_result): (gpui::ImageSource, _) = match &self.source {
+        let (source, load_result, decoded_alpha): (
+            gpui::ImageSource,
+            Option<Result<Arc<gpui::RenderImage>, gpui::ImageCacheError>>,
+            Option<bool>,
+        ) = match &self.source {
             ImageSource::Item(image) => {
                 let image = image.read(cx).image.clone();
-                let result = cx.fetch_asset::<DecodedImageAsset>(&image);
+                let decoded = cx.fetch_asset::<DecodedImageLoader>(&image);
+                let has_alpha = decoded
+                    .as_ref()
+                    .and_then(|result| result.as_ref().ok())
+                    .map(|decoded| decoded.has_alpha);
+                let result = decoded.map(|result| result.map(|decoded| decoded.render_image));
                 let error_reason = error_reason.clone();
                 let source = gpui::ImageSource::from(move |window: &mut Window, cx: &mut App| {
-                    let result = window.use_asset::<DecodedImageAsset>(&image, cx);
+                    let result = window
+                        .use_asset::<DecodedImageLoader>(&image, cx)
+                        .map(|result| result.map(|decoded| decoded.render_image));
                     record_image_error(&error_reason, &result);
                     result
                 });
-                (source, result)
+                (source, result, has_alpha)
             }
             ImageSource::File(path) => {
                 let resource = Resource::Path(path.clone().into());
@@ -138,38 +208,77 @@ impl Render for ImageView {
                     record_image_error(&error_reason, &result);
                     result
                 });
-                (source, result)
+                (source, result, None)
             }
             ImageSource::Data(image) => {
                 let image = image.clone();
-                let result = cx.fetch_asset::<DecodedImageAsset>(&image);
+                let decoded = cx.fetch_asset::<DecodedImageLoader>(&image);
+                let has_alpha = decoded
+                    .as_ref()
+                    .and_then(|result| result.as_ref().ok())
+                    .map(|decoded| decoded.has_alpha);
+                let result = decoded.map(|result| result.map(|decoded| decoded.render_image));
                 let error_reason = error_reason.clone();
                 let source = gpui::ImageSource::from(move |window: &mut Window, cx: &mut App| {
-                    let result = window.use_asset::<DecodedImageAsset>(&image, cx);
+                    let result = window
+                        .use_asset::<DecodedImageLoader>(&image, cx)
+                        .map(|result| result.map(|decoded| decoded.render_image));
                     record_image_error(&error_reason, &result);
                     result
                 });
-                (source, result)
+                (source, result, has_alpha)
             }
         };
         record_image_error(&error_reason, &load_result);
         self.loading.set_loading(load_result.is_none(), cx);
         let warning_color = ui::waiting_color(cx);
-        let preview = img(source)
-            .object_fit(ObjectFit::Contain)
-            .max_w_full()
-            .max_h_full()
-            .debug_selector(|| "image-preview".into())
-            .with_fallback({
-                move || {
-                    let reason = error_reason
-                        .borrow()
-                        .clone()
-                        .unwrap_or_else(|| SharedString::new_static("Could not open image"));
-                    image_error_state(path.clone(), reason, warning_color)
-                }
-            });
+        let loaded_image = load_result.as_ref().and_then(|result| result.as_ref().ok());
+        let picture_size = loaded_image.map(|image| image.size(0));
+        let has_alpha = match decoded_alpha {
+            Some(has_alpha) => has_alpha,
+            None => loaded_image
+                .and_then(|image| {
+                    window.use_asset::<ImageAlphaAsset>(
+                        &AlphaSource {
+                            id: image.id,
+                            image: image.clone(),
+                        },
+                        cx,
+                    )
+                })
+                .unwrap_or(false),
+        };
         let is_bare = self.is_bare;
+        let content = if let Some(Err(_)) = &load_result {
+            let reason = error_reason
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| SharedString::new_static("Could not open image"));
+            let key_binding = path
+                .as_ref()
+                .map(|_| KeyBinding::for_action(&OpenWithSystem, cx));
+            image_error_state(path, reason, warning_color, key_binding)
+        } else {
+            let preview = img(source)
+                .object_fit(ObjectFit::ScaleDown)
+                .max_w_full()
+                .max_h_full()
+                .debug_selector(|| "image-preview".into());
+            div()
+                .relative()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when_some(
+                    picture_size.filter(|_| has_alpha || is_bare),
+                    |this, image_size| {
+                        this.child(transparency_pattern(image_size, has_alpha, is_bare))
+                    },
+                )
+                .child(preview)
+                .into_any_element()
+        };
         v_flex()
             .size_full()
             .relative()
@@ -179,18 +288,7 @@ impl Render for ImageView {
             .justify_center()
             .overflow_hidden()
             .p(px(16.))
-            .child(
-                div()
-                    .relative()
-                    .max_w_full()
-                    .max_h_full()
-                    // No larger than the picture, so that a click beside it is one on what is below.
-                    .when(is_bare, |this| {
-                        this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    })
-                    .child(transparency_pattern())
-                    .child(preview),
-            )
+            .child(content)
             .when(self.loading.placeholder_visible(), |this| {
                 this.child(
                     v_flex()
@@ -218,8 +316,12 @@ fn image_error_state(
     path: Option<PathBuf>,
     reason: SharedString,
     warning_color: Color,
+    key_binding: Option<KeyBinding>,
 ) -> AnyElement {
-    div()
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
         .debug_selector(|| "image-error".into())
         .child(media_error_state(
             SharedString::new_static("Could not open file"),
@@ -227,45 +329,40 @@ fn image_error_state(
             path,
             warning_color,
             "image-open-with-system",
+            key_binding,
         ))
         .into_any_element()
 }
 
-fn transparency_pattern() -> impl IntoElement {
+fn transparency_pattern(
+    image_size: Size<DevicePixels>,
+    has_alpha: bool,
+    stop_clicks_outside: bool,
+) -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        |bounds, (), window, cx| {
-            let color = light_fill(0.09, cx);
-            let cell = 8.;
-            let columns = (f32::from(bounds.size.width) / cell).ceil() as i32;
-            let rows = (f32::from(bounds.size.height) / cell).ceil() as i32;
-            let left_edge = f32::from(bounds.origin.x);
-            let top_edge = f32::from(bounds.origin.y);
-            let right_edge = f32::from(bounds.right());
-            let bottom_edge = f32::from(bounds.bottom());
-            for row in 0..rows {
-                for column in (row % 2..columns).step_by(2) {
-                    let left = (left_edge + cell * column as f32).max(left_edge);
-                    let top = (top_edge + cell * row as f32).max(top_edge);
-                    let right = (left + cell).min(right_edge);
-                    let bottom = (top + cell).min(bottom_edge);
-                    if left < right && top < bottom {
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                point(px(left), px(top)),
-                                size(px(right - left), px(bottom - top)),
-                            ),
-                            color,
-                        ));
+        move |bounds, (), window, cx| {
+            let picture_bounds = ObjectFit::ScaleDown.get_bounds(bounds, image_size);
+            if has_alpha {
+                window.paint_quad(fill(
+                    picture_bounds,
+                    checkerboard(light_fill(0.09, cx), 8.0 * window.scale_factor()),
+                ));
+            }
+            if stop_clicks_outside {
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, _window, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && event.button == MouseButton::Left
+                        && picture_bounds.contains(&event.position)
+                    {
+                        cx.stop_propagation();
                     }
-                }
+                });
             }
         },
     )
     .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
+    .inset_0()
 }
 
 impl Item for ImageView {

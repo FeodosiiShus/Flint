@@ -9,11 +9,15 @@
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, IntoElement, Modifiers, ParentElement, Pixels, Quad,
-    Render, Styled, TestAppContext, VisualTestContext, Window, div, px,
+    AnyElement, App, AppContext as _, Bounds, Context, DefiniteLength, Div, IntoElement, Modifiers,
+    ParentElement, Pixels, Quad, Render, Styled, TestAppContext, VisualTestContext, Window, div,
+    px,
 };
 use settings::SettingsStore;
-use ui::{PillTab, TabBar, Table, prelude::*};
+use ui::{
+    ColumnWidthConfig, PillTab, RedistributableColumnsState, TabBar, Table, TableResizeBehavior,
+    prelude::*,
+};
 
 const SCALE: f32 = 2.;
 const WIDTH: Pixels = px(300.);
@@ -132,6 +136,76 @@ fn the_mouse_fills_a_row_of_a_table_and_moves_nothing(cx: &mut TestAppContext) {
     assert_eq!(painted[0].bounds.size.height, ROW_HEIGHT.scale(SCALE));
     assert!(painted[0].bounds.contains(&second.center().scale(SCALE)));
     assert_eq!(bounds_of(cx, "SECOND"), second);
+}
+
+#[gpui::test]
+fn fractions_of_redistributable_columns_share_what_fixed_widths_leave(cx: &mut TestAppContext) {
+    const FIXED: [f32; 3] = [112., 80., 38.];
+    let cell = |index: usize| {
+        let selector = match index {
+            0 => "CELL-0",
+            1 => "CELL-1",
+            2 => "CELL-2",
+            3 => "CELL-3",
+            4 => "CELL-4",
+            _ => "CELL-5",
+        };
+        div()
+            .w_full()
+            .h(px(16.))
+            .debug_selector(move || selector.into())
+    };
+    for width in [640., 1000., 1600.] {
+        {
+            let view = open(cx, move |_, cx| {
+                let state = cx.new(|_| {
+                    RedistributableColumnsState::new(
+                        6,
+                        vec![
+                            DefiniteLength::Fraction(1. / 3.),
+                            DefiniteLength::Fraction(1. / 3.),
+                            DefiniteLength::Absolute(AbsoluteLength::Pixels(px(FIXED[0]))),
+                            DefiniteLength::Fraction(1. / 3.),
+                            DefiniteLength::Absolute(AbsoluteLength::Pixels(px(FIXED[1]))),
+                            DefiniteLength::Absolute(AbsoluteLength::Pixels(px(FIXED[2]))),
+                        ],
+                        vec![TableResizeBehavior::Resizable; 6],
+                    )
+                });
+                Table::new(6)
+                    .width_config(ColumnWidthConfig::Redistributable {
+                        columns_state: state,
+                        table_width: Some(px(width).into()),
+                    })
+                    .header((0..6).map(cell).collect::<Vec<_>>())
+                    .into_any_element()
+            });
+            let remaining = width - 16. - FIXED[0] - FIXED[1] - FIXED[2];
+            let fraction = remaining / 3.;
+            let expected = [fraction, fraction, FIXED[0], fraction, FIXED[1], FIXED[2]];
+            for (index, expected_width) in expected.into_iter().enumerate() {
+                let selector = match index {
+                    0 => "CELL-0",
+                    1 => "CELL-1",
+                    2 => "CELL-2",
+                    3 => "CELL-3",
+                    4 => "CELL-4",
+                    _ => "CELL-5",
+                };
+                let measured = bounds_of(view, selector).size.width;
+                let expected = px(expected_width - 16.);
+                assert!(
+                    (measured - expected).abs() <= px(0.05),
+                    "column {index} at {width} px: {measured:?}, expected {expected:?}"
+                );
+            }
+            assert_eq!(
+                bounds_of(view, "CELL-5").right(),
+                px(width - 16.),
+                "the last column ends at the right edge of the row"
+            );
+        }
+    }
 }
 
 #[gpui::test]

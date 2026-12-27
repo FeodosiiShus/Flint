@@ -331,9 +331,13 @@ fn render_conflict_buttons(
     h_flex()
         .id(cx.block_id)
         .w_full()
-        .h(px(28.))
+        .h(cx.line_height)
         .items_center()
-        .child(h_flex().w(px(58.)).flex_none())
+        .child(
+            h_flex()
+                .w(cx.margins.gutter.full_width() - px(6.))
+                .flex_none(),
+        )
         .child(
             h_flex()
                 .flex_none()

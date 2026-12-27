@@ -251,6 +251,7 @@ pub struct MultiWorkspace {
     active_workspace_id: Rc<Cell<EntityId>>,
     sidebar: Option<Box<dyn SidebarHandle>>,
     sidebar_presence: SurfacePresence,
+    sidebar_resize_dragged: bool,
     sidebar_overlay: Option<AnyView>,
     pending_removal_tasks: Vec<Task<()>>,
     _serialize_task: Option<Task<()>>,
@@ -304,6 +305,7 @@ impl MultiWorkspace {
             active_workspace_id,
             sidebar: None,
             sidebar_presence: SurfacePresence::new(),
+            sidebar_resize_dragged: false,
             sidebar_overlay: None,
             pending_removal_tasks: Vec::new(),
             _serialize_task: None,
@@ -2267,15 +2269,25 @@ impl Render for MultiWorkspace {
         let sidebar_on_right = sidebar_side == SidebarSide::Right;
 
         let sidebar_open = self.sidebar_open();
+        self.sidebar_resize_dragged &= cx.has_active_drag();
+        let sidebar_resize_dragged = self.sidebar_resize_dragged;
         let sidebar: Option<AnyElement> =
             if multi_workspace_enabled && self.sidebar_presence.is_mounted() {
                 self.sidebar.as_ref().map(|sidebar_handle| {
                     let weak = cx.weak_entity();
+                    let drag_weak = weak.clone();
 
                     let sidebar_width = sidebar_handle.width(cx);
                     let handle = ResizeHandle::between_columns("sidebar-resize-handle")
-                        .on_drag(DraggedSidebar, |dragged, _, _, cx| {
+                        .dragging(sidebar_resize_dragged)
+                        .on_drag(DraggedSidebar, move |dragged, _, _, cx| {
                             cx.stop_propagation();
+                            drag_weak
+                                .update(cx, |this, cx| {
+                                    this.sidebar_resize_dragged = true;
+                                    cx.notify();
+                                })
+                                .log_err();
                             cx.new(|_| dragged.clone())
                         })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {

@@ -124,7 +124,7 @@ pub struct ShowUsagesState {
     pub short_file_path: bool,
     pub file_structure: bool,
     pub popup_size: Option<(f32, f32)>,
-    pub preview_ratio: f32,
+    pub source_ratio: f32,
 }
 
 impl Default for ShowUsagesState {
@@ -136,7 +136,7 @@ impl Default for ShowUsagesState {
             short_file_path: false,
             file_structure: false,
             popup_size: None,
-            preview_ratio: 0.6,
+            source_ratio: 0.6,
         }
     }
 }
@@ -1585,7 +1585,7 @@ mod tests {
             short_file_path: true,
             file_structure: true,
             popup_size: Some((640.0, 420.0)),
-            preview_ratio: 0.4,
+            source_ratio: 0.4,
         };
         let json = serde_json::to_string(&state).unwrap();
         assert_eq!(
@@ -1597,7 +1597,17 @@ mod tests {
         assert_eq!(defaults, ShowUsagesState::default());
         assert!(defaults.filters.all_shown());
         assert_eq!(defaults.scope, UsageScope::ProjectFiles);
-        assert_eq!(defaults.preview_ratio, 0.6);
+        assert_eq!(defaults.source_ratio, 0.6);
+
+        let legacy =
+            serde_json::from_str::<ShowUsagesState>(r#"{"preview":true,"preview_ratio":0.4}"#)
+                .unwrap();
+        assert!(legacy.preview);
+        assert_eq!(
+            legacy.source_ratio,
+            ShowUsagesState::default().source_ratio,
+            "a split stored before the source took the ratio must not come back inverted"
+        );
     }
 }
 

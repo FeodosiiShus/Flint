@@ -720,82 +720,93 @@ fn index_summary(added: usize, modified: usize, deleted: usize) -> GitSummary {
     }
 }
 
-#[test]
-fn git_status_indicator_reports_conflict_first() {
-    let mut status = GitSummary::CONFLICT;
-    status.untracked = 2;
-    status.worktree = TrackedSummary::MODIFIED;
-    status.index = TrackedSummary::DELETED;
-    assert_eq!(git_status_indicator(status), Some(("!", Color::Conflict)));
+macro_rules! git_status_indicator_case {
+    ($name:ident, $status:expr, $expected:expr) => {
+        #[gpui::test]
+        async fn $name(cx: &mut TestAppContext) {
+            init_test(cx);
+            cx.update(|cx| {
+                assert_eq!(git_status_indicator($status, cx), ($expected)(cx));
+            });
+        }
+    };
 }
 
-#[test]
-fn git_status_indicator_reports_untracked_second() {
-    let mut status = GitSummary::UNTRACKED;
-    status.worktree = TrackedSummary::MODIFIED;
-    status.index = TrackedSummary::DELETED;
-    assert_eq!(git_status_indicator(status), Some(("U", Color::Created)));
-}
-
-#[test]
-fn git_status_indicator_reports_worktree_deleted() {
-    let status = worktree_summary(0, 0, 1);
-    assert_eq!(git_status_indicator(status), Some(("D", Color::Deleted)));
-}
-
-#[test]
-fn git_status_indicator_reports_worktree_modified() {
-    let status = worktree_summary(0, 1, 0);
-    assert_eq!(git_status_indicator(status), Some(("M", Color::Modified)));
-}
-
-#[test]
-fn git_status_indicator_reports_index_deleted() {
-    let status = index_summary(0, 0, 1);
-    assert_eq!(git_status_indicator(status), Some(("D", Color::Deleted)));
-}
-
-#[test]
-fn git_status_indicator_reports_index_modified() {
-    let status = index_summary(0, 1, 0);
-    assert_eq!(git_status_indicator(status), Some(("M", Color::Modified)));
-}
-
-#[test]
-fn git_status_indicator_reports_index_added() {
-    let status = index_summary(1, 0, 0);
-    assert_eq!(git_status_indicator(status), Some(("A", Color::Created)));
-}
-
-#[test]
-fn git_status_indicator_returns_none_for_clean_entry() {
-    assert_eq!(git_status_indicator(GitSummary::UNCHANGED), None);
-}
-
-#[test]
-fn git_status_indicator_worktree_deleted_beats_worktree_modified() {
-    let status = worktree_summary(1, 1, 1);
-    assert_eq!(git_status_indicator(status), Some(("D", Color::Deleted)));
-}
-
-#[test]
-fn git_status_indicator_worktree_modified_beats_index_added() {
-    let mut status = index_summary(1, 0, 0);
-    status.worktree = TrackedSummary::MODIFIED;
-    assert_eq!(git_status_indicator(status), Some(("M", Color::Modified)));
-}
-
-#[test]
-fn git_status_indicator_index_deleted_beats_index_modified() {
-    let status = index_summary(1, 1, 1);
-    assert_eq!(git_status_indicator(status), Some(("D", Color::Deleted)));
-}
-
-#[test]
-fn git_status_indicator_index_modified_beats_index_added() {
-    let status = index_summary(1, 1, 0);
-    assert_eq!(git_status_indicator(status), Some(("M", Color::Modified)));
-}
+git_status_indicator_case!(
+    git_status_indicator_reports_conflict_first,
+    {
+        let mut status = GitSummary::CONFLICT;
+        status.untracked = 2;
+        status.worktree = TrackedSummary::MODIFIED;
+        status.index = TrackedSummary::DELETED;
+        status
+    },
+    |cx| Some(("!", ui::waiting_color(cx)))
+);
+git_status_indicator_case!(
+    git_status_indicator_reports_untracked_second,
+    {
+        let mut status = GitSummary::UNTRACKED;
+        status.worktree = TrackedSummary::MODIFIED;
+        status.index = TrackedSummary::DELETED;
+        status
+    },
+    |_| Some(("U", Color::Created))
+);
+git_status_indicator_case!(
+    git_status_indicator_reports_worktree_deleted,
+    worktree_summary(0, 0, 1),
+    |_| Some(("D", Color::Deleted))
+);
+git_status_indicator_case!(
+    git_status_indicator_reports_worktree_modified,
+    worktree_summary(0, 1, 0),
+    |_| Some(("M", Color::Modified))
+);
+git_status_indicator_case!(
+    git_status_indicator_reports_index_deleted,
+    index_summary(0, 0, 1),
+    |_| Some(("D", Color::Deleted))
+);
+git_status_indicator_case!(
+    git_status_indicator_reports_index_modified,
+    index_summary(0, 1, 0),
+    |_| Some(("M", Color::Modified))
+);
+git_status_indicator_case!(
+    git_status_indicator_reports_index_added,
+    index_summary(1, 0, 0),
+    |_| Some(("A", Color::Created))
+);
+git_status_indicator_case!(
+    git_status_indicator_returns_none_for_clean_entry,
+    GitSummary::UNCHANGED,
+    |_| None
+);
+git_status_indicator_case!(
+    git_status_indicator_worktree_deleted_beats_worktree_modified,
+    worktree_summary(1, 1, 1),
+    |_| Some(("D", Color::Deleted))
+);
+git_status_indicator_case!(
+    git_status_indicator_worktree_modified_beats_index_added,
+    {
+        let mut status = index_summary(1, 0, 0);
+        status.worktree = TrackedSummary::MODIFIED;
+        status
+    },
+    |_| Some(("M", Color::Modified))
+);
+git_status_indicator_case!(
+    git_status_indicator_index_deleted_beats_index_modified,
+    index_summary(1, 1, 1),
+    |_| Some(("D", Color::Deleted))
+);
+git_status_indicator_case!(
+    git_status_indicator_index_modified_beats_index_added,
+    index_summary(1, 1, 0),
+    |_| Some(("M", Color::Modified))
+);
 
 #[test]
 fn project_panel_persistent_name_is_human_readable() {
@@ -1571,8 +1582,9 @@ async fn project_panel_context_menu_on_right_dock_opens_towards_the_center(
     });
 }
 
-#[test]
-fn an_open_directory_leaves_its_colour_to_the_rows_below() {
+#[gpui::test]
+async fn an_open_directory_leaves_its_colour_to_the_rows_below(cx: &mut TestAppContext) {
+    init_test(cx);
     let status = GitSummary {
         worktree: git::status::TrackedSummary {
             added: 1,
@@ -1592,14 +1604,17 @@ fn an_open_directory_leaves_its_colour_to_the_rows_below() {
     );
 
     let closed = directory_label_status(status, false);
-    assert_eq!(
-        entry_git_aware_label_color(closed, false, false),
-        Color::Conflict
-    );
+    cx.update(|cx| {
+        assert_eq!(
+            entry_git_aware_label_color(closed, false, false, cx),
+            ui::waiting_color(cx)
+        );
+    });
 }
 
-#[test]
-fn a_closed_directory_with_a_deleted_file_reads_as_changed() {
+#[gpui::test]
+async fn a_closed_directory_with_a_deleted_file_reads_as_changed(cx: &mut TestAppContext) {
+    init_test(cx);
     let status = GitSummary {
         worktree: git::status::TrackedSummary {
             deleted: 1,
@@ -1607,8 +1622,10 @@ fn a_closed_directory_with_a_deleted_file_reads_as_changed() {
         },
         ..GitSummary::default()
     };
-    assert_eq!(
-        entry_git_aware_label_color(directory_label_status(status, false), false, false),
-        Color::Modified
-    );
+    cx.update(|cx| {
+        assert_eq!(
+            entry_git_aware_label_color(directory_label_status(status, false), false, false, cx),
+            Color::Modified
+        );
+    });
 }

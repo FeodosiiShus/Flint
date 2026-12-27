@@ -191,7 +191,7 @@ impl MergeViewer {
         };
         h_flex()
             .flex_none()
-            .gap(px(8.))
+            .gap(px(6.))
             .items_center()
             .when(busy, |status_row| {
                 status_row.child(

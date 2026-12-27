@@ -386,14 +386,39 @@ pub fn perform_rename(
     window: &mut Window,
     cx: &mut App,
 ) {
+    perform_rename_with_completion(
+        context,
+        old_name,
+        new_name,
+        unset_upstream,
+        window,
+        cx,
+        None,
+    );
+}
+
+pub(crate) fn perform_rename_with_completion(
+    context: BranchContext,
+    old_name: SharedString,
+    new_name: SharedString,
+    unset_upstream: bool,
+    window: &mut Window,
+    cx: &mut App,
+    completion: Option<oneshot::Sender<Result<()>>>,
+) {
     let progress = context.start_progress(renaming_progress_title(&old_name, &new_name), cx);
     window
         .spawn(cx, async move |cx| {
             let _progress = progress;
+            let mut completion = completion;
             let rename = context.repository.update(cx, |repository, _| {
                 repository.rename_branch(old_name.to_string(), new_name.to_string())
             });
             if let Err(error) = settle(rename).await {
+                let message = format!("{error:#}");
+                if let Some(completion) = completion.take() {
+                    completion.send(Err(anyhow!(message))).ok();
+                }
                 cx.update(|_window, cx| {
                     notify_failure(
                         &context,
@@ -413,6 +438,10 @@ pub fn perform_rename(
                 if let Err(error) = settle(unset).await
                     && !is_no_upstream_error(&error)
                 {
+                    let message = format!("{error:#}");
+                    if let Some(completion) = completion.take() {
+                        completion.send(Err(anyhow!(message))).ok();
+                    }
                     cx.update(|_window, cx| {
                         notify_failure(
                             &context,
@@ -426,6 +455,9 @@ pub fn perform_rename(
                 }
             }
 
+            if let Some(completion) = completion.take() {
+                completion.send(Ok(())).ok();
+            }
             cx.update(|_window, cx| {
                 context.notify(
                     BranchNotice::success(renamed_branch_message(&old_name, &new_name)),

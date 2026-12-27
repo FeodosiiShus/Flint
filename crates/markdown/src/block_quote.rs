@@ -25,33 +25,41 @@ pub(crate) fn push_markdown_block_quote(
     let header = kind.map(|kind| {
         let (icon_name, label) = callout_icon_and_label(kind, false);
         h_flex()
-            .gap_1()
+            .gap(px(6.))
             .items_center()
-            .mb_1()
+            .mb(px(4.))
+            .line_height(element.style.paragraph_line_height)
             .child(
                 Icon::new(icon_name)
-                    .size(IconSize::Small)
+                    .size(IconSize::Medium)
                     .color(Color::Custom(color)),
             )
             .child(
                 Label::new(label)
+                    .size(LabelSize::Custom(rems(1.0)))
                     .color(Color::Custom(color))
-                    .weight(FontWeight::BOLD),
+                    .weight(FontWeight::SEMIBOLD),
             )
             .into_any_element()
     });
 
+    let start = range.start;
     let block_div = div()
-        .pl_4()
+        .debug_selector(move || format!("markdown-quote-{start}"))
+        .pl(element.style.block_quote_text_gap)
         .mb(element.style.paragraph_spacing)
-        .border_l_4()
+        .border_l(element.style.block_quote_bar_width)
         .border_color(color);
     let block_div = match header {
         Some(header) => block_div.child(header),
         None => block_div,
     };
 
-    builder.push_text_style(element.style.block_quote.clone());
+    let mut text_style = element.style.block_quote.clone();
+    if kind.is_some() {
+        text_style.color = None;
+    }
+    builder.push_text_style(text_style);
     builder.push_div(block_div, range, markdown_end);
 }
 
@@ -66,6 +74,10 @@ fn push_reading_block_quote(
 ) {
     let quote = &reading.block_quote;
     let (fill, gap) = match kind {
+        Some(BlockQuoteKind::Important) => (
+            color.opacity(quote.important_fill_opacity),
+            quote.callout_gap,
+        ),
         Some(_) => (color.opacity(quote.fill_opacity), quote.callout_gap),
         None => (quote.quote_fill, quote.quote_gap),
     };

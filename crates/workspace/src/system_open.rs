@@ -262,7 +262,8 @@ fn ask_about(address: String, may_open: bool, window: &mut Window, cx: &mut App)
     } else {
         PromptLevel::Warning
     };
-    let answer = window.prompt(level, message, Some(&address), &buttons, cx);
+    let detail = address_detail(&address);
+    let answer = window.prompt(level, message, Some(&detail), &buttons, cx);
     cx.spawn(async move |cx| {
         let chosen = buttons
             .get(answer.await?)
@@ -277,6 +278,16 @@ fn ask_about(address: String, may_open: bool, window: &mut Window, cx: &mut App)
         anyhow::Ok(())
     })
     .detach_and_log_err(cx);
+}
+
+fn address_detail(address: &str) -> String {
+    let longest_run = address
+        .split(|character| character != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat(longest_run.max(2) + 1);
+    format!("{fence}\n{address}\n{fence}")
 }
 
 pub(crate) fn path_of_file_url(url: &Url) -> PathBuf {
@@ -458,6 +469,22 @@ mod tests {
         assert_eq!(what_runs(&bundle).ok(), Some(Some(Runs::Program)));
         assert_eq!(what_runs(root).ok(), Some(None));
         assert!(look_at(&root.join("missing")).is_err());
+    }
+
+    #[test]
+    fn an_address_stands_on_one_code_block() {
+        assert_eq!(
+            address_detail("https://example.com/a"),
+            "```\nhttps://example.com/a\n```"
+        );
+        assert_eq!(
+            address_detail("https://example.com/a`b"),
+            "````\nhttps://example.com/a`b\n````"
+        );
+        assert_eq!(
+            address_detail("https://example.com/``"),
+            "```\nhttps://example.com/``\n```"
+        );
     }
 
     #[gpui::test]

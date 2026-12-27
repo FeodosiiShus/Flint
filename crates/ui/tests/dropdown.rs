@@ -166,10 +166,7 @@ fn its_menu_opens_below_it_and_is_as_wide(cx: &mut TestAppContext) {
     let opened = menu(cx).expect("a click opens the menu");
     assert_eq!(opened.left(), field.left());
     assert_eq!(opened.size.width, field.size.width);
-    assert!(
-        opened.top() >= field.bottom(),
-        "it does not cover the field"
-    );
+    assert_eq!(opened.top(), field.bottom() + px(4.));
     assert_eq!(trigger(cx), field);
 
     let second_row = point(opened.center().x, opened.bottom() - px(18.));
@@ -234,7 +231,7 @@ fn a_long_choice_ends_before_the_chevron(cx: &mut TestAppContext) {
     );
     let field = trigger(cx);
     let chevron = cx
-        .debug_bounds("ICON-ChevronDown")
+        .debug_bounds("ICON-ChevronUpDown")
         .expect("the chevron is painted");
     assert_eq!(field.size.width, TRIGGER_WIDTH);
     assert!(chevron.right() <= field.right(), "{chevron:?} in {field:?}");

@@ -156,10 +156,7 @@ impl ElicitationCard {
                 .min_w_0()
                 .items_start()
                 .gap(px(4.))
-                .p(px(8.))
-                .rounded(ui::GLASS_RADIUS_SMALL)
-                .bg(ui::flat_card_fill(cx))
-                .child(Label::new("$").color(Color::Accent))
+                .child(div().flex_none().child("$"))
                 .child(
                     div()
                         .flex_1()
@@ -173,7 +170,11 @@ impl ElicitationCard {
             .flex_none()
             .w_full()
             .min_w_0()
-            .child(Label::new(name.clone()).color(Color::Muted))
+            .child(
+                div()
+                    .text_color(cx.theme().colors().text_placeholder)
+                    .child(name.clone()),
+            )
             .child(value)
     }
 }

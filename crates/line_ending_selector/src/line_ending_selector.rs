@@ -12,7 +12,7 @@ use language::{Buffer, LineEnding};
 use picker::{Picker, PickerDelegate};
 use project::Project;
 use std::sync::Arc;
-use ui::{ListItem, ListItemSpacing, prelude::*};
+use ui::{ListItem, ListItemSpacing, PopupRowStyle, prelude::*};
 use workspace::{ModalView, notifications::DetachAndPromptErr as _};
 
 actions!(
@@ -198,16 +198,21 @@ impl PickerDelegate for LineEndingSelectorDelegate {
         ix: usize,
         selected: bool,
         _: &mut Window,
-        _: &mut Context<Picker<Self>>,
+        cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
         let line_ending = self.matches.get(ix)?;
         let label = line_ending.label();
 
         let mut list_item = ListItem::new(ix)
             .inset(true)
-            .spacing(ListItemSpacing::Sparse)
+            .popup_row_style(PopupRowStyle::Picker)
+            .spacing(ListItemSpacing::Dense)
             .toggle_state(selected)
-            .child(Label::new(label));
+            .child(if selected {
+                Label::new(label).color(Color::Custom(ui::strong_text(cx)))
+            } else {
+                Label::new(label)
+            });
 
         if &self.line_ending == line_ending {
             list_item = list_item.end_slot(Icon::new(IconName::Check).color(Color::Muted));

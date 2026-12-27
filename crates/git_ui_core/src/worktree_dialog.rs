@@ -27,8 +27,9 @@ use project::project_settings::ProjectSettings;
 use serde::{Deserialize, Serialize};
 use settings::Settings as _;
 use ui::{
-    Button, ButtonSize, ButtonStyle, ContextMenu, DIALOG_METRICS, DialogWidth, HighlightedLabel,
-    ListItem, ListItemSpacing, LoadingGate, Modal, ModalFooter, ModalHeader, prelude::*,
+    Button, ButtonSize, ButtonStyle, ContextMenu, ContextMenuEntry, DIALOG_METRICS, DialogWidth,
+    HighlightedLabel, ListItem, ListItemSpacing, LoadingGate, Modal, ModalFooter, ModalHeader,
+    prelude::*,
 };
 use ui_input::InputField;
 use util::ResultExt as _;
@@ -993,24 +994,17 @@ fn build_repository_menu(
         for repository in repositories {
             let form = form.clone();
             let is_selected = selected.as_ref() == Some(&repository);
-            let label = format!(
-                "{} — {}",
-                repository.name,
-                repository.work_directory.compact().display()
-            );
-            menu = menu.toggleable_entry(
-                label,
-                is_selected,
-                IconPosition::Start,
-                None,
-                move |window, cx| {
+            let entry = ContextMenuEntry::new(repository.name.clone())
+                .detail(repository.work_directory.compact().display().to_string())
+                .toggleable(IconPosition::Start, is_selected)
+                .handler(move |window, cx| {
                     let repository = repository.clone();
                     form.update(cx, |form, cx| {
                         form.select_repository(repository, window, cx)
                     })
                     .log_err();
-                },
-            );
+                });
+            menu = menu.item(entry);
         }
         menu
     })
@@ -1037,7 +1031,7 @@ impl NewWorktreeForm {
         let folder_name_editor = input_field_editor(folder_name_input.read(cx));
         let location_input = cx.new(|cx| InputField::new(window, cx, "").label("Location"));
         let location_editor = input_field_editor(location_input.read(cx));
-        let branch_filter = cx.new(|cx| InputField::new(window, cx, ""));
+        let branch_filter = cx.new(|cx| InputField::new(window, cx, "").search());
         let filter_editor = input_field_editor(branch_filter.read(cx));
         let mode = prefill.mode.unwrap_or_default();
         let form = cx.weak_entity();
@@ -1049,6 +1043,7 @@ impl NewWorktreeForm {
                 cx,
             )
             .fill_container()
+            .without_list_padding()
             .reopenable(false, cx)
             .show_scrollbar(true)
         });
@@ -1155,7 +1150,7 @@ impl NewWorktreeForm {
             _subscriptions: subscriptions,
         };
         if let Some(repository) = repository {
-            this.select_repository(repository, window, cx);
+            this.adopt_repository(repository, window, cx);
         }
         this
     }
@@ -1259,7 +1254,7 @@ impl NewWorktreeForm {
         );
         match selected {
             Some(repository) if self.repository.as_ref() != Some(&repository) => {
-                self.select_repository(repository, window, cx)
+                self.adopt_repository(repository, window, cx)
             }
             Some(_) => cx.notify(),
             None => {
@@ -1290,6 +1285,22 @@ impl NewWorktreeForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.repository_menu = build_repository_menu(
+            self.repositories.clone(),
+            Some(repository.clone()),
+            cx.weak_entity(),
+            window,
+            cx,
+        );
+        self.adopt_repository(repository, window, cx);
+    }
+
+    fn adopt_repository(
+        &mut self,
+        repository: WorktreeFormRepository,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let changed = self.repository.as_ref() != Some(&repository);
         if changed
             && self.repository.is_some()
@@ -1299,13 +1310,6 @@ impl NewWorktreeForm {
         }
         self.mode_chosen_while_loading = false;
         self.repository = Some(repository.clone());
-        self.repository_menu = build_repository_menu(
-            self.repositories.clone(),
-            Some(repository.clone()),
-            cx.weak_entity(),
-            window,
-            cx,
-        );
         self.refs = RefsState::Loading;
         self.loading.set_loading(true, cx);
         self.chosen_base = None;
@@ -2089,23 +2093,20 @@ impl PickerDelegate for BranchListDelegate {
                 .debug_selector(move || format!("new-worktree-branch-{index}"))
                 .child(
                     ListItem::new(index)
-                        .inset(true)
+                        .horizontal_padding(px(8.), px(8.))
+                        .rounded()
                         .spacing(ListItemSpacing::Dense)
                         .toggle_state(selected)
-                        .start_slot(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
-                        .child(
-                            HighlightedLabel::new(
-                                entry.name.clone(),
-                                branch_match.positions.clone(),
-                            )
-                            .size(LabelSize::Small)
-                            .truncate(),
-                        )
+                        .start_slot(Icon::new(icon).size(IconSize::Medium).color(Color::Muted))
+                        .child(HighlightedLabel::new(
+                            entry.name.clone(),
+                            branch_match.positions.clone(),
+                        ))
                         .when_some(badge, |this, badge| {
                             this.end_slot(
                                 Label::new(badge)
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted),
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder),
                             )
                         })
                         // A click chooses the branch; Enter, not a click, creates the worktree.
@@ -2192,6 +2193,7 @@ pub struct NewWorktreeModal {
     focused_dock: Option<DockPosition>,
     _subscription: Subscription,
     _form_observation: Subscription,
+    _workspace_subscription: Option<Subscription>,
 }
 
 impl NewWorktreeModal {
@@ -2226,6 +2228,13 @@ impl NewWorktreeModal {
             cx.new(|cx| NewWorktreeForm::new(backend, fs, form_repositories, prefill, window, cx));
         let subscription = cx.subscribe_in(&form, window, Self::handle_form_event);
         let form_observation = cx.observe(&form, |_, _, cx| cx.notify());
+        let workspace_subscription = workspace.upgrade().map(|workspace| {
+            cx.subscribe(&workspace, |_, _, event: &workspace::Event, cx| {
+                if matches!(event, workspace::Event::WorktreeCreationChanged) {
+                    cx.notify();
+                }
+            })
+        });
         Self {
             form,
             workspace,
@@ -2233,6 +2242,7 @@ impl NewWorktreeModal {
             focused_dock,
             _subscription: subscription,
             _form_observation: form_observation,
+            _workspace_subscription: workspace_subscription,
         }
     }
 
@@ -2367,6 +2377,13 @@ impl Render for NewWorktreeModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let form = self.form.read(cx);
         let can_create = form.request(cx).is_ok();
+        let is_creating = self.workspace.upgrade().is_some_and(|workspace| {
+            workspace
+                .read(cx)
+                .active_worktree_creation()
+                .label
+                .is_some()
+        });
         v_flex()
             .key_context("NewWorktreeModal")
             .on_action(cx.listener(|_, _: &menu::Cancel, _, cx| cx.emit(DismissEvent)))
@@ -2399,6 +2416,7 @@ impl Render for NewWorktreeModal {
                                         Button::new("new-worktree-create", "Create")
                                             .size(ButtonSize::Medium)
                                             .style(ButtonStyle::Primary)
+                                            .loading(is_creating)
                                             .disabled(!can_create)
                                             .on_click(cx.listener(
                                                 |this, event: &ClickEvent, _, cx| {

@@ -586,7 +586,10 @@ async fn panel_lookup_helpers_find_the_test_panel(cx: &mut TestAppContext) {
             Some(0)
         );
         assert_eq!(dock.panel_index_for_persistent_name("Missing", cx), None);
-        assert_eq!(dock.panel_index_for_proto_id(PanelId::AssistantPanel), None);
+        assert_eq!(
+            dock.panel_index_for_proto_id(proto::PanelId::AssistantPanel),
+            None
+        );
         assert!(dock.panel::<TestPanel>().is_some());
         assert_eq!(dock.panel_index_for_type::<TestPanel>(), Some(0));
         assert_eq!(

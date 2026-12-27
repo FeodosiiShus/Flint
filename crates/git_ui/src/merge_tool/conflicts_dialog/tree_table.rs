@@ -68,7 +68,12 @@ fn header_cell(text: SharedString) -> AnyElement {
         .flex_none()
         .h_full()
         .overflow_hidden()
-        .child(Label::new(text).color(Color::Muted).truncate())
+        .child(
+            Label::new(text)
+                .size(LabelSize::Small)
+                .color(Color::Muted)
+                .truncate(),
+        )
         .into_any_element()
 }
 
@@ -374,6 +379,7 @@ impl ConflictsDialog {
             .when_some(status, |this, status| {
                 this.child(Label::new(status).color(Color::Muted).single_line())
             })
+            .child(div().flex_1().min_w_0())
             .when(show_accept, |this| {
                 this.child(
                     Button::new(accept_id, messages::ACCEPT)

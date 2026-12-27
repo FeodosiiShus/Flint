@@ -381,7 +381,11 @@ async fn the_changes_tab_closes_like_a_file_and_the_last_tab_closes_the_panel(
     inspector.update_in(cx, |inspector, window, cx| {
         inspector.open_file(path("b.txt"), window, cx)
     });
-    inspector.update(cx, |inspector, cx| inspector.close_changes(cx));
+    draw(cx);
+    let changes_tab = assert_bounds(cx, "inspector-changes-tab");
+    cx.simulate_mouse_move(changes_tab.center(), None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    click("inspector-close-changes", cx);
     inspector.read_with(cx, |inspector, _| {
         assert_eq!(inspector.active_file(), Some(path("b.txt").as_path()));
     });
@@ -1679,7 +1683,10 @@ async fn the_review_shows_a_long_diff_to_its_last_line(cx: &mut TestAppContext) 
     };
     let last_row = inspector.update(cx, |inspector, cx| {
         let change = changed_file("src/main.rs", Some(&text("old")), &text("new"));
-        let last_row = change.lines.len() - 1;
+        let last_row =
+            PreparedDiff::whole_with_file(change.lines.clone(), Some(change.diff.clone()))
+                .row_count()
+                - 1;
         inspector.changes = vec![change];
         inspector.sync_changes();
         cx.notify();
@@ -2161,7 +2168,7 @@ async fn the_review_stays_at_the_file_being_read(cx: &mut TestAppContext) {
     draw(cx);
     let last_row = inspector.read_with(cx, |inspector, _| {
         let last = inspector.changes.last().expect("there are changes");
-        last.lines.len() - 1
+        PreparedDiff::whole_with_file(last.lines.clone(), Some(last.diff.clone())).row_count() - 1
     });
     let row = assert_bounds(cx, &format!("diff-row-{last_row}"));
     assert!(row.bottom() <= list.bottom(), "the end can be reached");

@@ -5,7 +5,7 @@ use language::Buffer;
 use notifications::status_toast::StatusToast;
 use project::ProjectPath;
 use ui::{Color, Icon, IconName, IconSize, prelude::*};
-use util::{ResultExt as _, markdown::MarkdownInlineCode, maybe};
+use util::{ResultExt as _, maybe};
 
 impl ProjectPanel {
     pub(crate) fn restore_file(
@@ -39,8 +39,14 @@ impl ProjectPanel {
             let file_name = entry.path.file_name()?.to_string();
 
             let answer = if !action.skip_prompt {
-                let prompt = format!("Discard changes to {}?", MarkdownInlineCode(&file_name));
-                Some(window.prompt(PromptLevel::Info, &prompt, None, &["Restore", "Cancel"], cx))
+                let prompt = format!("Discard changes to “{file_name}”?");
+                Some(window.prompt(
+                    PromptLevel::Warning,
+                    &prompt,
+                    None,
+                    &["Restore", "Cancel"],
+                    cx,
+                ))
             } else {
                 None
             };
@@ -101,11 +107,11 @@ fn show_error(
     cx: &mut AsyncWindowContext,
 ) -> anyhow::Result<()> {
     panel.update(cx, |panel, cx| {
-        let toast = StatusToast::new(message, cx, |this, _| {
+        let toast = StatusToast::new(message, cx, |this, cx| {
             this.icon(
                 Icon::new(IconName::XCircle)
                     .size(IconSize::Small)
-                    .color(Color::Error),
+                    .color(Color::Custom(ui::danger_color(cx))),
             )
         });
         panel

@@ -5,8 +5,9 @@
 mod tooltip;
 
 use crate::{
-    BackgroundImageTarget, DiffStat, GLASS_RADIUS_MEDIUM, GradientFade, HighlightedLabel, Spinner,
-    ToolbarWidgetColors, has_background_image, keyboard_focus_ring, prelude::*,
+    ActivityIndicator, ActivityIndicatorKind, BackgroundImageTarget, DiffStat, GLASS_RADIUS_MEDIUM,
+    GradientFade, HighlightedLabel, PRESSED_FILL_OPACITY, ToolbarWidgetColors,
+    has_background_image, keyboard_focus_ring, light_fill, prelude::*,
 };
 
 use gpui::{
@@ -40,7 +41,7 @@ const TWO_LINE_SECOND_LINE_HEIGHT: Pixels = px(18.);
 const TWO_LINE_GAP: Pixels = px(8.);
 const TWO_LINE_SECOND_LINE_GAP: Pixels = px(6.);
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct ThreadItemWorktreeInfo {
     pub worktree_name: Option<SharedString>,
     pub branch_name: Option<SharedString>,
@@ -70,6 +71,7 @@ pub struct ThreadItem {
     focused: bool,
     hovered: bool,
     rounded: bool,
+    corner_radius: Pixels,
     one_line: bool,
     is_truncated: bool,
     added: Option<usize>,
@@ -110,6 +112,7 @@ impl ThreadItem {
             focused: false,
             hovered: false,
             rounded: true,
+            corner_radius: GLASS_RADIUS_MEDIUM,
             one_line: false,
             is_truncated: true,
             added: None,
@@ -260,6 +263,11 @@ impl ThreadItem {
         self
     }
 
+    pub fn radius(mut self, radius: Pixels) -> Self {
+        self.corner_radius = radius;
+        self
+    }
+
     pub fn one_line(mut self, one_line: bool) -> Self {
         self.one_line = one_line;
         self
@@ -314,7 +322,7 @@ impl RenderOnce for ThreadItem {
             window.use_keyed_state(self.id.clone(), cx, |_, _| tooltip::ThreadTooltipState {
                 title: title.clone(),
                 status,
-                details: Vec::new(),
+                worktrees: Vec::new(),
                 added: None,
                 removed: None,
             });
@@ -338,7 +346,11 @@ impl RenderOnce for ThreadItem {
         let apparent_bg = color.background.blend(raw_bg);
 
         let (hover_fill, active_fill, selected_fill) = match self.fills {
-            Some(fills) => (fills.hover, fills.open, fills.open),
+            Some(fills) => (
+                fills.hover,
+                light_fill(PRESSED_FILL_OPACITY, cx),
+                fills.open,
+            ),
             None => (
                 color.ghost_element_hover,
                 color.ghost_element_active,
@@ -350,6 +362,11 @@ impl RenderOnce for ThreadItem {
             selected_fill
         } else {
             hover_fill
+        };
+        let active_fill = if self.selected {
+            selected_fill
+        } else {
+            active_fill
         };
 
         let base_bg = if self.selected {
@@ -386,12 +403,12 @@ impl RenderOnce for ThreadItem {
         } else if let Some(custom_svg) = self.custom_icon_from_external_svg {
             Icon::from_external_svg(custom_svg)
                 .color(icon_color)
-                .size(IconSize::Small)
+                .size(IconSize::Medium)
                 .into_any_element()
         } else {
             Icon::new(self.icon)
                 .color(icon_color)
-                .size(IconSize::Small)
+                .size(IconSize::Medium)
                 .into_any_element()
         };
 
@@ -399,35 +416,38 @@ impl RenderOnce for ThreadItem {
             Some(
                 Icon::new(IconName::XCircle)
                     .size(IconSize::Medium)
-                    .color(Color::Error),
+                    .color(Color::Custom(crate::danger_color(cx)))
+                    .into_any_element(),
             )
         } else if self.status == AgentThreadStatus::WaitingForConfirmation {
             Some(
                 Icon::new(IconName::Warning)
                     .size(IconSize::Medium)
-                    .color(crate::waiting_color(cx)),
+                    .color(crate::waiting_color(cx))
+                    .into_any_element(),
             )
         } else if self.notified {
             Some(
                 Icon::new(IconName::Check)
                     .size(IconSize::Medium)
-                    .color(Color::Success),
+                    .color(Color::Success)
+                    .into_any_element(),
             )
         } else {
             None
         };
-
-        let icon = if let Some(status_slot) = self.status_slot {
-            icon_container().child(status_slot).into_any_element()
+        let status_mark = if let Some(status_slot) = self.status_slot {
+            Some(status_slot)
         } else if self.status == AgentThreadStatus::Running {
-            icon_container()
-                .child(Spinner::new("thread-item-spinner"))
-                .into_any_element()
-        } else if let Some(status_icon) = status_icon {
-            icon_container().child(status_icon).into_any_element()
+            Some(
+                ActivityIndicator::new(ActivityIndicatorKind::Running)
+                    .size(IconSize::Small)
+                    .into_any_element(),
+            )
         } else {
-            icon_container().child(agent_icon).into_any_element()
+            status_icon
         };
+        let icon = icon_container().child(agent_icon).into_any_element();
 
         let highlight_positions = self.highlight_positions;
 
@@ -453,6 +473,7 @@ impl RenderOnce for ThreadItem {
                 .into_any_element()
         } else {
             HighlightedLabel::new(title, highlight_positions)
+                .marked()
                 .when_some(self.title_label_color, |label, color| label.color(color))
                 .when(!opaque_window, |label| label.truncate())
                 .into_any_element()
@@ -494,8 +515,11 @@ impl RenderOnce for ThreadItem {
         let has_worktree = !linked_worktrees.is_empty();
         let shows_action = self.hovered && self.action_slot.is_some();
         let border_focused = color.border_focused;
+        let corner_radius = self.corner_radius;
         tooltip_state.update(cx, |state, _| {
-            state.details = tooltip::worktree_details(&linked_worktrees);
+            if state.worktrees != linked_worktrees {
+                state.worktrees.clone_from(&linked_worktrees);
+            }
             state.added = added;
             state.removed = removed;
         });
@@ -512,7 +536,7 @@ impl RenderOnce for ThreadItem {
             .px(TWO_LINE_ROW_INSET)
             .line_height(px(20.))
             .when(self.selected, |s| s.bg(selected_fill))
-            .when(self.rounded, |s| s.rounded(GLASS_RADIUS_MEDIUM))
+            .when(self.rounded, |s| s.rounded(corner_radius))
             .when(self.focused, |s| {
                 s.shadow(vec![keyboard_focus_ring(border_focused)])
             })
@@ -557,17 +581,23 @@ impl RenderOnce for ThreadItem {
                             )
                         })
                     })
-                    .when(!shows_action && has_timestamp, |this| {
-                        this.child(
-                            h_flex()
-                                .flex_none()
-                                .debug_selector(|| "thread-item-time".into())
-                                .child(
-                                    Label::new(timestamp)
-                                        .size(LabelSize::Small)
-                                        .color(Color::Placeholder),
-                                ),
-                        )
+                    .when(!shows_action, |this| {
+                        if let Some(mark) = status_mark {
+                            this.child(h_flex().flex_none().child(mark))
+                        } else if has_timestamp {
+                            this.child(
+                                h_flex()
+                                    .flex_none()
+                                    .debug_selector(|| "thread-item-time".into())
+                                    .child(
+                                        Label::new(timestamp)
+                                            .size(LabelSize::Small)
+                                            .color(Color::Placeholder),
+                                    ),
+                            )
+                        } else {
+                            this
+                        }
                     }),
             )
             .child(
@@ -596,18 +626,22 @@ impl RenderOnce for ThreadItem {
                                 |this| {
                                     this.when_some(self.project_name, |this, name| {
                                         this.child(
-                                            Label::new(name)
-                                                .size(LabelSize::Small)
-                                                .color(Color::Placeholder)
-                                                .truncate(),
+                                            div().min_w_0().flex_shrink(1.).child(
+                                                Label::new(name)
+                                                    .size(LabelSize::Small)
+                                                    .color(Color::Placeholder)
+                                                    .truncate(),
+                                            ),
                                         )
                                     })
                                     .when_some(project_paths, |this, paths| {
                                         this.child(
-                                            Label::new(paths)
-                                                .size(LabelSize::Small)
-                                                .color(Color::Placeholder)
-                                                .truncate(),
+                                            div().min_w_0().flex_shrink(1.).child(
+                                                Label::new(paths)
+                                                    .size(LabelSize::Small)
+                                                    .color(Color::Placeholder)
+                                                    .truncate(),
+                                            ),
                                         )
                                     })
                                     .children(
@@ -625,6 +659,7 @@ impl RenderOnce for ThreadItem {
                                                             name,
                                                             wt.highlight_positions.clone(),
                                                         )
+                                                        .marked()
                                                         .size(LabelSize::Small)
                                                         .color(Color::Placeholder)
                                                         .truncate()
@@ -656,6 +691,7 @@ impl RenderOnce for ThreadItem {
 
                                             h_flex()
                                                 .min_w_0()
+                                                .flex_shrink(1000.)
                                                 .gap(px(4.))
                                                 .child(
                                                     div().flex_none().child(
@@ -702,6 +738,7 @@ impl RenderOnce for ThreadItem {
                         .child(icon_container()) // Icon Spacing
                         .child(
                             HighlightedLabel::new(text, positions)
+                                .marked()
                                 .size(LabelSize::Small)
                                 .color(Color::Muted)
                                 .truncate(),
@@ -731,21 +768,22 @@ impl ThreadItem {
             .filter(|worktree| worktree.kind == WorktreeKind::Linked)
             .filter(|worktree| worktree.worktree_name.is_some() || worktree.branch_name.is_some())
             .collect::<Vec<_>>();
-        let details = tooltip::worktree_details(&linked_worktrees);
         let added = self.added;
         let removed = self.removed;
         let tooltip_state =
             window.use_keyed_state(self.id.clone(), cx, |_, _| tooltip::ThreadTooltipState {
                 title: title.clone(),
                 status,
-                details: Vec::new(),
+                worktrees: Vec::new(),
                 added: None,
                 removed: None,
             });
         tooltip_state.update(cx, |state, _| {
             state.title = title.clone();
             state.status = status;
-            state.details = details;
+            if state.worktrees != linked_worktrees {
+                state.worktrees.clone_from(&linked_worktrees);
+            }
             state.added = added;
             state.removed = removed;
         });
@@ -763,7 +801,11 @@ impl ThreadItem {
 
         let colors = cx.theme().colors();
         let (hover_fill, active_fill, selected_fill) = match self.fills {
-            Some(fills) => (fills.hover, fills.open, fills.open),
+            Some(fills) => (
+                fills.hover,
+                light_fill(PRESSED_FILL_OPACITY, cx),
+                fills.open,
+            ),
             None => (
                 colors.ghost_element_hover,
                 colors.ghost_element_active,
@@ -774,6 +816,11 @@ impl ThreadItem {
             selected_fill
         } else {
             hover_fill
+        };
+        let active_fill = if self.selected {
+            selected_fill
+        } else {
+            active_fill
         };
 
         let icon_color = self.icon_color.unwrap_or(Color::Muted);
@@ -825,6 +872,7 @@ impl ThreadItem {
                 .into_any_element()
         } else {
             HighlightedLabel::new(title.clone(), highlight_positions)
+                .marked()
                 .when_some(self.title_label_color, |label, color| label.color(color))
                 .truncate()
                 .into_any_element()
@@ -840,6 +888,7 @@ impl ThreadItem {
             title_area = title_area.gap(px(16.)).child(
                 div().flex_none().max_w(px(140.)).child(
                     HighlightedLabel::new(name, positions)
+                        .marked()
                         .size(LabelSize::Small)
                         .color(Color::Placeholder)
                         .truncate(),
@@ -883,7 +932,7 @@ impl ThreadItem {
             .px(px(8.))
             .line_height(px(20.))
             .gap(px(8.))
-            .rounded(GLASS_RADIUS_MEDIUM)
+            .rounded(self.corner_radius)
             .when(self.selected, |style| style.bg(selected_fill))
             .when(self.focused, |style| {
                 style.shadow(vec![keyboard_focus_ring(colors.border_focused)])

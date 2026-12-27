@@ -3,10 +3,13 @@
 
 use editor::{Editor, EditorElement, EditorStyle};
 use gpui::{
-    AbsoluteLength, App, CornersRefinement, DefiniteLength, Entity, Font, Hsla, Pixels, Styled,
-    TextStyle, TextStyleRefinement, Window, px, relative,
+    AbsoluteLength, App, CornersRefinement, DefiniteLength, Entity, Font, FontWeight, Hsla, Length,
+    Pixels, Styled, TextStyle, TextStyleRefinement, UnderlineStyle, Window, point, px, relative,
 };
-use markdown::{MarkdownFont, MarkdownStyle};
+use markdown::{
+    BlockQuoteKindColors, CodeBlockFold, CodeBlockPadding, HeadingLevelMetrics, LinkUnderline,
+    MarkdownFont, MarkdownStyle,
+};
 use settings::Settings as _;
 use theme::ActiveTheme as _;
 use theme_settings::ThemeSettings;
@@ -17,7 +20,53 @@ const BODY_LINE_HEIGHT: f32 = 1.5;
 /// The line height of short notes and single-line fields.
 const NOTE_LINE_HEIGHT: f32 = 1.4;
 const OUTPUT_LINE_HEIGHT: f32 = 1.55;
-const INLINE_CODE_OUTSET: Pixels = px(2.5);
+const PARAGRAPH_SPACING: Pixels = px(12.);
+const HEADING_GAP_BEFORE: Pixels = px(20.);
+const HEADING_GAP_AFTER: Pixels = px(8.);
+const HEADING_LEVEL_METRICS: [HeadingLevelMetrics; 6] = [
+    HeadingLevelMetrics {
+        font_size: px(22.),
+        line_height: px(30.),
+    },
+    HeadingLevelMetrics {
+        font_size: px(18.),
+        line_height: px(26.),
+    },
+    HeadingLevelMetrics {
+        font_size: px(16.),
+        line_height: px(24.),
+    },
+    HeadingLevelMetrics {
+        font_size: px(15.),
+        line_height: px(23.),
+    },
+    HeadingLevelMetrics {
+        font_size: px(15.),
+        line_height: px(23.),
+    },
+    HeadingLevelMetrics {
+        font_size: px(15.),
+        line_height: px(23.),
+    },
+];
+const INLINE_CODE_OUTSET: Pixels = px(5.);
+const INLINE_CODE_HEIGHT: Pixels = px(20.);
+const INLINE_CODE_PADDING: Pixels = px(5.);
+const QUOTE_BAR_WIDTH: Pixels = px(2.);
+const QUOTE_TEXT_GAP: Pixels = px(12.);
+const TABLE_CELL_VERTICAL_PADDING: Pixels = px(6.);
+const TABLE_COLUMN_GAP: Pixels = px(24.);
+const TABLE_HEADER_FONT_SIZE: Pixels = px(13.);
+const TABLE_HEADER_LINE_HEIGHT: Pixels = px(20.);
+const LIST_MARKER_WIDTH: Pixels = px(24.);
+const CODE_BLOCK_PADDING: CodeBlockPadding = CodeBlockPadding {
+    horizontal: px(12.),
+    vertical: px(8.),
+};
+const CODE_BLOCK_FOLD: CodeBlockFold = CodeBlockFold {
+    fold_above_lines: 20,
+    visible_lines: 16,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AgentText {
@@ -138,25 +187,57 @@ pub(crate) fn text_field(editor: &Entity<Editor>, text: AgentText, cx: &App) -> 
 pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> MarkdownStyle {
     let mut style = MarkdownStyle::themed(MarkdownFont::Preview, window, cx);
     let body_size = body.size(cx);
-    style.soft_break_as_hard_break = true;
-    style.link.color = Some(crate::design::link_color(cx));
+    let colors = cx.theme().colors();
+    let link = ui::link_color(cx);
     let text_color = if body == AgentText::Message {
         crate::design::message_color(cx)
     } else {
-        cx.theme().colors().text
+        colors.text
     };
+    style.soft_break_as_hard_break = true;
     style.base_text_style = body.text_style(text_color, cx);
     style.container_style.text.font_size = Some(body_size.into());
     style.paragraph_line_height = body.line_height(cx);
-    style.code_block.text = AgentText::Code.refinement(cx);
-    style.code_block.background = Some(ui::flat_card_fill(cx).into());
-    style.code_block.border_color = Some(gpui::transparent_black());
-    style.code_block.corner_radii = CornersRefinement {
-        top_left: Some(GLASS_RADIUS_MEDIUM.into()),
-        top_right: Some(GLASS_RADIUS_MEDIUM.into()),
-        bottom_right: Some(GLASS_RADIUS_MEDIUM.into()),
-        bottom_left: Some(GLASS_RADIUS_MEDIUM.into()),
+    style.paragraph_spacing = PARAGRAPH_SPACING;
+    style.list_spacing = PARAGRAPH_SPACING;
+    style.link.color = Some(link);
+    style.link.background_color = None;
+    style.link.underline = Some(UnderlineStyle {
+        color: Some(link.opacity(0.5)),
+        thickness: px(1.),
+        wavy: false,
+    });
+    style.link_underline = LinkUnderline::OnHover;
+    style.block_quote_bar_width = QUOTE_BAR_WIDTH;
+    style.block_quote_text_gap = QUOTE_TEXT_GAP;
+    style.block_quote_border_color = ui::light_fill(0.18, cx);
+    style.block_quote_kind_colors = BlockQuoteKindColors {
+        note: link,
+        tip: cx.theme().status().created,
+        important: cx.theme().status().modified,
+        warning: ui::waiting_color(cx).color(cx),
+        caution: ui::danger_color(cx),
     };
+    style.table_cell_padding = point(px(0.), TABLE_CELL_VERTICAL_PADDING);
+    style.table_outline_width = px(0.);
+    style.table_cell_borders = false;
+    style.table_row_stripes = false;
+    style.table_header_background = Some(gpui::transparent_black());
+    style.table_header_bottom_border_color = Some(ui::separator_color(cx));
+    style.table_column_gap = TABLE_COLUMN_GAP;
+    style.table_header_text_color = Some(colors.text_muted);
+    style.table_header_font_size = Some(TABLE_HEADER_FONT_SIZE);
+    style.table_header_line_height = Some(TABLE_HEADER_LINE_HEIGHT);
+    style.table_header_font_weight = FontWeight::NORMAL;
+    style.heading_border_color = None;
+    style.heading.text.color = Some(text_color);
+    style.heading_level_metrics = Some(HEADING_LEVEL_METRICS);
+    style.heading_gap_before = Some(HEADING_GAP_BEFORE);
+    style.heading_gap_after = Some(HEADING_GAP_AFTER);
+    style.list_indent = px(0.);
+    style.list_marker_width = Some(LIST_MARKER_WIDTH);
+    style.list_marker_color = Some(colors.text_muted);
+    style.list_level_two_marker = Some(gpui::SharedString::new_static("\u{25e6}"));
     let inline_code = AgentText::Code.refinement(cx);
     style.inline_code.font_family = inline_code.font_family;
     style.inline_code.font_features = inline_code.font_features;
@@ -164,6 +245,39 @@ pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> Mark
     style.inline_code.font_weight = inline_code.font_weight;
     style.inline_code.font_size = inline_code.font_size;
     style.inline_code_outset = INLINE_CODE_OUTSET;
+    style.inline_code_height = Some(INLINE_CODE_HEIGHT);
+    style.inline_code_padding = Some(INLINE_CODE_PADDING);
+    style.code_block.text = AgentText::Code.refinement(cx);
+    style.code_block.background = Some(ui::flat_card_fill(cx).into());
+    style.code_block.border_color = Some(gpui::transparent_black());
+    style.code_block.border_widths.top = Some(AbsoluteLength::Pixels(px(0.)));
+    style.code_block.border_widths.left = Some(AbsoluteLength::Pixels(px(0.)));
+    style.code_block.border_widths.right = Some(AbsoluteLength::Pixels(px(0.)));
+    style.code_block.border_widths.bottom = Some(AbsoluteLength::Pixels(px(0.)));
+    style.code_block.padding = gpui::EdgesRefinement {
+        top: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(
+            CODE_BLOCK_PADDING.vertical,
+        ))),
+        bottom: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(
+            CODE_BLOCK_PADDING.vertical,
+        ))),
+        left: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(
+            CODE_BLOCK_PADDING.horizontal,
+        ))),
+        right: Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(
+            CODE_BLOCK_PADDING.horizontal,
+        ))),
+    };
+    style.code_block_padding = Some(CODE_BLOCK_PADDING);
+    style.code_block_fold = Some(CODE_BLOCK_FOLD);
+    style.code_block.margin.top = Some(Length::Definite(PARAGRAPH_SPACING.into()));
+    style.code_block.margin.bottom = Some(Length::Definite(PARAGRAPH_SPACING.into()));
+    style.code_block.corner_radii = CornersRefinement {
+        top_left: Some(GLASS_RADIUS_MEDIUM.into()),
+        top_right: Some(GLASS_RADIUS_MEDIUM.into()),
+        bottom_right: Some(GLASS_RADIUS_MEDIUM.into()),
+        bottom_left: Some(GLASS_RADIUS_MEDIUM.into()),
+    };
     if let Some(levels) = &mut style.heading_level_styles {
         for level in [
             &mut levels.h1,
@@ -173,12 +287,15 @@ pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> Mark
             &mut levels.h5,
             &mut levels.h6,
         ] {
-            // The preview sizes headings in rems of its own text.
             if let Some(level) = level
                 && let Some(AbsoluteLength::Rems(size)) = level.font_size
             {
+                // The preview sizes headings in rems of its own text.
                 level.font_size = Some((body_size * size.0).into());
             }
+        }
+        if let Some(level) = &mut levels.h6 {
+            level.color = None;
         }
     }
     style
@@ -187,7 +304,12 @@ pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> Mark
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Context, Empty, IntoElement, Render, TestAppContext, UpdateGlobal as _};
+    use gpui::{
+        AppContext as _, Background, Bounds, Context, Empty, InteractiveElement as _, IntoElement,
+        Modifiers, ParentElement as _, Render, Subscription, TestAppContext, UpdateGlobal as _,
+        VisualTestContext, div, point, size,
+    };
+    use markdown::{Markdown, MarkdownElement};
     use settings::SettingsStore;
     use std::path::{Path, PathBuf};
 
@@ -267,6 +389,569 @@ mod tests {
             for (small, large) in small.into_iter().zip(large) {
                 assert!(large > small, "{small:?} did not grow: {large:?}");
             }
+        });
+    }
+
+    const ANSWER_INSET: Pixels = px(16.);
+    const ANSWER_WIDTH: Pixels = px(768.);
+
+    struct AnswerView {
+        markdown: Entity<Markdown>,
+        _subscription: Subscription,
+    }
+
+    impl AnswerView {
+        fn new(markdown: Entity<Markdown>, cx: &mut Context<Self>) -> Self {
+            let subscription = cx.observe(&markdown, |_, _, cx| cx.notify());
+            Self {
+                markdown,
+                _subscription: subscription,
+            }
+        }
+    }
+
+    impl Render for AnswerView {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            window.set_rem_size(px(15.));
+            let style = markdown_style(AgentText::Message, window, cx);
+            div().w(ANSWER_WIDTH).flex_none().px(ANSWER_INSET).child(
+                div()
+                    .debug_selector(|| "answer-column".into())
+                    .w_full()
+                    .min_w_0()
+                    .child(MarkdownElement::new(self.markdown.clone(), style)),
+            )
+        }
+    }
+
+    fn init_answer(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            workspace::AppState::test(cx);
+        });
+        cx.update(|cx| {
+            set_fonts(cx, ("Zed Sans", 15.), ("Zed Mono", 13.));
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.buffer_line_height =
+                        Some(settings::BufferLineHeight::Custom(22. / 13.));
+                });
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    fn answer(cx: &mut TestAppContext, source: &str) -> Entity<Markdown> {
+        init_answer(cx);
+        let source = source.to_string();
+        cx.new(|cx| Markdown::new(source.into(), None, None, cx))
+    }
+
+    fn answer_view(
+        markdown: Entity<Markdown>,
+    ) -> impl FnOnce(&mut Window, &mut Context<AnswerView>) -> AnswerView {
+        move |_, cx| AnswerView::new(markdown, cx)
+    }
+
+    fn show_answer(markdown: Entity<Markdown>, cx: &mut TestAppContext) -> &mut VisualTestContext {
+        let (_, cx) = cx.add_window_view(answer_view(markdown));
+        cx.simulate_resize(size(px(900.), px(1200.)));
+        cx.run_until_parked();
+        cx
+    }
+
+    fn selector_bounds(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
+        cx.debug_bounds_with_prefix(selector)
+            .into_iter()
+            .find(|(name, _)| name == selector)
+            .map(|(_, bounds)| bounds)
+            .unwrap_or_else(|| panic!("{selector} is painted"))
+    }
+
+    fn unscaled_bounds(bounds: Bounds<gpui::ScaledPixels>, scale_factor: f32) -> Bounds<Pixels> {
+        Bounds::new(
+            point(
+                px(bounds.origin.x.as_f32() / scale_factor),
+                px(bounds.origin.y.as_f32() / scale_factor),
+            ),
+            size(
+                px(bounds.size.width.as_f32() / scale_factor),
+                px(bounds.size.height.as_f32() / scale_factor),
+            ),
+        )
+    }
+
+    #[track_caller]
+    fn assert_close(actual: Pixels, expected: Pixels, what: &str) {
+        assert!(
+            (actual.as_f32() - expected.as_f32()).abs() <= 0.5,
+            "{what}: {actual:?} is not {expected:?}"
+        );
+    }
+
+    fn answer_style(cx: &mut VisualTestContext) -> MarkdownStyle {
+        cx.update(|window, cx| markdown_style(AgentText::Message, window, cx))
+    }
+
+    fn code_block_inner_bounds(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+        cx.debug_bounds_with_prefix("markdown-code-block-")
+            .into_iter()
+            .find(|(name, _)| !name.starts_with("markdown-code-block-fold-"))
+            .map(|(_, bounds)| bounds)
+            .expect("the code block")
+    }
+
+    fn code_block_bounds(
+        cx: &mut VisualTestContext,
+        fill: Hsla,
+        inner: Bounds<Pixels>,
+    ) -> (Bounds<Pixels>, Pixels, Pixels, Pixels, Pixels) {
+        cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let quad = window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| {
+                    let bounds = unscaled_bounds(quad.bounds, scale);
+                    quad.background == Background::from(fill)
+                        && bounds.intersects(&inner)
+                        && bounds.size.width > px(500.)
+                })
+                .expect("the code block fill is painted");
+            let bounds = unscaled_bounds(quad.bounds, scale);
+            let edge = |width: gpui::ScaledPixels| px(width.as_f32() / scale);
+            (
+                bounds,
+                edge(quad.border_widths.left),
+                edge(quad.border_widths.top),
+                edge(quad.border_widths.right),
+                edge(quad.border_widths.bottom),
+            )
+        })
+    }
+
+    fn long_code_source(lines: usize) -> String {
+        let body = (1..=lines)
+            .map(|line| format!("let line_{line} = {line};"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("```\n{body}\n```\n")
+    }
+
+    #[gpui::test]
+    fn an_answer_heading_measures_its_line_and_gaps(cx: &mut TestAppContext) {
+        let source = "## Safe updates\n\nThese build on all three systems.\n\n### Checks\n\nThe build and the tests.\n\nAnother paragraph after.";
+        let markdown = answer(cx, source);
+        let cx = show_answer(markdown, cx);
+
+        let style = answer_style(cx);
+        assert_eq!(
+            style.heading_level_metrics,
+            Some([
+                HeadingLevelMetrics {
+                    font_size: px(22.),
+                    line_height: px(30.),
+                },
+                HeadingLevelMetrics {
+                    font_size: px(18.),
+                    line_height: px(26.),
+                },
+                HeadingLevelMetrics {
+                    font_size: px(16.),
+                    line_height: px(24.),
+                },
+                HeadingLevelMetrics {
+                    font_size: px(15.),
+                    line_height: px(23.),
+                },
+                HeadingLevelMetrics {
+                    font_size: px(15.),
+                    line_height: px(23.),
+                },
+                HeadingLevelMetrics {
+                    font_size: px(15.),
+                    line_height: px(23.),
+                },
+            ])
+        );
+        assert_eq!(style.heading_gap_before, Some(px(20.)));
+        assert_eq!(style.heading_gap_after, Some(px(8.)));
+        assert_eq!(style.heading_border_color, None);
+        assert_eq!(style.paragraph_spacing, px(12.));
+
+        let column = selector_bounds(cx, "answer-column");
+        let first = selector_bounds(
+            cx,
+            &format!(
+                "markdown-heading-{}",
+                source.find("## ").expect("first heading")
+            ),
+        );
+        let first_body = selector_bounds(
+            cx,
+            &format!(
+                "markdown-paragraph-{}",
+                source.find("These build").expect("first paragraph")
+            ),
+        );
+        let second = selector_bounds(
+            cx,
+            &format!(
+                "markdown-heading-{}",
+                source.find("### ").expect("second heading")
+            ),
+        );
+        let second_body = selector_bounds(
+            cx,
+            &format!(
+                "markdown-paragraph-{}",
+                source.find("The build").expect("second paragraph")
+            ),
+        );
+        let third_body = selector_bounds(
+            cx,
+            &format!(
+                "markdown-paragraph-{}",
+                source.find("Another paragraph").expect("third paragraph")
+            ),
+        );
+
+        assert_close(
+            first.top(),
+            column.top(),
+            "the first heading starts the answer",
+        );
+        assert_close(first.size.height, px(26.), "the second level line");
+        assert_close(first_body.top() - first.bottom(), px(8.), "below a heading");
+        assert_close(
+            second.top() - first_body.bottom(),
+            px(20.),
+            "above a heading",
+        );
+        assert_close(second.size.height, px(24.), "the third level line");
+        assert_close(
+            second_body.top() - second.bottom(),
+            px(8.),
+            "below the next heading",
+        );
+        assert_close(
+            third_body.top() - second_body.bottom(),
+            px(12.),
+            "between paragraphs",
+        );
+    }
+
+    #[gpui::test]
+    fn an_answer_table_has_an_open_head_and_rows(cx: &mut TestAppContext) {
+        let source = "| Crate | Files |\n| --- | ---: |\n| cocoa | 1 |\n\nAfter the table.";
+        let markdown = answer(cx, source);
+        let cx = show_answer(markdown, cx);
+
+        let style = answer_style(cx);
+        assert_eq!(style.table_outline_width, px(0.));
+        assert!(!style.table_cell_borders);
+        assert!(!style.table_row_stripes);
+        assert_eq!(
+            style.table_header_background,
+            Some(gpui::transparent_black())
+        );
+        assert_eq!(style.table_column_gap, px(24.));
+        assert_eq!(style.table_header_font_size, Some(px(13.)));
+        assert_eq!(style.table_header_line_height, Some(px(20.)));
+        assert_eq!(style.table_header_font_weight, FontWeight::NORMAL);
+        assert_eq!(style.table_cell_padding, point(px(0.), px(6.)));
+
+        let table = selector_bounds(cx, "markdown_table");
+        let head = selector_bounds(cx, "markdown_table_header_cell_0");
+        let head_0 = selector_bounds(cx, "markdown_table_header_content_0");
+        let head_1 = selector_bounds(cx, "markdown_table_header_content_1");
+        let row = selector_bounds(cx, "markdown_table_cell_0_0");
+        let after = selector_bounds(
+            cx,
+            &format!(
+                "markdown-paragraph-{}",
+                source
+                    .find("After the table")
+                    .expect("paragraph after the table")
+            ),
+        );
+
+        assert_close(
+            head_0.left(),
+            table.left(),
+            "the first letter at the answer edge",
+        );
+        assert_close(head_1.left() - head_0.right(), px(24.), "between columns");
+        assert_close(head.size.height, px(32.), "the head height");
+        assert_close(row.size.height, px(35.), "the row height");
+        assert_close(row.top(), head.bottom(), "the row under the head");
+        assert_close(after.top() - table.bottom(), px(12.), "below the table");
+
+        cx.update(|window, cx| {
+            let scale = window.scale_factor();
+            let quads = window.painted_quads();
+            let separator = ui::separator_color(cx);
+            let title_bar = cx.theme().colors().title_bar_background;
+            let panel = cx.theme().colors().panel_background;
+            let border = cx.theme().colors().border;
+            for quad in quads {
+                let bounds = unscaled_bounds(quad.bounds, scale);
+                if !bounds.intersects(&table) {
+                    continue;
+                }
+                assert!(
+                    quad.background != Background::from(title_bar),
+                    "no fill in the head"
+                );
+                assert!(
+                    quad.background != Background::from(panel),
+                    "no stripe in the rows"
+                );
+                assert!(
+                    !(quad.border_color == border
+                        && (quad.border_widths.left.as_f32() > 0.
+                            || quad.border_widths.top.as_f32() > 0.
+                            || quad.border_widths.right.as_f32() > 0.
+                            || quad.border_widths.bottom.as_f32() > 0.)),
+                    "no cell borders"
+                );
+            }
+            assert!(
+                window.painted_quads().iter().any(|quad| {
+                    let bounds = unscaled_bounds(quad.bounds, scale);
+                    quad.border_color == separator
+                        && bounds.intersects(&head)
+                        && (quad.border_widths.bottom.as_f32() / scale - 1.).abs() <= 0.1
+                }),
+                "a line under the heading"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn an_answer_list_marks_two_levels(cx: &mut TestAppContext) {
+        let source = "- first\n- second\n  - nested\n\nAfter the list.";
+        let markdown = answer(cx, source);
+        let cx = show_answer(markdown, cx);
+
+        let style = answer_style(cx);
+        assert_eq!(style.list_indent, px(0.));
+        assert_eq!(style.list_marker_width, Some(px(24.)));
+        assert_eq!(style.list_level_two_marker.as_deref(), Some("\u{25e6}"));
+        let muted = cx.update(|_, cx| cx.theme().colors().text_muted);
+        assert_eq!(style.list_marker_color, Some(muted));
+
+        let column = selector_bounds(cx, "answer-column");
+        let items = cx.debug_bounds_with_prefix("markdown-list-item-");
+        let markers = cx.debug_bounds_with_prefix("markdown-list-marker-");
+        assert_eq!(items.len(), 3);
+        assert_eq!(markers.len(), 3);
+
+        let mut outer = items
+            .iter()
+            .filter(|(_, bounds)| (bounds.left().as_f32() - column.left().as_f32()).abs() <= 0.5)
+            .map(|(_, bounds)| *bounds)
+            .collect::<Vec<_>>();
+        outer.sort_by(|left, right| left.top().as_f32().total_cmp(&right.top().as_f32()));
+        assert_eq!(outer.len(), 2);
+        let nested = items
+            .iter()
+            .map(|(_, bounds)| *bounds)
+            .find(|bounds| (bounds.left().as_f32() - column.left().as_f32() - 24.).abs() <= 0.5)
+            .expect("a nested item");
+        for (_, marker) in &markers {
+            assert_close(marker.size.width, px(24.), "the mark place");
+            assert_close(marker.size.height, px(23.), "the mark line");
+        }
+        assert_close(outer[1].top() - outer[0].bottom(), px(4.), "between points");
+        assert_close(
+            nested.left() - column.left(),
+            px(24.),
+            "a list inside a list",
+        );
+        let list_bottom = items
+            .iter()
+            .map(|(_, bounds)| bounds.bottom().as_f32())
+            .fold(f32::MIN, f32::max);
+        let after = selector_bounds(
+            cx,
+            &format!(
+                "markdown-paragraph-{}",
+                source
+                    .find("After the list")
+                    .expect("paragraph after the list")
+            ),
+        );
+        assert_close(after.top() - px(list_bottom), px(12.), "the list's room");
+    }
+
+    #[gpui::test]
+    fn an_answer_quote_has_a_thin_bar_and_indented_text(cx: &mut TestAppContext) {
+        let source = "The notes say:\n\n> The type is no longer copied.\n";
+        let markdown = answer(cx, source);
+        let cx = show_answer(markdown, cx);
+
+        let style = answer_style(cx);
+        assert_eq!(style.block_quote_bar_width, px(2.));
+        assert_eq!(style.block_quote_text_gap, px(12.));
+        let (muted, bar_color) =
+            cx.update(|_, cx| (cx.theme().colors().text_muted, ui::light_fill(0.18, cx)));
+        assert_eq!(style.block_quote.color, Some(muted));
+        assert_eq!(style.block_quote_border_color, bar_color);
+
+        let quotes = cx.debug_bounds_with_prefix("markdown-quote-");
+        assert_eq!(quotes.len(), 1);
+        let quote = quotes[0].1;
+        let intro = selector_bounds(cx, "markdown-paragraph-0");
+        let quoted = selector_bounds(
+            cx,
+            &format!(
+                "markdown-paragraph-{}",
+                source.find("The type").expect("quoted paragraph")
+            ),
+        );
+        assert_close(quote.top() - intro.bottom(), px(12.), "above the quote");
+        assert_close(
+            quoted.left() - quote.left(),
+            px(14.),
+            "the text beside the bar",
+        );
+        assert_close(quote.size.height, px(23.), "the quote line");
+        cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let quad = window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| {
+                    let bounds = unscaled_bounds(quad.bounds, scale);
+                    (bounds.origin.x.as_f32() - quote.origin.x.as_f32()).abs() <= 0.5
+                        && (bounds.origin.y.as_f32() - quote.origin.y.as_f32()).abs() <= 0.5
+                        && quad.border_widths.left.as_f32() > 0.
+                })
+                .expect("the quote bar is painted");
+            assert_close(
+                px(quad.border_widths.left.as_f32() / scale),
+                px(2.),
+                "the bar width",
+            );
+            assert!(quad.border_color == bar_color);
+        });
+    }
+
+    #[gpui::test]
+    fn an_answer_code_block_has_its_padding(cx: &mut TestAppContext) {
+        let markdown = answer(cx, "```\nfn main() {}\n```\n");
+        let cx = show_answer(markdown, cx);
+
+        let style = answer_style(cx);
+        assert_eq!(style.code_block_padding, Some(CODE_BLOCK_PADDING));
+        assert_eq!(style.code_block_fold, Some(CODE_BLOCK_FOLD));
+
+        let column = selector_bounds(cx, "answer-column");
+        let inner = code_block_inner_bounds(cx);
+        let fill = cx.update(|_, cx| ui::flat_card_fill(cx));
+        let (outer, left, top, right, bottom) = code_block_bounds(cx, fill, inner);
+        assert_close(outer.size.width, column.size.width, "the code block width");
+        assert_close(outer.size.height, px(38.), "the code block with one line");
+        assert_close(inner.size.height, px(22.), "the code line");
+        assert_close(left, px(0.), "no border on the left");
+        assert_close(top, px(0.), "no border above");
+        assert_close(right, px(0.), "no border on the right");
+        assert_close(bottom, px(0.), "no border below");
+        assert_close(inner.left() - outer.left(), px(12.), "the left padding");
+        assert_close(outer.right() - inner.right(), px(12.), "the right padding");
+        assert_close(inner.top() - outer.top(), px(8.), "the top padding");
+        assert_close(
+            outer.bottom() - inner.bottom(),
+            px(8.),
+            "the bottom padding",
+        );
+    }
+
+    #[gpui::test]
+    fn an_answer_long_code_block_folds_once_it_is_whole(cx: &mut TestAppContext) {
+        let markdown = answer(cx, &long_code_source(43));
+        cx.update(|cx| markdown.update(cx, |markdown, cx| markdown.set_streaming(true, cx)));
+        let cx = show_answer(markdown.clone(), cx);
+
+        let streaming_inner = code_block_inner_bounds(cx);
+        assert!(
+            cx.debug_bounds_with_prefix("markdown-code-block-fold-")
+                .is_empty(),
+            "a streaming answer does not fold"
+        );
+        assert_close(
+            streaming_inner.size.height,
+            px(43. * 22.),
+            "the streaming lines",
+        );
+
+        cx.update(|_, cx| {
+            markdown.update(cx, |markdown, cx| {
+                markdown.set_streaming(false, cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+
+        let folds = cx.debug_bounds_with_prefix("markdown-code-block-fold-");
+        assert_eq!(folds.len(), 1);
+        let fold = folds[0].1;
+        assert_close(fold.size.height, px(28.), "the fold row");
+        let folded_inner = code_block_inner_bounds(cx);
+        assert_close(folded_inner.size.height, px(16. * 22.), "the folded lines");
+
+        cx.simulate_click(fold.center(), Modifiers::default());
+        cx.run_until_parked();
+        let expanded_inner = code_block_inner_bounds(cx);
+        assert_close(
+            expanded_inner.size.height,
+            px(43. * 22.),
+            "the opened lines",
+        );
+        assert_eq!(
+            cx.debug_bounds_with_prefix("markdown-code-block-fold-")
+                .len(),
+            1
+        );
+    }
+
+    #[gpui::test]
+    fn an_answer_link_underlines_only_under_the_mouse(cx: &mut TestAppContext) {
+        let source = "[release notes](https://zed.dev)\n";
+        let markdown = answer(cx, source);
+        let cx = show_answer(markdown, cx);
+
+        let style = answer_style(cx);
+        assert_eq!(style.link_underline, LinkUnderline::OnHover);
+        assert!(style.link.background_color.is_none());
+        assert!(style.link.underline.is_some());
+        let link_color = cx.update(|_, cx| ui::link_color(cx).opacity(0.5));
+
+        cx.update(|window, _| {
+            assert!(
+                window.painted_underlines().is_empty(),
+                "a link has no line at rest"
+            );
+        });
+        let column = selector_bounds(cx, "answer-column");
+        cx.simulate_mouse_move(
+            point(column.left() + px(8.), px(11.)),
+            None,
+            Modifiers::default(),
+        );
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let underlines = window.painted_underlines();
+            assert_eq!(underlines.len(), 1, "the line under the mouse");
+            assert!(underlines[0].color == link_color);
+        });
+        cx.simulate_mouse_move(point(px(500.), px(500.)), None, Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            assert!(
+                window.painted_underlines().is_empty(),
+                "the line goes away with the mouse"
+            );
         });
     }
 

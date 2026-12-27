@@ -1180,7 +1180,7 @@ impl Editor {
                             Markdown::new(
                                 details
                                     .as_ref()
-                                    .map(|message| message.message.clone())
+                                    .map(|message| message.body().to_string().into())
                                     .unwrap_or_default(),
                                 None,
                                 None,
@@ -1738,7 +1738,6 @@ pub fn render_diff_hunk_controls(
 
     h_flex()
         .h(px(26.))
-        .mr(px(4.))
         .gap(px(2.))
         .px(px(1.))
         .py(px(1.))
@@ -1819,7 +1818,6 @@ pub fn render_diff_hunk_controls(
                 Button::new(("restore", row as u64), "Restore")
                     .style(ButtonStyle::Ghost)
                     .corner_radius(GLASS_RADIUS_SMALL)
-                    .loading(status.is_pending())
                     .tooltip({
                         let focus_handle = editor.focus_handle(cx);
                         move |_window, cx| {
@@ -1841,7 +1839,7 @@ pub fn render_diff_hunk_controls(
                             });
                         }
                     })
-                    .disabled(is_created_file),
+                    .disabled(is_created_file || status.is_pending()),
             )
         })
         .when(
@@ -1852,6 +1850,7 @@ pub fn render_diff_hunk_controls(
                         .shape(IconButtonShape::Square)
                         .corner_radius(GLASS_RADIUS_SMALL)
                         .icon_size(IconSize::Small)
+                        .icon_color(Color::Muted)
                         // .disabled(!has_multiple_hunks)
                         .tooltip({
                             let focus_handle = editor.focus_handle(cx);
@@ -1884,6 +1883,7 @@ pub fn render_diff_hunk_controls(
                         .shape(IconButtonShape::Square)
                         .corner_radius(GLASS_RADIUS_SMALL)
                         .icon_size(IconSize::Small)
+                        .icon_color(Color::Muted)
                         // .disabled(!has_multiple_hunks)
                         .tooltip({
                             let focus_handle = editor.focus_handle(cx);

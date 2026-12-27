@@ -300,7 +300,7 @@ pub(crate) fn paint_layer_picture(
 }
 
 pub fn frame_image_opacity(opacity: f32) -> f32 {
-    1. - (1. - opacity).powi(3)
+    1. - (1. - opacity).powi(2)
 }
 
 pub fn frame_image_layer(corner_radii: Corners<Pixels>) -> impl IntoElement {
@@ -316,7 +316,7 @@ pub fn frame_image_layer(corner_radii: Corners<Pixels>) -> impl IntoElement {
             let area = window_background_image_area(window);
             paint_layer_picture(
                 layer,
-                &layer.image,
+                &layer.blurred,
                 frame_image_opacity(layer.opacity),
                 bounds,
                 area,

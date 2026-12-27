@@ -11,7 +11,7 @@ use std::{
 
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::{AnyElement, WeakEntity};
-use ui::{Tooltip, prelude::*};
+use ui::{DiffStat, Tooltip, prelude::*};
 use util::paths::PathWithPosition;
 
 use super::{
@@ -31,6 +31,7 @@ use super::{
 };
 use crate::{
     harness::Harness,
+    inspector::file_icon,
     thread::{
         AgentImage, ComputedDiff, Subagent, SubagentStatus, ToolEntry, ToolFailure, ToolOutput,
         command_summary::{cut_to, untitled_command},
@@ -82,6 +83,7 @@ pub(super) enum ToolSection {
         /// Which file changed, when the call's line does not say it.
         path: Option<PathBuf>,
         diff: Rc<PreparedDiff>,
+        counts: Option<(usize, usize)>,
     },
     Output(PreparedOutput),
     Command {
@@ -291,6 +293,7 @@ fn diff_sections(tool: &ToolEntry) -> impl Iterator<Item = ToolSection> {
     tool.diffs.iter().map(move |diff| ToolSection::Diff {
         path: names_files.then(|| diff.file.path.clone()),
         diff: PreparedDiff::with_file(diff.lines.clone(), diff.file.clone()),
+        counts: total_counts_if_known(std::slice::from_ref(diff)),
     })
 }
 
@@ -478,23 +481,56 @@ fn omp_section(body: OmpToolBody) -> Option<ToolSection> {
     })
 }
 
-fn render_file_name(id: &str, path: &Path, directory: &Path) -> AnyElement {
+fn render_file_name(
+    id: &str,
+    path: &Path,
+    directory: &Path,
+    counts: Option<(usize, usize)>,
+    cx: &App,
+) -> AnyElement {
     let file = PathWithPosition::from_path(directory.join(path));
     let selector = format!("{id}-file");
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let folder = path
+        .parent()
+        .map(|parent| relative_path(parent, directory))
+        .filter(|folder| !folder.is_empty());
     h_flex()
         .id(SharedString::from(selector.clone()))
         .debug_selector(move || selector)
+        .w_full()
         .min_w_0()
+        .h(px(28.))
+        .gap(px(8.))
+        .items_center()
         .cursor_pointer()
-        .hover(|style| style.underline())
         .tooltip(Tooltip::text("Open File"))
         .on_click(move |_, window, cx| links::open_file(file.clone(), window, cx))
+        .child(file_icon(path, cx))
         .child(
-            Label::new(relative_path(path, directory))
-                .size(LabelSize::Small)
-                .color(Color::Muted)
-                .truncate(),
+            div()
+                .min_w_0()
+                .hover(|style| style.underline())
+                .child(Label::new(name).size(LabelSize::Default).truncate()),
         )
+        .when_some(folder, |this, folder| {
+            this.child(
+                Label::new(folder)
+                    .size(LabelSize::Small)
+                    .color(Color::Placeholder)
+                    .truncate(),
+            )
+        })
+        .when_some(counts, |this, (added, removed)| {
+            this.child(DiffStat::new(
+                SharedString::from(format!("{id}-counts")),
+                added,
+                removed,
+            ))
+        })
         .into_any_element()
 }
 
@@ -532,15 +568,20 @@ pub(super) fn render_sections(
         .map(|(index, section)| {
             let id = format!("{prefix}-{index}");
             match section {
-                ToolSection::Diff { path: None, diff } => render_diff_card(id, diff, window, cx),
+                ToolSection::Diff {
+                    path: None,
+                    diff,
+                    counts: _,
+                } => render_diff_card(id, diff, window, cx),
                 ToolSection::Diff {
                     path: Some(path),
                     diff,
+                    counts,
                 } => v_flex()
                     .w_full()
                     .min_w_0()
                     .gap(px(4.))
-                    .child(render_file_name(&id, path, directory))
+                    .child(render_file_name(&id, path, directory, *counts, cx))
                     .child(render_diff_card(id, diff, window, cx))
                     .into_any_element(),
                 ToolSection::Output(output) => render_output(id, output, running, cx),

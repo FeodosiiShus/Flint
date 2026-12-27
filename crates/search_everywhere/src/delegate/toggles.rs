@@ -58,8 +58,10 @@ pub(super) fn toggle_state(
 pub(super) fn dispatch_toggle(
     action: &dyn Action,
     previous_focus_handle: &FocusHandle,
+    query_focus_handle: &FocusHandle,
     window: &mut Window,
     cx: &mut App,
 ) {
     previous_focus_handle.dispatch_action(action, window, cx);
+    query_focus_handle.focus(window, cx);
 }

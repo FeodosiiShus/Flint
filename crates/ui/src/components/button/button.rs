@@ -2,11 +2,13 @@ use crate::component_prelude::*;
 use gpui::{AnyElement, AnyView, DefiniteLength};
 use ui_macros::RegisterComponent;
 
-use crate::{ButtonCommon, ButtonLike, ButtonSize, ButtonStyle, Icon, Label};
+use crate::{ButtonCommon, ButtonLike, ButtonSize, ButtonStyle, Icon};
 use crate::{
     ButtonMetrics, Color, DynamicSpacing, ElevationIndex, KeyBinding, KeybindingPosition,
     SPINNER_SIZE, Spinner, prelude::*, ui_density,
 };
+
+use super::button_like::ButtonTextColors;
 
 /// An element that creates a button with a label and optional icons.
 ///
@@ -275,6 +277,17 @@ impl Button {
         self.base = self.base.corner_radius(radius);
         self
     }
+
+    pub fn horizontal_padding(mut self, left: Pixels, right: Pixels) -> Self {
+        self.base = self.base.horizontal_padding(left, right);
+        self
+    }
+
+    /// Lets the button get narrower than its content, which then has to truncate itself.
+    pub fn shrinkable(mut self) -> Self {
+        self.base = self.base.shrinkable();
+        self
+    }
 }
 
 impl Toggleable for Button {
@@ -485,20 +498,31 @@ impl RenderOnce for Button {
             self.base.aria_value = Some(label.clone());
         }
 
-        let label_color = if is_disabled {
-            Color::Disabled
+        let style = self
+            .base
+            .selected_style
+            .filter(|_| is_selected)
+            .unwrap_or(self.base.style);
+        let explicit_color = if is_disabled {
+            Some(Color::Disabled)
         } else if is_selected && let Some(color) = self.selected_label_color {
-            color
+            Some(color)
         } else {
-            self.label_color.unwrap_or_else(|| {
-                let style = self
-                    .base
-                    .selected_style
-                    .filter(|_| is_selected)
-                    .unwrap_or(self.base.style);
-                style.text_color(cx)
-            })
+            self.label_color
         };
+        let (label_color, hover_label_color) = match explicit_color {
+            Some(color) => (color, color),
+            None => {
+                let rest = style.text_color(cx);
+                (rest, style.hover_text_color(cx).map_or(rest, Color::Custom))
+            }
+        };
+        self.base = self.base.text_colors(ButtonTextColors {
+            rest: label_color.color(cx),
+            hover: hover_label_color.color(cx),
+            pressed: hover_label_color.color(cx),
+            focus: hover_label_color.color(cx),
+        });
         let loading_icon_id = (self.base.id().clone(), "loading");
         let chrome_region = self.base.chrome_region;
         let loading_icon_size = match chrome_region {
@@ -530,11 +554,22 @@ impl RenderOnce for Button {
             Some(width) => (spinner.map(|spinner| (width, spinner)), None),
             None => (None, spinner),
         };
-        let label = Label::new(label)
-            .color(label_color)
-            .size(self.label_size.unwrap_or_default())
-            .when_some(self.alpha, |this, alpha| this.alpha(alpha))
-            .when(self.truncate, |this| this.truncate());
+        let label = match self.label_size.unwrap_or_default() {
+            LabelSize::Large => div().text_ui_lg(cx),
+            LabelSize::Default => div().text_ui(cx),
+            LabelSize::Small => div().text_ui_sm(cx),
+            LabelSize::XSmall => div().text_ui_xs(cx),
+            LabelSize::Custom(size) => div().text_size(size),
+        }
+        .font_weight(theme::theme_settings(cx).ui_font(cx).weight)
+        .when(self.truncate, |this| {
+            this.min_w_0()
+                .overflow_x_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+        })
+        .when_some(self.alpha, |this, alpha| this.opacity(alpha))
+        .child(label);
 
         self.base.child(
             h_flex()
@@ -564,10 +599,10 @@ impl RenderOnce for Button {
                             self.key_binding_position == KeybindingPosition::Start,
                             |this| this.flex_row_reverse(),
                         )
-                        .gap(DynamicSpacing::Base06.rems(cx))
+                        .gap(px(8.))
                         .justify_between()
                         .child(match spinner_as_label {
-                            Some(spinner) => spinner_over_label(spinner, label),
+                            Some(spinner) => spinner_over_label(spinner, label.into_any_element()),
                             None => label.into_any_element(),
                         })
                         .children(self.key_binding),
@@ -584,7 +619,7 @@ impl RenderOnce for Button {
 }
 
 /// The label isn't painted but keeps its room, so the button keeps its width.
-fn spinner_over_label(spinner: Spinner, label: Label) -> AnyElement {
+fn spinner_over_label(spinner: Spinner, label: AnyElement) -> AnyElement {
     div()
         .relative()
         .min_w_0()

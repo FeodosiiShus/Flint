@@ -13555,6 +13555,7 @@ fn console_content_type_to_proto(content_type: GitConsoleContentType) -> i32 {
         GitConsoleContentType::NormalOutput => proto::GitConsoleContentType::NormalOutput as i32,
         GitConsoleContentType::ErrorOutput => proto::GitConsoleContentType::ErrorOutput as i32,
         GitConsoleContentType::SystemOutput => proto::GitConsoleContentType::SystemOutput as i32,
+        GitConsoleContentType::CommandOutput => proto::GitConsoleContentType::CommandOutput as i32,
     }
 }
 
@@ -13565,6 +13566,7 @@ fn console_content_type_from_proto(
         proto::GitConsoleContentType::NormalOutput => GitConsoleContentType::NormalOutput,
         proto::GitConsoleContentType::ErrorOutput => GitConsoleContentType::ErrorOutput,
         proto::GitConsoleContentType::SystemOutput => GitConsoleContentType::SystemOutput,
+        proto::GitConsoleContentType::CommandOutput => GitConsoleContentType::CommandOutput,
     }
 }
 

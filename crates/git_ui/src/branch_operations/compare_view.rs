@@ -5,8 +5,8 @@ use futures::channel::oneshot;
 use git::Oid;
 use git::repository::CommitSummary;
 use gpui::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Stateful,
-    Subscription, Task, UniformListScrollHandle, WeakEntity, Window, uniform_list,
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString,
+    Stateful, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, uniform_list,
 };
 use project::git_store::{Repository, RepositoryEvent};
 use std::sync::Arc;
@@ -436,7 +436,7 @@ impl CompareView {
         h_flex()
             .w_full()
             .h(px(40.))
-            .px(px(8.))
+            .px(px(16.))
             .gap(px(8.))
             .min_w_0()
             .child(div().min_w_0().child(Label::new(heading).truncate()))
@@ -451,7 +451,12 @@ impl CompareView {
 }
 
 impl CompareView {
-    fn render_panel(heading: Div, body: Stateful<Div>, changes: Entity<ChangesBrowser>) -> Div {
+    fn render_panel(
+        heading: Div,
+        body: Stateful<Div>,
+        changes: Entity<ChangesBrowser>,
+        files_width: Pixels,
+    ) -> Div {
         h_flex()
             .flex_1()
             .min_h_0()
@@ -462,7 +467,6 @@ impl CompareView {
                     .h_full()
                     .min_w_0()
                     .flex_1()
-                    .px(px(8.))
                     .child(heading)
                     .child(body),
             )
@@ -474,14 +478,7 @@ impl CompareView {
                     .items_stretch()
                     .child(Divider::vertical().h_full()),
             )
-            .child(
-                v_flex()
-                    .w(px(320.))
-                    .h_full()
-                    .flex_none()
-                    .px(px(8.))
-                    .child(changes),
-            )
+            .child(v_flex().w(files_width).h_full().flex_none().child(changes))
     }
 }
 
@@ -532,6 +529,12 @@ impl Render for CompareView {
                 selected_only_body.vertical_scrollbar_for(&self.selected_only_scroll, window, cx);
         }
 
+        let files_width = if window.viewport_size().width < px(1200.) {
+            px(320.)
+        } else {
+            px(400.)
+        };
+
         let mut current_only_body = div()
             .id("compare-current-only-body")
             .flex_1()
@@ -565,6 +568,7 @@ impl Render for CompareView {
                 selected_only_heading,
                 selected_only_body,
                 self.selected_only_changes.clone(),
+                files_width,
             ))
             .child(
                 h_flex()
@@ -576,6 +580,7 @@ impl Render for CompareView {
                 current_only_heading,
                 current_only_body,
                 self.current_only_changes.clone(),
+                files_width,
             ))
     }
 }

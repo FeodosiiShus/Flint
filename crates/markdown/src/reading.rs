@@ -13,6 +13,7 @@ pub struct ReadingTable {
 pub struct ReadingBlockQuote {
     pub quote_fill: Hsla,
     pub fill_opacity: f32,
+    pub important_fill_opacity: f32,
     pub corner_radius: Pixels,
     pub padding: Pixels,
     pub margin: Pixels,

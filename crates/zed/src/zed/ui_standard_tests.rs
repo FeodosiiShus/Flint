@@ -1078,9 +1078,9 @@ async fn double_clicking_the_dock_divider_resets_the_panel_size(cx: &mut TestApp
 async fn project_panel_tree_sits_directly_below_the_tabs_without_a_line(cx: &mut TestAppContext) {
     let mut project = open_project(cx).await;
     for (density, inset_x, inset_top, inset_bottom, row_inset) in [
-        (UiDensity::Comfortable, px(0.), px(0.), px(4.), px(8.)),
-        (UiDensity::Default, px(0.), px(0.), px(4.), px(8.)),
-        (UiDensity::Compact, px(0.), px(0.), px(2.), px(8.)),
+        (UiDensity::Comfortable, px(0.), px(0.), px(0.), px(8.)),
+        (UiDensity::Default, px(0.), px(0.), px(0.), px(8.)),
+        (UiDensity::Compact, px(0.), px(0.), px(0.), px(8.)),
     ] {
         configure(&mut project, 15., 2., density);
         focus_project_panel(&mut project);
@@ -1290,13 +1290,13 @@ fn header_close_button_is_a_twenty_pixel_circle() {
 fn inline_close_button_is_a_sixteen_pixel_circle() {
     let metrics = ui::CloseButtonSize::Inline.metrics();
     assert_eq!(metrics.box_side, px(16.));
-    assert_eq!(metrics.icon_side, px(16.));
+    assert_eq!(metrics.icon_side, px(14.));
     assert_eq!(metrics.hover_radius, px(8.));
 }
 
 #[test]
 fn close_button_hover_alpha_matches_the_new_ui() {
-    assert_eq!(ui::CLOSE_BUTTON_HOVER_ALPHA, 0.13);
+    assert_eq!(ui::CLOSE_BUTTON_HOVER_ALPHA, 0.14);
 }
 
 #[test]

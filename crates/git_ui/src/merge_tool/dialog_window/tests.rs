@@ -548,6 +548,10 @@ fn dialog_window_options_describe_a_titled_resizable_window_that_cannot_be_minim
         .expect("the window has a titlebar");
     assert_eq!(titlebar.title, Some(SharedString::new_static("Conflicts")));
     assert!(titlebar.appears_transparent);
+    assert_eq!(
+        titlebar.traffic_light_position,
+        Some(point(px(9.), px(12.)))
+    );
     assert!(options.app_owns_titlebar_drag);
     assert!(options.is_resizable);
     assert!(options.is_movable);

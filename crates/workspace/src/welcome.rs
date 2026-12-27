@@ -16,9 +16,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use settings::{DefaultOpenBehavior, Settings};
 use ui::{
-    BackgroundImageArea, BackgroundImageTarget, GLASS_RADIUS_XSMALL, KeyBinding, ListItem,
-    ListSubHeader, Vector, VectorName, background_image_layer, has_background_image, prelude::*,
-    raised_fill, strong_text,
+    BackgroundImageArea, BackgroundImageTarget, ButtonLike, ButtonSize, GLASS_RADIUS_XSMALL,
+    KeyBinding, ListSubHeader, Vector, VectorName, background_image_layer, has_background_image,
+    prelude::*, raised_fill, strong_text,
 };
 use util::ResultExt;
 use util::paths::PathExt as _;
@@ -113,7 +113,7 @@ impl RenderOnce for SectionButton {
         let confirm_action = action.boxed_clone();
         let click_focus_handle = self.focus_handle;
         let confirm_focus_handle = click_focus_handle.clone();
-        let label = self.label.clone();
+        let aria_label = self.label.clone();
 
         div()
             .w_full()
@@ -121,29 +121,42 @@ impl RenderOnce for SectionButton {
                 confirm_focus_handle.dispatch_action(confirm_action.as_ref(), window, cx);
             })
             .child(
-                ListItem::new(id)
-                    .rounded()
+                ButtonLike::new(id)
+                    .full_width()
+                    .size(ButtonSize::Default)
+                    .height(px(28.).into())
                     .horizontal_padding(px(8.), px(8.))
                     .tab_index(self.tab_index as isize)
-                    .aria_label(label)
+                    .aria_label(aria_label)
                     .on_click(move |_, window, cx| {
                         click_focus_handle.dispatch_action(&*action, window, cx)
                     })
-                    .start_slot(
-                        Icon::new(self.icon)
-                            .color(Color::Muted)
-                            .size(IconSize::Medium),
-                    )
-                    .child(Label::new(self.label).truncate())
-                    .when_some(self.detail, |row, detail| {
-                        row.child(
-                            Label::new(detail)
-                                .size(LabelSize::Small)
-                                .color(Color::Placeholder)
-                                .truncate(),
-                        )
-                    })
-                    .end_slot(key_binding),
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .justify_between()
+                            .child(
+                                h_flex()
+                                    .min_w_0()
+                                    .gap(px(8.))
+                                    .child(
+                                        Icon::new(self.icon)
+                                            .color(Color::Muted)
+                                            .size(IconSize::Medium),
+                                    )
+                                    .child(Label::new(self.label).truncate())
+                                    .when_some(self.detail, |row, detail| {
+                                        row.child(
+                                            Label::new(detail)
+                                                .size(LabelSize::Small)
+                                                .color(Color::Placeholder)
+                                                .truncate(),
+                                        )
+                                    }),
+                            )
+                            .child(key_binding),
+                    ),
             )
     }
 }
@@ -372,8 +385,8 @@ impl WelcomePage {
             .child(
                 Vector::new(
                     VectorName::ZedLogo,
-                    rems_from_px(32_f32),
-                    rems_from_px(44_f32),
+                    gpui::rems(32. / 15.),
+                    gpui::rems(44. / 15.),
                 )
                 .color(Color::Custom(strong_text(cx))),
             )
@@ -382,7 +395,7 @@ impl WelcomePage {
                     .flex_none()
                     .child(
                         Label::new(welcome_label)
-                            .size(LabelSize::Custom(rems_from_px(18_f32)))
+                            .size(LabelSize::Custom(gpui::rems(18. / 15.)))
                             .color(Color::Custom(strong_text(cx)))
                             .weight(FontWeight::SEMIBOLD),
                     )

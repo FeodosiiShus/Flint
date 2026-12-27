@@ -2,18 +2,17 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1125 lines")
 )]
-use crate::{
-    branch_diff::BranchDiff, commit_view::CommitView, git_panel::GitStatusEntry,
-    git_panel_settings::GitPanelSettings, git_status_icon, project_diff::ProjectDiff,
-    staged_diff::StagedDiff, unstaged_diff::UnstagedDiff,
-};
+use crate::{git_panel::GitStatusEntry, git_panel_settings::GitPanelSettings};
 use anyhow::{Context as _, Result};
 use buffer_diff::{BufferDiffEvent, DiffHunkSecondaryStatus};
 use editor::{
     DiffStyleControls, Direction, Editor, EditorEvent, EditorSettings, SplittableEditor,
     ToggleSplitDiff, file_status_label_color,
 };
-use git::{repository::RepoPath, status::StageStatus};
+use git::{
+    repository::RepoPath,
+    status::{FileStatus, StageStatus},
+};
 use gpui::{
     Action, App, AppContext as _, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable,
     HighlightStyle, IntoElement, Render, Subscription, Task, WeakEntity, Window,
@@ -645,35 +644,12 @@ impl ToolbarItemView for SoloDiffStyleToolbar {
         let Some(item) = active_pane_item else {
             return ToolbarItemLocation::Hidden;
         };
-        if let Some(view) = item.act_as::<SoloDiffView>(cx) {
-            self.editor = Some(view.read(cx).editor.downgrade());
-            self.solo_diff = Some(view.downgrade());
-        } else {
-            self.editor = diff_item_editor(item, cx).map(|editor| editor.downgrade());
-        }
-        if self.editor.is_some() {
-            ToolbarItemLocation::PrimaryLeft
-        } else {
-            ToolbarItemLocation::Hidden
-        }
-    }
-}
-
-fn diff_item_editor(
-    item: &dyn ItemHandle,
-    cx: &mut Context<SoloDiffStyleToolbar>,
-) -> Option<Entity<SplittableEditor>> {
-    if let Some(diff) = item.act_as::<ProjectDiff>(cx) {
-        Some(diff.read(cx).editor(cx))
-    } else if let Some(diff) = item.act_as::<StagedDiff>(cx) {
-        Some(diff.read(cx).editor(cx))
-    } else if let Some(diff) = item.act_as::<UnstagedDiff>(cx) {
-        Some(diff.read(cx).editor(cx))
-    } else if let Some(diff) = item.act_as::<BranchDiff>(cx) {
-        Some(diff.read(cx).editor(cx))
-    } else {
-        item.act_as::<CommitView>(cx)
-            .map(|view| view.read(cx).editor())
+        let Some(view) = item.act_as::<SoloDiffView>(cx) else {
+            return ToolbarItemLocation::Hidden;
+        };
+        self.editor = Some(view.read(cx).editor.downgrade());
+        self.solo_diff = Some(view.downgrade());
+        ToolbarItemLocation::PrimaryLeft
     }
 }
 
@@ -723,9 +699,28 @@ impl Render for SoloDiffStyleToolbar {
         controls
             .when_some(
                 status_visible.then_some(status).flatten(),
-                |this, status| this.child(git_status_icon(status)),
+                |this, status| {
+                    this.child(
+                        Label::new(file_status_letter(status))
+                            .color(file_status_label_color(Some(status))),
+                    )
+                },
             )
             .into_any_element()
+    }
+}
+
+fn file_status_letter(status: FileStatus) -> &'static str {
+    if status.is_conflicted() {
+        "!"
+    } else if status.is_untracked() {
+        "U"
+    } else if status.is_created() {
+        "A"
+    } else if status.is_deleted() {
+        "D"
+    } else {
+        "M"
     }
 }
 

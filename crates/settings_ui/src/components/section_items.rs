@@ -1,5 +1,5 @@
 use gpui::{FontWeight, IntoElement, ParentElement, Role, Styled};
-use ui::{prelude::*, strong_text};
+use ui::{HighlightedLabel, prelude::*, strong_text};
 
 const SECTION_HEADER_HEIGHT: Pixels = px(28.);
 const SECTION_HEADER_TOP_GAP: Pixels = px(24.);
@@ -8,6 +8,7 @@ const SECTION_HEADER_TOP_GAP: Pixels = px(24.);
 pub struct SettingsSectionHeader {
     label: SharedString,
     first: bool,
+    highlight_positions: Vec<usize>,
 }
 
 impl SettingsSectionHeader {
@@ -15,11 +16,17 @@ impl SettingsSectionHeader {
         Self {
             label: label.into(),
             first: false,
+            highlight_positions: Vec::new(),
         }
     }
 
     pub fn first(mut self, first: bool) -> Self {
         self.first = first;
+        self
+    }
+
+    pub fn highlight_positions(mut self, highlight_positions: Vec<usize>) -> Self {
+        self.highlight_positions = highlight_positions;
         self
     }
 }
@@ -39,14 +46,24 @@ impl RenderOnce for SettingsSectionHeader {
                     .w_full()
                     .min_w_0()
                     .h(SECTION_HEADER_HEIGHT)
-                    .child(
+                    .child(if self.highlight_positions.is_empty() {
                         Label::new(self.label)
                             .size(LabelSize::Large)
                             .weight(FontWeight::SEMIBOLD)
                             .color(Color::Custom(strong_text(cx)))
                             .single_line()
-                            .truncate(),
-                    ),
+                            .truncate()
+                            .into_any_element()
+                    } else {
+                        HighlightedLabel::new(self.label, self.highlight_positions)
+                            .marked()
+                            .size(LabelSize::Large)
+                            .weight(FontWeight::SEMIBOLD)
+                            .color(Color::Custom(strong_text(cx)))
+                            .single_line()
+                            .truncate()
+                            .into_any_element()
+                    }),
             )
     }
 }

@@ -1,7 +1,7 @@
 use fs::Fs;
 use gpui::{Action, Entity};
 use settings::{DiffViewStyle, Settings as _, update_settings_file};
-use ui::{Toggleable as _, Tooltip, prelude::*, render_modifiers};
+use ui::{Toggleable as _, Tooltip, prelude::*, render_modifiers, strong_text};
 use zed_actions::OpenSettingsAt;
 
 use super::{SplittableEditor, ToggleSplitDiff};
@@ -57,6 +57,8 @@ impl RenderOnce for DiffStyleControls {
             .child(
                 IconButton::new("diff-style-unified", IconName::DiffUnified)
                     .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
+                    .selected_icon_color(Color::Custom(strong_text(cx)))
                     .toggle_state(diff_view_style == DiffViewStyle::Unified)
                     .tooltip(Tooltip::text("Unified"))
                     .on_click({
@@ -74,6 +76,8 @@ impl RenderOnce for DiffStyleControls {
             .child(
                 IconButton::new("diff-style-split", split_icon)
                     .icon_size(IconSize::Small)
+                    .icon_color(Color::Muted)
+                    .selected_icon_color(Color::Custom(strong_text(cx)))
                     .toggle_state(is_split_set)
                     .tooltip(Tooltip::element(move |_, cx| {
                         let message = if is_split_pending {

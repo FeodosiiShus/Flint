@@ -1,12 +1,12 @@
 use crate::{DiffStat, TOOLTIP_METRICS, Tooltip, prelude::*};
-use gpui::{AnyView, ElementId, Entity};
+use gpui::{AnyView, App, ElementId, Entity};
 
 use super::{AgentThreadStatus, ThreadItemWorktreeInfo};
 
 pub(super) struct ThreadTooltipState {
     pub(super) title: SharedString,
     pub(super) status: AgentThreadStatus,
-    pub(super) details: Vec<SharedString>,
+    pub(super) worktrees: Vec<ThreadItemWorktreeInfo>,
     pub(super) added: Option<usize>,
     pub(super) removed: Option<usize>,
 }
@@ -31,7 +31,7 @@ pub(super) fn tooltip(
 ) -> impl Fn(&mut Window, &mut App) -> AnyView {
     Tooltip::element(move |_, cx| {
         let state = tooltip_state.read(cx);
-        let status = render_tooltip_status(state.status);
+        let status = render_tooltip_status(state.status, cx);
         let title_color = match state.status {
             AgentThreadStatus::Error | AgentThreadStatus::WaitingForConfirmation => Color::Muted,
             AgentThreadStatus::Completed | AgentThreadStatus::Running => Color::Default,
@@ -53,43 +53,44 @@ fn render_tooltip_details(
     state: &ThreadTooltipState,
     diff_stat_id: ElementId,
 ) -> Option<AnyElement> {
+    let details = worktree_details(&state.worktrees);
     let has_diff = state.added.is_some() || state.removed.is_some();
-    if state.details.is_empty() && !has_diff {
+    if details.is_empty() && !has_diff {
         return None;
     }
+    let diff = has_diff.then(|| {
+        div()
+            .debug_selector(|| "thread-item-tooltip-diff".into())
+            .flex_none()
+            .child(DiffStat::new(
+                diff_stat_id,
+                state.added.unwrap_or(0),
+                state.removed.unwrap_or(0),
+            ))
+    });
+    let mut details = details.into_iter().enumerate().map(|(index, detail)| {
+        div()
+            .debug_selector(move || format!("thread-item-tooltip-detail-{index}"))
+            .min_w_0()
+            .child(
+                Label::new(detail)
+                    .size(LabelSize::Small)
+                    .color(Color::Placeholder)
+                    .truncate(),
+            )
+    });
+    let first_line = h_flex().gap(px(8.)).children(details.next()).children(diff);
     Some(
-        h_flex()
+        v_flex()
             .debug_selector(|| "thread-item-tooltip-meta".into())
             .line_height(px(18.))
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.))
-            .children(state.details.iter().enumerate().map(|(index, detail)| {
-                div()
-                    .debug_selector(move || format!("thread-item-tooltip-detail-{index}"))
-                    .child(
-                        Label::new(detail.clone())
-                            .size(LabelSize::Small)
-                            .color(Color::Placeholder),
-                    )
-                    .into_any_element()
-            }))
-            .when(has_diff, |this| {
-                this.child(
-                    div()
-                        .debug_selector(|| "thread-item-tooltip-diff".into())
-                        .child(DiffStat::new(
-                            diff_stat_id,
-                            state.added.unwrap_or(0),
-                            state.removed.unwrap_or(0),
-                        )),
-                )
-            })
+            .child(first_line)
+            .children(details)
             .into_any_element(),
     )
 }
 
-fn render_tooltip_status(status: AgentThreadStatus) -> Option<AnyElement> {
+fn render_tooltip_status(status: AgentThreadStatus, cx: &App) -> Option<AnyElement> {
     match status {
         AgentThreadStatus::Error => Some(
             h_flex()
@@ -98,7 +99,7 @@ fn render_tooltip_status(status: AgentThreadStatus) -> Option<AnyElement> {
                 .child(
                     Icon::new(IconName::XCircle)
                         .size(IconSize::Medium)
-                        .color(Color::Error),
+                        .color(Color::Custom(crate::danger_color(cx))),
                 )
                 .child(Label::new("Thread has an Error"))
                 .into_any_element(),
@@ -110,7 +111,7 @@ fn render_tooltip_status(status: AgentThreadStatus) -> Option<AnyElement> {
                 .child(
                     Icon::new(IconName::Warning)
                         .size(IconSize::Medium)
-                        .color(Color::Warning),
+                        .color(crate::waiting_color(cx)),
                 )
                 .child(Label::new("Waiting for Confirmation"))
                 .into_any_element(),

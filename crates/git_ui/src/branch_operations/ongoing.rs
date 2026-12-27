@@ -9,7 +9,7 @@ use git::repository::{
     CherryPickOutcome, GitFailureKind, RebaseAction, RebaseOutcome, RepositoryOperation,
     UnmergedEntry,
 };
-use gpui::{Action as _, App, AsyncWindowContext, Entity, PromptLevel, Window};
+use gpui::{Action as _, App, AsyncWindowContext, Entity, PromptButton, PromptLevel, Window};
 use project::git_store::Repository;
 use util::ResultExt as _;
 
@@ -289,12 +289,15 @@ async fn abort_operation_flow(
     let message = abort_dialog_message(operation, &mention);
     let title = abort_dialog_title(operation);
     let answer = cx.prompt(
-        PromptLevel::Info,
+        PromptLevel::Warning,
         &title,
         Some(message.as_str()),
-        &[ABORT_LABEL, CANCEL_LABEL],
+        &[
+            PromptButton::cancel(CANCEL_LABEL),
+            PromptButton::new(ABORT_LABEL),
+        ],
     );
-    if !matches!(answer.await, Ok(0)) {
+    if !matches!(answer.await, Ok(1)) {
         return Ok(());
     }
     let progress =
@@ -663,9 +666,12 @@ async fn resolve_rebase_from_notification(
         PromptLevel::Info,
         ALL_CONFLICTS_RESOLVED_TITLE,
         Some(ALL_CONFLICTS_RESOLVED_MESSAGE),
-        &[CONTINUE_REBASE_LABEL, CANCEL_LABEL],
+        &[
+            PromptButton::cancel(CANCEL_LABEL),
+            PromptButton::new(CONTINUE_REBASE_LABEL),
+        ],
     );
-    if matches!(answer.await, Ok(0)) {
+    if matches!(answer.await, Ok(1)) {
         advance_rebase(context, report, RebaseAction::Continue, cx).await?;
     }
     Ok(())
@@ -711,12 +717,15 @@ async fn abort_rebase_flow(
     let repository = integrate::repository_name(context, cx)?;
     let message = format!("Abort rebase in {repository}?");
     let answer = cx.prompt(
-        PromptLevel::Info,
+        PromptLevel::Warning,
         ABORT_REBASE_TITLE,
         Some(message.as_str()),
-        &[ABORT_LABEL, CANCEL_LABEL],
+        &[
+            PromptButton::cancel(CANCEL_LABEL),
+            PromptButton::new(ABORT_LABEL),
+        ],
     );
-    if matches!(answer.await, Ok(0)) {
+    if matches!(answer.await, Ok(1)) {
         advance_rebase(context, report, RebaseAction::Abort, cx).await?;
     }
     Ok(())
@@ -830,12 +839,15 @@ async fn abort_merge_flow(context: &BranchContext, cx: &mut AsyncWindowContext) 
     let mention = cx.update(|_, app| integrate::repository_mention(context, app))?;
     let message = format!("Abort merge{mention}?");
     let answer = cx.prompt(
-        PromptLevel::Info,
+        PromptLevel::Warning,
         ABORT_MERGE_TITLE,
         Some(message.as_str()),
-        &[ABORT_LABEL, CANCEL_LABEL],
+        &[
+            PromptButton::cancel(CANCEL_LABEL),
+            PromptButton::new(ABORT_LABEL),
+        ],
     );
-    if !matches!(answer.await, Ok(0)) {
+    if !matches!(answer.await, Ok(1)) {
         return Ok(());
     }
     let stash = stash_of_current_operation(context, cx).await;

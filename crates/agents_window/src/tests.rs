@@ -6927,11 +6927,11 @@ mod keyboard {
         });
         cx.run_until_parked();
         thread.read_with(cx, |thread, _| {
-            let Some(thread::ThreadEntry::Notice { text, is_error }) = thread.entries.last() else {
+            let Some(thread::ThreadEntry::Notice { text, kind }) = thread.entries.last() else {
                 panic!("the last entry is a notice");
             };
             assert!(text.starts_with("Could not open the file: "), "{text}");
-            assert!(is_error);
+            assert!(kind.is_error());
         });
         assert_shown(agents.into(), cx);
     }
@@ -8179,39 +8179,6 @@ fn folder_name_handles_relative_path() {
     assert_eq!(folder_name(Path::new("src/app")).as_ref(), "app");
 }
 
-#[test]
-fn worktree_label_shows_branch_and_path() {
-    let worktree = WorktreeEntry {
-        path: PathBuf::from("/code/app-feature"),
-        branch: Some("feature-x".into()),
-        is_main: false,
-    };
-    assert_eq!(
-        worktree_label(&worktree).as_ref(),
-        "feature-x — /code/app-feature"
-    );
-}
-
-#[test]
-fn worktree_label_says_detached_without_branch() {
-    let worktree = WorktreeEntry {
-        path: PathBuf::from("/code/app"),
-        branch: None,
-        is_main: true,
-    };
-    assert_eq!(worktree_label(&worktree).as_ref(), "detached — /code/app");
-}
-
-#[test]
-fn worktree_label_keeps_unicode_paths() {
-    let worktree = WorktreeEntry {
-        path: PathBuf::from("/код/ветка"),
-        branch: Some("ветка".into()),
-        is_main: false,
-    };
-    assert_eq!(worktree_label(&worktree).as_ref(), "ветка — /код/ветка");
-}
-
 pub(crate) fn simple_tool() -> thread::ToolEntry {
     thread::ToolEntry {
         id: "t".into(),
@@ -8254,7 +8221,7 @@ fn unanswered_prompt_skips_leading_notices_for_the_user_message() {
     let entries = [
         thread::ThreadEntry::Notice {
             text: "starting".into(),
-            is_error: false,
+            kind: crate::thread::NoticeKind::Info,
         },
         thread::ThreadEntry::User {
             text: "run tests".into(),
@@ -8320,7 +8287,7 @@ fn unanswered_prompt_is_none_once_a_subagent_started() {
 fn unanswered_prompt_is_none_with_only_notices() {
     let entries = [thread::ThreadEntry::Notice {
         text: "error".into(),
-        is_error: true,
+        kind: crate::thread::NoticeKind::Error,
     }];
     assert_eq!(unanswered_prompt(&entries), None);
 }

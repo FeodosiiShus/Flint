@@ -8,29 +8,20 @@ use std::ops::Range;
 use ui::{Tooltip, prelude::*};
 
 const HUNK_PLATE_HEIGHT: Pixels = px(26.);
-const HUNK_PLATE_INSET: Pixels = px(2.);
+const HUNK_PLATE_INSET: Pixels = px(1.);
 const HUNK_PLATE_GAP: Pixels = px(2.);
 const HUNK_PLATE_EDGE_MARGIN: Pixels = px(2.);
 
-pub(crate) fn hunk_controls(
-    line_height: Pixels,
-    cx: &App,
-    children: Vec<AnyElement>,
-) -> AnyElement {
+pub(crate) fn hunk_controls(cx: &App, children: Vec<AnyElement>) -> AnyElement {
     h_flex()
-        .h(line_height)
+        .h(HUNK_PLATE_HEIGHT)
         .mr(HUNK_PLATE_EDGE_MARGIN)
+        .p(HUNK_PLATE_INSET)
+        .gap(HUNK_PLATE_GAP)
         .items_start()
-        .justify_end()
         .block_mouse_except_scroll()
-        .child(
-            h_flex()
-                .h(HUNK_PLATE_HEIGHT)
-                .p(HUNK_PLATE_INSET)
-                .gap(HUNK_PLATE_GAP)
-                .tooltip_surface(cx)
-                .children(children),
-        )
+        .tooltip_surface(cx)
+        .children(children)
         .into_any_element()
 }
 
@@ -82,7 +73,6 @@ pub(crate) fn restore_hunk_button(
         .debug_selector(move || format!("restore-hunk-{row}"))
         .child(
             Button::new(("restore", row as u64), "Restore")
-                .loading(status.is_pending())
                 .tooltip(Tooltip::text("Restore Hunk"))
                 .on_click({
                     let editor = editor.clone();
@@ -98,7 +88,7 @@ pub(crate) fn restore_hunk_button(
                         });
                     }
                 })
-                .disabled(is_created_file),
+                .disabled(is_created_file || status.is_pending()),
         )
         .into_any_element()
 }

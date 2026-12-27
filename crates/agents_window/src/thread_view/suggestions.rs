@@ -12,10 +12,13 @@ use std::{
 
 use editor::{Editor, MultiBufferOffset};
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Context, Entity, Focusable as _, FontWeight, HighlightStyle,
-    ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window, px, uniform_list,
+    AnyElement, AnyWindowHandle, App, Context, Entity, Focusable as _, ScrollStrategy,
+    SharedString, Task, UniformListScrollHandle, Window, px, uniform_list,
 };
-use ui::{HighlightedLabel, LIST_ROW_HEIGHT, ListItem, LoadingGate, Spinner, prelude::*};
+use ui::{
+    HighlightedLabel, LIST_ROW_HEIGHT, ListItem, LoadingGate, ScrollAxes, Scrollbars, Spinner,
+    WithScrollbar as _, prelude::*,
+};
 use workspace::AppState;
 
 use super::composer::ComposerArea;
@@ -125,6 +128,12 @@ impl Completes for ComposerArea {
         &self.composer
     }
 
+    fn suggestion_spinner(&self, cx: &App) -> AnyElement {
+        self.pulses
+            .spinner(IconSize::Small, Color::Muted, cx)
+            .into_any_element()
+    }
+
     fn completion_harness(&self, cx: &App) -> Harness {
         self.thread.read(cx).harness
     }
@@ -178,6 +187,12 @@ pub(crate) trait Completes: Sized + 'static {
     fn completion(&self) -> &Completion;
     fn completion_mut(&mut self) -> &mut Completion;
     fn completion_editor(&self) -> &Entity<Editor>;
+    fn suggestion_spinner(&self, _: &App) -> AnyElement {
+        Spinner::new("composer-suggestions-spinner")
+            .size(IconSize::Small)
+            .color(Color::Muted)
+            .into_any_element()
+    }
     fn completion_harness(&self, cx: &App) -> Harness;
     fn completion_commands<'a>(&'a self, cx: &'a App) -> &'a [SlashCommand];
     /// The folder whose files `@` lists.
@@ -585,7 +600,11 @@ pub(crate) trait Completes: Sized + 'static {
 
     /// The list of what the composer can complete, above it: commands with
     /// their arguments, files, or models.
-    fn render_suggestions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_suggestions(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let suggestions = self
             .completion()
             .suggestions
@@ -596,16 +615,20 @@ pub(crate) trait Completes: Sized + 'static {
                 v_flex()
                     .id("composer-suggestions")
                     .popup_surface(cx)
-                    .p(px(6.))
+                    .px(px(5.))
+                    .py(px(5.))
                     .child(
                         h_flex()
                             .h(LIST_ROW_HEIGHT)
                             .px(px(8.))
                             .gap(px(8.))
                             .child(
-                                Spinner::new("composer-suggestions-spinner")
-                                    .size(IconSize::Small)
-                                    .color(Color::Muted),
+                                h_flex()
+                                    .w(px(16.))
+                                    .h(px(16.))
+                                    .flex_none()
+                                    .justify_center()
+                                    .child(self.suggestion_spinner(cx)),
                             )
                             .child(
                                 Label::new("Searching files…")
@@ -639,9 +662,21 @@ pub(crate) trait Completes: Sized + 'static {
             v_flex()
                 .id("composer-suggestions")
                 .popup_surface(cx)
-                .p(px(6.))
+                .px(px(5.))
+                .py(px(5.))
                 .min_h_0()
-                .child(list)
+                .child(
+                    div()
+                        .w_full()
+                        .min_h_0()
+                        .custom_scrollbars(
+                            Scrollbars::new(ScrollAxes::Vertical)
+                                .tracked_scroll_handle(&self.completion().suggestion_scroll),
+                            window,
+                            cx,
+                        )
+                        .child(list),
+                )
                 .into_any_element(),
         )
     }
@@ -728,14 +763,6 @@ fn model_tags(option: Option<&ThreadOption>, query: &str) -> Vec<Suggestion> {
         .collect()
 }
 
-fn selected_match_highlight(cx: &App) -> HighlightStyle {
-    HighlightStyle {
-        color: Some(cx.theme().colors().text),
-        font_weight: Some(FontWeight::BOLD),
-        ..HighlightStyle::default()
-    }
-}
-
 fn render_suggestion<T: Completes>(
     index: usize,
     item: &Suggestion,
@@ -755,10 +782,7 @@ fn render_suggestion<T: Completes>(
             command.hint.clone(),
         ),
         Suggestion::File { path, positions } => {
-            let mut label = HighlightedLabel::new(path.clone(), positions.clone());
-            if selected {
-                label = label.highlight_style(selected_match_highlight(cx));
-            }
+            let label = HighlightedLabel::new(path.clone(), positions.clone()).truncate_middle();
             let icon = if path.ends_with('/') {
                 IconName::Folder
             } else {

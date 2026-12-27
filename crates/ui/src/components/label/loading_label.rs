@@ -1,8 +1,6 @@
+use crate::Spinner;
 use crate::prelude::*;
-use gpui::{Animation, AnimationExt, FontWeight};
-use std::time::Duration;
-
-const DOT_STEPS_PER_SECOND: f32 = 4.;
+use gpui::FontWeight;
 
 #[derive(IntoElement)]
 pub struct LoadingLabel {
@@ -14,7 +12,7 @@ impl LoadingLabel {
     pub fn new(text: impl Into<SharedString>) -> Self {
         let text = text.into();
         LoadingLabel {
-            base: Label::new(text.clone()),
+            base: Label::new(text.clone()).color(Color::Muted),
             text,
         }
     }
@@ -84,34 +82,18 @@ impl LabelCommon for LoadingLabel {
 
 impl RenderOnce for LoadingLabel {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let text = self.text.clone();
-
-        self.base.color(Color::Muted).with_animations(
-            "loading_label",
-            vec![
-                Animation::new(Duration::from_secs(1)).with_max_fps(crate::SPINNER_MAX_FPS),
-                Animation::new(Duration::from_secs(1))
-                    .repeat_synced()
-                    .with_max_fps(DOT_STEPS_PER_SECOND),
-            ],
-            move |mut label, animation_ix, delta| {
-                match animation_ix {
-                    0 => {
-                        let byte_end =
-                            text.floor_char_boundary((delta * text.len() as f32).ceil() as usize);
-                        let visible_text = SharedString::new(&text[0..byte_end]);
-                        label.set_text(visible_text);
-                    }
-                    1 => match delta {
-                        ..0.25 => label.set_text(text.clone()),
-                        ..0.5 => label.set_text(format!("{}.", text)),
-                        ..0.75 => label.set_text(format!("{}..", text)),
-                        _ => label.set_text(format!("{}...", text)),
-                    },
-                    _ => {}
-                }
-                label
-            },
-        )
+        h_flex()
+            .h(px(28.))
+            .flex_none()
+            .gap(px(8.))
+            .child(
+                h_flex()
+                    .w(px(16.))
+                    .h(px(16.))
+                    .flex_none()
+                    .justify_center()
+                    .child(Spinner::new(self.text.clone())),
+            )
+            .child(self.base)
     }
 }

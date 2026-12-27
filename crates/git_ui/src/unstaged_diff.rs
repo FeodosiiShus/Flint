@@ -1,3 +1,4 @@
+use crate::diff_hunk_toolbar::{ToolbarWidth, more_actions_popover};
 use crate::diff_multibuffer::hunk_controls::{
     hunk_controls, next_hunk_button, previous_hunk_button, restore_hunk_button, stage_toggle_button,
 };
@@ -26,6 +27,7 @@ use std::{
     sync::Arc,
 };
 use ui::{DiffStat, Tooltip, Window, prelude::*};
+use util::ResultExt as _;
 use workspace::{
     ItemNavHistory, SerializableItem, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
     Workspace,
@@ -42,7 +44,7 @@ impl DiffHunkRenderer for UnstagedDiffHunkRenderer {
         status: &DiffHunkStatus,
         hunk_range: Range<editor::Anchor>,
         is_created_file: bool,
-        line_height: Pixels,
+        _line_height: Pixels,
         editor: &Entity<Editor>,
         _window: &mut Window,
         cx: &mut App,
@@ -57,7 +59,6 @@ impl DiffHunkRenderer for UnstagedDiffHunkRenderer {
         let hunk_range_for_next = hunk_range.clone();
         let hunk_range_for_prev = hunk_range.clone();
         hunk_controls(
-            line_height,
             cx,
             vec![
                 stage_toggle_button(true, row, status, hunk_range, editor),
@@ -171,10 +172,6 @@ impl UnstagedDiff {
             workspace: workspace.downgrade(),
             _diff_event_subscription: diff_event_subscription,
         }
-    }
-
-    pub(crate) fn editor(&self, cx: &App) -> Entity<SplittableEditor> {
-        self.diff.read(cx).editor().clone()
     }
 
     fn button_states(&self, cx: &App) -> ButtonStates {
@@ -461,12 +458,14 @@ impl Render for UnstagedDiff {
 
 pub struct UnstagedDiffToolbar {
     unstaged_diff: Option<WeakEntity<UnstagedDiff>>,
+    width: ToolbarWidth,
 }
 
 impl UnstagedDiffToolbar {
     pub fn new(_: &Workspace, _: &mut Context<Self>) -> Self {
         Self {
             unstaged_diff: None,
+            width: ToolbarWidth::new(),
         }
     }
 
@@ -564,10 +563,21 @@ impl ToolbarItemView for UnstagedDiffToolbar {
         _cx: &mut Context<Self>,
     ) {
     }
+
+    fn toolbar_width_changed(
+        &mut self,
+        width: gpui::Pixels,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.width.update(width) {
+            cx.notify();
+        }
+    }
 }
 
 impl Render for UnstagedDiffToolbar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(unstaged_diff) = self.unstaged_diff(cx) else {
             return div();
         };
@@ -577,10 +587,25 @@ impl Render for UnstagedDiffToolbar {
         let diff = unstaged_diff.read(cx).diff.read(cx);
         let (additions, deletions) = diff.calculate_changed_lines(cx);
         let is_multibuffer_empty = diff.multibuffer().read(cx).is_empty();
+        let is_narrow = self.width.is_narrow();
+        let menu_toolbar = cx.entity().downgrade();
+        let more_actions = more_actions_popover("unstaged-diff-more-actions", move |mut menu| {
+            let stage_toolbar = menu_toolbar.clone();
+            menu = menu.entry("Stage All", None, move |_, cx| {
+                stage_toolbar
+                    .update(cx, |this, cx| this.stage_all(cx))
+                    .log_err();
+            });
+            let restore_toolbar = menu_toolbar.clone();
+            menu.entry("Restore All", None, move |window, cx| {
+                restore_toolbar
+                    .update(cx, |this, cx| this.restore_all(window, cx))
+                    .log_err();
+            })
+        });
 
         h_flex()
             .gap(px(16.))
-            .flex_wrap()
             .justify_between()
             .when(!is_multibuffer_empty, |this| {
                 this.child(DiffStat::new(
@@ -655,28 +680,31 @@ impl Render for UnstagedDiffToolbar {
                             })),
                     ),
             )
-            .child(
-                h_group_sm()
-                    .child(
-                        Button::new("stage-all", "Stage All")
-                            .width(px(80.))
-                            .disabled(!button_states.stage_all)
-                            .tooltip(Tooltip::for_action_title_in(
-                                "Stage All Changes",
-                                &StageAll,
-                                &focus_handle,
-                            ))
-                            .on_click(cx.listener(|this, _, _, cx| this.stage_all(cx))),
-                    )
-                    .child(
-                        Button::new("restore-all", "Restore All")
-                            .width(px(80.))
-                            .disabled(!button_states.restore_all)
-                            .tooltip(Tooltip::text("Restore All Changes"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.restore_all(window, cx)),
-                            ),
-                    ),
-            )
+            .when(!is_narrow, |this| {
+                this.child(
+                    h_group_sm()
+                        .child(
+                            Button::new("stage-all", "Stage All")
+                                .width(px(84.))
+                                .disabled(!button_states.stage_all)
+                                .tooltip(Tooltip::for_action_title_in(
+                                    "Stage All Changes",
+                                    &StageAll,
+                                    &focus_handle,
+                                ))
+                                .on_click(cx.listener(|this, _, _, cx| this.stage_all(cx))),
+                        )
+                        .child(
+                            Button::new("restore-all", "Restore All")
+                                .width(px(84.))
+                                .disabled(!button_states.restore_all)
+                                .tooltip(Tooltip::text("Restore All Changes"))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.restore_all(window, cx)),
+                                ),
+                        ),
+                )
+            })
+            .when(is_narrow, |this| this.child(more_actions))
     }
 }

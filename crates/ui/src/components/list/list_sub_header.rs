@@ -8,6 +8,7 @@ pub struct ListSubHeader {
     end_slot: Option<AnyElement>,
     inset: bool,
     selected: bool,
+    popup_row_style: PopupRowStyle,
 }
 
 impl ListSubHeader {
@@ -18,6 +19,7 @@ impl ListSubHeader {
             end_slot: None,
             inset: false,
             selected: false,
+            popup_row_style: PopupRowStyle::List,
         }
     }
 
@@ -35,6 +37,11 @@ impl ListSubHeader {
         self.inset = inset;
         self
     }
+
+    pub fn popup_row_style(mut self, popup_row_style: PopupRowStyle) -> Self {
+        self.popup_row_style = popup_row_style;
+        self
+    }
 }
 
 impl Toggleable for ListSubHeader {
@@ -46,23 +53,23 @@ impl Toggleable for ListSubHeader {
 
 impl RenderOnce for ListSubHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        // Inset like the rows below it, so that it stands above their content.
-        let row = PopupRowMetrics::for_style(PopupRowStyle::List);
+        let row = PopupRowMetrics::for_style(self.popup_row_style);
         h_flex()
-            .flex_1()
+            .flex_none()
             .w_full()
             .relative()
-            .pb(DynamicSpacing::Base04.rems(cx))
+            .h(px(24.))
             .map(|this| match self.inset {
                 true => this.px(row.pill_inset_x),
-                false => this.px(DynamicSpacing::Base02.rems(cx)),
+                false => this.px(px(8.)),
             })
             .child(
                 h_flex()
-                    .h_5()
+                    .h_full()
                     .flex_1()
                     .w_full()
-                    .gap_1()
+                    .gap(px(8.))
+                    .items_center()
                     .justify_between()
                     .when(self.inset, |this| this.px(row.content_padding_x))
                     .when(self.selected, |this| {
@@ -70,7 +77,9 @@ impl RenderOnce for ListSubHeader {
                     })
                     .child(
                         h_flex()
-                            .gap_1()
+                            .min_w_0()
+                            .flex_1()
+                            .gap(px(8.))
                             .children(
                                 self.start_slot.map(|i| {
                                     Icon::new(i).color(Color::Muted).size(IconSize::Small)
@@ -78,11 +87,12 @@ impl RenderOnce for ListSubHeader {
                             )
                             .child(
                                 Label::new(self.label.clone())
-                                    .color(Color::Muted)
-                                    .size(LabelSize::Small),
+                                    .color(Color::Placeholder)
+                                    .size(LabelSize::Small)
+                                    .truncate(),
                             ),
                     )
-                    .children(self.end_slot),
+                    .child(h_flex().flex_none().children(self.end_slot)),
             )
     }
 }

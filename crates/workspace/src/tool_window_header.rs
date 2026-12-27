@@ -3,7 +3,8 @@ use crate::tool_window_bar::{more_tool_windows_button, tool_window_tabs};
 use gpui::{Action as _, Anchor, ElementId, Entity};
 use std::sync::Arc;
 use ui::{
-    ChromeRegion, ContextMenu, IconButtonShape, PopoverMenu, Tooltip, prelude::*, right_click_menu,
+    ChromeRegion, ContextMenu, IconButtonShape, IconPosition, PopoverMenu, Tooltip, prelude::*,
+    right_click_menu,
 };
 
 pub(crate) const TOOL_WINDOW_GROUP: &str = "tool-window";
@@ -54,12 +55,31 @@ fn row_menu(
     let dock_focus_handle = dock.read(cx).dock_focus_handle();
     ContextMenu::build(window, cx, move |mut menu, window, cx| {
         if !actions.is_empty() {
-            menu = menu.context(focus_handle);
+            menu = menu.context(focus_handle.clone());
             for PanelHeaderAction {
-                tooltip, action, ..
+                tooltip,
+                action,
+                toggled,
+                ..
             } in actions
             {
-                menu = menu.action(tooltip, action);
+                if let Some(toggled) = toggled {
+                    let click_action = action.boxed_clone();
+                    let action_for_menu = action;
+                    let focus_handle = focus_handle.clone();
+                    menu = menu.toggleable_entry(
+                        tooltip,
+                        toggled,
+                        IconPosition::Start,
+                        Some(action_for_menu),
+                        move |window, cx| {
+                            window.focus(&focus_handle, cx);
+                            window.dispatch_action(click_action.boxed_clone(), cx);
+                        },
+                    );
+                } else {
+                    menu = menu.action(tooltip, action);
+                }
             }
         }
         menu = panel.extend_row_menu(menu, window, cx);
@@ -147,6 +167,7 @@ fn render_header_actions(
                      icon,
                      tooltip,
                      action,
+                     ..
                  }| {
                     let tooltip_action = action.boxed_clone();
                     let dock_focus_handle = dock_focus_handle.clone();

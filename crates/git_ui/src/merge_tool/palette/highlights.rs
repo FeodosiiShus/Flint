@@ -167,9 +167,8 @@ fn inline_color(theme: &Theme, kind: ChangeKind) -> Hsla {
     let colors = theme.colors();
     match kind {
         ChangeKind::Inserted => colors.version_control_word_added,
-        ChangeKind::Deleted => colors.version_control_word_deleted,
+        ChangeKind::Deleted | ChangeKind::Conflict => colors.version_control_word_deleted,
         ChangeKind::Modified => colors.version_control_modified.opacity(0.35),
-        ChangeKind::Conflict => colors.version_control_conflict.opacity(0.35),
     }
 }
 

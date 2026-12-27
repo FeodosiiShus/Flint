@@ -2,11 +2,10 @@ use std::rc::Rc;
 
 use editor::{Editor, MultiBufferOffset};
 use gpui::{
-    A11ySubtreeBuilder, AccessibleAction, ElementId, Entity, Focusable, Role,
+    A11ySubtreeBuilder, AccessibleAction, ElementId, Entity, Focusable, Role, TextStyleRefinement,
     accesskit::{self, ActionData},
-    transparent_black,
 };
-use ui::{GLASS_RADIUS_MEDIUM, danger_color, field, field_focus_ring, prelude::*, strong_text};
+use ui::{danger_color, field, keyboard_focus_ring, prelude::*, strong_text};
 
 use crate::components::{CONTROL_HEIGHT, TEXT_FIELD_WIDTH};
 
@@ -100,6 +99,7 @@ impl RenderOnce for SettingsInputField {
             |_, _| self.initial_text.clone(),
         );
 
+        let disabled = self.disabled;
         let editor = window.use_keyed_state((self.id.clone(), "editor"), cx, {
             let initial_text = self.initial_text.clone();
             let placeholder = self.placeholder;
@@ -108,6 +108,15 @@ impl RenderOnce for SettingsInputField {
             move |window, cx| {
                 let mut editor = Editor::single_line(window, cx);
                 let editor_focus_handle = editor.focus_handle(cx);
+                let text_color = if disabled {
+                    cx.theme().colors().text_disabled
+                } else {
+                    strong_text(cx)
+                };
+                editor.set_text_style_refinement(TextStyleRefinement {
+                    color: Some(text_color),
+                    ..Default::default()
+                });
                 if let Some(text) = initial_text {
                     editor.set_text(text, window, cx);
                 }
@@ -218,13 +227,9 @@ impl RenderOnce for SettingsInputField {
                 this.border_color(danger_color(cx).opacity(0.8))
             })
             .when(is_focused && !has_error, |this| {
-                this.border_color(transparent_black())
-                    .child(field_focus_ring(
-                        ("field-focus", editor.entity_id()),
-                        GLASS_RADIUS_MEDIUM,
-                        transparent_black(),
-                        cx,
-                    ))
+                this.shadow(vec![keyboard_focus_ring(
+                    cx.theme().colors().border_focused,
+                )])
             })
             .track_focus(&focus_handle)
             .child(div().flex_1().min_w_0().child(editor))
@@ -458,51 +463,6 @@ fn push_a11y_text_runs(
 
 #[cfg(test)]
 mod tests {
-    use super::SettingsInputField;
-    use gpui::{Context, Focusable as _, IntoElement, Render, TestAppContext, Window};
-    use ui::{ActiveTheme as _, prelude::*};
-
-    struct Form {
-        focus_handle: gpui::FocusHandle,
-    }
-
-    impl gpui::Focusable for Form {
-        fn focus_handle(&self, _: &gpui::App) -> gpui::FocusHandle {
-            self.focus_handle.clone()
-        }
-    }
-
-    impl Render for Form {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .size_full()
-                .track_focus(&self.focus_handle)
-                .child(SettingsInputField::new("name").tab_index(0))
-        }
-    }
-
-    #[gpui::test]
-    async fn the_focus_ring_fades_in_as_the_field_takes_the_focus(cx: &mut TestAppContext) {
-        let focused = cx.update(|cx| {
-            let settings = settings::SettingsStore::test(cx);
-            cx.set_global(settings);
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
-            editor::init(cx);
-            ui::enable_surface_motion(true, cx);
-            cx.theme().colors().border_focused
-        });
-        let (form, cx) = cx.add_window_view(|_, cx| Form {
-            focus_handle: cx.focus_handle(),
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            window.focus(&form.focus_handle(cx), cx);
-            window.draw(cx).clear(cx);
-            window.focus_next(cx);
-        });
-        ui::assert_outline_fades_in(cx, focused);
-    }
-
     use super::build_a11y_text_runs;
     use gpui::accesskit::NodeId;
     use gpui::proptest::strategy::Strategy;

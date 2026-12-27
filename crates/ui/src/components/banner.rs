@@ -1,6 +1,6 @@
 use crate::{
     BANNER_ACTION_GAP, BANNER_FILL_OPACITY, BANNER_PADDING_X, BANNER_PADDING_Y,
-    GLASS_RADIUS_MEDIUM, danger_color, prelude::*,
+    GLASS_RADIUS_MEDIUM, danger_color, prelude::*, waiting_color,
 };
 use gpui::{AnyElement, IntoElement, ParentElement, Styled};
 
@@ -76,7 +76,7 @@ impl RenderOnce for Banner {
         let (icon, color) = match self.severity {
             Severity::Info => (IconName::Info, cx.theme().colors().text_accent),
             Severity::Success => (IconName::Check, cx.theme().status().success),
-            Severity::Warning => (IconName::Warning, cx.theme().status().warning),
+            Severity::Warning => (IconName::Warning, waiting_color(cx).color(cx)),
             Severity::Error => (IconName::XCircle, danger_color(cx)),
         };
 
@@ -86,6 +86,7 @@ impl RenderOnce for Banner {
             .py(BANNER_PADDING_Y)
             .gap(BANNER_ACTION_GAP)
             .when(self.wrap_content, |this| this.flex_wrap())
+            .items_start()
             .justify_between()
             .rounded(GLASS_RADIUS_MEDIUM)
             .bg(color.opacity(BANNER_FILL_OPACITY))
@@ -97,7 +98,7 @@ impl RenderOnce for Banner {
                     .when(self.wrap_content, |this| {
                         this.flex_basis(gpui::Length::Auto)
                     })
-                    .gap_1p5()
+                    .gap(px(8.))
                     .child(
                         h_flex()
                             .h(window.line_height())

@@ -1,4 +1,4 @@
-use std::{ops::Range, time::Duration};
+use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
 
 use gpui::{
     App, Context, DismissEvent, Entity, EventEmitter, Focusable as _, Render, Subscription, Task,
@@ -10,7 +10,9 @@ use markdown::{
 };
 use menu::Cancel;
 use regex::Regex;
-use ui::{CloseButton, CloseButtonSize, IconButton, IconName, Tooltip, prelude::*};
+use ui::{
+    CloseButton, CloseButtonSize, GLASS_RADIUS_SMALL, IconButton, IconName, Tooltip, prelude::*,
+};
 use ui_input::{ErasedEditorEvent, InputField};
 
 use super::{
@@ -22,7 +24,6 @@ const REFRESH_DELAY: Duration = Duration::from_millis(300);
 const FIND_BAR_WIDTH: Pixels = px(320.);
 const FIND_BAR_HEIGHT: Pixels = px(40.);
 const FIND_BAR_INSET: Pixels = px(5.);
-const FIND_COUNT_WIDTH: Pixels = px(24.);
 
 #[derive(Clone)]
 struct TextMatch {
@@ -168,6 +169,7 @@ pub(crate) struct FindBar {
     query: Entity<InputField>,
     matches: Vec<TextMatch>,
     active: Option<usize>,
+    count: Rc<RefCell<Option<(SharedString, bool)>>>,
     highlighted: Vec<Entity<Markdown>>,
     _refresh: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -181,7 +183,31 @@ impl FindBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let query = cx.new(|cx| InputField::new(window, cx, "Find in conversation…").search());
+        let count = Rc::new(RefCell::new(None::<(SharedString, bool)>));
+        let count_slot = count.clone();
+        let query = cx.new(|cx| {
+            InputField::new(window, cx, "Find in conversation")
+                .search()
+                .radius(GLASS_RADIUS_SMALL)
+                .clearable(false)
+                .end_slot(move |_, cx| {
+                    let count = count_slot.borrow().clone();
+                    match count {
+                        Some((label, is_error)) => div()
+                            .debug_selector({
+                                let label = label.clone();
+                                move || format!("thread-find-count-{label}")
+                            })
+                            .child(Label::new(label).size(LabelSize::Small).color(if is_error {
+                                Color::Custom(ui::danger_color(cx))
+                            } else {
+                                Color::Placeholder
+                            }))
+                            .into_any_element(),
+                        None => div().into_any_element(),
+                    }
+                })
+        });
         let query_events = {
             let editor = query.read(cx).editor().clone();
             let weak = cx.weak_entity();
@@ -212,6 +238,7 @@ impl FindBar {
             query,
             matches: Vec::new(),
             active: None,
+            count,
             highlighted: Vec::new(),
             _refresh: None,
             _subscriptions: subscriptions,
@@ -248,8 +275,22 @@ impl FindBar {
         };
         self.active = Some(next);
         self.apply_highlights(cx);
+        self.refresh_count(cx);
         self.reveal(next, cx);
         cx.notify();
+    }
+
+    fn refresh_count(&self, cx: &mut Context<Self>) {
+        let query = self.query.read(cx).text(cx);
+        let count = if query.trim().is_empty() {
+            None
+        } else {
+            let total = self.matches.len();
+            let active = self.active.map_or(0, |active| active + 1);
+            Some((format!("{active}/{total}").into(), total == 0))
+        };
+        *self.count.borrow_mut() = count;
+        self.query.update(cx, |_, cx| cx.notify());
     }
 
     fn reveal(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -282,6 +323,7 @@ impl FindBar {
             self.matches.clear();
             self.active = None;
             self.apply_highlights(cx);
+            self.refresh_count(cx);
             cx.notify();
             return;
         };
@@ -308,6 +350,7 @@ impl FindBar {
             self.first_in_sight(cx)
         };
         self.apply_highlights(cx);
+        self.refresh_count(cx);
         if reset && let Some(active) = self.active {
             self.reveal(active, cx);
         }
@@ -372,25 +415,14 @@ impl FindBar {
         self.matches.clear();
         self.active = None;
         self._refresh = None;
+        *self.count.borrow_mut() = None;
         cx.emit(DismissEvent);
     }
 }
 
 impl Render for FindBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let query = self.query.read(cx).text(cx);
-        let total = self.matches.len();
-        let count = (!query.trim().is_empty()).then(|| {
-            let active = self.active.map_or(0, |active| active + 1);
-            let label = format!("{active}/{total}");
-            let color = if total == 0 {
-                Color::Custom(ui::danger_color(cx))
-            } else {
-                Color::Placeholder
-            };
-            (label, color)
-        });
-        let has_matches = total > 0;
+        let has_matches = !self.matches.is_empty();
         h_flex()
             .w(FIND_BAR_WIDTH)
             .h(FIND_BAR_HEIGHT)
@@ -404,19 +436,6 @@ impl Render for FindBar {
             .key_context("AgentFind")
             .on_action(cx.listener(|this, _: &Cancel, window, cx| this.dismiss(window, cx)))
             .child(div().flex_1().min_w_0().child(self.query.clone()))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .justify_end()
-                    .min_w(FIND_COUNT_WIDTH)
-                    .children(count.map(|(label, color)| {
-                        let selector_label = label.clone();
-                        div()
-                            .debug_selector(move || format!("thread-find-count-{selector_label}"))
-                            .child(Label::new(label).size(LabelSize::Small).color(color))
-                    })),
-            )
             .child(named(
                 "thread-find-previous",
                 IconButton::new("thread-find-previous", IconName::ChevronUp)

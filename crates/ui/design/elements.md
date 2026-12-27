@@ -32,7 +32,7 @@ What to use for what. The pictures are in [`elements/dark`](elements/dark) and [
 | Close | `CloseButton` | 20 px circle, in tabs and fields 16 px | done |
 | One of a few, always visible | `ToggleButtonGroup` | one light field of 28 px, the chosen part has a fill | done |
 | An action and its variants | `SplitButton` | one light fill with a short line between the parts | done |
-| Address or page to open | `ButtonLink` | `text_accent`, underlined under the mouse, an arrow if it leaves the app | done |
+| Address or page to open | `ButtonLink` | `link_color`, an arrow if it leaves the app | done |
 | Copy something | `CopyButton` | icon, a check mark for 2 seconds | done |
 
 A button that waits for its own action shows `Spinner` in place of its icon and keeps its width. Without an icon the ring stands in place of the text, in the middle, and the text stays the name for screen readers.
@@ -49,17 +49,17 @@ A button that waits for its own action shows `Spinner` in place of its icon and 
 | Yes or no, takes effect at once | `Switch` | 26 × 16 px, blue when on | done |
 | One of a few, with explanations | `Radio` | 16 px circle, blue with a white dot when chosen | done |
 | One of many | `DropdownMenu` | looks like a field with a chevron, opens a menu as wide as itself | 2 |
-| Choice that needs a picture or a sentence | `ChoiceCard` | `raised_card`, the chosen one with a blue outline | done |
+| Choice that needs a picture or a sentence | `ChoiceCard` | `raised_card`, radius 12, the chosen one with a blue outline and a faint blue fill | done |
 
 ## Navigation and lists
 
 | What | Use | Look | Group |
 | --- | --- | --- | --- |
-| Tab of a project, a file or a terminal | `PillTab` | 28 px, radius 8, light fill when open. The close cross always has its room, so a long name ends before it | done |
-| What a window shows, in its title row | `RowTitle` | 32 px, 13 px in the strong text colour, icon 16 px (light themes: 15 px semibold, icon 18 px); gets as narrow as its icon | done |
-| The actions of a window or a panel, in its title row | `ActionGroup` with `ActionGroupButton` | plain icons 4 px apart, without a frame; each action 28 × 28 px with an icon of 16 px; what is open has a fill (light themes keep one framed group) | done |
+| Tab of a project, a file or a terminal | `PillTab` | 28 px, radius 8, light fill when open. Only the open tab keeps room for the close cross | done |
+| What a window shows, in its title row | `RowTitle` | 32 px, 13 px in the strong text colour, icon 16 px; gets as narrow as its icon | done |
+| The actions of a window or a panel, in its title row | `ActionGroup` with `ActionGroupButton` | plain icons 4 px apart, without a frame; each action 28 × 28 px with an icon of 16 px; what is open has a fill | done |
 | Row that holds the tabs of a pane | `TabBar` | 40 px, no line under it | done |
-| Tab of a side or a dialog | `SideTab` | bare word, 14 px apart, strong when open | done |
+| Tab of a side or a dialog | `SideTab` | bare word, 14 px apart, strong when open, muted under the mouse | done |
 | Row of a list | `ListItem` | 28 px, or dense, 24 px; radius 6, 8 px to the edges; with `tab_index` the keyboard reaches it | done |
 | Row of a tree | `ListItem` with `indent_level` and `toggle` | 16 px per level; `leaf()` keeps the room of the chevron | done |
 | Heading of a part of a list, of a whole list | `ListSubHeader`, `ListHeader` | 12 px, muted, no line | done |

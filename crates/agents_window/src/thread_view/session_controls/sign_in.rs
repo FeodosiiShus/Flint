@@ -5,9 +5,9 @@ use super::super::{
     composer::{ComposerArea, ComposerEvent},
     named,
 };
-use crate::design;
+use crate::{design, thread::ThreadStatus};
 
-const SIGN_IN_CARD_WIDTH: Pixels = px(736.);
+const FAILED_SIGN_IN: &str = "Sign-in failed:";
 
 pub(super) fn render(composer: &ComposerArea, cx: &Context<ComposerArea>) -> Option<AnyElement> {
     let thread = composer.thread.read(cx);
@@ -35,13 +35,18 @@ pub(super) fn render(composer: &ComposerArea, cx: &Context<ComposerArea>) -> Opt
             } else {
                 ButtonStyle::Secondary
             };
+            let arrow = index == 0 || method.terminal_command.is_some();
             match method.terminal_command.clone() {
                 Some(command) => named(
                     format!("sign-in-method-{index}"),
                     Button::new(("sign-in-method", index), method.name.clone())
                         .size(ButtonSize::Medium)
                         .style(style)
-                        .start_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::Medium))
+                        .when(arrow, |button| {
+                            button.start_icon(
+                                Icon::new(IconName::ArrowUpRight).size(IconSize::Medium),
+                            )
+                        })
                         .tooltip(Tooltip::text(format!(
                             "Opens a terminal and copies the sign-in command: {command}"
                         )))
@@ -58,6 +63,11 @@ pub(super) fn render(composer: &ComposerArea, cx: &Context<ComposerArea>) -> Opt
                         Button::new(("sign-in-method", index), method.name.clone())
                             .size(ButtonSize::Medium)
                             .style(style)
+                            .when(arrow, |button| {
+                                button.start_icon(
+                                    Icon::new(IconName::ArrowUpRight).size(IconSize::Medium),
+                                )
+                            })
                             .tooltip(Tooltip::text(tooltip))
                             .on_click(move |_, _, cx| {
                                 weak_thread
@@ -89,40 +99,44 @@ pub(super) fn render(composer: &ComposerArea, cx: &Context<ComposerArea>) -> Opt
                     }),
             ))
         });
+    let message = match &thread.status {
+        ThreadStatus::Failed(reason) if reason.starts_with(FAILED_SIGN_IN) => Some((
+            SharedString::new_static("The sign-in ended without an answer. Try it again."),
+            Color::Custom(ui::danger_color(cx)),
+        )),
+        _ if thread.awaits_first_answer() || !thread.queue().is_empty() => Some((
+            SharedString::new_static("Your message is sent as soon as you are signed in."),
+            Color::Muted,
+        )),
+        _ => None,
+    };
     Some(
-        v_flex()
-            .w(SIGN_IN_CARD_WIDTH)
-            .flex_none()
-            .mx_auto()
+        design::question_card(cx)
+            .w_full()
             .child(
-                design::question_card(cx)
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .items_center()
                     .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap(px(8.))
-                            .items_center()
-                            .child(
-                                Icon::new(IconName::Lock)
-                                    .size(IconSize::Medium)
-                                    .color(Color::Custom(design::link_color(cx))),
-                            )
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Label::new(format!("Sign in to {}", thread.harness.name()))
-                                        .size(LabelSize::Custom(rems_from_px(15_f32)))
-                                        .color(design::question_title_color(cx))
-                                        .truncate(),
-                                ),
-                            ),
+                        Icon::new(IconName::Lock)
+                            .size(IconSize::Medium)
+                            .color(Color::Custom(ui::link_color(cx))),
                     )
                     .child(
-                        Label::new("Your message is sent as soon as you are signed in.")
-                            .size(LabelSize::Default)
-                            .color(Color::Muted),
-                    )
-                    .child(answers),
+                        div().flex_1().min_w_0().child(
+                            Label::new(format!("Sign in to {}", thread.harness.name()))
+                                .size(LabelSize::Custom(rems_from_px(15_f32)))
+                                .color(design::question_title_color(cx))
+                                .truncate(),
+                        ),
+                    ),
             )
+            .when_some(message, |card, (text, color)| {
+                card.child(Label::new(text).size(LabelSize::Default).color(color))
+            })
+            .child(answers)
             .into_any_element(),
     )
 }

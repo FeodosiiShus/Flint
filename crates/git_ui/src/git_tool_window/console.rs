@@ -23,10 +23,11 @@ const SOFT_WRAP_DESCRIPTION: &str = "Toggle using soft wraps in the current edit
 const SCROLL_TO_END_TEXT: &str = "Scroll to End";
 const CLEAR_ALL_TEXT: &str = "Clear All";
 const CLEAR_ALL_DESCRIPTION: &str = "Clear the contents of the console";
-const CONTENT_TYPES: [GitConsoleContentType; 3] = [
+const CONTENT_TYPES: [GitConsoleContentType; 4] = [
     GitConsoleContentType::NormalOutput,
     GitConsoleContentType::ErrorOutput,
     GitConsoleContentType::SystemOutput,
+    GitConsoleContentType::CommandOutput,
 ];
 
 fn content_type_index(content_type: GitConsoleContentType) -> usize {
@@ -34,6 +35,7 @@ fn content_type_index(content_type: GitConsoleContentType) -> usize {
         GitConsoleContentType::NormalOutput => 0,
         GitConsoleContentType::ErrorOutput => 1,
         GitConsoleContentType::SystemOutput => 2,
+        GitConsoleContentType::CommandOutput => 3,
     }
 }
 
@@ -41,8 +43,9 @@ pub(crate) fn console_color(content_type: GitConsoleContentType, cx: &App) -> Hs
     let colors = cx.theme().colors();
     match content_type {
         GitConsoleContentType::ErrorOutput => cx.theme().status().error,
-        GitConsoleContentType::NormalOutput => colors.text,
-        GitConsoleContentType::SystemOutput => colors.text_muted,
+        GitConsoleContentType::NormalOutput => colors.editor_foreground,
+        GitConsoleContentType::SystemOutput => cx.theme().status().ignored,
+        GitConsoleContentType::CommandOutput => ui::link_color(cx),
     }
 }
 
@@ -57,7 +60,7 @@ pub(crate) fn line_length(line: &GitConsoleLine) -> usize {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ConsoleDocument {
     pub text: String,
-    pub ranges: [Vec<Range<usize>>; 3],
+    pub ranges: [Vec<Range<usize>>; 4],
 }
 
 pub(crate) fn console_document(lines: &[GitConsoleLine]) -> ConsoleDocument {

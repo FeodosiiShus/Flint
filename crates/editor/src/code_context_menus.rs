@@ -36,8 +36,8 @@ use std::{
     rc::Rc,
 };
 use ui::{
-    Divider, GLASS_RADIUS_XSMALL, IconSize, ListItem, ListSubHeader, Popover, ScrollAxes,
-    Scrollbars, WithScrollbar, prelude::*,
+    Divider, GLASS_RADIUS_XSMALL, IconSize, ListItem, ListItemSpacing, ListSubHeader, Popover,
+    ScrollAxes, Scrollbars, WithScrollbar, prelude::*,
 };
 use util::ResultExt;
 
@@ -108,14 +108,19 @@ impl CodeContextMenu {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> bool {
-        if self.visible() {
-            match self {
-                CodeContextMenu::Completions(menu) => menu.select_first(provider, window, cx),
-                CodeContextMenu::CodeActions(menu) => menu.select_first(cx),
+        if !self.visible() {
+            return false;
+        }
+        match self {
+            CodeContextMenu::Completions(menu) if !menu.is_placeholder() => {
+                menu.select_first(provider, window, cx);
+                true
             }
-            true
-        } else {
-            false
+            CodeContextMenu::Completions(_) => false,
+            CodeContextMenu::CodeActions(menu) => {
+                menu.select_first(cx);
+                true
+            }
         }
     }
 
@@ -125,14 +130,19 @@ impl CodeContextMenu {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> bool {
-        if self.visible() {
-            match self {
-                CodeContextMenu::Completions(menu) => menu.select_prev(provider, window, cx),
-                CodeContextMenu::CodeActions(menu) => menu.select_prev(cx),
+        if !self.visible() {
+            return false;
+        }
+        match self {
+            CodeContextMenu::Completions(menu) if !menu.is_placeholder() => {
+                menu.select_prev(provider, window, cx);
+                true
             }
-            true
-        } else {
-            false
+            CodeContextMenu::Completions(_) => false,
+            CodeContextMenu::CodeActions(menu) => {
+                menu.select_prev(cx);
+                true
+            }
         }
     }
 
@@ -142,14 +152,19 @@ impl CodeContextMenu {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> bool {
-        if self.visible() {
-            match self {
-                CodeContextMenu::Completions(menu) => menu.select_next(provider, window, cx),
-                CodeContextMenu::CodeActions(menu) => menu.select_next(cx),
+        if !self.visible() {
+            return false;
+        }
+        match self {
+            CodeContextMenu::Completions(menu) if !menu.is_placeholder() => {
+                menu.select_next(provider, window, cx);
+                true
             }
-            true
-        } else {
-            false
+            CodeContextMenu::Completions(_) => false,
+            CodeContextMenu::CodeActions(menu) => {
+                menu.select_next(cx);
+                true
+            }
         }
     }
 
@@ -159,14 +174,19 @@ impl CodeContextMenu {
         window: &mut Window,
         cx: &mut Context<Editor>,
     ) -> bool {
-        if self.visible() {
-            match self {
-                CodeContextMenu::Completions(menu) => menu.select_last(provider, window, cx),
-                CodeContextMenu::CodeActions(menu) => menu.select_last(cx),
+        if !self.visible() {
+            return false;
+        }
+        match self {
+            CodeContextMenu::Completions(menu) if !menu.is_placeholder() => {
+                menu.select_last(provider, window, cx);
+                true
             }
-            true
-        } else {
-            false
+            CodeContextMenu::Completions(_) => false,
+            CodeContextMenu::CodeActions(menu) => {
+                menu.select_last(cx);
+                true
+            }
         }
     }
 
@@ -1191,7 +1211,10 @@ impl CompletionsMenu {
                             .min_w(COMPLETION_MENU_MIN_WIDTH - COMPLETION_MENU_CONTENT_INSET)
                             .max_w(COMPLETION_MENU_MAX_WIDTH - COMPLETION_MENU_CONTENT_INSET)
                             .child(
-                                ListItem::dense(mat.candidate_id)
+                                ListItem::new(mat.candidate_id)
+                                    .spacing(ListItemSpacing::ExtraDense)
+                                    .rounded()
+                                    .horizontal_padding(px(8.), px(8.))
                                     .toggle_state(item_ix == selected_item)
                                     .on_click(cx.listener(move |editor, _event, window, cx| {
                                         cx.stop_propagation();
@@ -1205,33 +1228,41 @@ impl CompletionsMenu {
                                             task.detach_and_log_err(cx)
                                         }
                                     }))
-                                    .start_slot::<AnyElement>(start_slot)
                                     .child(
                                         h_flex()
                                             .flex_grow_1()
-                                            .when(left_aligned_suffix, |this| this.justify_start())
-                                            .when(right_aligned_suffix, |this| {
-                                                this.justify_between()
-                                            })
+                                            .min_w_0()
+                                            .gap(px(8.))
+                                            .when_some(start_slot, |this, slot| this.child(slot))
                                             .child(
-                                                div()
-                                                    .flex_none()
-                                                    .whitespace_nowrap()
-                                                    .child(main_label),
+                                                h_flex()
+                                                    .flex_grow_1()
+                                                    .min_w_0()
+                                                    .when(left_aligned_suffix, |this| {
+                                                        this.justify_start()
+                                                    })
+                                                    .when(right_aligned_suffix, |this| {
+                                                        this.justify_between()
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .flex_none()
+                                                            .whitespace_nowrap()
+                                                            .child(main_label),
+                                                    )
+                                                    .when_some(suffix_label, |this, suffix| {
+                                                        this.child(div().truncate().child(suffix))
+                                                    }),
                                             )
-                                            .when_some(suffix_label, |this, suffix| {
-                                                this.child(div().truncate().child(suffix))
+                                            .when_some(documentation_label, |this, doc| {
+                                                this.child(
+                                                    div()
+                                                        .flex_shrink(1.0)
+                                                        .min_w_0()
+                                                        .child(doc.truncate()),
+                                                )
                                             }),
-                                    )
-                                    .when_some(documentation_label, |this, doc| {
-                                        this.child(
-                                            div()
-                                                .flex_shrink(1.0)
-                                                .ml_auto()
-                                                .min_w_0()
-                                                .child(doc.truncate()),
-                                        )
-                                    }),
+                                    ),
                             )
                             .into_any_element()
                     })

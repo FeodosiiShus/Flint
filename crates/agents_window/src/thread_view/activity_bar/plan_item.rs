@@ -1,9 +1,14 @@
 use agent_client_protocol_schema::v1::PlanEntryStatus;
-use ui::{Spinner, Tooltip, prelude::*};
+use ui::{Tooltip, prelude::*};
 
+use super::super::pulse::Pulses;
 use crate::{design, thread::PlanItem};
 
-pub(super) fn render_plan_item((index, item): (usize, &PlanItem), cx: &App) -> impl IntoElement {
+pub(super) fn render_plan_item(
+    (index, item): (usize, &PlanItem),
+    pulses: &Pulses,
+    cx: &App,
+) -> impl IntoElement {
     // Only what is being done now stands out: what is done steps back, what comes next waits.
     let (icon, color, text_color) = match item.status {
         PlanEntryStatus::Completed => (
@@ -19,9 +24,8 @@ pub(super) fn render_plan_item((index, item): (usize, &PlanItem), cx: &App) -> i
         _ => (IconName::TodoPending, Color::Muted, Color::Muted),
     };
     let mark = if item.status == PlanEntryStatus::InProgress {
-        Spinner::new(("thread-plan-ring", index))
-            .size(IconSize::Small)
-            .still()
+        pulses
+            .spinner(IconSize::Small, Color::Muted, cx)
             .into_any_element()
     } else {
         Icon::new(icon)

@@ -1,6 +1,6 @@
 use gpui::{
     Action, Anchor, ClickEvent, CursorStyle, Entity, OwnedMenu, OwnedMenuItem, Subscription,
-    actions, point,
+    actions,
 };
 use settings::{Settings, SettingsStore};
 use workspace::AccessibleMode;
@@ -182,7 +182,6 @@ impl ApplicationMenu {
                         Tooltip::text("Open Application Menu"),
                     )
                     .anchor(Anchor::TopLeft)
-                    .offset(point(px(0.), px(4.)))
                     .with_handle(handle),
             )
     }
@@ -219,7 +218,6 @@ impl ApplicationMenu {
                     })
                     .trigger(word)
                     .anchor(Anchor::TopLeft)
-                    .offset(point(px(0.), px(4.)))
                     .with_handle(current_handle.clone()),
             )
             .on_hover(move |hover_enter, window, cx| {

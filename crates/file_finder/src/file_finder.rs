@@ -36,7 +36,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use ui::{Checkbox, ListItem, ListItemSpacing, Tooltip, prelude::*};
+use ui::{Checkbox, ListItem, ListItemSpacing, PopupRowStyle, Tooltip, prelude::*};
 use util::{
     ResultExt, maybe,
     paths::{PathStyle, PathWithPosition},
@@ -1986,6 +1986,11 @@ impl FileFinderDelegate {
 
         let (file_name_label, full_path_label) =
             labels::labels_for_match_cached(self, ix, path_match, window, cx);
+        let file_name_label = if selected {
+            file_name_label.color(Color::Custom(ui::strong_text(cx)))
+        } else {
+            file_name_label
+        };
 
         let start_icon = match path_match {
             Match::CreateNew(_) => Some(Icon::new(IconName::Plus).color(Color::Muted)),
@@ -2020,7 +2025,12 @@ impl FileFinderDelegate {
                 h_flex()
                     .gap(px(8.))
                     .items_center()
-                    .child(checkbox)
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(16.))
+                            .child(div().ml(px(-2.)).child(checkbox)),
+                    )
                     .child(icon)
                     .into_any_element(),
             ),
@@ -2040,8 +2050,9 @@ impl FileFinderDelegate {
 
         Some(
             ListItem::new(ix)
-                .spacing(ListItemSpacing::Sparse)
+                .spacing(ListItemSpacing::Dense)
                 .inset(true)
+                .popup_row_style(PopupRowStyle::Picker)
                 .toggle_state(selected)
                 .start_slot::<AnyElement>(start_slot)
                 .child(

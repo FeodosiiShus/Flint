@@ -7,6 +7,14 @@ const RING_PERIOD: Duration = Duration::from_millis(900);
 const RING_ARC_DOTS: usize = 10;
 const RING_ARC_STEP: f32 = 0.18;
 
+pub(super) fn turning_ring_place() -> impl IntoElement {
+    h_flex()
+        .flex_none()
+        .size(px(16.))
+        .justify_center()
+        .child(turning_ring())
+}
+
 pub(super) fn turning_ring() -> impl IntoElement {
     canvas(
         |_, _, _| {},

@@ -224,6 +224,7 @@ impl Editor {
             target.anchor,
             label,
             "Enter bookmark label (Optional)",
+            crate::inline_input::FieldBetweenLinesFont::Ui,
             Some(Box::new(move |label, _, cx| {
                 bookmark_store.update(cx, |store, cx| {
                     store.edit_bookmark(&target.buffer, target.buffer_anchor, label, cx)
@@ -248,6 +249,7 @@ impl Editor {
                 target.anchor,
                 "",
                 "Enter bookmark label (Optional)",
+                crate::inline_input::FieldBetweenLinesFont::Ui,
                 Some(Box::new(move |label: String, _, cx| {
                     bookmark_store.update(cx, |store, cx| {
                         store.toggle_bookmark(target.buffer, target.buffer_anchor, label, cx);

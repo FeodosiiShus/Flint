@@ -18,6 +18,7 @@ pub enum GitConsoleContentType {
     NormalOutput,
     ErrorOutput,
     SystemOutput,
+    CommandOutput,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -298,16 +299,17 @@ fn command_started_line(
         .map(escape_parameter)
         .collect::<Vec<_>>()
         .join(" ");
-    let message = format!(
-        "{}: [{}] {}",
-        format_time(time),
-        working_directory.display(),
-        command_line
-    );
-    GitConsoleLine::from_message(
-        shorten_message(&message),
-        GitConsoleContentType::SystemOutput,
-    )
+    let prefix = format!("{}: [{}] ", format_time(time), working_directory.display());
+    GitConsoleLine::new(vec![
+        GitConsoleChunk {
+            text: prefix.into(),
+            content_type: GitConsoleContentType::SystemOutput,
+        },
+        GitConsoleChunk {
+            text: shorten_message(&command_line).into(),
+            content_type: GitConsoleContentType::CommandOutput,
+        },
+    ])
 }
 
 fn output_lines(output: &[u8], content_type: GitConsoleContentType) -> Vec<GitConsoleLine> {
@@ -642,10 +644,16 @@ mod tests {
         assert_eq!(
             line,
             GitConsoleLine {
-                chunks: vec![GitConsoleChunk {
-                    text: "10:00:05.007: [/work/repo] git -c core.fsmonitor=false commit -m \"Fix \\\"quoted\\\" bug\" \"\" \"a|b\" trailing\\".into(),
-                    content_type: GitConsoleContentType::SystemOutput,
-                }],
+                chunks: vec![
+                    GitConsoleChunk {
+                        text: "10:00:05.007: [/work/repo] ".into(),
+                        content_type: GitConsoleContentType::SystemOutput,
+                    },
+                    GitConsoleChunk {
+                        text: "git -c core.fsmonitor=false commit -m \"Fix \\\"quoted\\\" bug\" \"\" \"a|b\" trailing\\".into(),
+                        content_type: GitConsoleContentType::CommandOutput,
+                    },
+                ],
             }
         );
     }

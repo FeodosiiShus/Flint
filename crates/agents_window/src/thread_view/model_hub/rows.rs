@@ -48,10 +48,14 @@ impl ModelHub {
                 .min_w_0()
                 .debug_selector(|| "model-hub-inherit".into())
                 .child(
-                    element
-                        .aria_label(SAME_AS_MAIN)
-                        .child(check_slot(is_current, "model-hub-current-inherit".into()))
-                        .child(Label::new(SAME_AS_MAIN)),
+                    element.aria_label(SAME_AS_MAIN).child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(px(8.))
+                            .child(check_slot(is_current, "model-hub-current-inherit".into()))
+                            .child(Label::new(SAME_AS_MAIN)),
+                    ),
                 )
                 .into_any_element();
         };
@@ -85,20 +89,24 @@ impl ModelHub {
             .min_w_0()
             .debug_selector(move || selector)
             .child(
-                element
-                    .aria_label(choice.name.clone())
-                    .child(check_slot(is_current, format!("model-hub-current-{value}")))
-                    .child(HighlightedLabel::new(choice.name.clone(), positions))
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Label::new(id)
-                                .size(LabelSize::Small)
-                                .color(Color::Muted)
-                                .truncate(),
-                        ),
-                    )
-                    .child(fact_column(CONTEXT_WIDTH, context))
-                    .child(fact_column(PRICE_WIDTH, price)),
+                element.aria_label(choice.name.clone()).child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(px(8.))
+                        .child(check_slot(is_current, format!("model-hub-current-{value}")))
+                        .child(HighlightedLabel::new(choice.name.clone(), positions))
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Label::new(id)
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            ),
+                        )
+                        .child(fact_column(CONTEXT_WIDTH, context))
+                        .child(fact_column(PRICE_WIDTH, price)),
+                ),
             )
             .into_any_element()
     }

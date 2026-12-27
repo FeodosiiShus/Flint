@@ -29,7 +29,8 @@ use ui::{ContextMenu, PopoverMenuHandle, prelude::*};
 use util::{ResultExt, paths::PathExt};
 use workspace::{
     HistoryManager, ModalView, MultiWorkspace, OpenMode, OpenOptions, OpenVisible, PathList,
-    RecentWorkspace, Workspace, WorkspaceDb, WorkspaceId, notifications::DetachAndPromptErr,
+    RecentWorkspace, Workspace, WorkspaceDb, WorkspaceId,
+    notifications::{NotificationId, simple_message_notification::MessageNotification},
     with_active_or_new_workspace,
 };
 use zed_actions::OpenRecent;
@@ -1020,9 +1021,30 @@ impl RecentProjectsDelegate {
                     });
                 }
             } else {
-                workspace
-                    .open_workspace_for_paths(OpenMode::NewWindow, paths, window, cx)
-                    .detach_and_prompt_err("Failed to open project", window, cx, |_, _, _| None);
+                let open_task =
+                    workspace.open_workspace_for_paths(OpenMode::NewWindow, paths, window, cx);
+                let workspace_handle = cx.weak_entity();
+                window
+                    .spawn(cx, async move |cx| {
+                        if let Err(error) = open_task.await {
+                            let reason = format!("{error:#}");
+                            workspace_handle
+                                .update(cx, |workspace, cx| {
+                                    struct FailedToOpenProject;
+                                    let id = NotificationId::unique::<FailedToOpenProject>();
+                                    workspace.show_notification(id, cx, |cx| {
+                                        cx.new(|cx| {
+                                            MessageNotification::new(reason, cx)
+                                                .with_title("Failed to open project")
+                                                .content_icon(IconName::XCircle, Color::Error)
+                                                .show_suppress_button(false)
+                                        })
+                                    });
+                                })
+                                .ok();
+                        }
+                    })
+                    .detach();
             }
         });
         cx.emit(DismissEvent);

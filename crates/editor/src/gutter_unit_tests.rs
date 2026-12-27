@@ -78,8 +78,8 @@ fn compact_gutter_with_single_digit_numbers_matches_webstorm_columns() {
     assert_eq!(areas.line_numbers_end, px(16.));
     assert_eq!(areas.icon_area_x, px(18.));
     assert_eq!(areas.fold_area_x, px(36.));
-    assert_eq!(areas.vcs_marker_x, Some(px(50.)));
-    assert_eq!(areas.width, px(54.));
+    assert_eq!(areas.vcs_marker_x, Some(px(47.)));
+    assert_eq!(areas.width, px(51.));
     assert_eq!(areas.text_margin, Some(px(2.)));
 }
 
@@ -90,8 +90,8 @@ fn compact_gutter_with_four_digit_numbers_widens_columns() {
     assert_eq!(areas.line_numbers_end, px(31.));
     assert_eq!(areas.icon_area_x, px(33.));
     assert_eq!(areas.fold_area_x, px(51.));
-    assert_eq!(areas.vcs_marker_x, Some(px(65.)));
-    assert_eq!(areas.width, px(69.));
+    assert_eq!(areas.vcs_marker_x, Some(px(62.)));
+    assert_eq!(areas.width, px(66.));
 }
 
 #[test]
@@ -99,18 +99,18 @@ fn compact_gutter_with_five_digit_numbers_widens_further() {
     let areas = gutter(UiDensity::Compact, 5).layout();
     assert_eq!(areas.line_numbers_end, px(38.));
     assert_eq!(areas.fold_area_x, px(58.));
-    assert_eq!(areas.width, px(76.));
+    assert_eq!(areas.width, px(73.));
 }
 
 #[test]
 fn default_gutter_with_single_digit_numbers_uses_default_gaps() {
     let areas = gutter(UiDensity::Default, 1).layout();
-    assert_eq!(areas.line_numbers_x, px(31.));
-    assert_eq!(areas.line_numbers_end, px(45.));
-    assert_eq!(areas.icon_area_x, px(8.));
-    assert_eq!(areas.fold_area_x, px(43.));
-    assert_eq!(areas.vcs_marker_x, Some(px(57.)));
-    assert_eq!(areas.width, px(61.));
+    assert_eq!(areas.line_numbers_x, px(24.));
+    assert_eq!(areas.line_numbers_end, px(46.));
+    assert_eq!(areas.icon_area_x, px(4.));
+    assert_eq!(areas.fold_area_x, px(47.));
+    assert_eq!(areas.vcs_marker_x, Some(px(54.)));
+    assert_eq!(areas.width, px(62.));
 }
 
 #[test]
@@ -124,11 +124,11 @@ fn default_gutter_with_two_digit_numbers_matches_single_digit_width() {
 #[test]
 fn default_gutter_with_four_digit_numbers_widens_columns() {
     let areas = gutter(UiDensity::Default, 4).layout();
-    assert_eq!(areas.line_numbers_end, px(60.));
-    assert_eq!(areas.icon_area_x, px(8.));
-    assert_eq!(areas.fold_area_x, px(58.));
-    assert_eq!(areas.vcs_marker_x, Some(px(72.)));
-    assert_eq!(areas.width, px(76.));
+    assert_eq!(areas.line_numbers_end, px(53.));
+    assert_eq!(areas.icon_area_x, px(4.));
+    assert_eq!(areas.fold_area_x, px(54.));
+    assert_eq!(areas.vcs_marker_x, Some(px(61.)));
+    assert_eq!(areas.width, px(69.));
 }
 
 #[test]
@@ -150,8 +150,8 @@ fn compact_gutter_without_line_numbers_starts_at_the_icon_area() {
     assert_eq!(areas.line_numbers_end, Pixels::ZERO);
     assert_eq!(areas.icon_area_x, Pixels::ZERO);
     assert_eq!(areas.fold_area_x, px(18.));
-    assert_eq!(areas.vcs_marker_x, Some(px(32.)));
-    assert_eq!(areas.width, px(36.));
+    assert_eq!(areas.vcs_marker_x, Some(px(29.)));
+    assert_eq!(areas.width, px(33.));
 }
 
 #[test]
@@ -165,8 +165,8 @@ fn default_gutter_without_line_numbers_starts_at_the_empty_annotation_area() {
     assert_eq!(areas.line_numbers_end, px(4.));
     assert_eq!(areas.icon_area_x, px(4.));
     assert_eq!(areas.fold_area_x, px(24.));
-    assert_eq!(areas.vcs_marker_x, Some(px(38.)));
-    assert_eq!(areas.width, px(42.));
+    assert_eq!(areas.vcs_marker_x, Some(px(31.)));
+    assert_eq!(areas.width, px(39.));
 }
 
 #[test]
@@ -201,11 +201,11 @@ fn default_gutter_with_only_line_numbers_ends_with_separator() {
         vcs_markers: None,
     }
     .layout();
-    assert_eq!(areas.line_numbers_x, px(8.));
-    assert_eq!(areas.line_numbers_end, px(22.));
-    assert_eq!(areas.icon_area_x, px(22.));
-    assert_eq!(areas.fold_area_x, px(22.));
-    assert_eq!(areas.width, px(23.));
+    assert_eq!(areas.line_numbers_x, px(4.));
+    assert_eq!(areas.line_numbers_end, px(18.));
+    assert_eq!(areas.icon_area_x, px(19.));
+    assert_eq!(areas.fold_area_x, px(19.));
+    assert_eq!(areas.width, px(20.));
 }
 
 #[test]
@@ -260,7 +260,7 @@ fn gutter_with_only_folds_advances_by_fold_area_width() {
     .layout();
     assert_eq!(areas.icon_area_x, px(4.));
     assert_eq!(areas.fold_area_x, px(4.));
-    assert_eq!(areas.width, px(16.));
+    assert_eq!(areas.width, px(13.));
 }
 
 #[test]
@@ -293,8 +293,8 @@ fn gutter_with_only_vcs_markers_places_marker_after_leading_area() {
     }
     .layout();
     assert_eq!(areas.fold_area_x, px(4.));
-    assert_eq!(areas.vcs_marker_x, Some(px(7.)));
-    assert_eq!(areas.width, px(11.));
+    assert_eq!(areas.vcs_marker_x, Some(px(11.)));
+    assert_eq!(areas.width, px(14.));
 }
 
 #[test]
@@ -304,8 +304,8 @@ fn gutter_wide_custom_vcs_marker_skips_extra_inset() {
         ..gutter(UiDensity::Compact, 2)
     }
     .layout();
-    assert_eq!(areas.vcs_marker_x, Some(px(48.)));
-    assert_eq!(areas.width, px(54.));
+    assert_eq!(areas.vcs_marker_x, Some(px(45.)));
+    assert_eq!(areas.width, px(51.));
 }
 
 #[test]
@@ -315,8 +315,8 @@ fn gutter_narrow_custom_vcs_marker_gets_extra_inset() {
         ..gutter(UiDensity::Compact, 2)
     }
     .layout();
-    assert_eq!(areas.vcs_marker_x, Some(px(50.)));
-    assert_eq!(areas.width, px(54.));
+    assert_eq!(areas.vcs_marker_x, Some(px(47.)));
+    assert_eq!(areas.width, px(51.));
     assert_eq!(areas, gutter(UiDensity::Compact, 2).layout());
 }
 
@@ -327,8 +327,8 @@ fn gutter_very_wide_custom_vcs_marker_expands_gutter_width() {
         ..gutter(UiDensity::Compact, 2)
     }
     .layout();
-    assert_eq!(areas.vcs_marker_x, Some(px(48.)));
-    assert_eq!(areas.width, px(98.));
+    assert_eq!(areas.vcs_marker_x, Some(px(45.)));
+    assert_eq!(areas.width, px(95.));
 }
 
 #[test]
@@ -345,7 +345,7 @@ fn gutter_zero_width_custom_vcs_marker_matches_no_markers() {
     .layout();
     assert_eq!(zero.vcs_marker_x, None);
     assert_eq!(zero, none);
-    assert_eq!(zero.width, px(48.));
+    assert_eq!(zero.width, px(45.));
 }
 
 #[test]
@@ -356,7 +356,7 @@ fn gutter_negative_custom_vcs_marker_is_hidden() {
     }
     .layout();
     assert_eq!(areas.vcs_marker_x, None);
-    assert_eq!(areas.width, px(48.));
+    assert_eq!(areas.width, px(45.));
 }
 
 #[test]

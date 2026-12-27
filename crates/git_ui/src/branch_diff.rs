@@ -69,6 +69,11 @@ impl Addon for BranchDiffAddon {
 }
 
 impl BranchDiff {
+    #[cfg(test)]
+    pub(crate) fn editor(&self, cx: &App) -> Entity<SplittableEditor> {
+        self.diff.read(cx).editor().clone()
+    }
+
     pub(crate) fn register(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         workspace.register_action(|workspace, _: &DeployBranchDiff, window, cx| {
             Self::deploy_branch_diff(workspace, window, cx)
@@ -407,10 +412,6 @@ impl BranchDiff {
                 branch_diff.set_diff_base(DiffBase::Merge { base_ref }, cx);
             });
         });
-    }
-
-    pub(crate) fn editor(&self, cx: &App) -> Entity<SplittableEditor> {
-        self.diff.read(cx).editor().clone()
     }
 }
 

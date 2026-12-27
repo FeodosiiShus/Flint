@@ -439,16 +439,19 @@ fn a_tooltip_pads_its_content_by_seven_pixels_above_and_below_and_eleven_at_the_
 ) {
     init(cx);
     let cx = open_probe(cx, 15., 2., |window, cx| {
-        window
-            .use_keyed_state("tooltip-padding", cx, |_, _| {
-                Tooltip::new_element(|_, _| {
-                    div()
-                        .debug_selector(|| "TOOLTIP_BODY".into())
-                        .w(px(100.))
-                        .h(px(20.))
-                        .into_any_element()
-                })
+        let tooltip = window.use_keyed_state("tooltip-padding", cx, |_, _| {
+            Tooltip::new_element(|_, _| {
+                div()
+                    .debug_selector(|| "TOOLTIP_BODY".into())
+                    .w(px(100.))
+                    .h(px(20.))
+                    .into_any_element()
             })
+        });
+        div()
+            .flex()
+            .items_start()
+            .child(div().flex_none().child(tooltip))
             .into_any_element()
     });
     let tooltip = bounds_of(cx, SurfaceKind::Tooltip.debug_selector());

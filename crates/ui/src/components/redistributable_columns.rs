@@ -9,7 +9,7 @@ use crate::{
 };
 use gpui::{
     AbsoluteLength, AppContext as _, Bounds, DefiniteLength, DragMoveEvent, Empty, Entity,
-    EntityId, Length, Stateful, WeakEntity,
+    EntityId, Length, Stateful, WeakEntity, relative,
 };
 use std::rc::Rc;
 
@@ -148,8 +148,10 @@ impl RedistributableColumnsState {
 
     pub fn preview_fractions(&self, rem_size: Pixels) -> TableRow<f32> {
         if self.cached_container_width > px(0.) {
+            let available_width =
+                Self::available_width(&self.preview_widths, self.cached_container_width, rem_size);
             self.preview_widths
-                .map_ref(|length| Self::get_fraction(length, self.cached_container_width, rem_size))
+                .map_ref(|length| Self::get_fraction(length, available_width, rem_size))
         } else {
             self.preview_widths.map_ref(|length| match length {
                 DefiniteLength::Fraction(fraction) => *fraction,
@@ -162,7 +164,13 @@ impl RedistributableColumnsState {
         let width = self.preview_widths().as_slice().get(column_index)?;
         match width {
             DefiniteLength::Fraction(fraction) if self.cached_container_width > px(0.) => {
-                Some(self.cached_container_width * *fraction)
+                let rem_size = window.rem_size();
+                let available_width = Self::available_width(
+                    &self.preview_widths,
+                    self.cached_container_width,
+                    rem_size,
+                );
+                Some(available_width * *fraction)
             }
             DefiniteLength::Fraction(_) => None,
             DefiniteLength::Absolute(AbsoluteLength::Pixels(pixels)) => Some(*pixels),
@@ -191,27 +199,107 @@ impl RedistributableColumnsState {
         }
 
         let rem_size = window.rem_size();
-        let initial_sizes = self
-            .initial_widths
-            .map_ref(|length| Self::get_fraction(length, bounds_width, rem_size));
-        let widths = self
-            .committed_widths
-            .map_ref(|length| Self::get_fraction(length, bounds_width, rem_size));
+        let initial_available = Self::available_width(&self.initial_widths, bounds_width, rem_size);
+        let current_available =
+            Self::available_width(&self.committed_widths, bounds_width, rem_size);
+        let initial_sizes = self.initial_widths.map_ref(|length| {
+            Self::container_fraction(length, bounds_width, initial_available, rem_size)
+        });
+        let widths = self.committed_widths.map_ref(|length| {
+            Self::container_fraction(length, bounds_width, current_available, rem_size)
+        });
 
         let updated_widths =
             Self::reset_to_initial_size(column_index, widths, initial_sizes, &self.resize_behavior);
-        self.committed_widths = updated_widths.map(DefiniteLength::Fraction);
+        let kept_absolute = self.committed_widths.as_slice().iter().enumerate().fold(
+            px(0.),
+            |total, (idx, length)| {
+                if self.resize_behavior[idx].min_size().is_none() {
+                    total + Self::absolute_pixels(length, rem_size).unwrap_or(px(0.))
+                } else {
+                    total
+                }
+            },
+        );
+        let remaining_width = (bounds_width - kept_absolute).max(px(0.));
+        let cols = self.committed_widths.cols();
+        let new_widths = self
+            .committed_widths
+            .as_slice()
+            .iter()
+            .enumerate()
+            .map(|(idx, length)| {
+                if self.resize_behavior[idx].min_size().is_none()
+                    && Self::absolute_pixels(length, rem_size).is_some()
+                {
+                    *length
+                } else if remaining_width > px(0.) {
+                    DefiniteLength::Fraction(
+                        updated_widths[idx] * f32::from(bounds_width) / f32::from(remaining_width),
+                    )
+                } else {
+                    DefiniteLength::Fraction(0.)
+                }
+            })
+            .collect();
+        self.committed_widths = TableRow::from_vec(new_widths, cols);
         self.preview_widths = self.committed_widths.clone();
     }
 
-    fn get_fraction(length: &DefiniteLength, bounds_width: Pixels, rem_size: Pixels) -> f32 {
-        match length {
-            DefiniteLength::Absolute(AbsoluteLength::Pixels(pixels)) => *pixels / bounds_width,
-            DefiniteLength::Absolute(AbsoluteLength::Rems(rems_width)) => {
-                rems_width.to_pixels(rem_size) / bounds_width
+    fn get_fraction(length: &DefiniteLength, available_width: Pixels, rem_size: Pixels) -> f32 {
+        match Self::absolute_pixels(length, rem_size) {
+            Some(pixels) if available_width > px(0.) => {
+                f32::from(pixels) / f32::from(available_width)
             }
-            DefiniteLength::Fraction(fraction) => *fraction,
+            Some(_) => 0.,
+            None => match length {
+                DefiniteLength::Fraction(fraction) => *fraction,
+                DefiniteLength::Absolute(_) => 0.,
+            },
         }
+    }
+
+    fn container_fraction(
+        length: &DefiniteLength,
+        container_width: Pixels,
+        available_width: Pixels,
+        rem_size: Pixels,
+    ) -> f32 {
+        if container_width <= px(0.) {
+            return 0.;
+        }
+        match Self::absolute_pixels(length, rem_size) {
+            Some(pixels) => f32::from(pixels) / f32::from(container_width),
+            None => match length {
+                DefiniteLength::Fraction(fraction) => {
+                    f32::from(available_width) / f32::from(container_width) * fraction
+                }
+                DefiniteLength::Absolute(_) => 0.,
+            },
+        }
+    }
+
+    fn absolute_pixels(length: &DefiniteLength, rem_size: Pixels) -> Option<Pixels> {
+        match length {
+            DefiniteLength::Absolute(AbsoluteLength::Pixels(pixels)) => Some(*pixels),
+            DefiniteLength::Absolute(AbsoluteLength::Rems(rems_width)) => {
+                Some(rems_width.to_pixels(rem_size))
+            }
+            DefiniteLength::Fraction(_) => None,
+        }
+    }
+
+    fn available_width(
+        widths: &TableRow<DefiniteLength>,
+        container_width: Pixels,
+        rem_size: Pixels,
+    ) -> Pixels {
+        let fixed_width = widths
+            .as_slice()
+            .iter()
+            .filter_map(|length| Self::absolute_pixels(length, rem_size))
+            .fold(px(0.), |total, width| total + width);
+        (container_width - fixed_width).max(px(0.))
     }
 
     pub(crate) fn reset_to_initial_size(
@@ -280,16 +368,23 @@ impl RedistributableColumnsState {
 
         let rem_size = window.rem_size();
         let col_idx = drag_event.drag(cx).col_idx;
+        let fixed_width = self
+            .committed_widths
+            .as_slice()
+            .iter()
+            .filter_map(|length| Self::absolute_pixels(length, rem_size))
+            .fold(px(0.), |total, width| total + width);
+        let available_width = (bounds_width - fixed_width).max(px(0.));
 
         let divider_width = Self::get_fraction(
             &DefiniteLength::Absolute(AbsoluteLength::Pixels(px(RESIZE_DIVIDER_WIDTH))),
-            bounds_width,
+            available_width,
             rem_size,
         );
 
         let widths = self
             .committed_widths
-            .map_ref(|length| Self::get_fraction(length, bounds_width, rem_size));
+            .map_ref(|length| Self::get_fraction(length, available_width, rem_size));
 
         let drag_fraction = (drag_position.x - bounds.left()) / bounds_width;
 
@@ -301,8 +396,39 @@ impl RedistributableColumnsState {
             drag_fraction,
             divider_width,
         );
-
-        self.preview_widths = widths.map(DefiniteLength::Fraction);
+        let kept_absolute = self.committed_widths.as_slice().iter().enumerate().fold(
+            px(0.),
+            |total, (idx, length)| {
+                if self.resize_behavior[idx].min_size().is_none() {
+                    total + Self::absolute_pixels(length, rem_size).unwrap_or(px(0.))
+                } else {
+                    total
+                }
+            },
+        );
+        let remaining_width = (bounds_width - kept_absolute).max(px(0.));
+        let scale = if available_width > px(0.) && remaining_width > px(0.) {
+            f32::from(available_width) / f32::from(remaining_width)
+        } else {
+            0.
+        };
+        let cols = self.committed_widths.cols();
+        let new_widths = self
+            .committed_widths
+            .as_slice()
+            .iter()
+            .enumerate()
+            .map(|(idx, length)| {
+                if self.resize_behavior[idx].min_size().is_none()
+                    && Self::absolute_pixels(length, rem_size).is_some()
+                {
+                    *length
+                } else {
+                    DefiniteLength::Fraction(widths[idx] * scale)
+                }
+            })
+            .collect();
+        self.preview_widths = TableRow::from_vec(new_widths, cols);
     }
 
     /// Computes the preview column fractions produced by dragging the divider after `col_idx`
@@ -632,16 +758,23 @@ pub fn render_redistributable_columns_resize_handles(
                 columns_state.update(cx, |state, _| state.commit_preview());
             }))
         };
-        children.push(render_column_resize_divider(
-            divider,
-            col_idx,
-            resize_behavior[col_idx].is_resizable(),
-            entity_id,
-            on_reset,
-            on_drag_end,
-            window,
-            cx,
-        ));
+        let divider_holder = div()
+            .id(("resize-divider-holder", col_idx))
+            .relative()
+            .top_0()
+            .w(px(0.))
+            .h_full()
+            .child(render_column_resize_divider(
+                divider.absolute().top_0().left_0(),
+                col_idx,
+                resize_behavior[col_idx].is_resizable(),
+                entity_id,
+                on_reset,
+                on_drag_end,
+                window,
+                cx,
+            ));
+        children.push(divider_holder.into_any_element());
     }
 
     h_flex()
@@ -649,6 +782,7 @@ pub fn render_redistributable_columns_resize_handles(
         .absolute()
         .inset_0()
         .w_full()
+        .px(px(8.))
         .children(children)
         .into_any_element()
 }
@@ -731,7 +865,14 @@ pub(crate) fn render_column_resize_divider(
 }
 
 fn resize_spacer(width: Length) -> Div {
-    div().w(width).h_full()
+    match width {
+        Length::Definite(DefiniteLength::Fraction(fraction)) => div()
+            .flex_grow(fraction)
+            .flex_basis(relative(0.))
+            .min_w_0()
+            .h_full(),
+        width => div().w(width).flex_none().h_full(),
+    }
 }
 
 fn child_bounds_width(bounds: &[Bounds<Pixels>]) -> Option<Pixels> {
