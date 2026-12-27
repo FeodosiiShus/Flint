@@ -212,10 +212,10 @@ fn drawn_bounds(cx: &mut gpui::VisualTestContext) -> gpui::Bounds<Pixels> {
 }
 
 #[gpui::test]
-fn the_symbols_and_letters_of_keys_are_12_px(cx: &mut gpui::TestAppContext) {
+fn the_symbols_and_letters_of_keys_are_as_large_as_small_text(cx: &mut gpui::TestAppContext) {
     let cx = draw(|| keys("cmd-s").platform_style(PlatformStyle::Mac), cx);
-    let width = drawn_bounds(cx).size.width;
-    assert_eq!(width, px(24.), "a symbol and a letter of 12 px each");
+    let small = cx.update(|_, cx| TextSize::Small.pixels(cx));
+    assert_eq!(drawn_bounds(cx).size.width, small * 2.);
 }
 
 #[gpui::test]

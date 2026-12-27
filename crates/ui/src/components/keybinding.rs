@@ -64,7 +64,7 @@ pub struct KeyBinding {
 /// Controls how a [`KeyBinding`] is presented.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KeyBindingStyle {
-    /// Render each key using compact key dimensions and muted colors.
+    /// Keys beside text: 12 px, in the placeholder colour.
     #[default]
     Default,
     /// Render keys and modifier symbols using the same metrics and colors as a [`Label`].
@@ -270,13 +270,18 @@ impl RenderOnce for KeyBinding {
             return gpui::Empty.into_any_element();
         }
 
+        let size = self.size.or(match self.style {
+            KeyBindingStyle::Default => Some(TextSize::Small.pixels(cx).into()),
+            KeyBindingStyle::Label => None,
+        });
+
         let render_keybinding = |keystrokes: &[KeybindingKeystroke]| {
             let color = if self.disabled {
-                Some(Color::Disabled)
+                Color::Disabled
             } else {
-                self.color.or(match self.style {
-                    KeyBindingStyle::Default => None,
-                    KeyBindingStyle::Label => Some(Color::Default),
+                self.color.unwrap_or(match self.style {
+                    KeyBindingStyle::Default => Color::Placeholder,
+                    KeyBindingStyle::Label => Color::Default,
                 })
             };
 
@@ -302,11 +307,11 @@ impl RenderOnce for KeyBinding {
                         .flex_none()
                         .when(self.style == KeyBindingStyle::Default, |this| this.py_0p5())
                         .rounded(GLASS_RADIUS_XSMALL)
-                        .text_color(color.unwrap_or(Color::Muted).color(cx))
+                        .text_color(color.color(cx))
                         .children(render_keybinding_keystroke_with_style(
                             keystroke,
-                            color,
-                            self.size,
+                            Some(color),
+                            size,
                             self.platform_style,
                             self.vim_mode,
                             self.style,
@@ -805,8 +810,7 @@ impl Component for KeyBinding {
     }
 
     fn description() -> &'static str {
-        "A component that displays a key binding, \
-        supporting different platform styles and vim mode."
+        "The keys of an action, beside its name. Quiet, so that the name comes first."
     }
 
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
@@ -823,6 +827,37 @@ impl Component for KeyBinding {
         v_flex()
             .gap_6()
             .children(vec![
+                example_group_with_title(
+                    "Beside a name",
+                    vec![
+                        single_example(
+                            "Rest",
+                            h_flex()
+                                .gap_4()
+                                .child(Label::new("Preview"))
+                                .child(keybinding("alt-cmd-p").platform_style(PlatformStyle::Mac))
+                                .into_any_element(),
+                        ),
+                        single_example(
+                            "Can't be used",
+                            h_flex()
+                                .gap_4()
+                                .child(Label::new("Preview").color(Color::Disabled))
+                                .child(
+                                    keybinding("alt-cmd-p")
+                                        .platform_style(PlatformStyle::Mac)
+                                        .disabled(true),
+                                )
+                                .into_any_element(),
+                        ),
+                        single_example(
+                            "One after the other",
+                            keybinding("cmd-k cmd-s")
+                                .platform_style(PlatformStyle::Mac)
+                                .into_any_element(),
+                        ),
+                    ],
+                ),
                 example_group_with_title(
                     "Platform Styles",
                     vec![

@@ -107,7 +107,7 @@ The picture is `RowTitle.webp`. From the left: the room for the window buttons o
 | Number beside a name | `Label` of 12 px, for errors in red | no fill; `SideTab` and `SidebarButton` draw it themselves | done |
 | Added and removed lines | `DiffStat` | `+12 −3`, 12 px, green and red | done |
 | Dot | `Indicator` | 6 px | done |
-| Keys | `KeyBinding`, with words `KeybindingHint` | 12 px, placeholder colour, no boxes | 5 |
+| Keys | `KeyBinding`, with words `KeybindingHint` | 12 px, placeholder colour, no boxes | done |
 
 ## Going away
 
