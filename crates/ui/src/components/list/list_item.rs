@@ -1,16 +1,33 @@
 use std::sync::Arc;
 
-use component::{Component, ComponentScope, example_group_with_title, single_example};
-use gpui::{AnyElement, AnyView, ClickEvent, MouseButton, MouseDownEvent, Pixels, Role, px};
+use component::{
+    Component, ComponentExample, ComponentScope, ExampleState, example_group_with_title,
+    single_example,
+};
+use gpui::{
+    AnyElement, AnyView, ClickEvent, FocusHandle, MouseButton, MouseDownEvent, Pixels, Role,
+    Stateful, px,
+};
 use smallvec::SmallVec;
 
-use crate::{COMPONENT_CORNER_RADII, Disclosure, PopupRowMetrics, PopupRowStyle, prelude::*};
+use crate::{
+    Disclosure, LIST_ROW_HEIGHT, PRESSED_FILL_OPACITY, PopupRowMetrics, PopupRowStyle,
+    SELECTED_ROW_RADIUS, SIDEBAR_ROW_HEIGHT, TREE_INDENT, keyboard_focus_ring, light_fill,
+    prelude::*, window_fills,
+};
+
+const CHEVRON_WIDTH: Pixels = px(16.);
+const TOOLBAR_BUTTON_SIDE: Pixels = px(22.);
+const EXAMPLE_WIDTH: Pixels = px(200.);
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy, Default)]
 pub enum ListItemSpacing {
+    /// 28 px.
     #[default]
     Dense,
+    /// 24 px, for the rows of a sidebar.
     ExtraDense,
+    /// 28 px, with room above and below content of several lines.
     Sparse,
 }
 
@@ -44,6 +61,7 @@ pub struct ListItem {
     end_slot: Option<AnyElement>,
     end_slot_visibility: EndSlotVisibility,
     toggle: Option<bool>,
+    leaf: bool,
     inset: bool,
     popup_row_style: PopupRowStyle,
     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
@@ -53,12 +71,12 @@ pub struct ListItem {
     on_secondary_mouse_down: Option<Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>>,
     children: SmallVec<[AnyElement; 2]>,
     selectable: bool,
-    always_show_disclosure_icon: bool,
     outlined: bool,
     rounded: bool,
     overflow_x: bool,
-    focused: Option<bool>,
-    dock: Option<DockSide>,
+    focused: bool,
+    tab_index: Option<isize>,
+    focus_handle: Option<FocusHandle>,
     height: Option<DefiniteLength>,
     horizontal_padding: Option<(Pixels, Pixels)>,
     aria_role: Option<Role>,
@@ -77,11 +95,12 @@ impl ListItem {
             selected: false,
             spacing: ListItemSpacing::Dense,
             indent_level: 0,
-            indent_step_size: px(12.),
+            indent_step_size: TREE_INDENT,
             start_slot: None,
             end_slot: None,
             end_slot_visibility: EndSlotVisibility::default(),
             toggle: None,
+            leaf: false,
             inset: false,
             popup_row_style: PopupRowStyle::default(),
             on_click: None,
@@ -91,12 +110,12 @@ impl ListItem {
             tooltip: None,
             children: SmallVec::new(),
             selectable: true,
-            always_show_disclosure_icon: false,
             outlined: false,
             rounded: false,
             overflow_x: false,
-            focused: None,
-            dock: None,
+            focused: false,
+            tab_index: None,
+            focus_handle: None,
             height: None,
             horizontal_padding: None,
             aria_role: None,
@@ -168,11 +187,6 @@ impl ListItem {
         self
     }
 
-    pub fn always_show_disclosure_icon(mut self, show: bool) -> Self {
-        self.always_show_disclosure_icon = show;
-        self
-    }
-
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -224,13 +238,24 @@ impl ListItem {
         self
     }
 
-    /// Marks a row of a tree that can't be opened, such as a file.
-    pub fn leaf(self) -> Self {
+    /// Marks a row of a tree that can't be opened, such as a file. It keeps the room of the
+    /// chevron, so that it lines up with the rows that have one.
+    pub fn leaf(mut self) -> Self {
+        self.leaf = true;
         self
     }
 
-    /// Lets the keyboard reach the row, in this place of the order.
-    pub fn tab_index(self, _tab_index: impl Into<isize>) -> Self {
+    /// Lets the keyboard reach the row, in this place of the order. Give the row an
+    /// [`Self::aria_role`] and an [`Self::aria_label`] too. The rows of a list that keeps the
+    /// focus itself need no index.
+    pub fn tab_index(mut self, tab_index: impl Into<isize>) -> Self {
+        self.tab_index = Some(tab_index.into());
+        self
+    }
+
+    /// Ties the focus of the row to this handle, so that code can move the focus to it.
+    pub fn track_focus(mut self, focus_handle: &FocusHandle) -> Self {
+        self.focus_handle = Some(focus_handle.clone());
         self
     }
 
@@ -278,13 +303,9 @@ impl ListItem {
         self
     }
 
+    /// Shows the ring of the keyboard on a row whose list has the focus, not the row itself.
     pub fn focused(mut self, focused: bool) -> Self {
-        self.focused = Some(focused);
-        self
-    }
-
-    pub fn dock(mut self, dock: impl Into<Option<DockSide>>) -> Self {
-        self.dock = dock.into();
+        self.focused = focused;
         self
     }
 
@@ -319,205 +340,239 @@ impl ParentElement for ListItem {
     }
 }
 
-impl RenderOnce for ListItem {
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+impl ListItem {
+    fn is_interactive(&self) -> bool {
+        self.selectable && !self.disabled
+    }
+
+    fn is_menu_row(&self) -> bool {
+        self.inset && self.popup_row_style == PopupRowStyle::Menu
+    }
+
+    /// The height of a row whose caller gives none. Content of two lines makes it higher.
+    fn min_height(&self) -> Option<Pixels> {
+        if self.height.is_some() {
+            None
+        } else if self.is_menu_row() {
+            Some(PopupRowMetrics::for_style(PopupRowStyle::Menu).pill_height)
+        } else {
+            Some(match self.spacing {
+                ListItemSpacing::Dense | ListItemSpacing::Sparse => LIST_ROW_HEIGHT,
+                ListItemSpacing::ExtraDense => SIDEBAR_ROW_HEIGHT,
+            })
+        }
+    }
+
+    fn with_accessibility(&self, row: Stateful<Div>) -> Stateful<Div> {
+        let Some(role) = self.aria_role else {
+            return row;
+        };
+        row.role(role)
+            .when(self.aria_active_descendant, |this| {
+                this.aria_active_descendant()
+            })
+            .aria_selected(self.selected)
+            .when_some(self.aria_checked.or(self.toggle), |this, toggled| {
+                this.aria_toggled(if toggled {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+            })
+    }
+
+    fn with_padding(&self, row: Stateful<Div>, cx: &App) -> Stateful<Div> {
+        let indent = self.indent_level as f32 * self.indent_step_size;
         let popup_row = PopupRowMetrics::for_style(self.popup_row_style);
-        let popup_row_hover_background = match self.popup_row_style {
-            PopupRowStyle::List => cx.theme().colors().ghost_element_hover,
-            PopupRowStyle::Menu => cx.theme().colors().ghost_element_selected,
+        match self.horizontal_padding {
+            _ if self.inset => row
+                .pl(popup_row.content_padding_x + indent)
+                .pr(popup_row.content_padding_x),
+            Some((left, right)) => row.ml(indent).pl(left).pr(right),
+            None => row.ml(indent).px(DynamicSpacing::Base06.rems(cx)),
+        }
+        .when_some(self.min_height(), |this, height| this.min_h(height))
+        .when(self.inset && self.height.is_some(), |this| this.h_full())
+        .map(|this| match self.spacing {
+            ListItemSpacing::ExtraDense if self.is_menu_row() => this.py_neg_px(),
+            ListItemSpacing::Dense | ListItemSpacing::ExtraDense => this,
+            ListItemSpacing::Sparse => this.py_1(),
+        })
+    }
+
+    fn with_fills(&self, row: Stateful<Div>, cx: &App) -> Stateful<Div> {
+        if !self.is_interactive() {
+            return row;
+        }
+        let (hover, pressed, open) = if self.is_menu_row() {
+            let selected = cx.theme().colors().ghost_element_selected;
+            (selected, selected, selected)
+        } else {
+            let fills = window_fills(cx);
+            (
+                fills.hover,
+                light_fill(PRESSED_FILL_OPACITY, cx),
+                fills.open,
+            )
         };
-        let popup_row_active_background = match self.popup_row_style {
-            PopupRowStyle::List => cx.theme().colors().ghost_element_active,
-            PopupRowStyle::Menu => cx.theme().colors().ghost_element_selected,
+        row.when(self.selected, |this| this.bg(open))
+            .when(!self.selected || self.is_menu_row(), |this| {
+                this.hover(|style| style.bg(hover))
+            })
+            .active(|style| style.bg(pressed))
+    }
+
+    fn with_focus(&self, row: Stateful<Div>, cx: &App) -> Stateful<Div> {
+        let ring = || keyboard_focus_ring(cx.theme().colors().border_focused);
+        row.when_some(self.tab_index, |this, tab_index| {
+            // A row that gets disabled while it has the focus keeps it.
+            this.tab_index(tab_index).tab_stop(!self.disabled)
+        })
+        .when_some(self.focus_handle.as_ref(), |this, focus_handle| {
+            this.track_focus(focus_handle)
+        })
+        .when(!self.disabled, |this| {
+            this.when(
+                self.tab_index.is_some() || self.focus_handle.is_some(),
+                |this| this.focus_visible(|style| style.shadow(vec![ring()])),
+            )
+            .when(self.focused, |this| this.shadow(vec![ring()]))
+        })
+    }
+}
+
+fn render_chevron(
+    toggle: Option<bool>,
+    leaf: bool,
+    on_toggle: Option<Arc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+) -> Option<Div> {
+    (toggle.is_some() || leaf).then(|| {
+        div()
+            .flex_none()
+            .w(CHEVRON_WIDTH)
+            .children(toggle.map(|is_open| {
+                // The button is wider than its icon, which is what lines up with other rows.
+                div()
+                    .flex()
+                    .w(TOOLBAR_BUTTON_SIDE)
+                    .ml((CHEVRON_WIDTH - TOOLBAR_BUTTON_SIDE) / 2.)
+                    .child(Disclosure::new("toggle", is_open).on_toggle_expanded(on_toggle))
+            }))
+    })
+}
+
+fn render_end_slot(end_slot: Option<AnyElement>, visibility: EndSlotVisibility) -> Option<Div> {
+    match visibility {
+        EndSlotVisibility::Always => {
+            end_slot.map(|end_slot| h_flex().flex_shrink_1().overflow_hidden().child(end_slot))
+        }
+        EndSlotVisibility::OnHover => end_slot.map(|end_slot| {
+            h_flex()
+                .flex_shrink_1()
+                .overflow_hidden()
+                .visible_on_hover("list_item")
+                .child(end_slot)
+        }),
+        EndSlotVisibility::SwapOnHover(hover_slot) => Some(
+            h_flex()
+                .relative()
+                .flex_shrink_1()
+                .child(h_flex().visible_on_hover("list_item").child(hover_slot))
+                .when_some(end_slot, |this, end_slot| {
+                    this.child(
+                        h_flex()
+                            .absolute()
+                            .inset_0()
+                            .justify_end()
+                            .overflow_hidden()
+                            .group_hover("list_item", |this| this.invisible())
+                            .child(end_slot),
+                    )
+                }),
+        ),
+    }
+}
+
+impl RenderOnce for ListItem {
+    fn render(mut self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let popup_row = PopupRowMetrics::for_style(self.popup_row_style);
+        let radius = if self.inset {
+            Some(popup_row.pill_radius)
+        } else {
+            (self.outlined || self.rounded).then_some(SELECTED_ROW_RADIUS)
         };
-        h_flex()
-            .id(self.id)
-            .when_some(self.group_name, |this, group| this.group(group))
+
+        // The accessible role and label live beside the click handler and the focus, so
+        // assistive technology reports one actionable node rather than an inert container.
+        let row = h_flex()
+            .id("inner_list_item")
+            .group("list_item")
+            .w_full()
+            .relative()
+            .gap_1();
+        let row = self.with_accessibility(row);
+        let row = self.with_padding(row, cx);
+        let row = self.with_focus(row, cx);
+        let row = if self.inset {
+            self.with_fills(row, cx)
+        } else {
+            row
+        };
+
+        let container = h_flex()
+            .id(self.id.clone())
+            .when_some(self.group_name.take(), |this, group| this.group(group))
             .w_full()
             .when_some(self.height, |this, height| this.h(height))
             .relative()
-            // When an item is inset draw the indent spacing outside of the item
-            .when(self.inset, |this| {
-                this.ml(self.indent_level as f32 * self.indent_step_size)
-                    .px(popup_row.pill_inset_x)
-                    .py(popup_row.pill_inset_y)
-            })
-            .when(!self.inset, |this| {
-                this.when_some(self.focused, |this, focused| {
+            .when_some(self.on_hover.take(), |this, on_hover| {
+                this.on_hover(on_hover)
+            });
+        let container = if self.inset {
+            container
+                .px(popup_row.pill_inset_x)
+                .py(popup_row.pill_inset_y)
+        } else {
+            self.with_fills(container, cx)
+                .when_some(radius, |this, radius| this.rounded(radius))
+        };
+
+        container.child(
+            row.when_some(radius, |this, radius| this.rounded(radius))
+                .when(self.outlined, |this| {
                     this.border_1()
-                        .when_some(self.dock, |this, dock| match dock {
-                            DockSide::Left => this.border_l_2(),
-                            DockSide::Right => this.border_r_2(),
-                        })
-                        .when(focused && !self.disabled, |this| {
-                            this.border_color(cx.theme().colors().border_focused)
-                        })
+                        .border_color(cx.theme().colors().border)
+                        .overflow_hidden()
                 })
-                .when(self.selectable && !self.disabled, |this| {
-                    this.hover(|style| style.bg(cx.theme().colors().ghost_element_hover))
-                        .active(|style| style.bg(cx.theme().colors().ghost_element_active))
-                        .when(self.outlined, |this| {
-                            this.rounded(COMPONENT_CORNER_RADII.selection)
-                        })
-                        .when(self.selected, |this| {
-                            this.bg(cx.theme().colors().ghost_element_selected)
-                        })
+                .when_some(self.aria_label, |this, label| this.aria_label(label))
+                .when_some(self.aria_keyshortcuts, |this, keyshortcuts| {
+                    this.aria_keyshortcuts(keyshortcuts)
                 })
-            })
-            .when(self.rounded, |this| {
-                this.rounded(COMPONENT_CORNER_RADII.selection)
-            })
-            .when_some(self.on_hover, |this, on_hover| this.on_hover(on_hover))
-            .child(
-                h_flex()
-                    .id("inner_list_item")
-                    // The accessible role/label live here, alongside the click
-                    // handler, so assistive technology reports one actionable
-                    // node (e.g. a menu item) rather than an inert container.
-                    .when_some(self.aria_role, |this, role| this.role(role))
-                    .when(
-                        self.aria_role.is_some() && self.aria_active_descendant,
-                        |this| this.aria_active_descendant(),
-                    )
-                    .when_some(self.aria_label, |this, label| this.aria_label(label))
-                    .when_some(self.aria_keyshortcuts, |this, keyshortcuts| {
-                        this.aria_keyshortcuts(keyshortcuts)
-                    })
-                    .when(self.aria_role.is_some(), |this| {
-                        this.aria_selected(self.selected).when_some(
-                            self.aria_checked.or(self.toggle),
-                            |this, toggled| {
-                                this.aria_toggled(if toggled {
-                                    gpui::Toggled::True
-                                } else {
-                                    gpui::Toggled::False
-                                })
-                            },
-                        )
-                    })
-                    .group("list_item")
-                    .w_full()
-                    .relative()
-                    .gap_1()
-                    .map(|this| {
-                        if self.inset {
-                            this.min_h(popup_row.pill_height)
-                                .px(popup_row.content_padding_x)
-                        } else if let Some((left, right)) = self.horizontal_padding {
-                            this.pl(left).pr(right)
-                        } else {
-                            this.px(DynamicSpacing::Base06.rems(cx))
-                        }
-                    })
-                    .map(|this| match self.spacing {
-                        ListItemSpacing::Dense => this,
-                        ListItemSpacing::ExtraDense => this.py_neg_px(),
-                        ListItemSpacing::Sparse => this.py_1(),
-                    })
-                    .when(self.inset, |this| {
-                        this.when_some(self.focused, |this, focused| {
-                            if focused && !self.disabled {
-                                this.border_1()
-                                    .border_color(cx.theme().colors().border_focused)
-                            } else {
-                                this.border_1()
-                            }
-                        })
-                        .when(self.selectable && !self.disabled, |this| {
-                            this.hover(|style| style.bg(popup_row_hover_background))
-                                .active(|style| style.bg(popup_row_active_background))
-                                .when(self.selected, |this| {
-                                    this.bg(cx.theme().colors().ghost_element_selected)
-                                })
-                        })
-                    })
-                    .when_some(
-                        self.on_click.filter(|_| !self.disabled),
-                        |this, on_click| this.cursor_pointer().on_click(on_click),
-                    )
-                    .when(self.outlined, |this| {
-                        this.border_1()
-                            .border_color(cx.theme().colors().border)
-                            .rounded(COMPONENT_CORNER_RADII.selection)
-                            .overflow_hidden()
-                    })
-                    .when_some(self.on_secondary_mouse_down, |this, on_mouse_down| {
-                        this.on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                            (on_mouse_down)(event, window, cx)
-                        })
-                    })
-                    .when_some(self.tooltip, |this, tooltip| this.tooltip(tooltip))
-                    .map(|this| {
-                        if self.inset {
-                            this.rounded(popup_row.pill_radius)
-                        } else {
-                            // When an item is not inset draw the indent spacing inside of the item
-                            this.ml(self.indent_level as f32 * self.indent_step_size)
-                        }
-                    })
-                    .children(self.toggle.map(|is_open| {
-                        div()
-                            .flex()
-                            .absolute()
-                            .left(rems(-1.))
-                            .when(is_open && !self.always_show_disclosure_icon, |this| {
-                                this.visible_on_hover("")
-                            })
-                            .child(
-                                Disclosure::new("toggle", is_open)
-                                    .on_toggle_expanded(self.on_toggle),
-                            )
-                    }))
-                    .child(
-                        h_flex()
-                            .flex_grow_1()
-                            .flex_shrink_0()
-                            .flex_basis(relative(0.25))
-                            .gap(DynamicSpacing::Base06.rems(cx))
-                            .map(|list_content| {
-                                if self.overflow_x {
-                                    list_content
-                                } else {
-                                    list_content.overflow_hidden()
-                                }
-                            })
-                            .children(self.start_slot)
-                            .children(self.children),
-                    )
-                    .when(self.end_slot.is_some(), |this| this.justify_between())
-                    .map(|this| match self.end_slot_visibility {
-                        EndSlotVisibility::Always if let Some(end_slot) = self.end_slot => {
-                            this.child(h_flex().flex_shrink_1().overflow_hidden().child(end_slot))
-                        }
-                        EndSlotVisibility::OnHover if let Some(end_slot) = self.end_slot => this
-                            .child(
-                                h_flex()
-                                    .flex_shrink_1()
-                                    .overflow_hidden()
-                                    .visible_on_hover("list_item")
-                                    .child(end_slot),
-                            ),
-                        EndSlotVisibility::SwapOnHover(hover_slot) => this.child(
-                            h_flex()
-                                .relative()
-                                .flex_shrink_1()
-                                .child(h_flex().visible_on_hover("list_item").child(hover_slot))
-                                .when_some(self.end_slot, |this, end_slot| {
-                                    this.child(
-                                        h_flex()
-                                            .absolute()
-                                            .inset_0()
-                                            .justify_end()
-                                            .overflow_hidden()
-                                            .group_hover("list_item", |this| this.invisible())
-                                            .child(end_slot),
-                                    )
-                                }),
-                        ),
-                        _ => this,
-                    }),
-            )
+                .when(self.disabled, |this| {
+                    this.text_color(cx.theme().colors().text_disabled)
+                })
+                .when_some(
+                    self.on_click.filter(|_| !self.disabled),
+                    |this, on_click| this.cursor_pointer().on_click(on_click),
+                )
+                .when_some(self.on_secondary_mouse_down, |this, on_mouse_down| {
+                    this.on_mouse_down(MouseButton::Right, on_mouse_down)
+                })
+                .when_some(self.tooltip, |this, tooltip| this.tooltip(tooltip))
+                .children(render_chevron(self.toggle, self.leaf, self.on_toggle))
+                .child(
+                    h_flex()
+                        .flex_grow_1()
+                        .flex_shrink_0()
+                        .flex_basis(relative(0.25))
+                        .gap(DynamicSpacing::Base06.rems(cx))
+                        .when(!self.overflow_x, |this| this.overflow_hidden())
+                        .children(self.start_slot)
+                        .children(self.children),
+                )
+                .when(self.end_slot.is_some(), |this| this.justify_between())
+                .children(render_end_slot(self.end_slot, self.end_slot_visibility)),
+        )
     }
 }
 
@@ -527,105 +582,118 @@ impl Component for ListItem {
     }
 
     fn description() -> &'static str {
-        "A flexible list item component with support for icons, actions, \
-        disclosure toggles, and hierarchical display."
+        "A row of a list or a tree. 28 px high, in a sidebar 24 px."
     }
 
-    fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
+    fn preview(_: &mut Window, _: &mut App) -> AnyElement {
+        let example = |name: &'static str, row: ListItem| {
+            single_example(name, row.into_any_element()).width(EXAMPLE_WIDTH)
+        };
         v_flex()
-            .gap_6()
-            .children(vec![
+            .children([
+                example_group_with_title("Row", row_examples(example)),
+                example_group_with_title("At the end", end_slot_examples(example)),
                 example_group_with_title(
-                    "Basic List Items",
+                    "Tree, in a sidebar",
                     vec![
-                        single_example(
-                            "Simple",
-                            ListItem::new("simple")
-                                .child(Label::new("Simple list item"))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "With Icon",
-                            ListItem::new("with_icon")
-                                .start_slot(Icon::new(IconName::File))
-                                .child(Label::new("List item with icon"))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Selected",
-                            ListItem::new("selected")
-                                .toggle_state(true)
-                                .start_slot(Icon::new(IconName::Check))
-                                .child(Label::new("Selected item"))
-                                .into_any_element(),
-                        ),
+                        single_example("16 px per level", tree_example())
+                            .width(crate::SIDEBAR_WIDTH),
                     ],
-                ),
-                example_group_with_title(
-                    "List Item Spacing",
-                    vec![
-                        single_example(
-                            "Dense",
-                            ListItem::new("dense")
-                                .spacing(ListItemSpacing::Dense)
-                                .child(Label::new("Dense spacing"))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Extra Dense",
-                            ListItem::new("extra_dense")
-                                .spacing(ListItemSpacing::ExtraDense)
-                                .child(Label::new("Extra dense spacing"))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Sparse",
-                            ListItem::new("sparse")
-                                .spacing(ListItemSpacing::Sparse)
-                                .child(Label::new("Sparse spacing"))
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-                example_group_with_title(
-                    "With Slots",
-                    vec![
-                        single_example(
-                            "End Slot",
-                            ListItem::new("end_slot")
-                                .child(Label::new("Item with end slot"))
-                                .end_slot(Icon::new(IconName::ChevronRight))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "With Toggle",
-                            ListItem::new("with_toggle")
-                                .toggle(Some(true))
-                                .child(Label::new("Expandable item"))
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-                example_group_with_title(
-                    "States",
-                    vec![
-                        single_example(
-                            "Disabled",
-                            ListItem::new("disabled")
-                                .disabled(true)
-                                .child(Label::new("Disabled item"))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Non-selectable",
-                            ListItem::new("non_selectable")
-                                .selectable(false)
-                                .child(Label::new("Non-selectable item"))
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
+                )
+                .vertical(),
             ])
             .into_any_element()
     }
+}
+
+fn file_row(id: &'static str) -> ListItem {
+    ListItem::new(id)
+        .inset(true)
+        .tab_index(0isize)
+        .on_click(|_, _, _| {})
+        .start_slot(Icon::new(IconName::File).color(Color::Muted))
+        .child(Label::new("button.rs"))
+}
+
+fn row_examples(
+    example: impl Fn(&'static str, ListItem) -> ComponentExample,
+) -> Vec<ComponentExample> {
+    vec![
+        example("At rest", file_row("rest")),
+        example("Mouse over it", file_row("hovered")).state(ExampleState::Hovered),
+        example("Pressed", file_row("pressed")).state(ExampleState::Pressed),
+        example("Selected", file_row("selected").toggle_state(true)),
+        example("Keyboard focus", file_row("focused")).state(ExampleState::Focused),
+        example(
+            "Can't be used",
+            ListItem::new("disabled")
+                .inset(true)
+                .disabled(true)
+                .start_slot(Icon::new(IconName::File).color(Color::Disabled))
+                .child(Label::new("button.rs").color(Color::Disabled)),
+        ),
+        example(
+            "In a sidebar",
+            file_row("sidebar").spacing(ListItemSpacing::ExtraDense),
+        ),
+        example(
+            "Two lines",
+            ListItem::new("two-lines")
+                .inset(true)
+                .spacing(ListItemSpacing::Sparse)
+                .child(
+                    v_flex().child(Label::new("web-app")).child(
+                        Label::new("~/projects/web-app")
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
+                ),
+        ),
+    ]
+}
+
+fn end_slot_examples(
+    example: impl Fn(&'static str, ListItem) -> ComponentExample,
+) -> Vec<ComponentExample> {
+    let count = || Label::new("3").size(LabelSize::Small).color(Color::Muted);
+    let remove = || IconButton::new("remove", IconName::Trash).icon_color(Color::Muted);
+    vec![
+        example("Always", file_row("count").end_slot(count())),
+        example(
+            "Under the mouse, at rest",
+            file_row("on-hover")
+                .end_slot(remove())
+                .show_end_slot_on_hover(),
+        ),
+        example(
+            "Under the mouse",
+            file_row("on-hover-hovered")
+                .end_slot(remove())
+                .show_end_slot_on_hover(),
+        )
+        .state(ExampleState::Hovered),
+    ]
+}
+
+fn tree_example() -> AnyElement {
+    let row = |id: &'static str, level, icon, name: &'static str| {
+        ListItem::new(id)
+            .inset(true)
+            .spacing(ListItemSpacing::ExtraDense)
+            .indent_level(level)
+            .start_slot(Icon::new(icon).color(Color::Muted))
+            .child(Label::new(name))
+    };
+    v_flex()
+        .w_full()
+        .child(row("src", 0, IconName::FolderOpen, "src").toggle(true))
+        .child(row("components", 1, IconName::FolderOpen, "components").toggle(true))
+        .child(
+            row("button", 2, IconName::File, "button.rs")
+                .leaf()
+                .toggle_state(true),
+        )
+        .child(row("styles", 1, IconName::Folder, "styles").toggle(false))
+        .child(row("readme", 0, IconName::File, "README.md").leaf())
+        .into_any_element()
 }
