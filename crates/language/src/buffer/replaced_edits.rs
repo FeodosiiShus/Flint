@@ -268,10 +268,9 @@ impl Buffer {
             return;
         }
         let path = file.abs_path(cx);
-        let never = cx.try_global::<NeverRecorded>();
-        if never.is_some_and(|never| is_matched(&never.0, Path::new(""))) {
-            return;
-        }
+        let never = cx
+            .try_global::<NeverRecorded>()
+            .map(|never| never.0.clone());
         let previous = self.own_edits.writing.take();
         let written = cx
             .background_executor()
@@ -279,6 +278,12 @@ impl Buffer {
                 // In order, so that an older save never ends up as the newest version.
                 if let Some(previous) = previous {
                     previous.await;
+                }
+                // A link may lead to a private file.
+                let real = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                if never.is_some_and(|never| is_matched(&never, &path) || is_matched(&never, &real))
+                {
+                    return None;
                 }
                 write(&history, &path)
                     .err()
