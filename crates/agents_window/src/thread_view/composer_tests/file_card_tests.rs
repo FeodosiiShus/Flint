@@ -8,6 +8,7 @@ use gpui::{Modifiers, MouseButton, MouseDownEvent};
 use super::{view_tests::copied, *};
 use crate::{thread::FileSource, thread_view::file_cards};
 
+mod answer_attachments;
 mod attachment_checks;
 
 const CLIP: &[u8] = include_bytes!("../../../test_data/red_then_blue.webm");
