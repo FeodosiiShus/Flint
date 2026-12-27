@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+packages=(
+  libasound2-dev
+  libclang-dev
+  libfontconfig1-dev
+  libfreetype-dev
+  libxkbcommon-dev
+  libxkbcommon-x11-dev
+  nasm
+  pkg-config
+)
+if [[ "${TEST_ENVIRONMENT}" == "true" ]]; then
+  packages+=(libegl1 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers)
+fi
+apt_options=(
+  -o Acquire::Retries=5
+  -o Acquire::http::Timeout=15
+  -o Acquire::https::Timeout=15
+  -o Acquire::Languages=none
+)
+sudo apt-get "${apt_options[@]}" update
+sudo apt-get "${apt_options[@]}" install -y "${packages[@]}"

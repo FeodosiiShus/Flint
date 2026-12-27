@@ -75,7 +75,7 @@ impl WorkspaceError for DevExtensionNotInstalledError {
             Some(extension_id) => {
                 format!("Dev extension '{extension_id}' is not installed.").into()
             }
-            None => "No dev extensions are installed.".into(),
+            None => SharedString::new_static("No dev extensions are installed."),
         }
     }
 

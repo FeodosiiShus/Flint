@@ -507,11 +507,7 @@ fn read_ranges_and_answers() {
         ]}})),
         raw_input: Some(json!({"html": "<form></form>"})),
         tool_name: Some("ask".into()),
-        failure: None,
-        background: false,
-        line: None,
-        images: Vec::new(),
-        readings: Default::default(),
+        ..crate::tests::simple_tool()
     };
     assert_eq!(
         tool_view(&ask).unwrap().body,
@@ -1603,6 +1599,7 @@ fn omp_tool(
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     }
 }
@@ -3196,6 +3193,7 @@ fn omp_subagents_prefer_assignments_and_format_recent_tools() {
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     };
     let subagents = tool.subagents();

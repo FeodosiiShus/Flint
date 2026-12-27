@@ -28,6 +28,8 @@ fn path(relative: &str) -> PathBuf {
     root().join(relative)
 }
 
+mod media;
+
 fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
         AppState::test(cx);
@@ -162,6 +164,8 @@ fn tab_text(inspector: &Inspector, file: &Path, cx: &App) -> Option<String> {
         FileContent::Loaded { editor, .. } => Some(editor.read(cx).text(cx)),
         FileContent::Loading => Some("<loading>".to_string()),
         FileContent::Failed(error) => Some(format!("<failed: {error}>")),
+        FileContent::Image(_) => Some("<image>".to_string()),
+        FileContent::Video(_) => Some("<video>".to_string()),
     }
 }
 
@@ -385,32 +389,6 @@ async fn the_changes_tab_closes_like_a_file_and_the_last_tab_closes_the_panel(
     click("inspector-close-tab-0", cx);
     assert_eq!(closed.get(), 2);
     assert_bounds(cx, "inspector-changes-tab");
-}
-
-#[gpui::test]
-async fn binary_and_missing_files_say_why_they_are_not_shown(cx: &mut TestAppContext) {
-    init(cx);
-    let fs = project_fs(cx).await;
-    fs.insert_file(path("logo.png"), vec![0x89, b'P', b'N', b'G', 0, 1, 2])
-        .await;
-    let (inspector, cx) = open_inspector(fs, None, cx);
-    cx.run_until_parked();
-
-    inspector.update_in(cx, |inspector, window, cx| {
-        inspector.open_file(path("logo.png"), window, cx);
-        inspector.open_file(path("gone.rs"), window, cx);
-    });
-    cx.run_until_parked();
-    inspector.read_with(cx, |inspector, cx| {
-        assert_eq!(
-            tab_text(inspector, &path("logo.png"), cx).as_deref(),
-            Some("<failed: This is a binary file.>")
-        );
-        assert_eq!(
-            tab_text(inspector, &path("gone.rs"), cx).as_deref(),
-            Some("<failed: The file no longer exists.>")
-        );
-    });
 }
 
 #[gpui::test]

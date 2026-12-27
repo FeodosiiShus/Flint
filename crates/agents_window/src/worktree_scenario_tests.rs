@@ -9,6 +9,9 @@ use git_ui_core::worktree_service::RemoteBranchName;
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
+mod external_git_tests;
+use external_git_tests::session_with_changes_shown;
+
 struct Fixture {
     _directory: tempfile::TempDir,
     root: PathBuf,
@@ -667,28 +670,6 @@ impl AgentsTest {
         assert_eq!(shown, expected);
         assert_eq!(rows, expected.len(), "the files in the Changes tab");
     }
-}
-
-async fn session_with_changes_shown(folder: &Path, cx: &mut TestAppContext) -> AgentsTest {
-    let mut test = AgentsTest::open(folder, cx).await;
-    // The side panel is made only with the global state, which the app always has.
-    let app_state = test
-        .view
-        .read_with(&test.cx, |this, _| this.app_state.clone());
-    test.cx.update(|_, cx| AppState::set_global(app_state, cx));
-    test.write_task("fix the build");
-    test.start().await;
-    // Not a click: the start page is still leaving over the button.
-    test.cx.dispatch_action(ToggleReview);
-    test.cx.run_until_parked();
-    // Each part comes in on the test clock, once what holds it is on screen.
-    let mut frames = 0;
-    while test.bounds("inspector-changes-header").is_none() && frames < 20 {
-        test.cx.executor().advance_clock(Duration::from_millis(400));
-        frames += 1;
-    }
-    test.expect_bounds("inspector-changes-header");
-    test
 }
 
 #[gpui::test]

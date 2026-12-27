@@ -7,6 +7,7 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 9311 lines")
 )]
+mod changed_ignore_rules;
 mod worktree_settings_tests;
 
 use anyhow::Result;
@@ -2740,132 +2741,6 @@ async fn test_removing_a_folder_removes_the_repositories_in_it(cx: &mut TestAppC
         );
         assert_eq!(tree.as_local().unwrap().repositories().len(), 1);
     });
-}
-
-#[gpui::test]
-async fn test_dirs_no_longer_ignored(cx: &mut TestAppContext) {
-    init_test(cx);
-    stop_excluding_node_modules(cx);
-    let fs = FakeFs::new(cx.background_executor.clone());
-    fs.insert_tree(
-        "/root",
-        json!({
-            ".gitignore": "node_modules\n",
-            "a": {
-                "a.js": "",
-            },
-            "b": {
-                "b.js": "",
-            },
-            "node_modules": {
-                "c": {
-                    "c.js": "",
-                },
-                "d": {
-                    "d.js": "",
-                    "e": {
-                        "e1.js": "",
-                        "e2.js": "",
-                    },
-                    "f": {
-                        "f1.js": "",
-                        "f2.js": "",
-                    }
-                },
-            },
-        }),
-    )
-    .await;
-
-    let tree = Worktree::local(
-        Path::new("/root"),
-        true,
-        fs.clone(),
-        Default::default(),
-        true,
-        WorktreeId::from_proto(0),
-        &mut cx.to_async(),
-    )
-    .await
-    .unwrap();
-
-    cx.read(|cx| tree.read(cx).as_local().unwrap().scan_complete())
-        .await;
-
-    // Open a file within the gitignored directory, forcing some of its
-    // subdirectories to be read, but not all.
-    let read_dir_count_1 = fs.read_dir_call_count();
-    tree.read_with(cx, |tree, _| {
-        tree.as_local()
-            .unwrap()
-            .refresh_entries_for_paths(vec![rel_path("node_modules/d/d.js").into()])
-    })
-    .recv()
-    .await;
-
-    // Those subdirectories are now loaded.
-    tree.read_with(cx, |tree, _| {
-        assert_eq!(
-            tree.entries(true, 0)
-                .map(|e| (e.path.as_ref(), e.is_ignored))
-                .collect::<Vec<_>>(),
-            &[
-                (rel_path(""), false),
-                (rel_path(".gitignore"), false),
-                (rel_path("a"), false),
-                (rel_path("a/a.js"), false),
-                (rel_path("b"), false),
-                (rel_path("b/b.js"), false),
-                (rel_path("node_modules"), true),
-                (rel_path("node_modules/c"), true),
-                (rel_path("node_modules/d"), true),
-                (rel_path("node_modules/d/d.js"), true),
-                (rel_path("node_modules/d/e"), true),
-                (rel_path("node_modules/d/f"), true),
-            ]
-        );
-    });
-    let read_dir_count_2 = fs.read_dir_call_count();
-    assert_eq!(read_dir_count_2 - read_dir_count_1, 2);
-
-    // Update the gitignore so that node_modules is no longer ignored,
-    // but a subdirectory is ignored
-    fs.save("/root/.gitignore".as_ref(), &"e".into(), Default::default())
-        .await
-        .unwrap();
-    cx.executor().run_until_parked();
-
-    // All of the directories that are no longer ignored are now loaded.
-    tree.read_with(cx, |tree, _| {
-        assert_eq!(
-            tree.entries(true, 0)
-                .map(|e| (e.path.as_ref(), e.is_ignored))
-                .collect::<Vec<_>>(),
-            &[
-                (rel_path(""), false),
-                (rel_path(".gitignore"), false),
-                (rel_path("a"), false),
-                (rel_path("a/a.js"), false),
-                (rel_path("b"), false),
-                (rel_path("b/b.js"), false),
-                // This directory is no longer ignored
-                (rel_path("node_modules"), false),
-                (rel_path("node_modules/c"), false),
-                (rel_path("node_modules/c/c.js"), false),
-                (rel_path("node_modules/d"), false),
-                (rel_path("node_modules/d/d.js"), false),
-                // This subdirectory is now ignored
-                (rel_path("node_modules/d/e"), true),
-                (rel_path("node_modules/d/f"), false),
-                (rel_path("node_modules/d/f/f1.js"), false),
-                (rel_path("node_modules/d/f/f2.js"), false),
-            ]
-        );
-    });
-
-    // Each of the newly-loaded directories is scanned only once.
-    let read_dir_count_3 = fs.read_dir_call_count();
-    assert_eq!(read_dir_count_3 - read_dir_count_2, 2);
 }
 
 #[gpui::test]

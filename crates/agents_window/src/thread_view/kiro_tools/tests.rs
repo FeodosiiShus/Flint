@@ -21,6 +21,7 @@ fn blank_tool(kind: ToolKind, status: ToolCallStatus) -> ToolEntry {
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     }
 }
@@ -871,6 +872,7 @@ fn kiro_tool_view_offset_zero_summary_matches_numbered_lines() {
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     };
     let view = kiro_tool_view(&tool).expect("a read view");
@@ -907,6 +909,7 @@ fn kiro_tool_view_command_output_keeps_full_text() {
         background: false,
         line: None,
         images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     };
     let view = kiro_tool_view(&tool).expect("a command view");

@@ -5,9 +5,11 @@
     expect(file_too_long, reason = "at most 2433 lines")
 )]
 
+mod activity;
+pub(super) use activity::activity_line;
 use std::{
-    cell::Cell,
-    collections::{HashMap, HashSet},
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet, hash_map::Entry},
     ops::Range,
     rc::Rc,
     time::{Duration, Instant},
@@ -17,7 +19,7 @@ use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, ElementId, Entity, EntityId, EventEmitter,
     FocusHandle, FollowMode, HighlightStyle, Hsla, ListAlignment, ListOffset, ListState, Pixels,
-    Point, SharedString, StyledText, Subscription, Window, list, point, px, relative,
+    Point, SharedString, StyledText, Subscription, WeakEntity, Window, list, point, px, relative,
 };
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
 use theme::ActiveTheme as _;
@@ -32,8 +34,9 @@ use super::{
     attachments::{sent_images, shown_text},
     child_session_view::{OpenedSubagent, SubagentClocks},
     code_blocks::{MAX_SHOWN_LINES, PreparedOutput, copy_button, copyable, render_output},
+    file_cards,
     format::{format_duration, line_counts, thought_preview},
-    links::{self, NamedFiles},
+    links::{self, LinkMenu, NamedFiles},
     named,
     permission_prompts::{PermissionPrompts, is_in_transcript},
     pictures::render_pictures,
@@ -47,10 +50,13 @@ use crate::{
     harness::Harness,
     text_style::{AgentText, StyledAgentText as _, markdown_style},
     thread::{
-        AgentThread, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus, ToolEntry, ToolOutput,
+        AgentFile, AgentThread, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus, ToolEntry,
+        ToolOutput,
         keywords::{self, KeywordLetter},
     },
 };
+
+mod attached;
 
 /// How far past the screen the timeline lays out rows, so scrolling a little
 /// shows rows that are ready.
@@ -128,6 +134,8 @@ fn message_is_long(text: &str) -> bool {
 pub(crate) enum TimelineEvent {
     OpenedSubagent(Option<EntryKey>),
     TextsChanged,
+    /// A picture or a video to show beside the conversation.
+    OpenFile(std::path::PathBuf),
 }
 
 impl EventEmitter<TimelineEvent> for Timeline {}
@@ -142,6 +150,10 @@ pub(crate) struct Timeline {
     runs: Vec<steps::Run>,
     waited_tools: HashSet<SharedString>,
     pub(super) messages: Vec<Option<UserMessageText>>,
+    /// The files of each answer.
+    text_files: RefCell<HashMap<EntityId, file_cards::AnswerFiles>>,
+    /// The file card under the right click that is being handled, and whether its file is gone.
+    pub(super) pressed_file: Option<(AgentFile, bool)>,
     /// What the rows show of a stored conversation until all of it is there.
     stored_tail: Option<Rc<[ThreadEntry]>>,
     /// How many thoughts started at each instant.
@@ -159,6 +171,8 @@ pub(crate) struct Timeline {
     pub(super) tools: ToolCache,
     pub(super) pulses: Pulses,
     pub(super) opened: Option<OpenedSubagent>,
+    pub(super) link_menu: Option<LinkMenu>,
+    this: WeakEntity<Self>,
     pub(super) subagent_focus: FocusHandle,
     pub(super) clocks: SubagentClocks,
     /// The height at the end of the timeline that other views float over; its last row scrolls
@@ -237,6 +251,8 @@ impl Timeline {
             runs: Vec::new(),
             waited_tools: existing_waited_tools,
             messages: Vec::new(),
+            text_files: RefCell::default(),
+            pressed_file: None,
             stored_tail,
             thoughts_started: HashMap::default(),
             messages_sent: HashMap::default(),
@@ -248,6 +264,8 @@ impl Timeline {
             tools: ToolCache::default(),
             pulses,
             opened: None,
+            link_menu: None,
+            this: cx.weak_entity(),
             subagent_focus: cx.focus_handle(),
             clocks,
             bottom_inset,
@@ -640,12 +658,12 @@ impl Timeline {
                 let Some(key) = self.row_key(row).filter(|key| self.is_expanded(key, false)) else {
                     return;
                 };
-                match self.thoughts.get(&key) {
-                    Some(markdown) => markdown.clone(),
-                    None => {
+                match self.thoughts.entry(key) {
+                    Entry::Occupied(entry) => entry.get().clone(),
+                    Entry::Vacant(entry) => {
                         let text = SharedString::from(text.clone());
                         let markdown = cx.new(|cx| Markdown::new(text, None, None, cx));
-                        self.thoughts.insert(key, markdown.clone());
+                        entry.insert(markdown.clone());
                         markdown
                     }
                 }
@@ -768,17 +786,17 @@ impl Timeline {
             return;
         };
         let key = (EntryKey::Tool(tool.id.clone()), CardPart::Plan);
-        let markdown = match self.card_texts.get(&key) {
-            Some(markdown) => {
-                let markdown = markdown.clone();
+        let markdown = match self.card_texts.entry(key) {
+            Entry::Occupied(entry) => {
+                let markdown = entry.get().clone();
                 if markdown.read(cx).source() != &plan {
                     markdown.update(cx, |markdown, cx| markdown.replace(plan, cx));
                 }
                 markdown
             }
-            None => {
+            Entry::Vacant(entry) => {
                 let markdown = cx.new(|cx| Markdown::new(plan, None, None, cx));
-                self.card_texts.insert(key, markdown.clone());
+                entry.insert(markdown.clone());
                 markdown
             }
         };
@@ -822,11 +840,14 @@ impl Timeline {
         style: &MarkdownStyle,
         cx: &App,
     ) -> MarkdownElement {
+        let timeline = self.this.clone();
         let directory = self.thread.read(cx).directory.clone();
         let named_files = self.named_files.clone();
         let named_from = directory.clone();
         MarkdownElement::new(markdown.clone(), style.clone())
-            .on_url_click(move |url, window, cx| links::open(&url, &directory, window, cx))
+            .on_url_click(move |url, window, cx| {
+                links::follow(&url, &directory, &timeline, window, cx)
+            })
             .on_code_span_link(move |code, cx| {
                 NamedFiles::link(&named_files, code, &named_from, cx)
             })
@@ -1881,36 +1902,10 @@ impl Timeline {
                     .into_any_element()
             }
             ThreadEntry::Assistant { text, markdown } => {
-                let images = self.thread.read(cx).answer_images(index);
-                let pictures = (!images.is_empty())
-                    .then(|| render_pictures(&format!("answer-{index}"), images));
-                if text.is_empty() && !images.is_empty() {
-                    return div().w_full().children(pictures).into_any_element();
-                }
-                let answer = self.agent_markdown(markdown, &self.markdown_style, cx);
-                let copied = markdown.downgrade();
-                let message = copyable(
-                    format!("answer-{}", markdown.entity_id()),
-                    div().w_full().min_w_0().overflow_hidden().child(answer),
-                    move |cx| {
-                        copied
-                            .read_with(cx, |markdown, _| markdown.source().to_string())
-                            .unwrap_or_default()
-                    },
-                    cx,
-                );
-                if pictures.is_none() {
-                    return message.into_any_element();
-                }
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .child(message)
-                    .children(pictures)
-                    .into_any_element()
+                self.render_answer(index, text, markdown, cx)
             }
             ThreadEntry::Thought { text, .. } => self.render_thought_single(index, text, cx),
-            ThreadEntry::Tool(tool) => self.render_tool(index, tool, window, cx),
+            ThreadEntry::Tool(tool) => self.render_tool_and_files(index, tool, window, cx),
             ThreadEntry::Subagent(session_id) => self.render_child_session(index, session_id, cx),
             ThreadEntry::TurnEnd(stats) => self
                 .render_turn_footer(index, Some(stats), cx)
@@ -2092,7 +2087,8 @@ impl Render for Timeline {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .overflow_hidden();
+            .overflow_hidden()
+            .children(self.link_menu.as_ref().map(LinkMenu::render));
         if let Some(subagent) = self.render_opened_subagent(window, cx) {
             return timeline.child(subagent);
         }
@@ -2291,52 +2287,6 @@ pub(super) fn on_rail(content: impl IntoElement, border: Hsla) -> Div {
             .pl(px(16.))
             .child(content),
     )
-}
-
-pub(super) fn activity_line(
-    id: impl Into<ElementId>,
-    icon: AnyElement,
-    label: SharedString,
-    trailing: Option<AnyElement>,
-    expanded: Option<bool>,
-    command: bool,
-    cx: &App,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> gpui::Stateful<gpui::Div> {
-    h_flex()
-        .id(id)
-        .w_full()
-        .min_w_0()
-        .min_h(px(28.))
-        .gap_2()
-        .when(expanded.is_some(), |this| {
-            this.cursor_pointer().on_click(on_click)
-        })
-        .child(icon)
-        .child(if command {
-            Label::new(label)
-                .size(LabelSize::Small)
-                .buffer_font(cx)
-                .color(Color::Muted)
-                .flex_1()
-                .truncate()
-        } else {
-            Label::new(label)
-                .size(LabelSize::Default)
-                .color(Color::Muted)
-                .flex_1()
-                .truncate()
-        })
-        .children(trailing)
-        .children(expanded.map(|expanded| {
-            Icon::new(if expanded {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            })
-            .size(IconSize::Medium)
-            .color(Color::Placeholder)
-        }))
 }
 
 fn waited_tools(thread: &AgentThread) -> HashSet<SharedString> {

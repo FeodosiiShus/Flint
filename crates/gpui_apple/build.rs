@@ -1,11 +1,15 @@
 #![allow(clippy::disallowed_methods, reason = "build scripts are exempt")]
 
-fn main() {
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    apple_build::run();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if matches!(
+        std::env::var("CARGO_CFG_TARGET_OS").as_deref(),
+        Ok("macos" | "ios")
+    ) {
+        apple_build::run()?;
+    }
+    Ok(())
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod apple_build {
     use std::{
         env,
@@ -14,19 +18,22 @@ mod apple_build {
 
     use cbindgen::Config;
 
-    pub fn run() {
-        let header_path = generate_shader_bindings();
+    type Result<T, E = Box<dyn std::error::Error>> = std::result::Result<T, E>;
+
+    pub fn run() -> Result<()> {
+        let header_path = generate_shader_bindings()?;
 
         #[cfg(feature = "runtime_shaders")]
-        emit_stitched_shaders(&header_path);
+        emit_stitched_shaders(&header_path)?;
         #[cfg(not(feature = "runtime_shaders"))]
-        compile_metal_shaders(&header_path);
+        compile_metal_shaders(&header_path)?;
+        Ok(())
     }
 
-    fn generate_shader_bindings() -> PathBuf {
-        let output_path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("scene.h");
+    fn generate_shader_bindings() -> Result<PathBuf> {
+        let output_path = PathBuf::from(env::var("OUT_DIR")?).join("scene.h");
 
-        let gpui_dir = find_gpui_crate_dir();
+        let gpui_dir = find_gpui_crate_dir()?;
 
         let mut config = Config {
             include_guard: Some("SCENE_H".into()),
@@ -69,7 +76,7 @@ mod apple_build {
 
         let mut builder = cbindgen::Builder::new();
 
-        let crate_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+        let crate_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?);
 
         // Source files from gpui that define types used in shaders
         let gpui_src_paths = [
@@ -94,37 +101,37 @@ mod apple_build {
             .expect("Unable to generate bindings")
             .write_to_file(&output_path);
 
-        output_path
+        Ok(output_path)
     }
 
     /// Locate the gpui crate directory relative to this crate. Resolved at
     /// build-script runtime against this crate's manifest dir, so no checkout
     /// path is baked into a compiled artifact (which corgi rejects).
-    fn find_gpui_crate_dir() -> PathBuf {
-        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../gpui")
+    fn find_gpui_crate_dir() -> Result<PathBuf> {
+        Ok(PathBuf::from(env::var("CARGO_MANIFEST_DIR")?).join("../gpui"))
     }
 
     /// To enable runtime compilation, we need to "stitch" the shaders file with the generated header
     /// so that it is self-contained.
     #[cfg(feature = "runtime_shaders")]
-    fn emit_stitched_shaders(header_path: &Path) {
-        fn stitch_header(header: &Path, shader_path: &Path) -> std::io::Result<PathBuf> {
+    fn emit_stitched_shaders(header_path: &Path) -> Result<()> {
+        fn stitch_header(header: &Path, shader_path: &Path) -> Result<PathBuf> {
             let header_contents = std::fs::read_to_string(header)?;
             let shader_contents = std::fs::read_to_string(shader_path)?;
             let stitched_contents = format!("{header_contents}\n{shader_contents}");
-            let out_path =
-                PathBuf::from(env::var("OUT_DIR").unwrap()).join("stitched_shaders.metal");
+            let out_path = PathBuf::from(env::var("OUT_DIR")?).join("stitched_shaders.metal");
             std::fs::write(&out_path, stitched_contents)?;
             Ok(out_path)
         }
         let shader_source_path = "./src/shaders.metal";
         let shader_path = PathBuf::from(shader_source_path);
-        stitch_header(header_path, &shader_path).unwrap();
+        stitch_header(header_path, &shader_path)?;
         println!("cargo:rerun-if-changed={shader_source_path}");
+        Ok(())
     }
 
     #[cfg(not(feature = "runtime_shaders"))]
-    fn compile_metal_shaders(header_path: &Path) {
+    fn compile_metal_shaders(header_path: &Path) -> Result<()> {
         use std::process::{self, Command};
 
         // Build scripts run on the host, so the target platform must come from
@@ -147,17 +154,22 @@ mod apple_build {
         };
 
         let shader_path = "./src/shaders.metal";
-        let air_output_path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("shaders.air");
-        let metallib_output_path =
-            PathBuf::from(env::var("OUT_DIR").unwrap()).join("shaders.metallib");
+        let metallib_output_path = PathBuf::from(env::var("OUT_DIR")?).join("shaders.metallib");
         println!("cargo:rerun-if-changed={}", shader_path);
+
+        if !cfg!(target_os = "macos") {
+            std::fs::write(&metallib_output_path, [])?;
+            return Ok(());
+        }
+
+        let air_output_path = PathBuf::from(env::var("OUT_DIR")?).join("shaders.air");
 
         // The metal compiler records the resolved absolute path of its input
         // unconditionally. Compile a copy staged in OUT_DIR so the recorded
         // location is the build's canonical output directory, never the
         // checkout (corgi rejects artifacts that embed the build path).
-        let staged_shader_path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("shaders.metal");
-        std::fs::copy(shader_path, &staged_shader_path).unwrap();
+        let staged_shader_path = PathBuf::from(env::var("OUT_DIR")?).join("shaders.metal");
+        std::fs::copy(shader_path, &staged_shader_path)?;
 
         let output = Command::new("xcrun")
             .args([
@@ -170,10 +182,11 @@ mod apple_build {
                 "-c",
             ])
             .arg(&staged_shader_path)
-            .args(["-include", header_path.to_str().unwrap(), "-o"])
+            .arg("-include")
+            .arg(header_path)
+            .arg("-o")
             .arg(&air_output_path)
-            .output()
-            .unwrap();
+            .output()?;
 
         if !output.status.success() {
             println!(
@@ -188,8 +201,7 @@ mod apple_build {
             .arg(&air_output_path)
             .arg("-o")
             .arg(metallib_output_path)
-            .output()
-            .unwrap();
+            .output()?;
 
         if !output.status.success() {
             println!(
@@ -203,6 +215,7 @@ mod apple_build {
         // its debug info; the metallib built from it does not. Nothing reads
         // the .air after this point, so drop it rather than leave a
         // checkout-path-bearing file in OUT_DIR.
-        std::fs::remove_file(&air_output_path).unwrap();
+        std::fs::remove_file(&air_output_path)?;
+        Ok(())
     }
 }

@@ -1,9 +1,6 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 8784 lines")
-)]
 pub mod project_panel_settings;
+mod restore;
 mod undo;
 mod utils;
 
@@ -2850,103 +2847,6 @@ impl ProjectPanel {
         self.remove(false, action.skip_prompt, window, cx);
     }
 
-    fn restore_file(
-        &mut self,
-        action: &git::RestoreFile,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        maybe!({
-            let selection = self.selection?;
-            let project = self.project.read(cx);
-
-            let (_worktree, entry) = self.selected_sub_entry(cx)?;
-            if entry.is_dir() {
-                return None;
-            }
-
-            let project_path = project.path_for_entry(selection.entry_id, cx)?;
-
-            let git_store = project.git_store();
-            let (repository, repo_path) = git_store
-                .read(cx)
-                .repository_and_path_for_project_path(&project_path, cx)?;
-
-            let snapshot = repository.read(cx).snapshot();
-            let status = snapshot.status_for_path(&repo_path)?;
-            if !status.status.is_modified() && !status.status.is_deleted() {
-                return None;
-            }
-
-            let file_name = entry.path.file_name()?.to_string();
-
-            let answer = if !action.skip_prompt {
-                let prompt = format!("Discard changes to {}?", MarkdownInlineCode(&file_name));
-                Some(window.prompt(PromptLevel::Info, &prompt, None, &["Restore", "Cancel"], cx))
-            } else {
-                None
-            };
-
-            cx.spawn_in(window, async move |panel, cx| {
-                if let Some(answer) = answer
-                    && answer.await != Ok(0)
-                {
-                    return anyhow::Ok(());
-                }
-
-                let task = panel.update(cx, |_panel, cx| {
-                    repository.update(cx, |repo, cx| {
-                        repo.checkout_files("HEAD", vec![repo_path], cx)
-                    })
-                })?;
-
-                if let Err(e) = task.await {
-                    panel
-                        .update(cx, |panel, cx| {
-                            let message = format!("Failed to restore {}: {}", file_name, e);
-                            let toast = StatusToast::new(message, cx, |this, _| {
-                                this.icon(
-                                    Icon::new(IconName::XCircle)
-                                        .size(IconSize::Small)
-                                        .color(Color::Error),
-                                )
-                            });
-                            panel
-                                .workspace
-                                .update(cx, |workspace, cx| {
-                                    workspace.toggle_status_toast(toast, cx);
-                                })
-                                .ok();
-                        })
-                        .ok();
-                }
-
-                panel
-                    .update(cx, |panel, cx| {
-                        panel.project.update(cx, |project, cx| {
-                            if let Some(buffer_id) = project
-                                .buffer_store()
-                                .read(cx)
-                                .buffer_id_for_project_path(&project_path)
-                            {
-                                if let Some(buffer) = project.buffer_for_id(*buffer_id, cx) {
-                                    buffer.update(cx, |buffer, cx| {
-                                        let _ = buffer.reload(cx);
-                                    });
-                                }
-                            }
-                        })
-                    })
-                    .ok();
-
-                anyhow::Ok(())
-            })
-            .detach_and_log_err(cx);
-
-            Some(())
-        });
-    }
-
     fn add_to_gitignore(
         &mut self,
         _: &git::AddToGitignore,
@@ -5204,8 +5104,7 @@ impl ProjectPanel {
         cx: &mut Context<Self>,
     ) {
         let mut paths: Vec<Arc<Path>> = paths.iter().map(|path| Arc::from(path.clone())).collect();
-
-        let open_file_after_drop = paths.len() == 1 && paths[0].is_file();
+        let open_file_path = (paths.len() == 1).then(|| paths[0].clone());
 
         let Some((target_directory, worktree, fs)) = maybe!({
             let project = self.project.read(cx);
@@ -5226,6 +5125,10 @@ impl ProjectPanel {
         let workspace = self.workspace.clone();
 
         cx.spawn_in(window, async move |this, cx| {
+            let open_file_after_drop = match open_file_path {
+                Some(path) => cx.background_spawn(async move { path.is_file() }).await,
+                None => false,
+            };
             let result = async {
                 let local_target_directory = worktree.read_with(cx, |worktree, _| {
                     worktree
@@ -8738,6 +8641,8 @@ fn git_status_indicator(git_status: GitSummary) -> Option<(&'static str, Color)>
 mod project_panel_extra_tests;
 #[cfg(test)]
 mod project_panel_layout_tests;
+#[cfg(test)]
+mod project_panel_restore_tests;
 #[cfg(test)]
 mod project_panel_tests;
 mod tests;

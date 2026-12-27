@@ -1,7 +1,3 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1851 lines")
-)]
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::cmp::min;
@@ -833,6 +829,7 @@ fn attached_markdown_preview(editor: &Entity<Editor>, cx: &App) -> Option<Entity
         .ok()
 }
 
+#[cfg_attr(dylint_lib = "lints", expect(blocking_io_on_foreground))]
 fn resolve_preview_image(
     dest_url: &str,
     base_directory: Option<&Path>,

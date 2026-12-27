@@ -4,7 +4,7 @@
 )]
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -702,11 +702,14 @@ impl Timeline {
             return;
         };
         for (part, text) in texts {
-            match opened.texts.get(&part) {
-                Some(shown) => shown
-                    .markdown
-                    .update(cx, |markdown, cx| markdown.replace(text, cx)),
-                None => {
+            match opened.texts.entry(part) {
+                Entry::Occupied(entry) => {
+                    entry
+                        .get()
+                        .markdown
+                        .update(cx, |markdown, cx| markdown.replace(text, cx));
+                }
+                Entry::Vacant(entry) => {
                     let markdown = cx.new(|cx| Markdown::new(text, None, None, cx));
                     let parsed = cx.observe(&markdown, |this, _, cx| {
                         if let Some(opened) = &this.opened {
@@ -715,13 +718,10 @@ impl Timeline {
                         cx.emit(TimelineEvent::TextsChanged);
                         cx.notify();
                     });
-                    opened.texts.insert(
-                        part,
-                        OpenedText {
-                            markdown,
-                            _parsed: parsed,
-                        },
-                    );
+                    entry.insert(OpenedText {
+                        markdown,
+                        _parsed: parsed,
+                    });
                 }
             }
         }
@@ -1096,11 +1096,7 @@ impl Timeline {
                     super::row_menu::copy(selection.to_string(), cx)
                 })
             })
-            .when_some(link, |menu, link| {
-                menu.entry("Copy Link", None, move |_, cx| {
-                    super::row_menu::copy(link.to_string(), cx)
-                })
-            })
+            .when_some(link, super::links::link_entries)
             .when_some(text, |menu, text| {
                 menu.entry(copy_label, None, move |_, cx| {
                     super::row_menu::copy(text.clone(), cx)
@@ -1376,6 +1372,7 @@ impl Timeline {
                         sections,
                         &self.thread.read(cx).directory,
                         Some(&prepared.summary.label),
+                        Some(&cx.weak_entity()),
                         window,
                         cx,
                     ))
@@ -1514,11 +1511,7 @@ mod tests {
                         raw_output: None,
                         raw_input: None,
                         tool_name: None,
-                        failure: None,
-                        background: false,
-                        line: None,
-                        images: Vec::new(),
-                        readings: Default::default(),
+                        ..crate::tests::simple_tool()
                     })
                 })
                 .collect(),

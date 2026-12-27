@@ -4,12 +4,9 @@
     clippy::mod_module_files,
     clippy::unwrap_used
 )]
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 7764 lines")
-)]
 mod acp;
 mod adapter_install;
+mod checkout_watch;
 mod design;
 mod harness;
 mod history;
@@ -176,7 +173,6 @@ const CONTENT_HOLD: Duration = Duration::from_millis(100);
 /// How often timers of working agents update.
 const CLOCK_TICK: Duration = Duration::from_secs(1);
 const CHECKOUT_MAX_AGE: Duration = Duration::from_secs(3);
-const HEAD_WATCH_LATENCY: Duration = Duration::from_millis(100);
 /// How long the result of looking for the agents is reused when the window comes back.
 const HARNESS_SEARCH_MAX_AGE: Duration = Duration::from_secs(30);
 /// How old the stored models of the chosen agent get before the start page fetches them again.
@@ -558,7 +554,7 @@ struct AgentSession {
     /// Where the agent works, when that is outside the session's checkout.
     working: Option<WorkingFolder>,
     /// Reads again when the head of [`Self::working`] moves.
-    _working_head_watch: Task<()>,
+    _working_checkout_watch: Task<()>,
     /// The checkout the sidebar names, when it is a linked worktree.
     worktree: Option<SessionWorktree>,
     history: SessionHistory,
@@ -575,7 +571,7 @@ struct AgentSession {
     /// How often Git was asked about the checkout, for tests.
     #[cfg(test)]
     checkout_reads: usize,
-    _head_watch: Task<()>,
+    _checkout_watch: Task<()>,
     /// The repositories that changed files were found in, which may be gone by now.
     changed_repositories: HashSet<PathBuf>,
     /// The last of the Git calls in the background, which waits for those before it.
@@ -3334,7 +3330,7 @@ impl AgentsWindow {
             && Some(previous) != id
             && let Some(session) = self.session_mut(previous)
         {
-            session.last_worked = now;
+            session.leave(now, cx);
         }
         if let Some(id) = id
             && let Some(session) = self.session_mut(id)
@@ -4928,7 +4924,9 @@ impl AgentsWindow {
         self.failed_fetch = None;
         self.refused_worktree = None;
         let Some(folder) = self.selected_folder.clone() else {
-            self.error = Some("Choose a folder for the agent to work in.".into());
+            self.error = Some(SharedString::new_static(
+                "Choose a folder for the agent to work in.",
+            ));
             cx.notify();
             return;
         };
@@ -4958,7 +4956,9 @@ impl AgentsWindow {
             CheckoutMode::ExistingWorktree => match self.selected_worktree.clone() {
                 Some(path) => CheckoutChoice::ExistingWorktree { path },
                 None => {
-                    self.error = Some("Choose one of the folder's worktrees.".into());
+                    self.error = Some(SharedString::new_static(
+                        "Choose one of the folder's worktrees.",
+                    ));
                     cx.notify();
                     return;
                 }
@@ -5456,7 +5456,7 @@ impl AgentsWindow {
                 }
             }),
         ];
-        let head_watch = self.watch_head(id, new_session.directory.clone(), cx);
+        let checkout_watch = self.watch_checkout(id, new_session.directory.clone(), cx);
         let project: Arc<Path> = new_session.project.into();
         let worktree = new_session
             .is_linked_worktree
@@ -5483,8 +5483,8 @@ impl AgentsWindow {
                 #[cfg(test)]
                 checkout_reads: 0,
                 working: None,
-                _working_head_watch: Task::ready(()),
-                _head_watch: head_watch,
+                _working_checkout_watch: Task::ready(()),
+                _checkout_watch: checkout_watch,
                 changed_repositories: HashSet::default(),
                 git_work: Task::ready(()),
                 followed_turn: None,
@@ -5494,52 +5494,6 @@ impl AgentsWindow {
         self.follow_turn(id, cx);
         self.watch_usage_of_live_sessions(cx);
         self.schedule_hibernation(cx);
-    }
-
-    /// Reads the checkout again when its head moves, whoever moves it: a subagent, the user in a
-    /// terminal or an editor.
-    fn watch_head(&self, id: ThreadId, directory: PathBuf, cx: &mut Context<Self>) -> Task<()> {
-        let fs = self.app_state.fs.clone();
-        let git_binary = self.services.git_binary.clone();
-        cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_spawn({
-                    let fs = fs.clone();
-                    async move {
-                        worktree::repository_for_folder(
-                            fs.as_ref(),
-                            &directory,
-                            git_binary.as_deref(),
-                        )
-                        .await
-                    }
-                })
-                .await;
-            let Some(found) = found.log_err().flatten() else {
-                return;
-            };
-            use futures::StreamExt as _;
-            // The system reports events under resolved paths only.
-            let git_directory = found.repository.path();
-            let git_directory = fs
-                .canonicalize(&git_directory)
-                .await
-                .log_err()
-                .unwrap_or(git_directory);
-            let (mut events, _watcher) = fs.watch(&git_directory, HEAD_WATCH_LATENCY).await;
-            while let Some(events) = events.next().await {
-                let is_head_moved = events
-                    .iter()
-                    .any(|event| event.path.file_name().is_some_and(|name| name == "HEAD"));
-                if is_head_moved
-                    && this
-                        .update(cx, |this, cx| this.read_checkout(id, CHECKOUT_MAX_AGE, cx))
-                        .is_err()
-                {
-                    break;
-                }
-            }
-        })
     }
 
     fn read_checkout(&mut self, id: ThreadId, min_age: Duration, cx: &mut Context<Self>) {
@@ -5972,14 +5926,14 @@ impl AgentsWindow {
         composer_area.update(cx, |composer_area, cx| {
             composer_area.set_working_folder(working.clone(), cx)
         });
-        let head_watch = is_other_folder.then(|| match folder {
-            Some(folder) => self.watch_head(id, folder, cx),
+        let checkout_watch = is_other_folder.then(|| match folder {
+            Some(folder) => self.watch_checkout(id, folder, cx),
             None => Task::ready(()),
         });
         if let Some(session) = self.session_mut(id) {
             session.working = working;
-            if let Some(head_watch) = head_watch {
-                session._working_head_watch = head_watch;
+            if let Some(checkout_watch) = checkout_watch {
+                session._working_checkout_watch = checkout_watch;
             }
         }
         self.sync_changed_session(id, cx);
@@ -6562,7 +6516,6 @@ impl AgentsWindow {
                 )
                 .aria_label(harness.name())
                 .tab_index(1isize)
-                .focus_ring()
                 .when(missing, |this| {
                     this.tooltip(Tooltip::text(format!(
                         "{} is not installed. Install it with: {}",
@@ -6628,8 +6581,7 @@ impl AgentsWindow {
                             .label_size(LabelSize::Default)
                             .color(Color::Default)
                             .truncate(true)
-                            .tab_index(3isize)
-                            .focus_ring(),
+                            .tab_index(3isize),
                         Tooltip::text(tooltip),
                     ),
             )
@@ -6673,7 +6625,6 @@ impl AgentsWindow {
                                 .color(Color::Muted)
                                 .truncate(true)
                                 .tab_index(4isize)
-                                .focus_ring()
                                 .end_icon(
                                     Icon::new(IconName::ChevronDown)
                                         .size(IconSize::XSmall)
@@ -6699,7 +6650,7 @@ impl AgentsWindow {
             .selected_folder
             .as_ref()
             .map(|folder| folder.to_string_lossy().to_string().into())
-            .unwrap_or_else(|| "The folder the agent works in".into());
+            .unwrap_or_else(|| SharedString::new_static("The folder the agent works in"));
         let mut folders = self.folders.clone();
         for folder in self.session_folders(cx) {
             if !folders.contains(&folder) {
@@ -6719,7 +6670,6 @@ impl AgentsWindow {
                 )
                 .style(ButtonStyle::Subtle)
                 .tab_index(5isize)
-                .focus_ring()
                 .label_size(LabelSize::Small)
                 .color(Color::Placeholder)
                 .start_icon(
@@ -6802,7 +6752,6 @@ impl AgentsWindow {
                     .style(ButtonStyle::Subtle)
                     .truncate(true)
                     .tab_index(6isize)
-                    .focus_ring()
                     .label_size(LabelSize::Small)
                     .color(Color::Placeholder)
                     .start_icon(
@@ -6919,7 +6868,6 @@ impl AgentsWindow {
             )
             .disabled(starting)
             .tab_index(2isize)
-            .focus_ring()
             .aria_label(if starting { "Starting…" } else { "Start" })
             .when(starting, |this| this.tooltip(Tooltip::text("Starting…")))
             .when(!starting, |this| {
