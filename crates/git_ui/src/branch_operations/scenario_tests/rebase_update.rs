@@ -3,6 +3,7 @@ use super::*;
 
 const WORK_IN_PROGRESS: &str = "work in progress\n";
 const CONFLICTS_LEFT_OPEN: &str = "There are pending unresolved conflicts.Then you may continue rebase.\nYou also may abort rebase to restore the original branch and stop rebasing.";
+const CONFLICTS_STILL_OPEN: &str = "Then you may continue rebase.\nYou also may abort rebase to restore the original branch and stop rebasing.";
 
 /// `main` has an uncommitted change in `notes.txt` and a commit that conflicts with its remote.
 async fn conflicting_update_with_local_changes(cx: &mut TestAppContext) -> (GitFixture, PathBuf) {
@@ -36,6 +37,21 @@ async fn an_update_stopped_by_conflicts_says_where_the_local_changes_are(cx: &mu
     assert_ne!(stashes(&root).await, "");
 }
 
+async fn finish_resolving(fixture: &mut GitFixture) {
+    accept_every_conflict(fixture, Side::Left).await;
+    open_conflicts(fixture)
+        .expect("the dialog is open")
+        .accept_and_finish();
+}
+
+async fn assert_updated_with_local_changes(root: &Path) {
+    assert!(!root.join(".git/rebase-merge").exists());
+    assert_eq!(read_file(root.join("notes.txt")), WORK_IN_PROGRESS);
+    assert_eq!(stashes(root).await, "");
+    assert_eq!(tip(root, "HEAD~1").await, tip(root, "origin/main").await);
+    assert_eq!(read_file(root.join("file.txt")), FIRST_LINE_OTHER);
+}
+
 #[gpui::test]
 async fn finishing_an_update_from_its_notification_restores_the_local_changes(
     cx: &mut TestAppContext,
@@ -43,40 +59,50 @@ async fn finishing_an_update_from_its_notification_restores_the_local_changes(
     let (mut fixture, root) = conflicting_update_with_local_changes(cx).await;
 
     fixture.click_action(CONFLICTS_LEFT_OPEN, "Resolve…");
-    accept_every_conflict(&mut fixture, Side::Left).await;
-    close_conflicts(&mut fixture).await;
+    finish_resolving(&mut fixture).await;
     fixture
         .wait_for("the rebase to finish", |_| {
             !root.join(".git/rebase-merge").exists()
         })
         .await;
-    fixture
-        .wait_for("the local changes to return", |_| {
-            read_file(root.join("notes.txt")) == WORK_IN_PROGRESS
-        })
-        .await;
     reported(&mut fixture, "Updated main from origin/main").await;
 
-    assert_eq!(stashes(&root).await, "");
-    assert_eq!(tip(&root, "HEAD~1").await, tip(&root, "origin/main").await);
-    assert_eq!(read_file(root.join("file.txt")), FIRST_LINE_OTHER);
+    assert_updated_with_local_changes(&root).await;
 }
 
 #[gpui::test]
-async fn closing_the_conflicts_again_still_offers_to_resolve_them(cx: &mut TestAppContext) {
+async fn resolving_an_update_at_the_second_attempt_restores_the_local_changes(
+    cx: &mut TestAppContext,
+) {
     let (mut fixture, root) = conflicting_update_with_local_changes(cx).await;
 
     fixture.click_action(CONFLICTS_LEFT_OPEN, "Resolve…");
     close_conflicts(&mut fixture).await;
-    git_jobs_finished(&mut fixture).await;
-    reported(&mut fixture, CONFLICTS_LEFT_OPEN).await;
+    reported(&mut fixture, "Pending Unresolved conflicts").await;
+    fixture.click_action(CONFLICTS_STILL_OPEN, "Resolve…");
+    finish_resolving(&mut fixture).await;
+    reported(&mut fixture, "Updated main from origin/main").await;
+
+    assert_updated_with_local_changes(&root).await;
+}
+
+#[gpui::test]
+async fn closing_a_resolved_update_leaves_the_rebase_to_continue(cx: &mut TestAppContext) {
+    let (mut fixture, root) = conflicting_update_with_local_changes(cx).await;
+
     fixture.click_action(CONFLICTS_LEFT_OPEN, "Resolve…");
     accept_every_conflict(&mut fixture, Side::Left).await;
     close_conflicts(&mut fixture).await;
-    reported(&mut fixture, "Updated main from origin/main").await;
+    git_jobs_finished(&mut fixture).await;
+    assert!(root.join(".git/rebase-merge").exists());
+    assert_ne!(stashes(&root).await, "");
 
-    assert_eq!(read_file(root.join("notes.txt")), WORK_IN_PROGRESS);
-    assert_eq!(stashes(&root).await, "");
+    fixture.start(|context, window, cx| {
+        run_ongoing_action(context, OngoingOperationAction::ContinueRebase, window, cx)
+    });
+    reported(&mut fixture, "Rebase successful").await;
+
+    assert_updated_with_local_changes(&root).await;
 }
 
 #[gpui::test]
