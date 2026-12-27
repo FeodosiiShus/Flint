@@ -1336,7 +1336,7 @@ mod test {
         impl LeakDetector {
             #[inline(never)]
             fn handle_created() -> backtrace::Backtrace {
-                backtrace::Backtrace::new_unresolved()
+                std::hint::black_box(backtrace::Backtrace::new_unresolved())
             }
         }
 
