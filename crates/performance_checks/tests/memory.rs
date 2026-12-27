@@ -12,40 +12,7 @@ const STEPS_OF_AGENT: usize = 20;
 /// two minutes after the session is gone, which is longer than this check runs.
 const TIMERS_OF_SESSION_BYTES: i64 = 512;
 
-fn has_to_fail(name: &str, check: impl FnOnce() + std::panic::UnwindSafe) -> bool {
-    println!("== {name}");
-    let failed = std::panic::catch_unwind(check).is_err();
-    println!("== {name}: {}", if failed { "red" } else { "GREEN" });
-    failed
-}
-
 fn main() {
-    let results = [
-        has_to_fail("a timer of 5 seconds", || {
-            let mut editor = ClosedEditor::with_file(100);
-            editor.arm_timer(5, false);
-            editor.wait_for_timers();
-        }),
-        has_to_fail("a timer of 1 second that is armed again and again", || {
-            let mut editor = ClosedEditor::with_file(100);
-            editor.arm_timer(1, true);
-            editor.wait_for_timers();
-        }),
-        has_to_fail("a closed editor that is still held", || {
-            let (mut editor, held) = ClosedEditor::with_file(100).hold_an_editor();
-            editor.wait_for_timers();
-            drop(held);
-        }),
-    ];
-    println!("control: an editor that is closed normally");
-    let mut editor = open_and_close(ClosedEditor::with_file(100));
-    editor.wait_for_timers();
-    println!("control: passed");
-    panic!("temporary commit, the cases that have to fail did: {results:?}");
-}
-
-#[allow(dead_code)]
-fn measured() {
     let growth = [
         (
             "file",
