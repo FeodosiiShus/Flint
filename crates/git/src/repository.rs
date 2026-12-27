@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 16492 lines")
+    expect(file_too_long, reason = "at most 16450 lines")
 )]
 use crate::commit::{CommitDiffObject, CommitDiffObjectKind, parse_git_diff_raw};
 use crate::console::{GitConsoleRecorder, GitConsoleSink};
@@ -47,6 +47,7 @@ use util::{ResultExt, paths};
 use uuid::Uuid;
 
 mod forced_checkout;
+mod line_stats;
 pub use askpass::{AskPassDelegate, AskPassResult, AskPassSession};
 pub use forced_checkout::{DiscardedChanges, ForcedCheckout};
 
@@ -5704,50 +5705,7 @@ impl GitRepository for RealGitRepository {
         let git_binary = self.git_binary_in_worktree();
 
         self.executor
-            .spawn(async move {
-                let git_binary = git_binary?;
-                let base = match diff {
-                    DiffStatType::IndexToWorktree => None,
-                    DiffStatType::HeadToIndex | DiffStatType::HeadToWorktree => {
-                        Some(match resolve_commit(&git_binary, "HEAD").await? {
-                            Some(commit) => commit,
-                            None => empty_tree_oid(&git_binary).await?,
-                        })
-                    }
-                };
-                let mut args: Vec<String> = vec![
-                    "diff".into(),
-                    "--numstat".into(),
-                    "--diff-algorithm=histogram".into(),
-                    "--no-renames".into(),
-                    "--no-ext-diff".into(),
-                    "--no-textconv".into(),
-                    "--no-color".into(),
-                    "-z".into(),
-                ];
-                match diff {
-                    DiffStatType::HeadToIndex => {
-                        args.push("--cached".into());
-                        args.extend(base);
-                    }
-                    DiffStatType::HeadToWorktree => args.extend(base),
-                    DiffStatType::IndexToWorktree => {}
-                }
-                if !path_prefixes.is_empty() {
-                    args.push("--".into());
-                    args.extend(
-                        path_prefixes
-                            .iter()
-                            .map(|p| p.as_std_path().to_string_lossy().into_owned()),
-                    );
-                }
-                let mut command = git_binary.build_stable_command(&args);
-                command.env(LITERAL_PATHSPECS_ENV, "1");
-                command.envs(crate::DIFF_WITHOUT_INDEX_LOCK);
-                let output = ensure_git_success(command.output().await?)?;
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                Ok(crate::status::parse_numstat(&stdout))
-            })
+            .spawn(async move { line_stats::diff_stat(&git_binary?, diff, &path_prefixes).await })
             .boxed()
     }
 
