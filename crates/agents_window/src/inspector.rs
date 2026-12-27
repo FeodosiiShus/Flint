@@ -1,6 +1,6 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2309 lines")
+    expect(file_too_long, reason = "at most 2238 lines")
 )]
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -230,8 +230,8 @@ pub struct Inspector {
     /// The diffs drawn so far, ready to draw again.
     prepared_diffs: HashMap<PathBuf, Rc<PreparedDiff>>,
     tree_scroll: UniformListScrollHandle,
-    /// Whether the user last asked to show the tree or to hide it.
-    tree_shown_by_choice: Option<bool>,
+    /// Whether the user asked for the tree since the panel was opened.
+    tree_requested: bool,
     placed_width: Option<Pixels>,
     covers_conversation: bool,
     /// The lines of the tree, until something they are made of changes.
@@ -308,7 +308,7 @@ impl Inspector {
             text_metrics: None,
             prepared_diffs: HashMap::default(),
             tree_scroll: UniformListScrollHandle::new(),
-            tree_shown_by_choice: None,
+            tree_requested: false,
             placed_width: None,
             covers_conversation: false,
             tree_rows: None,
@@ -388,22 +388,18 @@ impl Inspector {
         prepared
     }
 
-    pub(crate) fn request_tree(
-        &mut self,
-        requested: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.tree_shown_by_choice = Some(requested);
-        if !self.shows_tree(window) {
-            self.keep_focus_of(&self.filter_editor.focus_handle(cx), window, cx);
-        }
+    pub(crate) fn request_tree(&mut self, cx: &mut Context<Self>) {
+        self.tree_requested = true;
         cx.notify();
     }
 
-    pub(crate) fn shows_tree(&self, window: &Window) -> bool {
-        self.tree_shown_by_choice
-            .unwrap_or_else(|| self.width(window) >= px(TREE_VISIBLE_MIN_WIDTH))
+    pub(crate) fn forget_tree_request(&mut self) {
+        self.tree_requested = false;
+    }
+
+    /// Whether a panel of `width` shows the tree.
+    pub(crate) fn shows_tree(&self, width: Pixels) -> bool {
+        self.tree_requested || width >= px(TREE_VISIBLE_MIN_WIDTH)
     }
 
     pub(crate) fn place(
@@ -444,7 +440,7 @@ impl Inspector {
     }
 
     fn find_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_tree(true, window, cx);
+        self.request_tree(cx);
         self.filter_editor.focus_handle(cx).focus(window, cx);
     }
 
@@ -1831,7 +1827,7 @@ impl Render for Inspector {
         }
         self.loading.set_loading(self.is_loading(), cx);
         let width = self.width(window);
-        let show_tree = self.shows_tree(window);
+        let show_tree = self.shows_tree(width);
         let shown_file = match &self.shown_before {
             Some(before) if !self.loading.placeholder_visible() => before,
             Some(_) | None => &self.active_file,

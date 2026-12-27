@@ -41,6 +41,10 @@ pub(super) fn size(key: u64, cx: &App) -> Option<Size<f32>> {
     cx.try_global::<Remembered>()?.sizes.get(&key).copied()
 }
 
+pub(super) fn remember_size(key: u64, shown: Size<f32>, cx: &mut App) {
+    cx.default_global::<Remembered>().sizes.insert(key, shown);
+}
+
 /// Whether the cache holds `frame`, and so keeps its place on the graphics card.
 pub(super) fn keeps(key: u64, frame: &Arc<RenderImage>, cx: &App) -> bool {
     recall(key, cx)

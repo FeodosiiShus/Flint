@@ -4,10 +4,12 @@
     expect(file_too_long, reason = "at most 8036 lines")
 )]
 mod child_order;
+mod git_dir_spelling;
 mod ignore;
 mod worktree_settings;
 
 use child_order::swap_to_front;
+use git_dir_spelling::{discover_git_paths, git_dir_as_known, through_root};
 
 use ::ignore::gitignore::{Gitignore, GitignoreBuilder};
 use anyhow::{Context as _, Result, anyhow};
@@ -5352,6 +5354,9 @@ impl BackgroundScanner {
 
             for (ix, event) in events.iter().enumerate() {
                 let abs_path = SanitizedPath::new(&event.path);
+                let as_opened = |path: &Path| {
+                    through_root(path, root_path.as_path(), root_canonical_path.as_path())
+                };
 
                 let mut dot_git_paths = None;
 
@@ -5379,6 +5384,10 @@ impl BackgroundScanner {
                 }
 
                 if let Some((dot_git_abs_path, path_in_git_dir)) = dot_git_paths {
+                    let spelled = as_opened(&dot_git_abs_path);
+                    let repositories = snapshot.git_repositories.values();
+                    let dot_git_abs_path =
+                        git_dir_as_known(repositories, dot_git_abs_path, spelled);
                     let is_ignored = skipped_file_names_in_dot_git.iter().any(|skipped| {
                         path_in_git_dir
                             .file_name()
@@ -5452,6 +5461,8 @@ impl BackgroundScanner {
                 // directories. Reload the git state of every repository with a git
                 // directory under the rescanned path, since changes there may have
                 // gone unseen.
+                let abs_path_as_opened = as_opened(abs_path.as_path());
+                let spellings = [Some(abs_path.as_path()), abs_path_as_opened.as_deref()];
                 if self.track_git_repositories && matches!(event.kind, Some(PathEventKind::Rescan))
                 {
                     for repository in snapshot.git_repositories.values() {
@@ -5461,7 +5472,10 @@ impl BackgroundScanner {
                             &repository.repository_dir_abs_path,
                         ]
                         .iter()
-                        .any(|git_dir_abs_path| git_dir_abs_path.starts_with(abs_path.as_path()));
+                        .any(|git_dir_abs_path| {
+                            let under = |path| git_dir_abs_path.starts_with(path);
+                            spellings.into_iter().flatten().any(under)
+                        });
                         let dot_git_abs_path = repository.dot_git_abs_path.to_path_buf();
                         if affected_by_rescan && !dot_git_abs_paths.contains(&dot_git_abs_path) {
                             log::debug!(
@@ -5478,7 +5492,8 @@ impl BackgroundScanner {
                         .ends_with(Path::new(DOT_GIT).join(REPO_EXCLUDE))
                 {
                     if let Some(repository) = snapshot.git_repositories.values().find(|repo| {
-                        repo.common_dir_abs_path.join(REPO_EXCLUDE) == abs_path.as_path()
+                        let exclude = repo.common_dir_abs_path.join(REPO_EXCLUDE);
+                        spellings.contains(&Some(exclude.as_path()))
                     }) {
                         work_dirs_needing_exclude_update
                             .push(repository.work_directory_abs_path.clone());
@@ -7693,35 +7708,6 @@ async fn discover_root_repo_metadata(
     let (repository_dir, common_dir) = discover_git_paths(&dot_git_path, fs).await;
     let is_linked_worktree = repository_dir != common_dir;
     Some((common_dir, is_linked_worktree))
-}
-
-async fn discover_git_paths(dot_git_abs_path: &Arc<Path>, fs: &dyn Fs) -> (Arc<Path>, Arc<Path>) {
-    let mut repository_dir_abs_path = dot_git_abs_path.clone();
-    let mut common_dir_abs_path = dot_git_abs_path.clone();
-
-    if let Some(path) = fs
-        .load(dot_git_abs_path)
-        .await
-        .ok()
-        .as_ref()
-        .and_then(|contents| parse_gitfile(contents).log_err())
-    {
-        let path = resolve_gitfile_path(dot_git_abs_path, path);
-        if let Some(path) = fs.canonicalize(&path).await.log_err() {
-            repository_dir_abs_path = Path::new(&path).into();
-            common_dir_abs_path = repository_dir_abs_path.clone();
-
-            if let Some(commondir_contents) = fs.load(&path.join("commondir")).await.ok()
-                && let Some(commondir_path) = fs
-                    .canonicalize(&resolve_commondir_path(&path, &commondir_contents))
-                    .await
-                    .log_err()
-            {
-                common_dir_abs_path = commondir_path.as_path().into();
-            }
-        }
-    };
-    (repository_dir_abs_path, common_dir_abs_path)
 }
 
 struct NullWatcher;
