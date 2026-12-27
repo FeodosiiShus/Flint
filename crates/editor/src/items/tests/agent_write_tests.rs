@@ -947,3 +947,30 @@ async fn a_link_to_a_private_file_is_not_written_to_the_history(cx: &mut gpui::T
 
     assert!(history.paths().expect("the paths").is_empty());
 }
+
+#[gpui::test]
+async fn copies_that_could_not_be_removed_are_reported(cx: &mut gpui::TestAppContext) {
+    let (_fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (directory, _history) = keep_history(cx);
+    // Not a directory, so removing it as one fails.
+    std::fs::write(directory.path().join("history"), "a file").expect("written");
+
+    cx.update_global(|store: &mut settings::SettingsStore, cx| {
+        store.update_user_settings(cx, |content| {
+            content.keep_file_history = Some(false);
+        });
+    });
+    cx.run_until_parked();
+
+    let workspace = cx
+        .update(|window, _| window.root::<MultiWorkspace>().flatten())
+        .expect("the window has a workspace");
+    let shown = workspace.read_with(cx, |multi_workspace, cx| {
+        multi_workspace
+            .workspace()
+            .read(cx)
+            .notification_ids()
+            .len()
+    });
+    assert_eq!(shown, 1);
+}
