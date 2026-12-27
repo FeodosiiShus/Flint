@@ -47,6 +47,7 @@ mod prompt_history;
 mod pulse;
 mod row_menu;
 mod session_controls;
+mod side_panel;
 mod steps;
 mod suggestions;
 pub(crate) use suggestions::{Completes, Completion, EarlyKey};

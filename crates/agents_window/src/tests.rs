@@ -4216,7 +4216,7 @@ pub(crate) mod window {
             cx.run_until_parked();
             draw_agents_window(&mut cx);
             assert_eq!(cx.debug_bounds("inspector-tree").is_some(), shown);
-            assert!(cx.debug_bounds("inspector-changes").is_some());
+            assert_eq!(cx.debug_bounds("inspector-changes").is_some(), shown);
         }
         let tree = cx
             .debug_bounds("inspector-tree")
