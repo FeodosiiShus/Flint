@@ -2052,7 +2052,6 @@ async fn a_rebase_conflict_in_a_linked_worktree_is_resolved_and_continued_there(
     let start = RebaseAction::Start {
         upstream: "main".to_string(),
         branch: None,
-        fork_point: false,
     };
 
     let outcome = repository.rebase(start, environment()).await.unwrap();
@@ -2110,7 +2109,6 @@ async fn rebasing_onto_a_branch_that_shares_its_name_with_a_tag_uses_the_branch(
             RebaseAction::Start {
                 upstream: "release".to_string(),
                 branch: None,
-                fork_point: false,
             },
             environment(),
         )

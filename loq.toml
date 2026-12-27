@@ -432,7 +432,7 @@ max_lines = 6636
 
 [[rules]]
 path = "crates/fs/src/fake_git_repo.rs"
-max_lines = 4391
+max_lines = 4387
 
 [[rules]]
 path = "crates/fs/src/fs.rs"
@@ -444,7 +444,7 @@ max_lines = 2850
 
 [[rules]]
 path = "crates/fs/tests/integration/fake_git_repo_tests.rs"
-max_lines = 2475
+max_lines = 2468
 
 [[rules]]
 path = "crates/fs/tests/integration/fs_tests.rs"
@@ -452,7 +452,7 @@ max_lines = 3479
 
 [[rules]]
 path = "crates/git/src/repository.rs"
-max_lines = 16386
+max_lines = 16374
 
 [[rules]]
 path = "crates/git/src/repository/extra_tests.rs"
@@ -460,7 +460,7 @@ max_lines = 3171
 
 [[rules]]
 path = "crates/git/src/repository/scenario_tests.rs"
-max_lines = 3043
+max_lines = 3041
 
 [[rules]]
 path = "crates/git_ui/src/branch_diff.rs"
@@ -468,7 +468,7 @@ max_lines = 1199
 
 [[rules]]
 path = "crates/git_ui/src/branch_operations/checkout.rs"
-max_lines = 1775
+max_lines = 1774
 
 [[rules]]
 path = "crates/git_ui/src/branch_operations/integrate.rs"
@@ -1036,7 +1036,7 @@ max_lines = 3303
 
 [[rules]]
 path = "crates/project/tests/integration/git_operations.rs"
-max_lines = 4210
+max_lines = 4208
 
 [[rules]]
 path = "crates/project/tests/integration/git_store.rs"

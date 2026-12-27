@@ -467,7 +467,6 @@ pub(super) async fn start_rebase(
     let action = RebaseAction::Start {
         upstream,
         branch: None,
-        fork_point: report.update.is_some(),
     };
     match rebase_once(context, action, cx).await {
         Ok(outcome) => finish_rebase(context, &report, outcome, cx).await,
