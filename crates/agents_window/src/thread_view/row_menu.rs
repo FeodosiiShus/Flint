@@ -8,6 +8,7 @@ use ui::{ContextMenu, prelude::*};
 
 use super::{
     file_cards::file_menu,
+    links::link_entries,
     timeline::Timeline,
     tool_body::{ToolLook, ToolSection, tool_sections},
 };
@@ -198,9 +199,7 @@ impl Timeline {
                     copy(selection.to_string(), cx)
                 })
             })
-            .when_some(link, |menu, link| {
-                menu.entry("Copy Link", None, move |_, cx| copy(link.to_string(), cx))
-            })
+            .when_some(link, link_entries)
             .when_some(text, |menu, text| {
                 menu.entry(copy_label, None, move |_, cx| copy(text.clone(), cx))
             })

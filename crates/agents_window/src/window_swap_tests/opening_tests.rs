@@ -90,13 +90,6 @@ async fn app_with_left_session(cx: &mut TestAppContext) -> LeftSession {
     }
 }
 
-/// Presses the shortcut and runs nothing that it leaves for later, such as what waits for the
-/// disk, a program or a clock.
-fn press_and_stop(window: AnyWindowHandle, cx: &mut TestAppContext) {
-    let keystroke = gpui::Keystroke::parse("cmd-i").expect("a keystroke");
-    cx.dispatch_keystroke(window, keystroke);
-}
-
 fn shown_texts(agents: WindowHandle<AgentsWindow>, cx: &mut TestAppContext) -> Vec<String> {
     active_thread(agents, cx).read_with(cx, |thread, _| {
         thread

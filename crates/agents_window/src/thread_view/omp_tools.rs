@@ -1,9 +1,11 @@
 //! omp's tool calls drawn the way its terminal draws them.
 
-use gpui::{AnyElement, FontWeight};
+use std::path::{Path, PathBuf};
+
+use gpui::{AnyElement, FontWeight, WeakEntity};
 use ui::prelude::*;
 
-use super::named;
+use super::{links, named, timeline::Timeline};
 use crate::thread::omp::{Answer, Source, TodoPhase, TodoStatus};
 
 pub(super) fn render_todo(phases: &[TodoPhase], cx: &App) -> AnyElement {
@@ -115,13 +117,20 @@ pub(super) fn render_answers(answers: &[Answer]) -> AnyElement {
         .into_any_element()
 }
 
-pub(super) fn render_sources(prefix: &str, sources: &[Source]) -> AnyElement {
+pub(super) fn render_sources(
+    prefix: &str,
+    sources: &[Source],
+    directory: &Path,
+    timeline: Option<&WeakEntity<Timeline>>,
+) -> AnyElement {
     v_flex()
         .w_full()
         .min_w_0()
         .gap_1()
         .children(sources.iter().enumerate().map(|(index, source)| {
             let url = source.url.clone();
+            let directory = PathBuf::from(directory);
+            let timeline = timeline.cloned();
             let title = if source.title.is_empty() {
                 source.url.clone()
             } else {
@@ -136,7 +145,12 @@ pub(super) fn render_sources(prefix: &str, sources: &[Source]) -> AnyElement {
                 .style(ButtonStyle::Transparent)
                 .label_size(LabelSize::Small)
                 .tooltip(ui::Tooltip::text(url.clone()))
-                .on_click(move |_, _, cx| cx.open_url(&url)),
+                .on_click(move |_, window, cx| match &timeline {
+                    Some(timeline) if links::is_web_page(&url) => {
+                        links::follow(&url, &directory, timeline, window, cx)
+                    }
+                    Some(_) | None => cx.open_url(&url),
+                }),
             )
         }))
         .into_any_element()
