@@ -2762,11 +2762,10 @@ pub(crate) fn handle_lsp_show_document(
 
 #[cfg(test)]
 mod tests {
+    mod agent_write_tests;
+    use super::*;
     use crate::editor_tests::init_test;
     use fs::Fs;
-    use workspace::MultiWorkspace;
-
-    use super::*;
     use fs::MTime;
     use gpui::{App, UpdateGlobal as _, VisualTestContext};
     use language::TestFile;
@@ -2781,6 +2780,7 @@ mod tests {
         paths::PathWithPosition,
         rel_path::{RelPath, rel_path},
     };
+    use workspace::MultiWorkspace;
     use workspace::path_link::{OpenTarget, OpenTargetFoundBy};
 
     #[gpui::test]
