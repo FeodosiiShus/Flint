@@ -1,4 +1,11 @@
-use gpui::SharedString;
+use std::path::PathBuf;
+
+use anyhow::{Result, bail};
+use fs::MTime;
+use gpui::{AsyncWindowContext, Entity, SharedString, WeakEntity};
+use language::{Buffer, DiskState};
+use util::ResultExt as _;
+use workspace::Workspace;
 use workspace::workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError};
 
 use super::UnopenedFile;
@@ -31,6 +38,54 @@ impl WorkspaceError for UnsavedEditsWithoutFile {
 
     fn severity(&self) -> ErrorSeverity {
         ErrorSeverity::Error
+    }
+}
+
+/// A path without a file opens as an empty new buffer, which Save would write there. That is
+/// right for a file that was never saved, which has no modification time.
+pub(super) fn refuse_removed_file(
+    buffer: &Entity<Buffer>,
+    abs_path: PathBuf,
+    mtime: Option<MTime>,
+    workspace: &WeakEntity<Workspace>,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    let is_new = buffer.read_with(cx, |buffer, _| {
+        buffer
+            .file()
+            .is_some_and(|file| file.disk_state() == DiskState::New)
+    });
+    if mtime.is_none() || !is_new {
+        return Ok(());
+    }
+    let message = format!("{} is no longer on disk", abs_path.display());
+    workspace
+        .update(cx, |workspace, cx| {
+            workspace.show_error(RemovedFile { abs_path }, cx)
+        })
+        .log_err();
+    bail!(message)
+}
+
+struct RemovedFile {
+    abs_path: PathBuf,
+}
+
+impl WorkspaceError for RemovedFile {
+    fn primary_message(&self) -> SharedString {
+        "A file was not reopened".into()
+    }
+
+    fn secondary_message(&self) -> Option<SharedString> {
+        Some(format!("{} is no longer on disk.", self.abs_path.display()).into())
+    }
+
+    fn primary_action(&self) -> ErrorAction {
+        ErrorAction::dismiss()
+    }
+
+    fn severity(&self) -> ErrorSeverity {
+        ErrorSeverity::Warning
     }
 }
 

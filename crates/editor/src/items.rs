@@ -4,7 +4,7 @@
 )]
 mod missing_file;
 
-use missing_file::UnsavedEditsWithoutFile;
+use missing_file::{UnsavedEditsWithoutFile, refuse_removed_file};
 
 use crate::{
     ActiveDebugLine, Anchor, Autoscroll, BufferSerialization, Capability, Editor, EditorEvent,
@@ -1345,7 +1345,7 @@ impl SerializableItem for Editor {
                         abs_path: serialized_editor.abs_path,
                         contents: None,
                         language: None,
-                        mtime: None,
+                        mtime: serialized_editor.mtime,
                         saved_digest: None,
                     }
                 }
@@ -1448,7 +1448,11 @@ impl SerializableItem for Editor {
                                 .log_err();
                             buffer
                         }
-                        (buffer, None) => buffer?,
+                        (buffer, None) => {
+                            let buffer = buffer?;
+                            refuse_removed_file(&buffer, abs_path, mtime, &workspace, cx)?;
+                            buffer
+                        }
                     };
 
                     cx.update(|window, cx| {

@@ -368,7 +368,7 @@ max_lines = 3137
 
 [[rules]]
 path = "crates/editor/src/items.rs"
-max_lines = 4008
+max_lines = 3984
 
 [[rules]]
 path = "crates/editor/src/movement.rs"
@@ -480,7 +480,7 @@ max_lines = 1449
 
 [[rules]]
 path = "crates/git_ui/src/branch_operations/operation_tests.rs"
-max_lines = 2574
+max_lines = 2556
 
 [[rules]]
 path = "crates/git_ui/src/branch_operations/push_dialog.rs"
