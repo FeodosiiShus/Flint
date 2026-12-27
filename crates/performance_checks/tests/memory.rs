@@ -17,12 +17,20 @@ fn main() {
         (
             "file",
             0,
-            growth_per_series(ClosedEditor::with_file(2_000), open_and_close),
+            growth_per_series(
+                ClosedEditor::with_file(2_000),
+                open_and_close,
+                ClosedEditor::wait_for_timers,
+            ),
         ),
         (
             "diff",
             0,
-            growth_per_series(ClosedEditor::with_diff(20, 400), open_and_close),
+            growth_per_series(
+                ClosedEditor::with_diff(20, 400),
+                open_and_close,
+                ClosedEditor::wait_for_timers,
+            ),
         ),
         (
             "agent session",
@@ -30,6 +38,7 @@ fn main() {
             growth_per_series(
                 OpenAgents::with_conversation(STEPS_OF_AGENT),
                 start_and_delete_session,
+                |_| (),
             ),
         ),
     ];
@@ -46,12 +55,24 @@ fn main() {
     }
 }
 
-fn growth_per_series<State>(state: State, round: fn(State) -> State) -> [i64; SERIES] {
+/// `finish` runs before the memory is read. What is only kept for a limited time would otherwise
+/// count as growth on a machine that is faster than that time.
+fn growth_per_series<State>(
+    mut state: State,
+    round: fn(State) -> State,
+    finish: fn(&mut State),
+) -> [i64; SERIES] {
     let run = |state, rounds| (0..rounds).fold(state, |state, _| round(state));
-    let mut state = Some(run(state, WARM_UP_ROUNDS));
+    state = run(state, WARM_UP_ROUNDS);
+    finish(&mut state);
+    let mut state = Some(state);
     std::array::from_fn(|_| {
         let before = live_bytes();
-        state = state.take().map(|state| run(state, ROUNDS_PER_SERIES));
+        state = state.take().map(|state| {
+            let mut state = run(state, ROUNDS_PER_SERIES);
+            finish(&mut state);
+            state
+        });
         live_bytes() - before
     })
 }
