@@ -71,7 +71,7 @@ use activity::{
 pub(crate) use agent_file::HASHED_FILES;
 use agent_file::files_of;
 pub use agent_file::{AgentFile, FileKind, FileSource};
-pub use agent_image::{AgentImage, decode_picture};
+pub use agent_image::{AgentImage, decode_picture, size_in};
 use child_sessions::ChildSessions;
 use mentions::MentionDelivery;
 use message_queue::{MessageQueue, UserMessage};
