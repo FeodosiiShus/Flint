@@ -26,8 +26,8 @@ use util::ResultExt as _;
 use edit_diffs::{kiro_call_content, kiro_edit_tool_update, sent_diff};
 
 use super::{
-    AgentThread, ComputedDiff, OptionCategory, OptionChoice, SessionChange, SlashCommand,
-    ThreadEntry, ThreadEvent, ThreadOption, ToolEntry, ToolFailure,
+    AgentThread, OptionCategory, OptionChoice, SessionChange, SlashCommand, ThreadEntry,
+    ThreadEvent, ThreadOption, ToolEntry, ToolFailure,
     activity::{Loading, LoadingEnd, SentMessage},
     elicitation::ElicitationResponse,
     message_queue::UserMessage,
