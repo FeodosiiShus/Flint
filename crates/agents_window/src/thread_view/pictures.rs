@@ -12,7 +12,6 @@ use image::{DynamicImage, Frame};
 use ui::prelude::*;
 use util::ResultExt as _;
 
-use super::picture_viewer::{ViewedPicture, viewable};
 use crate::{
     design::{THUMBNAIL_HEIGHT, THUMBNAIL_MAX_WIDTH},
     thread::{AgentImage, decode_picture},
@@ -231,7 +230,6 @@ impl RenderOnce for Thumbnail {
 
 /// Draws pictures below each other; `prefix` tells them from those of every other row.
 pub(super) fn render_pictures(prefix: &str, images: &[AgentImage]) -> AnyElement {
-    let pictures: Arc<[ViewedPicture]> = images.iter().cloned().map(ViewedPicture::Agent).collect();
     v_flex()
         .w_full()
         .min_w_0()
@@ -240,17 +238,11 @@ pub(super) fn render_pictures(prefix: &str, images: &[AgentImage]) -> AnyElement
         .children(images.iter().enumerate().map(|(index, image)| {
             let selector = format!("{prefix}-picture-{index}");
             match image.size() {
-                Some(size) => viewable(
-                    format!("view-{selector}"),
-                    pictures.clone(),
-                    index,
-                    Picture {
-                        selector: selector.into(),
-                        image: image.clone(),
-                        size: shown_size(size),
-                    },
-                )
-                .max_w_full()
+                Some(size) => Picture {
+                    selector: selector.into(),
+                    image: image.clone(),
+                    size: shown_size(size),
+                }
                 .into_any_element(),
                 None => unreadable(&selector),
             }

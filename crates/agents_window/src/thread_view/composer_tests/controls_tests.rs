@@ -4,7 +4,7 @@
     expect(file_too_long, reason = "at most 6375 lines")
 )]
 
-mod wide_panel;
+mod review_focus;
 use std::collections::HashMap;
 
 use agent_client_protocol_schema::v1::PermissionOptionId;
@@ -6347,22 +6347,6 @@ async fn closing_a_file_keeps_the_keyboard_in_the_review_panel(cx: &mut TestAppC
         !has_bounds(cx, "inspector-tree-a.rs"),
         "the filter still has the keyboard"
     );
-}
-
-#[gpui::test]
-async fn closing_the_panel_from_its_filter_gives_the_keyboard_back(cx: &mut TestAppContext) {
-    let (view, cx) = open_review(1000., cx).await;
-    assert!(!has_bounds(cx, "inspector-filter"));
-    click_at(cx, "inspector-find-file");
-    draw(cx);
-    assert_bounds(cx, "inspector-filter");
-    view.update_in(cx, |view, window, cx| view.browse_files(window, cx));
-    settle_motion(cx);
-    assert!(view.read_with(cx, |view, _| view.review_panel().is_none()));
-    cx.simulate_input("typed");
-    assert_eq!(composer_text(&view, cx), "typed");
-    cx.simulate_keystrokes("cmd-shift-r");
-    assert!(view.read_with(cx, |view, _| view.review_panel().is_some()));
 }
 
 fn send_now(cx: &mut VisualTestContext, row: &str) {

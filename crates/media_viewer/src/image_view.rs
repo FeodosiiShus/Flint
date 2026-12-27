@@ -1,11 +1,7 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::path::{Path, PathBuf};
 
 use gpui::{
-    Entity, EntityId, EventEmitter, FocusHandle, Focusable, Image, MouseButton, ObjectFit,
-    Subscription, Task, img,
+    Entity, EntityId, EventEmitter, FocusHandle, Focusable, ObjectFit, Subscription, Task, img,
 };
 use project::{ImageItem, Project, image_store::ImageItemEvent};
 use ui::prelude::*;
@@ -22,15 +18,11 @@ enum ImageSource {
     Item(Entity<ImageItem>),
     /// A file that is shown outside of a project.
     File(PathBuf),
-    /// A picture that is in no file, such as a pasted one.
-    Data(Arc<Image>),
 }
 
 pub struct ImageView {
     source: ImageSource,
     focus_handle: FocusHandle,
-    /// Shown over something else, which stays visible beside the picture.
-    is_bare: bool,
     _subscription: Option<Subscription>,
 }
 
@@ -46,7 +38,6 @@ impl ImageView {
         Self {
             source: ImageSource::Item(image),
             focus_handle: cx.focus_handle(),
-            is_bare: false,
             _subscription: Some(subscription),
         }
     }
@@ -55,26 +46,8 @@ impl ImageView {
         Self {
             source: ImageSource::File(path),
             focus_handle: cx.focus_handle(),
-            is_bare: false,
             _subscription: None,
         }
-    }
-
-    pub fn for_image(image: Arc<Image>, cx: &mut Context<Self>) -> Self {
-        Self {
-            source: ImageSource::Data(image),
-            focus_handle: cx.focus_handle(),
-            is_bare: false,
-            _subscription: None,
-        }
-    }
-}
-
-impl ImageView {
-    /// Without the background of an editor tab.
-    pub fn bare(mut self) -> Self {
-        self.is_bare = true;
-        self
     }
 }
 
@@ -91,34 +64,21 @@ impl Render for ImageView {
         let picture = match &self.source {
             ImageSource::Item(image) => img(image.read(cx).image.clone()),
             ImageSource::File(path) => img(path.clone()),
-            ImageSource::Data(image) => img(image.clone()),
         };
         v_flex()
             .size_full()
             .track_focus(&self.focus_handle)
             .key_context("ImageView")
-            .when(!self.is_bare, |this| {
-                this.bg(cx.theme().colors().editor_background)
-            })
+            .bg(cx.theme().colors().editor_background)
             .items_center()
             .justify_center()
             .overflow_hidden()
-            .map(|this| {
-                let preview = picture
+            .child(
+                picture
+                    .size_full()
                     .object_fit(ObjectFit::Contain)
-                    .debug_selector(|| "image-preview".into());
-                if !self.is_bare {
-                    return this.child(preview.size_full());
-                }
-                // No larger than the picture, so that a click beside it is one on what is below.
-                this.child(
-                    div()
-                        .max_w_full()
-                        .max_h_full()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(preview.max_w_full().max_h_full()),
-                )
-            })
+                    .debug_selector(|| "image-preview".into()),
+            )
     }
 }
 
@@ -133,7 +93,6 @@ impl Item for ImageView {
                 crate::file_tab_title(&project_path, image.abs_path(cx), detail, cx)
             }
             ImageSource::File(path) => crate::path_title(path),
-            ImageSource::Data(_) => "Image".into(),
         }
     }
 
@@ -151,7 +110,6 @@ impl Item for ImageView {
                 }
             }
             ImageSource::File(path) => path.display().to_string(),
-            ImageSource::Data(_) => return None,
         };
         Some(tooltip.into())
     }
@@ -210,10 +168,6 @@ impl Item for ImageView {
             ImageSource::File(path) => {
                 let path = path.clone();
                 cx.new(|cx| Self::for_file(path, cx))
-            }
-            ImageSource::Data(image) => {
-                let image = image.clone();
-                cx.new(|cx| Self::for_image(image, cx))
             }
         };
         Task::ready(Some(view))

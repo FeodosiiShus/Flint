@@ -194,13 +194,13 @@ Text in your messages, commands and output can be selected and copied with the m
 
 A file that the agent hands over shows below its answer or step. A picture shows as it is and a video as its first frame, several of them side by side; point at one for its name and size. Anything else is a line with an icon, its name and its size. This covers files the agent's tools send, such as Claude Code's file sending, and pictures, videos, sound, documents and archives that an answer links to or names by path. Links to source files stay plain links.
 
-Click a picture, one you attached or sent too, to see it large over the window: `←` and `→` go through the pictures of that message, and `Esc`, the cross or a click anywhere outside the picture close it. A small picture is not enlarged. `⌥⇧⌘I` shows the pictures attached to the message you are writing. Click a video to open it beside the conversation, where it plays with sound. Other files open in the editor. Right-click a file to open it in the editor, show it in Finder or copy its path. Its line says when a file is gone or can't be read. A file on the web is only opened when you click it.
+Click a picture or a video to open it beside the conversation, where videos play with sound. Other files open in the editor. Right-click a file to open it in the editor, show it in Finder or copy its path. Its line says when a file is gone or can't be read. A file on the web is only opened when you click it.
 
 Limits: videos don't play in the conversation itself, and pictures larger than 32 MB show as a line. A path written as plain text has to start with `/`, `~/`, `./` or `../` to show as a file.
 
 ### Review the changes
 
-`⇧⌘R` opens a panel with the changed files, whole diffs included, and the files of the session's folder. **Browse Files** in the session's header opens the panel with the folder's tree, and closes the panel when the tree is already on screen. `A` stands for an added file, `M` for a changed one and `D` for a deleted one. Open files and folders are read again after each command of the agent, and when you come back to the window, the session or the panel.
+`⇧⌘R` opens a panel with the changed files, whole diffs included, and the files of the session's folder. `A` stands for an added file, `M` for a changed one and `D` for a deleted one. Open files and folders are read again after each command of the agent, and when you come back to the window, the session or the panel.
 
 - To find a file, click the plus sign beside the tabs and type a part of its name or path. `↑` and `↓` choose a file, `Enter` opens it and `Esc` clears the field. Clicking a row chooses it too, and an open search finds files that came or went when the folder is read again. The panel tells you when a search leaves files out: it shows the best 200 matches and stops after 20,000 files and folders.
 - Right-click a changed file, a row of the Files Changed list or a row of the tree to reveal it in Finder or to copy its path. Files can also be opened there, in the panel or in Flint.

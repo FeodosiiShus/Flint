@@ -62,6 +62,7 @@ use ui::{
     ActivityIndicatorKind, AgentThreadStatus, CloseButton, CloseButtonSize, ContextMenu,
     ContextMenuEntry, GLASS_RADIUS_MEDIUM, Indicator, IslandMetrics, PanelEdge, PopoverMenu,
     PopoverMenuHandle, SurfaceMotion, SurfacePresence, ToolbarWidgetColors, Tooltip, prelude::*,
+    utils::TRAFFIC_LIGHT_PADDING,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -99,7 +100,7 @@ use thread_view::attachments::{
 };
 use thread_view::composer::ComposerDraft;
 use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
-use thread_view::{KnownCounts, ThreadView, browse_files_button};
+use thread_view::{KnownCounts, ThreadView};
 use usage::{CommandRunner, SystemCommandRunner, UsageEnvironment, UsageMonitor, UsageSources};
 use worktree::{CheckoutChoice, FolderWorktreeFormBackend, WorktreeEntry};
 
@@ -934,7 +935,6 @@ pub struct AgentsWindow {
     prompt_editor: Entity<Editor>,
     start_prompt: Entity<start_prompt::StartPrompt>,
     prompt_images: Vec<PastedImage>,
-    picture_viewer: Option<thread_view::picture_viewer::OpenPictureViewer>,
     /// Made the first time New worktree is chosen, then kept so its fields survive
     /// switching back and forth.
     worktree_form: Option<Entity<NewWorktreeForm>>,
@@ -1194,7 +1194,6 @@ impl AgentsWindow {
             prompt_editor,
             start_prompt,
             prompt_images: Vec::new(),
-            picture_viewer: None,
             worktree_form: None,
             window_handle: window.window_handle(),
             folder_menu: PopoverMenuHandle::default(),
@@ -6328,7 +6327,7 @@ impl AgentsWindow {
 
     fn render_title_row(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.render_session_title(cx);
-        let actions = self.render_session_actions(window, cx);
+        let actions = self.render_session_actions(cx);
         let sidebar_width = (!self.sidebar_hidden).then(|| self.fitted_sidebar_width(window, cx));
         h_flex()
             .debug_selector(|| "agents-title-row".into())
@@ -6343,7 +6342,7 @@ impl AgentsWindow {
                     .flex_none()
                     .h_full()
                     .items_center()
-                    .pl(design::window_controls_inset(window))
+                    .pl(window_controls_inset(window))
                     .gap_1()
                     .when_some(sidebar_width, |this, width| this.w(width))
                     .child(self.render_toggle_sidebar_button(cx))
@@ -6413,11 +6412,7 @@ impl AgentsWindow {
         )
     }
 
-    fn render_session_actions(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn render_session_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.active_session?;
         // While a session is read, the buttons look as they did, but do nothing: what is on screen
         // is another session.
@@ -6428,8 +6423,6 @@ impl AgentsWindow {
         let changed_files =
             session.map_or(0, |session| session.thread.read(cx).changed_file_count());
         let review_open = session.is_some_and(|session| session.view.read(cx).review_open);
-        let room = self.content_width(window, cx);
-        let files_shown = session.is_some_and(|it| it.view.read(cx).shows_files(room, window, cx));
         let review_label = if changed_files == 0 {
             String::new()
         } else {
@@ -6460,7 +6453,20 @@ impl AgentsWindow {
                             }),
                     ),
                 )
-                .child(browse_files_button(view, files_shown))
+                .child(
+                    div()
+                        .debug_selector(|| "browse-session-files".into())
+                        .child(
+                            IconButton::new("browse-session-files", IconName::FolderOpen)
+                                .icon_size(IconSize::Small)
+                                .tooltip(Tooltip::text("Browse Files"))
+                                .on_click(move |_, window, cx| {
+                                    let Some(view) = &view else { return };
+                                    view.update(cx, |view, cx| view.browse_files(window, cx))
+                                        .ok();
+                                }),
+                        ),
+                )
                 .child(
                     div().debug_selector(|| "open-session-folder".into()).child(
                         IconButton::new("open-session-folder", IconName::ArrowUpRight)
@@ -7437,8 +7443,6 @@ impl Render for AgentsWindow {
         v_flex()
             .key_context(key_context)
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::view_pictures))
-            .on_action(cx.listener(Self::view_attached_images))
             .on_action(cx.listener(Self::start_session))
             .on_action(cx.listener(Self::new_session))
             .on_action(cx.listener(Self::close_session))
@@ -7520,8 +7524,16 @@ impl Render for AgentsWindow {
                 )
                 .with_priority(1)
             }))
-            .children(self.picture_viewer_overlay())
             .children(self.render_open_timer(cx))
+    }
+}
+
+/// Where the contents of the title row start, to keep clear of the window's buttons.
+fn window_controls_inset(window: &Window) -> Pixels {
+    let hides_controls = window.is_fullscreen() || window.is_simple_fullscreen();
+    match PlatformStyle::platform() {
+        PlatformStyle::Mac if !hides_controls => px(TRAFFIC_LIGHT_PADDING),
+        PlatformStyle::Mac | PlatformStyle::Linux | PlatformStyle::Windows => px(8.),
     }
 }
 
