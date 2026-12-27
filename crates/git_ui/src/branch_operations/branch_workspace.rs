@@ -259,8 +259,9 @@ async fn apply(
     Ok(missing)
 }
 
-/// Whether opening `path` would make an empty new buffer, which Save would write there. A tab
-/// that is still open keeps its own content.
+/// Whether `path` has no file left. Opening it would make an empty new buffer, which Save would
+/// write there, or bring back a deleted one that something still holds. A tab that is still open
+/// stays as it is.
 async fn is_removed(
     workspace: &Entity<Workspace>,
     path: &Path,
@@ -284,7 +285,7 @@ async fn is_removed(
     buffer.read_with(cx, |buffer, _| {
         buffer
             .file()
-            .is_some_and(|file| file.disk_state() == DiskState::New)
+            .is_some_and(|file| matches!(file.disk_state(), DiskState::New | DiskState::Deleted))
     })
 }
 
