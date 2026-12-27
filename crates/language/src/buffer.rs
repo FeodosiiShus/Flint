@@ -9,8 +9,6 @@ mod replaced_edits;
 pub use replaced_edits::*;
 pub mod row_chunk;
 
-pub use bracket_ranges::BracketMatch;
-
 pub use crate::{
     CaptureId, Grammar, HighlightId, HighlightMap, Language, LanguageRegistry,
     diagnostic_set::DiagnosticSet, proto,
@@ -30,6 +28,7 @@ use crate::{
     text_diff::text_diff_keeping_rows,
     unified_diff_with_offsets,
 };
+pub use bracket_ranges::BracketMatch;
 
 use anyhow::{Context as _, Result};
 use clock::Lamport;
@@ -1784,6 +1783,7 @@ impl Buffer {
         let mut can_wait = !self.is_dirty();
 
         self.reload_task = Some(cx.spawn(async move |this, cx| {
+            Self::save_written(&this, cx).await;
             let (new_mtime, decoded, digest) = loop {
                 let Some((new_mtime, load_bytes_task, current_text)) =
                     this.update(cx, |this, cx| {

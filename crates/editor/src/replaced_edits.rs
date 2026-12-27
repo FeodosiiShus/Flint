@@ -27,6 +27,8 @@ pub(crate) fn init(cx: &mut App) {
         let history = History::new(directory, edit_history::SIZE_LIMIT);
         language::set_edit_history(Arc::new(history), cx);
     }
+    cx.on_app_quit(|cx| language::edit_history_written(cx))
+        .detach();
     cx.observe_new(|workspace: &mut Workspace, _, cx| {
         cx.observe_global::<language::EditHistoryFailure>(report_failure)
             .detach();

@@ -117,9 +117,10 @@ impl History {
         for directory in read_directory(&self.directory)? {
             if !versions_in(&directory)?.is_empty() {
                 let file = directory.join(PATH_FILE);
-                let path =
-                    fs::read_to_string(&file).with_context(|| format!("reading {file:?}"))?;
-                paths.push(PathBuf::from(path));
+                // One broken entry must not hide the others.
+                if let Ok(path) = fs::read_to_string(&file) {
+                    paths.push(PathBuf::from(path));
+                }
             }
         }
         paths.sort();

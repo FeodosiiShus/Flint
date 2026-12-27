@@ -842,3 +842,24 @@ async fn a_history_that_cannot_be_written_is_reported_and_the_file_is_saved(
     });
     assert_eq!(shown, 1);
 }
+
+#[gpui::test]
+async fn a_save_right_before_quitting_is_in_the_history(cx: &mut gpui::TestAppContext) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    let (_directory, history) = keep_history(cx);
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| project.open_local_buffer(PATH, cx))
+        .await
+        .expect("the file opens");
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "mine ")], None, cx));
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .expect("the file is saved");
+
+    // The app as a whole, since quitting closes the window.
+    gpui::TestAppContext::update(cx, |cx| cx.shutdown());
+
+    assert_eq!(history.paths().expect("the paths").len(), 1);
+}

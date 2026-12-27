@@ -136,3 +136,26 @@ fn the_files_with_versions_are_listed() {
 
     assert_eq!(paths, [PathBuf::from("/a"), PathBuf::from("/b")]);
 }
+
+#[test]
+fn a_write_that_was_cut_off_leaves_the_rest_of_the_history() {
+    let directory = tempfile::tempdir().expect("a directory");
+    let history = history(&directory, SIZE_LIMIT);
+    for path in ["/whole", "/cut"] {
+        history
+            .record(Path::new(path), &texts("", "mine"), at(0))
+            .expect("recorded");
+    }
+    let cut = history.directory_of(Path::new("/cut"));
+    fs::write(cut.join("cut.partial"), b"half").expect("written");
+    fs::write(cut.join(PATH_FILE), [0xff]).expect("written");
+
+    assert_eq!(
+        history.paths().expect("the paths"),
+        [PathBuf::from("/whole")]
+    );
+    assert_eq!(saved_texts(&history, "/cut"), ["mine"]);
+    history
+        .record(Path::new("/whole"), &texts("x", "more"), at(20))
+        .expect("recorded");
+}

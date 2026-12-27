@@ -3,6 +3,7 @@
 
 use super::*;
 use edit_history::History;
+use gpui::{AsyncApp, WeakEntity};
 use std::{path::Path, sync::Arc, time::SystemTime};
 
 /// Merging runs on the main thread.
@@ -15,6 +16,8 @@ pub(super) struct OwnEdits {
     saved: Vec<Saved>,
     /// Whether the file was read again since the last save, which starts a new pair.
     reloaded_since_save: bool,
+    /// The write of the newest save to the history.
+    writing: Option<Write>,
     replaced: Option<ReplacedEdits>,
 }
 
@@ -160,6 +163,25 @@ pub fn edit_history(cx: &App) -> Option<Arc<History>> {
         .map(|recorded| recorded.0.clone())
 }
 
+type Write = Shared<Task<Result<(), String>>>;
+
+/// The writes of the history that may still be running, of closed buffers too.
+#[derive(Default)]
+struct PendingWrites(Vec<Write>);
+
+impl gpui::Global for PendingWrites {}
+
+/// Ends when every save is in the history. Quitting waits for it.
+pub fn edit_history_written(cx: &App) -> impl Future<Output = ()> + use<> {
+    let pending = cx
+        .try_global::<PendingWrites>()
+        .map(|pending| pending.0.clone())
+        .unwrap_or_default();
+    async move {
+        futures::future::join_all(pending).await;
+    }
+}
+
 /// Why the last save could not be written to the history.
 pub struct EditHistoryFailure(pub String);
 
@@ -214,7 +236,7 @@ impl ReplacedEdits {
 
 impl Buffer {
     /// Writes the newest pair to the history, off the main thread. A private file stays in memory.
-    fn record_newest_save(&self, cx: &App) {
+    fn record_newest_save(&mut self, cx: &mut App) {
         let Some(history) = edit_history(cx) else {
             return;
         };
@@ -228,23 +250,49 @@ impl Buffer {
             return;
         }
         let path = file.abs_path(cx);
-        let written = cx.background_executor().spawn(async move {
-            let texts = edit_history::Texts {
-                before: saved.before_edits.to_string(),
-                saved: saved.text.to_string(),
-            };
-            if texts.before == texts.saved {
-                return Ok(());
-            }
-            history.record(&path, &texts, SystemTime::now())
-        });
+        let previous = self.own_edits.writing.take();
+        let written = cx
+            .background_executor()
+            .spawn(async move {
+                // In order, so that an older save never ends up as the newest version.
+                if let Some(previous) = previous {
+                    let _finished: Result<(), String> = previous.await;
+                }
+                let texts = edit_history::Texts {
+                    before: saved.before_edits.to_string(),
+                    saved: saved.text.to_string(),
+                };
+                if texts.before == texts.saved {
+                    return Ok(());
+                }
+                history
+                    .record(&path, &texts, SystemTime::now())
+                    .map_err(|error| format!("{error:#}"))
+            })
+            .shared();
+        self.own_edits.writing = Some(written.clone());
+        let pending = &mut cx.default_global::<PendingWrites>().0;
+        pending.retain(|write| write.peek().is_none());
+        pending.push(written.clone());
         cx.spawn(async move |cx| {
             if let Err(error) = written.await {
-                log::error!("writing the edit history: {error:#}");
-                cx.update(|cx| cx.set_global(EditHistoryFailure(format!("{error:#}"))));
+                log::error!("writing the edit history: {error}");
+                cx.update(|cx| cx.set_global(EditHistoryFailure(error)));
             }
         })
         .detach();
+    }
+
+    /// A reload waits for this, so that the version it replaces is in the history by then. A
+    /// write that fails is reported and holds nothing up.
+    pub(super) async fn save_written(this: &WeakEntity<Self>, cx: &mut AsyncApp) {
+        let writing = this
+            .read_with(cx, |this, _| this.own_edits.writing.clone())
+            .ok()
+            .flatten();
+        if let Some(writing) = writing {
+            let _reported_by_the_writer = writing.await;
+        }
     }
 
     pub fn take_replaced_edits(&mut self) -> Option<ReplacedEdits> {
@@ -256,7 +304,7 @@ impl Buffer {
         self.own_edits.saved.clear();
     }
 
-    pub(super) fn note_save(&mut self, cx: &App) {
+    pub(super) fn note_save(&mut self, cx: &mut App) {
         let now = cx.background_executor().now();
         let text = self.as_rope().clone();
         let before_edits = self
