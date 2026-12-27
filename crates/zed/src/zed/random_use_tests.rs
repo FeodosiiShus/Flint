@@ -18,7 +18,7 @@ use std::{
 };
 
 use editor::Editor;
-use fs::{Fs as _, RemoveOptions, RenameOptions};
+use fs::{RemoveOptions, RenameOptions};
 use gpui::{
     Action, AnyWindowHandle, BorrowAppContext as _, EntityId, Keystroke, Modifiers, MouseButton,
     Task, TestAppContext, VisualTestContext, WindowHandle,
@@ -968,260 +968,308 @@ impl<'a> Usage<'a> {
             }
         }
         self.log.push(format!("{step:?}"));
-        let fs = self.app_state.fs.clone();
         match step {
-            Step::OpenFile(file) => {
-                let Some(window) = self.window() else {
-                    return Ok(());
-                };
-                let roots = self.cx.read(|cx| {
-                    let multi_workspace = window.read(cx).expect("the window is open");
-                    multi_workspace.workspace().read(cx).root_paths(cx)
-                });
-                let shown_project = PROJECTS
-                    .iter()
-                    .position(|project| roots.iter().any(|root| **root == *Path::new(project)));
-                let Some(project) = shown_project else {
-                    self.open_project(window, file / FILES.len());
-                    return Ok(());
-                };
-                let path = file_path(project * FILES.len() + file % FILES.len());
-                self.log.push(format!("  opens {}", path.display()));
-                window
-                    .update(self.cx, |multi_workspace, window, cx| {
-                        multi_workspace.workspace().update(cx, |workspace, cx| {
-                            workspace
-                                .open_abs_path(path, OpenOptions::default(), window, cx)
-                                .detach();
-                        })
-                    })
-                    .ok();
+            Step::OpenFile(file) => self.open_file(file),
+            Step::NewFile => self.dispatch_step(NewFile),
+            Step::ReopenClosedTab => self.dispatch_step(ReopenClosedItem),
+            Step::NextTab => self.dispatch_step(ActivateNextItem::default()),
+            Step::TypeAtStart => self.type_text(Some(Box::new(editor::actions::MoveToBeginning))),
+            Step::TypeAtEnd => self.type_text(Some(Box::new(editor::actions::MoveToEnd))),
+            Step::TypeOnNewLine => self.type_on_new_line(),
+            Step::DeleteLine => self.edit_action(editor::actions::DeleteLine),
+            Step::Undo => self.edit_action(editor::actions::Undo),
+            Step::Redo => self.edit_action(editor::actions::Redo),
+            Step::Save => self.dispatch_step(Save { save_intent: None }),
+            Step::SaveWithoutFormat => self.dispatch_step(SaveWithoutFormat),
+            Step::SaveAs => self.dispatch_step(SaveAs),
+            Step::SaveAll => self.dispatch_step(SaveAll { save_intent: None }),
+            Step::ReloadFromDisk => self.reload_active_file(),
+            Step::CloseTab => self.close_active_tab(),
+            Step::CloseOtherTabs => self.close_other_tabs(),
+            Step::CloseAllTabs => self.close_all_tabs(),
+            Step::SplitRight => self.dispatch_step(SplitRight::default()),
+            Step::SplitDown => self.dispatch_step(SplitDown::default()),
+            Step::JoinPanes => self.dispatch_step(JoinAll),
+            Step::DragTab(from, to) => {
+                self.drag_tab(from, to);
+                Ok(())
             }
-            Step::NewFile => {
-                self.dispatch(NewFile);
-            }
-            Step::ReopenClosedTab => {
-                self.dispatch(ReopenClosedItem);
-            }
-            Step::NextTab => {
-                self.dispatch(ActivateNextItem::default());
-            }
-            Step::TypeAtStart => {
-                self.type_text(Some(Box::new(editor::actions::MoveToBeginning)))?
-            }
-            Step::TypeAtEnd => self.type_text(Some(Box::new(editor::actions::MoveToEnd)))?,
-            Step::TypeOnNewLine => {
-                self.dispatch(editor::actions::MoveToEnd);
-                self.type_text(Some(Box::new(editor::actions::Newline)))?
-            }
-            Step::DeleteLine => self.edit(|this| {
-                this.dispatch(editor::actions::DeleteLine);
-            }),
-            Step::Undo => self.edit(|this| {
-                this.dispatch(editor::actions::Undo);
-            }),
-            Step::Redo => self.edit(|this| {
-                this.dispatch(editor::actions::Redo);
-            }),
-            Step::Save => {
-                self.dispatch(Save { save_intent: None });
-            }
-            Step::SaveWithoutFormat => {
-                self.dispatch(SaveWithoutFormat);
-            }
-            Step::SaveAs => {
-                self.dispatch(SaveAs);
-            }
-            Step::SaveAll => {
-                self.dispatch(SaveAll { save_intent: None });
-            }
-            Step::ReloadFromDisk => {
-                let tabs = self.tabs();
-                if let Some(tab) = tabs.iter().find(|tab| tab.is_active && tab.path.is_some()) {
-                    let files = self.files();
-                    if tab
-                        .path
-                        .as_ref()
-                        .is_some_and(|path| files.contains_key(path))
-                    {
-                        let on_disk = files
-                            .values()
-                            .flat_map(|text| marks(text))
-                            .collect::<BTreeSet<_>>();
-                        let gone = marks(&tab.text)
-                            .difference(&on_disk)
-                            .cloned()
-                            .collect::<Vec<_>>();
-                        self.give_up(Reason::ReloadedByUser, gone);
-                    }
-                    self.dispatch(editor::actions::ReloadFile);
-                }
-            }
-            Step::CloseTab => {
-                self.start_closing(|tab, active| tab.item == active.item);
-                self.dispatch(CloseActiveItem::default());
-            }
-            Step::CloseOtherTabs => {
-                self.start_closing(|tab, active| {
-                    tab.pane == active.pane && tab.item != active.item
-                });
-                self.dispatch(CloseOtherItems::default());
-            }
-            Step::CloseAllTabs => {
-                self.start_closing(|tab, active| tab.pane == active.pane);
-                self.dispatch(CloseAllItems::default());
-            }
-            Step::SplitRight => {
-                self.dispatch(SplitRight::default());
-            }
-            Step::SplitDown => {
-                self.dispatch(SplitDown::default());
-            }
-            Step::JoinPanes => {
-                self.dispatch(JoinAll);
-            }
-            Step::DragTab(from, to) => self.drag_tab(from, to),
-            Step::OpenProject(project) => {
-                if let Some(window) = self.window() {
-                    self.open_project(window, project);
-                }
-            }
-            Step::NextProject => {
-                if let Some(window) = self.window() {
-                    window
-                        .update(self.cx, |multi_workspace, window, cx| {
-                            multi_workspace.cycle_workspace(true, window, cx)
-                        })
-                        .ok();
-                }
-            }
-            Step::CloseProject => {
-                if let Some(window) = self.window() {
-                    self.start_closing_projects(|tab| tab.window == window && tab.is_shown);
-                    self.dispatch(CloseProject);
-                }
-            }
-            Step::OpenWindow(project) => {
-                if workspace_windows(self.cx).len() < 2 {
-                    self.open_in_new_window(PROJECTS[project]).await;
-                }
-            }
-            Step::NextWindow => {
-                let windows = workspace_windows(self.cx);
-                if let Some(active) = self.window()
-                    && let Some(position) = windows.iter().position(|window| *window == active)
-                    && let Some(window) = windows.get((position + 1) % windows.len())
-                {
-                    window
-                        .update(self.cx, |_, window, _| window.activate_window())
-                        .ok();
-                }
-            }
-            Step::CloseWindow => {
-                if let Some(window) = self.window() {
-                    self.start_closing_projects(|tab| tab.window == window);
-                    self.dispatch(CloseWindow);
-                }
-            }
-            Step::SwitchToAnotherApp => {
-                if let Some(window) = self.window() {
-                    VisualTestContext::from_window(window.into(), self.cx).deactivate_window();
-                }
-            }
-            Step::Quit => {
-                self.closing = Some(Closing {
-                    items: self.tabs().iter().map(|tab| tab.item).collect(),
-                    kind: ClosingKind::App,
-                });
-                let windows = workspace_windows(self.cx);
-                self.quitting = Some(self.cx.spawn(async move |mut cx| {
-                    workspace::prepare_windows_to_quit(&windows, &mut cx).await
-                }));
-            }
-            Step::Crash => self.end_and_launch(true).await?,
+            Step::OpenProject(project) => self.open_project_in_active_window(project),
+            Step::NextProject => self.next_project(),
+            Step::CloseProject => self.close_project(),
+            Step::OpenWindow(project) => self.open_window(project).await,
+            Step::NextWindow => self.next_window(),
+            Step::CloseWindow => self.close_window(),
+            Step::SwitchToAnotherApp => self.switch_to_another_app(),
+            Step::Quit => self.quit(),
+            Step::Crash => self.end_and_launch(true).await,
             Step::Wait(milliseconds) => {
                 self.cx
                     .executor()
                     .advance_clock(Duration::from_millis(milliseconds));
+                Ok(())
             }
-            Step::AgentAppends(file) => {
-                let path = file_path(file);
-                let mark = self.new_mark();
-                let mut text = self.files().remove(&path).unwrap_or_default();
-                text.push_str(&format!("{mark}\n"));
-                self.agent_writes(path, text).await;
-            }
-            Step::AgentReplaces(file) => {
-                let mark = self.new_mark();
-                self.agent_writes(file_path(file), format!("{mark}\n"))
-                    .await;
-            }
-            Step::AgentDeletes(file) => {
-                let path = file_path(file);
-                let change = self.cx.executor().spawn(async move {
-                    fs.remove_file(
-                        &path,
-                        RemoveOptions {
-                            ignore_if_not_exists: true,
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                });
-                self.agent(change).await;
-            }
-            Step::AgentRenames(from, to) => {
-                let (from, to) = (file_path(from), file_path(to));
-                if from != to && self.files().contains_key(&from) {
-                    let change = self.cx.executor().spawn(async move {
-                        fs.rename(
-                            &from,
-                            &to,
-                            RenameOptions {
-                                overwrite: true,
-                                create_parents: true,
-                                ..Default::default()
-                            },
-                        )
-                        .await
-                    });
-                    self.agent(change).await;
-                }
-            }
-            Step::AgentDeletesFolder => {
-                let change = self.cx.executor().spawn(async move {
-                    fs.remove_dir(
-                        &Path::new(PROJECTS[0]).join("src"),
-                        RemoveOptions {
-                            recursive: true,
-                            ignore_if_not_exists: true,
-                        },
-                    )
-                    .await
-                });
-                self.agent(change).await;
-            }
-            Step::AgentSwitchesBranch => {
-                let mut head = Vec::new();
-                for (file, name) in FILES.iter().enumerate() {
-                    let text = format!("{}\n", self.new_mark());
-                    self.agent_writes(file_path(file), text.clone()).await;
-                    head.push((*name, text));
-                }
-                let fake_fs = self.app_state.fs.as_fake();
-                let dot_git = Path::new(PROJECTS[0]).join(".git");
-                fake_fs.set_branch_name(&dot_git, Some(format!("branch-{}", self.next_mark)));
-                fake_fs.set_head_and_index_for_repo(&dot_git, &head);
-            }
+            Step::AgentAppends(file) => self.agent_appends(file).await,
+            Step::AgentReplaces(file) => self.agent_replaces(file).await,
+            Step::AgentDeletes(file) => self.agent_deletes(file).await,
+            Step::AgentRenames(from, to) => self.agent_renames(from, to).await,
+            Step::AgentDeletesFolder => self.agent_deletes_folder().await,
+            Step::AgentSwitchesBranch => self.agent_switches_branch().await,
             Step::DelayFileEvents => {
                 self.app_state.fs.as_fake().pause_events();
                 self.file_events_are_delayed = true;
+                Ok(())
             }
             Step::DeliverFileEvents => {
                 self.app_state.fs.as_fake().unpause_events_and_flush();
                 self.file_events_are_delayed = false;
+                Ok(())
             }
         }
+    }
+
+    fn dispatch_step(&mut self, action: impl Action) -> Result<(), String> {
+        self.dispatch(action);
+        Ok(())
+    }
+
+    fn edit_action(&mut self, action: impl Action) -> Result<(), String> {
+        self.edit(|this| {
+            this.dispatch(action);
+        });
+        Ok(())
+    }
+
+    fn open_file(&mut self, file: usize) -> Result<(), String> {
+        let Some(window) = self.window() else {
+            return Ok(());
+        };
+        let roots = self.cx.read(|cx| {
+            let multi_workspace = window.read(cx).expect("the window is open");
+            multi_workspace.workspace().read(cx).root_paths(cx)
+        });
+        let shown_project = PROJECTS
+            .iter()
+            .position(|project| roots.iter().any(|root| **root == *Path::new(project)));
+        let Some(project) = shown_project else {
+            self.open_project(window, file / FILES.len());
+            return Ok(());
+        };
+        let path = file_path(project * FILES.len() + file % FILES.len());
+        self.log.push(format!("  opens {}", path.display()));
+        window
+            .update(self.cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    workspace
+                        .open_abs_path(path, OpenOptions::default(), window, cx)
+                        .detach();
+                })
+            })
+            .ok();
+        Ok(())
+    }
+
+    fn type_on_new_line(&mut self) -> Result<(), String> {
+        self.dispatch(editor::actions::MoveToEnd);
+        self.type_text(Some(Box::new(editor::actions::Newline)))
+    }
+
+    fn reload_active_file(&mut self) -> Result<(), String> {
+        let tabs = self.tabs();
+        if let Some(tab) = tabs.iter().find(|tab| tab.is_active && tab.path.is_some()) {
+            let files = self.files();
+            if tab
+                .path
+                .as_ref()
+                .is_some_and(|path| files.contains_key(path))
+            {
+                let on_disk = files
+                    .values()
+                    .flat_map(|text| marks(text))
+                    .collect::<BTreeSet<_>>();
+                let gone = marks(&tab.text)
+                    .difference(&on_disk)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                self.give_up(Reason::ReloadedByUser, gone);
+            }
+            self.dispatch(editor::actions::ReloadFile);
+        }
+        Ok(())
+    }
+
+    fn close_active_tab(&mut self) -> Result<(), String> {
+        self.start_closing(|tab, active| tab.item == active.item);
+        self.dispatch(CloseActiveItem::default());
+        Ok(())
+    }
+
+    fn close_other_tabs(&mut self) -> Result<(), String> {
+        self.start_closing(|tab, active| tab.pane == active.pane && tab.item != active.item);
+        self.dispatch(CloseOtherItems::default());
+        Ok(())
+    }
+
+    fn close_all_tabs(&mut self) -> Result<(), String> {
+        self.start_closing(|tab, active| tab.pane == active.pane);
+        self.dispatch(CloseAllItems::default());
+        Ok(())
+    }
+
+    fn open_project_in_active_window(&mut self, project: usize) -> Result<(), String> {
+        if let Some(window) = self.window() {
+            self.open_project(window, project);
+        }
+        Ok(())
+    }
+
+    fn next_project(&mut self) -> Result<(), String> {
+        if let Some(window) = self.window() {
+            window
+                .update(self.cx, |multi_workspace, window, cx| {
+                    multi_workspace.cycle_workspace(true, window, cx)
+                })
+                .ok();
+        }
+        Ok(())
+    }
+
+    fn close_project(&mut self) -> Result<(), String> {
+        if let Some(window) = self.window() {
+            self.start_closing_projects(|tab| tab.window == window && tab.is_shown);
+            self.dispatch(CloseProject);
+        }
+        Ok(())
+    }
+
+    async fn open_window(&mut self, project: usize) -> Result<(), String> {
+        if workspace_windows(self.cx).len() < 2 {
+            self.open_in_new_window(PROJECTS[project]).await;
+        }
+        Ok(())
+    }
+
+    fn next_window(&mut self) -> Result<(), String> {
+        let windows = workspace_windows(self.cx);
+        if let Some(active) = self.window()
+            && let Some(position) = windows.iter().position(|window| *window == active)
+            && let Some(window) = windows.get((position + 1) % windows.len())
+        {
+            window
+                .update(self.cx, |_, window, _| window.activate_window())
+                .ok();
+        }
+        Ok(())
+    }
+
+    fn close_window(&mut self) -> Result<(), String> {
+        if let Some(window) = self.window() {
+            self.start_closing_projects(|tab| tab.window == window);
+            self.dispatch(CloseWindow);
+        }
+        Ok(())
+    }
+
+    fn switch_to_another_app(&mut self) -> Result<(), String> {
+        if let Some(window) = self.window() {
+            VisualTestContext::from_window(window.into(), self.cx).deactivate_window();
+        }
+        Ok(())
+    }
+
+    fn quit(&mut self) -> Result<(), String> {
+        self.closing = Some(Closing {
+            items: self.tabs().iter().map(|tab| tab.item).collect(),
+            kind: ClosingKind::App,
+        });
+        let windows = workspace_windows(self.cx);
+        self.quitting = Some(self.cx.spawn(async move |mut cx| {
+            workspace::prepare_windows_to_quit(&windows, &mut cx).await
+        }));
+        Ok(())
+    }
+
+    async fn agent_appends(&mut self, file: usize) -> Result<(), String> {
+        let path = file_path(file);
+        let mark = self.new_mark();
+        let mut text = self.files().remove(&path).unwrap_or_default();
+        text.push_str(&format!("{mark}\n"));
+        self.agent_writes(path, text).await;
+        Ok(())
+    }
+
+    async fn agent_replaces(&mut self, file: usize) -> Result<(), String> {
+        let mark = self.new_mark();
+        self.agent_writes(file_path(file), format!("{mark}\n"))
+            .await;
+        Ok(())
+    }
+
+    async fn agent_deletes(&mut self, file: usize) -> Result<(), String> {
+        let fs = self.app_state.fs.clone();
+        let path = file_path(file);
+        let change = self.cx.executor().spawn(async move {
+            fs.remove_file(
+                &path,
+                RemoveOptions {
+                    ignore_if_not_exists: true,
+                    ..Default::default()
+                },
+            )
+            .await
+        });
+        self.agent(change).await;
+        Ok(())
+    }
+
+    async fn agent_renames(&mut self, from: usize, to: usize) -> Result<(), String> {
+        let fs = self.app_state.fs.clone();
+        let (from, to) = (file_path(from), file_path(to));
+        if from != to && self.files().contains_key(&from) {
+            let change = self.cx.executor().spawn(async move {
+                fs.rename(
+                    &from,
+                    &to,
+                    RenameOptions {
+                        overwrite: true,
+                        create_parents: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+            });
+            self.agent(change).await;
+        }
+        Ok(())
+    }
+
+    async fn agent_deletes_folder(&mut self) -> Result<(), String> {
+        let fs = self.app_state.fs.clone();
+        let change = self.cx.executor().spawn(async move {
+            fs.remove_dir(
+                &Path::new(PROJECTS[0]).join("src"),
+                RemoveOptions {
+                    recursive: true,
+                    ignore_if_not_exists: true,
+                },
+            )
+            .await
+        });
+        self.agent(change).await;
+        Ok(())
+    }
+
+    async fn agent_switches_branch(&mut self) -> Result<(), String> {
+        let mut head = Vec::new();
+        for (file, name) in FILES.iter().enumerate() {
+            let text = format!("{}\n", self.new_mark());
+            self.agent_writes(file_path(file), text.clone()).await;
+            head.push((*name, text));
+        }
+        let fake_fs = self.app_state.fs.as_fake();
+        let dot_git = Path::new(PROJECTS[0]).join(".git");
+        fake_fs.set_branch_name(&dot_git, Some(format!("branch-{}", self.next_mark)));
+        fake_fs.set_head_and_index_for_repo(&dot_git, &head);
         Ok(())
     }
 

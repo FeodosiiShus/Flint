@@ -207,6 +207,12 @@ fn panic_message(payload: Box<dyn Any + Send>) -> String {
     }
 }
 
+fn panic_summary(payload: Box<dyn Any + Send>) -> String {
+    let message = panic_message(payload);
+    let message = message.split("Stack backtrace").next().unwrap_or_default();
+    format!("panicked: {}", message.trim_end())
+}
+
 fn replay(seed: u64, moves: &[Move]) -> Result<(Tally, Vec<String>), Failure> {
     let log = std::sync::Mutex::new(Vec::new());
     let dispatcher = TestDispatcher::new(seed);
@@ -236,7 +242,7 @@ fn replay(seed: u64, moves: &[Move]) -> Result<(Tally, Vec<String>), Failure> {
             result
         })
     }));
-    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+    let cleanup = panic::catch_unwind(AssertUnwindSafe(|| {
         cx.run_until_parked();
         cx.update(|cx| {
             cx.background_executor().forbid_parking();
@@ -247,13 +253,27 @@ fn replay(seed: u64, moves: &[Move]) -> Result<(Tally, Vec<String>), Failure> {
     drop(cx);
     dispatcher.drain_tasks();
     let log = log.into_inner().unwrap_or_default();
+    let cleanup_message = match cleanup {
+        Ok(()) => None,
+        Err(payload) => Some(format!("cleanup {}", panic_summary(payload))),
+    };
     let message = match result {
-        Ok(Ok(tally)) => return Ok((tally, log)),
-        Ok(Err(message)) => message,
+        Ok(Ok(tally)) => match cleanup_message {
+            None => return Ok((tally, log)),
+            Some(cleanup_message) => cleanup_message,
+        },
+        Ok(Err(mut message)) => {
+            if let Some(cleanup_message) = cleanup_message {
+                message.push_str(&format!("\n{cleanup_message}"));
+            }
+            message
+        }
         Err(payload) => {
-            let message = panic_message(payload);
-            let message = message.split("Stack backtrace").next().unwrap_or_default();
-            format!("panicked: {}", message.trim_end())
+            let mut message = panic_summary(payload);
+            if let Some(cleanup_message) = cleanup_message {
+                message.push_str(&format!("\n{cleanup_message}"));
+            }
+            message
         }
     };
     Err(Failure { message, log })
