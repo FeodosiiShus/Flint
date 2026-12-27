@@ -12,8 +12,16 @@ const LARGEST_FILE: usize = 1024 * 1024;
 pub(super) struct OwnEdits {
     /// The text of the last reload. Until the first one it is the text the buffer began with.
     loaded: Option<Rope>,
-    saved_at: Option<Instant>,
+    saved: Option<Saved>,
     replaced: Option<ReplacedEdits>,
+}
+
+/// What the user last saved. It outlives a reload that keeps their edits, so that a later write
+/// of an older version is still noticed.
+struct Saved {
+    before_edits: Rope,
+    text: Rope,
+    at: Instant,
 }
 
 /// The user's text as it was before a reload replaced it, and what replaced it. A reload only
@@ -109,27 +117,30 @@ impl Buffer {
 
     /// For a change of the file that the user asked for, such as a checkout.
     pub fn forget_recent_edits(&mut self) {
-        self.own_edits.saved_at = None;
+        self.own_edits.saved = None;
     }
 
     pub(super) fn note_save(&mut self, cx: &App) {
-        self.own_edits.saved_at = Some(cx.background_executor().now());
-    }
-
-    pub(super) fn edits_at_risk(&self, cx: &App) -> Option<ReplacedEdits> {
-        let saved_at = self.own_edits.saved_at?;
-        let is_recent = cx.background_executor().now() - saved_at < RECENT;
-        if !is_recent || self.len() > LARGEST_FILE {
-            return None;
-        }
-        let base = self
+        let before_edits = self
             .own_edits
             .loaded
             .as_ref()
-            .unwrap_or_else(|| self.text.base_text());
-        (base.len() <= LARGEST_FILE).then(|| ReplacedEdits {
-            base: base.clone(),
-            ours: self.as_rope().clone(),
+            .unwrap_or_else(|| self.text.base_text())
+            .clone();
+        self.own_edits.saved = Some(Saved {
+            before_edits,
+            text: self.as_rope().clone(),
+            at: cx.background_executor().now(),
+        });
+    }
+
+    pub(super) fn edits_at_risk(&self, cx: &App) -> Option<ReplacedEdits> {
+        let saved = self.own_edits.saved.as_ref()?;
+        let is_recent = cx.background_executor().now() - saved.at < RECENT;
+        let is_small = saved.before_edits.len() <= LARGEST_FILE && saved.text.len() <= LARGEST_FILE;
+        (is_recent && is_small).then(|| ReplacedEdits {
+            base: saved.before_edits.clone(),
+            ours: saved.text.clone(),
             theirs: Rope::new(),
         })
     }

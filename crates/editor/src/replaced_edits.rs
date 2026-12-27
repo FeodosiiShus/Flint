@@ -2,7 +2,6 @@
 
 use gpui::{App, AppContext as _, Context, Entity, WeakEntity};
 use language::Buffer;
-use multi_buffer::MultiBuffer;
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
 use crate::Editor;
@@ -10,23 +9,11 @@ use crate::Editor;
 struct ReplacedEditsToast;
 struct RestoreConflictToast;
 
-pub(crate) fn init(cx: &mut App) {
-    cx.observe_new(|editor: &mut Editor, window, cx| {
-        let Some(window) = window else {
-            return;
-        };
-        let multibuffer = editor.buffer().clone();
-        cx.subscribe_in(&multibuffer, window, |editor, multibuffer, event, _, cx| {
-            if matches!(event, multi_buffer::Event::Reloaded) {
-                offer(editor, multibuffer, cx);
-            }
-        })
-        .detach();
-    })
-    .detach();
-}
-
-fn offer(editor: &Editor, multibuffer: &Entity<MultiBuffer>, cx: &mut Context<Editor>) {
+pub(crate) fn offer(editor: &Editor, event: &multi_buffer::Event, cx: &mut Context<Editor>) {
+    if !matches!(event, multi_buffer::Event::Reloaded) {
+        return;
+    }
+    let multibuffer = editor.buffer();
     let Some(workspace) = editor.workspace() else {
         return;
     };
@@ -46,8 +33,13 @@ fn offer(editor: &Editor, multibuffer: &Entity<MultiBuffer>, cx: &mut Context<Ed
                 && !committed.is_some_and(|committed| replaced.are_kept_by(&committed));
             is_lost.then_some(replaced)
         });
+        let buffer_of_offer = weak_buffer.clone();
         cx.spawn(async move |_, cx| {
             if let Some(replaced) = lost.await {
+                // Offered once: a later write doesn't ask again.
+                buffer_of_offer
+                    .update(cx, |buffer, _| buffer.forget_recent_edits())
+                    .ok();
                 cx.update(|cx| show_offer(weak_buffer, weak_workspace, replaced, cx));
             }
         })

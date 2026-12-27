@@ -304,22 +304,43 @@ async fn a_file_in_two_panes_gets_one_offer_that_restores_once(cx: &mut gpui::Te
 
 #[gpui::test]
 async fn a_file_over_the_limit_reloads_without_an_offer(cx: &mut gpui::TestAppContext) {
-    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
-    fs.unpause_events_and_flush();
-    let large = "original line\n".repeat(80_000);
-    agent_writes(&fs, &large).await;
-    cx.run_until_parked();
-    cx.simulate_input("mine ");
-    cx.executor().advance_clock(Duration::from_millis(500));
-    cx.run_until_parked();
-    assert!(fs.load(PATH.as_ref()).await.unwrap().starts_with("mine "));
+    init_test(cx, |_| {});
+    let fs = FakeFs::new(cx.executor());
+    let large = format!("{}\n", "original ".repeat(120)).repeat(1000);
+    fs.insert_tree(path!("/dir"), json!({ "file.txt": large.clone() }))
+        .await;
+    let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    let buffer = project
+        .update(cx, |project, cx| project.open_local_buffer(PATH, cx))
+        .await
+        .expect("the file opens");
+    buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "mine ")], None, cx));
+    project
+        .update(cx, |project, cx| project.save_buffer(buffer.clone(), cx))
+        .await
+        .expect("the file is saved");
 
     agent_writes(&fs, &large).await;
     cx.run_until_parked();
-    cx.simulate_input("typed after ");
 
-    editor.read_with(cx, |editor, cx| {
-        assert!(editor.text(cx).contains("typed after "))
+    buffer.update(cx, |buffer, _| {
+        assert_eq!(buffer.text(), large);
+        assert!(buffer.take_replaced_edits().is_none());
     });
-    assert_eq!(cx.debug_bounds("BALLOON_ACTION_0"), None);
+}
+
+#[gpui::test]
+async fn an_older_write_after_one_that_kept_the_edit_is_still_offered_back(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (fs, _editor, cx) = open_file_saved_after_a_delay(cx).await;
+    fs.unpause_events_and_flush();
+    type_and_save(&fs, cx).await;
+    agent_writes(&fs, "mine original\nagent\n").await;
+    cx.run_until_parked();
+
+    agent_writes(&fs, "original\nagent\n").await;
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("BALLOON_ACTION_0").is_some());
 }
