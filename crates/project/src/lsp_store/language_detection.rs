@@ -27,10 +27,8 @@ impl LspStore {
                 .available_language_for_modeline_name(mode_name)
                 .map(|language| language.id())
         } else {
-            None
+            self.languages.language_for_file(file, Some(content), cx)
         };
-        let available_language = available_language
-            .or_else(|| self.languages.language_for_file(file, Some(content), cx));
         if let Some(language_id) = available_language {
             if let Some(Ok(Ok(new_language))) =
                 self.languages.load_language(language_id).now_or_never()

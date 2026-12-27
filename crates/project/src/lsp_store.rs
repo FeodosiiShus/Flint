@@ -5682,16 +5682,7 @@ impl LspStore {
     }
 
     fn on_buffer_reloaded(&mut self, buffer: Entity<Buffer>, cx: &mut Context<Self>) {
-        let modeline_changed = self.parse_modeline(&buffer, cx);
-        let (has_language, is_chosen_by_user) = buffer.read_with(cx, |buffer, _| {
-            (
-                buffer
-                    .language()
-                    .is_some_and(|language| *language != *language::PLAIN_TEXT),
-                buffer.is_language_chosen_by_user(),
-            )
-        });
-        if !is_chosen_by_user && (modeline_changed || !has_language) {
+        if self.parse_modeline(&buffer, cx) {
             self.detect_language_for_buffer(&buffer, cx);
         }
 
@@ -5893,8 +5884,7 @@ impl LspStore {
                         for handle in this.buffer_store.read(cx).buffers() {
                             let buffer = handle.read(cx);
                             if buffer.language().is_none()
-                                || (buffer.language() == Some(&*language::PLAIN_TEXT)
-                                    && !buffer.is_language_chosen_by_user())
+                                || buffer.language() == Some(&*language::PLAIN_TEXT)
                                 || (buffer.file().is_some()
                                     && buffer.content_language_detection_enabled())
                             {

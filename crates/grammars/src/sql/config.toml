@@ -1,7 +1,7 @@
 name = "SQL"
 grammar = "builtin-sql"
 path_suffixes = ["sql", "ddl", "dml", "psql", "pgsql"]
-modeline_aliases = ["pgsql", "postgresql", "mysql", "plsql"]
+modeline_aliases = ["pgsql", "mysql", "plsql"]
 line_comments = ["-- "]
 block_comment = { start = "/*", prefix = "* ", end = "*/", tab_size = 1 }
 autoclose_before = ";:.,=}])>"
