@@ -118,6 +118,10 @@ Tag `idea/243.22562.145`. `vcs_author.svg` is the outline layer of `platform/ico
 
 `ai_kiro.svg` is the ghost of the [Kiro logo](https://kiro.dev/icon.svg) without its purple background, drawn in one color with the eyes cut out. The logo is a trademark of Amazon.
 
+### omp
+
+`ai_omp.svg` is the π mark of `https://omp.sh/favicon.svg` from [oh-my-pi](https://github.com/can1357/oh-my-pi), drawn in one color and resized to 16×16. MIT, Copyright (c) 2025 Mario Zechner, Copyright (c) 2025-2026 Can Bölük, Copyright (c) 2026 Stencil Labs, Inc.
+
 ### Other icons
 
 These also carry the JetBrains copyright header, but their source files and commits weren't recorded when they were added:

@@ -19,6 +19,7 @@ pub enum IconName {
     AiClaude,
     AiGemini,
     AiKiro,
+    AiOmp,
     AiOpenAi,
     AiOpenCode,
     AiZed,
