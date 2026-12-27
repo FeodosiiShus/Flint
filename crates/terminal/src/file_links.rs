@@ -60,7 +60,7 @@ mod tests {
         });
         terminal.update_in(window, |terminal, window, cx| terminal.sync(window, cx));
         terminal.update_in(window, |terminal, window, cx| {
-            let position = point(px(40.0), px(10.0));
+            let position = point(px(12.0), px(2.0));
             let down = MouseDownEvent {
                 button: MouseButton::Left,
                 position,
