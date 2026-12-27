@@ -166,7 +166,12 @@ impl ComposerArea {
                 ActivitySection::Plan => this
                     .px(design::PLAN_INSET)
                     .pt(design::PLAN_PADDING_TOP)
-                    .h(design::PLAN_PADDING_TOP + design::PLAN_ROW_HEIGHT),
+                    .h(design::PLAN_PADDING_TOP + design::PLAN_ROW_HEIGHT)
+                    // Closed, the line is the whole card, so it has the same room below it.
+                    .when(!is_open, |this| {
+                        this.pb(design::PLAN_PADDING_TOP)
+                            .h(design::PLAN_PADDING_TOP * 2. + design::PLAN_ROW_HEIGHT)
+                    }),
                 ActivitySection::Subagents | ActivitySection::Edits | ActivitySection::Queue => {
                     this.px_2().py_1p5()
                 }
@@ -186,7 +191,12 @@ impl ComposerArea {
                 )
             })
             .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
-            .child(div().min_w_0().child(Label::new(title).truncate()))
+            .child(
+                div()
+                    .debug_selector(move || format!("{selector}-title"))
+                    .min_w_0()
+                    .child(Label::new(title).truncate()),
+            )
             .child(detail)
             .on_click(cx.listener(move |this, _, _, cx| {
                 let toggled = if this.makes_room_for_question(section, cx) {

@@ -131,6 +131,21 @@ fn draws_the_windows_of_the_design_pictures_with_parts() {
         )
         .expect("the comparison is renamed");
 
+        // Without a question the plan stays open.
+        let plan_alone = steps_and_questions()
+            .into_iter()
+            .filter(|update| update["sessionUpdate"] == "plan")
+            .collect();
+        let mut agents = open_parts(&mut project, plan_alone, false);
+        let plan = corner(&mut agents, "thread-activity", 4.);
+        let picture = save(&mut agents, "agents-plan");
+        compare_parts("agents_window", "steps", &[(PLAN, &picture, plan)]);
+        std::fs::rename(
+            output_directory().join("compare-steps.png"),
+            output_directory().join("compare-plan-open.png"),
+        )
+        .expect("the comparison is renamed");
+
         let mut agents = open_parts(&mut project, Vec::new(), true);
         click(&mut agents, "composer-menu");
         let menu = corner(&mut agents, "SURFACE-Popup", 6.);

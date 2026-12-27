@@ -362,3 +362,31 @@ async fn the_message_field_and_the_line_under_it_stay_inside_the_window(cx: &mut
         }
     }
 }
+
+#[gpui::test]
+async fn a_closed_plan_stands_in_the_middle_of_its_card_and_an_open_one_has_even_rows(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::Omp, &launcher, &app_state, cx);
+    let step = |content: &str| PlanItem {
+        content: content.into(),
+        status: PlanEntryStatus::InProgress,
+    };
+    set_plan(&view, cx, vec![step("First"), step("Second")]);
+    draw(cx);
+
+    let first = assert_bounds(cx, "thread-plan-item-0");
+    let second = assert_bounds(cx, "thread-plan-item-1");
+    assert_eq!(second.top() - first.top(), px(28.), "{first:?} {second:?}");
+
+    click_at(cx, "thread-plan-header");
+    draw(cx);
+    let card = assert_bounds(cx, "thread-plan-header");
+    let title = assert_bounds(cx, "thread-plan-header-title");
+    assert!(
+        (title.center().y - card.center().y).abs() <= px(1.),
+        "{title:?} {card:?}"
+    );
+}

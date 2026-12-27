@@ -491,7 +491,7 @@ pub(super) fn question_header(title: SharedString, trailing: Option<AnyElement>,
         .child(
             Icon::new(IconName::Warning)
                 .size(IconSize::Small)
-                .color(design::question_icon_color(cx)),
+                .color(ui::waiting_color(cx)),
         )
         .child(
             div()
@@ -501,6 +501,7 @@ pub(super) fn question_header(title: SharedString, trailing: Option<AnyElement>,
                 .child(
                     Label::new(title)
                         .size(LabelSize::Custom(rems_from_px(15_f32)))
+                        .color(design::question_title_color(cx))
                         .truncate(),
                 ),
         )

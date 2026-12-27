@@ -1036,7 +1036,7 @@ impl AgentsSidebar {
                     .child(
                         Icon::new(IconName::Warning)
                             .size(IconSize::XSmall)
-                            .color(Color::Warning),
+                            .color(ui::waiting_color(cx)),
                     )
                     .tooltip(Tooltip::text(message))
                     .into_any_element(),

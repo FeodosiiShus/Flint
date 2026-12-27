@@ -1545,7 +1545,7 @@ impl ComposerArea {
         match &thread.status {
             ThreadStatus::Failed(_) => Color::Error,
             ThreadStatus::Idle if thread.last_turn_failed() => Color::Error,
-            ThreadStatus::NeedsApproval => Color::Warning,
+            ThreadStatus::NeedsApproval => ui::waiting_color(cx),
             _ => Color::Muted,
         }
     }

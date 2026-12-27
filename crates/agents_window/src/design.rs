@@ -71,15 +71,15 @@ pub(crate) fn question_card(cx: &App) -> Div {
         .pb(QUESTION_PADDING_BOTTOM)
         .gap(QUESTION_GAP)
         .border_color(question_border())
-        .bg(amber().opacity(0.06))
+        .bg(ui::amber().opacity(0.06))
 }
 
-/// The warning sign of a question. Light themes keep their own warning colour.
-pub(crate) fn question_icon_color(cx: &App) -> Color {
+/// The title of a question is as bright as the title of the conversation on a dark theme.
+pub(crate) fn question_title_color(cx: &App) -> Color {
     if cx.theme().appearance().is_light() {
-        Color::Warning
+        Color::Default
     } else {
-        Color::Custom(amber())
+        Color::Custom(ui::strong_text(cx))
     }
 }
 
@@ -104,12 +104,7 @@ pub(crate) fn question_code_fill(cx: &App) -> Hsla {
 }
 
 pub(crate) fn question_border() -> Hsla {
-    amber().opacity(0.4)
-}
-
-/// The same in every theme: themes paint warnings from yellow to nearly red.
-fn amber() -> Hsla {
-    gpui::rgb(0xd99a3d).into()
+    ui::amber().opacity(0.4)
 }
 
 /// The text of the choices in the message field's controls, such as the mode: quiet in dark
