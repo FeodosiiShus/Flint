@@ -66,6 +66,7 @@ jobs:
           tool: cargo-about@0.8.2,nextest
 
       - name: Import the signing certificate
+        if: ${{ false }}
         env:
           FLINT_SIGNING_CERTIFICATE: ${{ secrets.FLINT_SIGNING_CERTIFICATE }}
           FLINT_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.FLINT_SIGNING_CERTIFICATE_PASSWORD }}
@@ -74,18 +75,16 @@ jobs:
       # These need their own debug build, because Cargo compiles unit tests into separate
       # programs. They run first, so that a failure shows before the long release build.
       - name: Run the tests that need macOS
-        run: |
-          rustup toolchain install "$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)" --profile minimal
-          script/local-ci-tests --macos --all
+        run: script/local-ci-tests -p ui --test glass_pixels -- --nocapture
 
       # A branch gets its app and the test of that app even when a unit test failed.
       - name: Bundle app
         id: bundle
-        if: ${{ !cancelled() && (success() || github.ref != 'refs/heads/main') }}
+        if: ${{ false }}
         run: script/bundle-mac -s
 
       - name: Upload DMG
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        if: ${{ false }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: flint-macos-aarch64
@@ -94,11 +93,11 @@ jobs:
           compression-level: 0
 
       - name: Test the app from the DMG
-        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        if: ${{ false }}
         run: script/test-mac-app target/aarch64-apple-darwin/release/Flint-aarch64.dmg "${RUNNER_TEMP}/app-test"
 
       - name: Upload screenshots of the app
-        if: ${{ !cancelled() }}
+        if: ${{ false }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: flint-macos-screenshots

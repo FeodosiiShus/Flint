@@ -77,7 +77,10 @@ enum Surface {
     FadedPopup(f32),
 }
 
-struct SurfaceOverCode(Option<Surface>);
+struct SurfaceOverCode {
+    surface: Option<Surface>,
+    backdrop: Option<u32>,
+}
 
 fn code_runs() -> Vec<Div> {
     let mut runs = Vec::new();
@@ -110,8 +113,12 @@ fn code_runs() -> Vec<Div> {
 impl Render for SurfaceOverCode {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let editor_background = cx.theme().colors().editor_background;
-        let mut children = code_runs();
-        if let Some(surface) = self.0 {
+        let mut children = if self.backdrop.is_some() {
+            Vec::new()
+        } else {
+            code_runs()
+        };
+        if let Some(surface) = self.surface {
             let foreground = cx.theme().colors().text;
             let element = div()
                 .absolute()
@@ -155,7 +162,9 @@ impl Render for SurfaceOverCode {
         div()
             .size_full()
             .relative()
-            .bg(editor_background)
+            .bg(self
+                .backdrop
+                .map_or(editor_background, |color| gpui::rgb(color)))
             .children(children)
     }
 }
@@ -351,6 +360,13 @@ fn mix(top: [f32; 3], bottom: [f32; 3], coverage: f32) -> [f32; 3] {
 }
 
 fn render(surface: Option<Surface>) -> (RgbaImage, f32, [f32; 3], [f32; 3]) {
+    render_over(surface, None)
+}
+
+fn render_over(
+    surface: Option<Surface>,
+    backdrop: Option<u32>,
+) -> (RgbaImage, f32, [f32; 3], [f32; 3]) {
     let mut cx = headless_app();
     let (surface_color, foreground) = cx.update(|cx| {
         let colors = cx.theme().colors();
@@ -360,7 +376,7 @@ fn render(surface: Option<Surface>) -> (RgbaImage, f32, [f32; 3], [f32; 3]) {
     });
     let window = cx
         .open_window(size(px(WINDOW_SIZE), px(WINDOW_SIZE)), |_, cx| {
-            cx.new(|_| SurfaceOverCode(surface))
+            cx.new(|_| SurfaceOverCode { surface, backdrop })
         })
         .expect("headless window should open");
     cx.run_until_parked();
@@ -469,6 +485,24 @@ fn pixels_glass_surfaces_keep_text_readable_and_mute_the_code_behind_them() {
         assert!(
             contrast(foreground, muted) >= 4.,
             "the {surface:?} keeps popup text readable over bright code: {foreground:?} on {muted:?}"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn pixels_dark_macos_glass_surfaces_show_the_backdrop_through_them() {
+    let (x, y) = bleed_point();
+    for surface in [Surface::Popup, Surface::Dialog, Surface::Balloon] {
+        let (over_white, white_scale, _, _) = render_over(Some(surface), Some(0xffffff));
+        let (over_black, black_scale, _, _) = render_over(Some(surface), Some(0x000000));
+        let bleed = distance(
+            pixel(&over_white, x, y, white_scale),
+            pixel(&over_black, x, y, black_scale),
+        );
+        assert!(
+            bleed > 0.15,
+            "the {surface:?} shows the backdrop through dark macOS glass: {bleed} between white and black"
         );
     }
 }

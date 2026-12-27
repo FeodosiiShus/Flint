@@ -32,7 +32,7 @@ impl ModalContainerProperties {
         let container_padding = 5.0;
 
         // A narrow font must not make the dialog narrower than its row of buttons.
-        let minimum_width = f32::from(rems(28.75).to_pixels(window.rem_size()));
+        let minimum_width = f32::from(DialogWidth::Medium.pixels(window.rem_size()));
         let mut modal_width = minimum_width;
         let style = window.text_style();
         let font_id = window.text_system().resolve_font(&style.font());

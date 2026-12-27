@@ -85,7 +85,11 @@ pub fn dialog_fill(cx: &App) -> Hsla {
 
 /// How much of a floating surface of a dark theme is its own colour. The rest is the blurred
 /// backdrop, on the one platform that draws it in a window.
-pub const DARK_SURFACE_TINT: f32 = if cfg!(target_os = "macos") { 0.94 } else { 1. };
+pub const DARK_SURFACE_TINT: f32 = if cfg!(target_os = "macos") {
+    GLASS_TINT
+} else {
+    1.
+};
 
 /// On a dark theme the outline is lighter than the surface itself: the theme's
 /// `border_variant` hardly shows around it.

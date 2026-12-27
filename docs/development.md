@@ -123,6 +123,8 @@ Pull requests check every file on Ubuntu, also the code that is only compiled on
 
 Pushes to `main` and to branches without a pull request are not checked.
 
+The dependency audit in the CI workflows ignores only [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724), configured in [`.cargo/audit.toml`](../.cargo/audit.toml). It affects `zbus` 5.19.0 and 6.7.0, which the workspace uses only through `gpui_linux`; `gpui_platform` depends on `gpui_linux` only on Linux, so the macOS app doesn't build or ship them. The risk is accepted for Linux CI and test runs only. Remove the ignore once the Linux dependency chains use `zbus` 6.9.0 or newer, the first fixed release. Other advisories remain enforced, and `cargo audit` warns when the ignore is no longer needed.
+
 [`script/ci-plan`](../script/ci-plan) decides what a pull request has to run and splits the tests into at most 9 parallel jobs, or 5 while another full run works or waits. A check is skipped when nothing it depends on differs from `main`, or when it already passed for the same code earlier in the same pull request:
 
 - A change to a crate runs its tests and those of the crates built on it. A change that is only in tests runs just that crate.
