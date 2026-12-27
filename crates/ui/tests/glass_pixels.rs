@@ -159,12 +159,14 @@ impl Render for SurfaceOverCode {
                 ),
             );
         }
+        let background = match self.backdrop {
+            Some(color) => gpui::rgb(color).into(),
+            None => editor_background,
+        };
         div()
             .size_full()
             .relative()
-            .bg(self
-                .backdrop
-                .map_or(editor_background, |color| gpui::rgb(color)))
+            .bg(background)
             .children(children)
     }
 }
