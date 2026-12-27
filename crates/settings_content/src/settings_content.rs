@@ -1,3 +1,10 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
 mod action;
 mod editor;
 mod extension;
@@ -183,6 +190,12 @@ pub struct SettingsContent {
     #[serde(flatten)]
     pub editor: EditorSettingsContent,
 
+    /// Keep copies of what you save for a few days, in Flint's data folder. Switching it
+    /// off removes the copies.
+    ///
+    /// Default: true
+    pub keep_file_history: Option<bool>,
+
     /// Settings related to the command palette.
     pub command_palette: Option<CommandPaletteSettingsContent>,
 
@@ -203,8 +216,8 @@ pub struct SettingsContent {
 
     pub preview_tabs: Option<PreviewTabsSettingsContent>,
 
-    /// This base keymap settings adjusts the default keybindings in Zed to be similar
-    /// to other common code editors. By default, Zed's keymap closely follows VSCode's
+    /// This base keymap settings adjusts the default keybindings in Flint to be similar
+    /// to other common code editors. By default, Flint's keymap closely follows VSCode's
     /// keymap, with minor adjustments, this corresponds to the "VSCode" setting.
     ///
     /// Default: VSCode
@@ -258,7 +271,7 @@ pub struct SettingsContent {
     /// Configuration for session-related features
     pub session: Option<SessionSettingsContent>,
 
-    /// Configuration of the terminal in Zed.
+    /// Configuration of the terminal in Flint.
     pub terminal: Option<TerminalSettingsContent>,
 
     pub title_bar: Option<TitleBarSettingsContent>,
@@ -298,7 +311,7 @@ fallible_options::flattened_deserialize!(SettingsContent {
         global_lsp_settings, markdown_preview, helix_mode, hide_mouse,
         log, project_panel,
         node, proxy, reduce_motion, session, terminal,
-        title_bar, vim_mode, which_key, modeline_lines, feature_flags,
+        title_bar, vim_mode, which_key, modeline_lines, feature_flags, keep_file_history,
     },
     defaults: {},
 });
@@ -373,7 +386,7 @@ pub struct ExtensionsSettingsContent {
 
 /// Base key bindings scheme. Base keymaps can be overridden with user keymaps.
 ///
-/// Default: Zed
+/// Default: "Zed"
 #[derive(
     Copy,
     Clone,
@@ -421,7 +434,7 @@ pub struct DebuggerSettingsContent {
     ///
     /// Default: line
     pub stepping_granularity: Option<SteppingGranularity>,
-    /// Whether the breakpoints should be reused across Zed sessions.
+    /// Whether the breakpoints should be reused across Flint sessions.
     ///
     /// Default: true
     pub save_breakpoints: Option<bool>,
@@ -433,7 +446,7 @@ pub struct DebuggerSettingsContent {
     ///
     /// Default: 2000ms
     pub timeout: Option<u64>,
-    /// Whether to log messages between active debug adapters and Zed
+    /// Whether to log messages between active debug adapters and Flint
     ///
     /// Default: true
     pub log_dap_communications: Option<bool>,
@@ -674,7 +687,7 @@ pub struct FileFinderSettingsContent {
     /// Default: true
     pub skip_focus_for_active_in_search: Option<bool>,
     /// Whether to use gitignored files when searching.
-    /// Only the file Zed had indexed will be used, not necessary all the gitignored files.
+    /// Only the file Flint had indexed will be used, not necessary all the gitignored files.
     ///
     /// Default: Smart
     pub include_ignored: Option<IncludeIgnoredContent>,
@@ -698,7 +711,7 @@ pub struct FileFinderSettingsContent {
 pub enum IncludeIgnoredContent {
     /// Use all gitignored files
     All,
-    /// Use only the files Zed had indexed
+    /// Use only the files Flint had indexed
     Indexed,
     /// Be smart and search for ignored when called from a gitignored worktree
     #[default]

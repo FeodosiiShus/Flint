@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1943 lines")
+)]
 use std::cmp::Ordering;
 use std::sync::atomic::AtomicBool;
 

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1106 lines")
+)]
 use std::{ffi::OsStr, path::Path, sync::Arc};
 
 use collections::HashMap;
@@ -219,6 +223,10 @@ impl ServerActivationGate {
         entry.active = Some(resolved);
         entry.probing = false;
         previous != resolved || entry.stale
+    }
+
+    pub(crate) fn is_probing(&self) -> bool {
+        self.entries.lock().values().any(|entry| entry.probing)
     }
 
     pub(crate) fn forget_worktree(&self, worktree_id: WorktreeId) {

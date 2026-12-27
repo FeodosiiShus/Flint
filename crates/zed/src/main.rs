@@ -1,6 +1,11 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1548 lines")
+)]
 // Disable command line from opening on release mode
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod empty_launch;
 mod reliability;
 mod watcher_debug;
 mod zed;
@@ -21,10 +26,14 @@ use cli::FORCE_CLI_MODE_ENV_VAR_NAME;
 use client::{Client, ProxySettings, UserStore};
 use collections::HashMap;
 use db::kvp::KeyValueStore;
-use editor::Editor;
+use empty_launch::show_empty_file_at_once;
 use extension::ExtensionHostProxy;
 use fs::{Fs, RealFs};
-use futures::{FutureExt, StreamExt, channel::oneshot};
+use futures::{
+    FutureExt, StreamExt,
+    channel::{mpsc, oneshot},
+    future::Shared,
+};
 use git::GitHostingProviderRegistry;
 use git_ui::clone::clone_and_open;
 use gpui::{App, AppContext, Application, AsyncApp, QuitMode, Task, TaskExt, UpdateGlobal as _};
@@ -58,7 +67,10 @@ use util::ResultExt;
 use uuid::Uuid;
 use workspace::{
     AppState, MultiWorkspace, SessionWorkspace, Toast, WorkspaceSettings, WorkspaceStore,
-    notifications::NotificationId, restore_multiworkspace,
+    notifications::{
+        NotificationId, show_app_notification, simple_message_notification::MessageNotification,
+    },
+    restore_multiworkspace,
 };
 use zed::{
     OpenListener, OpenRequest, RawOpenRequest, app_menus, build_window_options,
@@ -144,12 +156,27 @@ fn fail_to_open_window_async(e: anyhow::Error, cx: &mut AsyncApp) {
     cx.update(|cx| fail_to_open_window(e, cx));
 }
 
-fn fail_to_open_window(e: anyhow::Error, _cx: &mut App) {
-    eprintln!("Flint failed to open a window: {e:?}.");
-    process::exit(1);
+/// Without any window nobody would notice that Flint runs, so it ends. Otherwise it goes on, because
+/// the open windows can have unsaved files.
+fn fail_to_open_window(e: anyhow::Error, cx: &mut App) {
+    log::error!("Failed to open a window: {e:?}");
+    if cx.windows().is_empty() {
+        eprintln!("Flint failed to open a window: {e:?}.");
+        process::exit(1);
+    }
+
+    struct FailedToOpenWindow;
+    let message = format!("Failed to open: {e:#}");
+    show_app_notification(
+        NotificationId::unique::<FailedToOpenWindow>(),
+        cx,
+        move |cx| cx.new(|cx| MessageNotification::new(message.clone(), cx)),
+    );
 }
 static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn main() {
     STARTUP_TIME.get_or_init(|| Instant::now());
 
@@ -502,7 +529,7 @@ fn main() {
         #[cfg(target_os = "linux")]
         prewarm_fonts(cx);
 
-        editor::init(cx);
+        editor::replaced_edits::init_for_app(cx);
         media_viewer::init(cx);
         diagnostics::init(cx);
 
@@ -692,32 +719,54 @@ fn main() {
 
         cx.spawn(async move |cx| {
             let _first_window_subscription = _first_window_subscription;
-            let first_window_placed = first_window_rx.shared();
-            while let Some(urls) = open_rx.next().await {
-                // On a macOS cold launch, `zed <path>` arrives here after startup already
-                // began restoring the session, so wait for a restored window to exist before
-                // matching. Otherwise this open sees no windows and spawns a redundant one (#61346).
-                futures::select_biased! {
-                    _ = restore_finished.clone() => {}
-                    _ = first_window_placed.clone() => {}
-                }
-                cx.update(|cx| {
-                    if let Some(request) = OpenRequest::parse(urls).log_err() {
-                        handle_open_request(request, app_state.clone(), cx);
-                    }
-                });
-            }
+            serve_open_requests(
+                open_rx,
+                restore_finished,
+                first_window_rx.shared(),
+                app_state,
+                cx,
+            )
+            .await;
         })
         .detach();
     });
 }
 
+async fn serve_open_requests(
+    mut open_rx: mpsc::UnboundedReceiver<RawOpenRequest>,
+    restore_finished: Shared<Task<()>>,
+    first_window_placed: Shared<oneshot::Receiver<()>>,
+    app_state: Arc<AppState>,
+    cx: &mut AsyncApp,
+) {
+    while let Some(request) = open_rx.next().await {
+        let arrived_during_launch = restore_finished.clone().now_or_never().is_none();
+        // On a macOS cold launch, `zed <path>` arrives here after startup already
+        // began restoring the session, so wait for a restored window to exist before
+        // matching. Otherwise this open sees no windows and spawns a redundant one (#61346).
+        futures::select_biased! {
+            _ = restore_finished.clone() => {}
+            _ = first_window_placed.clone() => {}
+        }
+        cx.update(|cx| {
+            if let Some(mut request) = OpenRequest::parse(request).log_err() {
+                request.arrived_during_launch = arrived_during_launch;
+                handle_open_request(request, app_state.clone(), cx);
+            }
+        });
+    }
+}
+
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut App) {
     if let Some(kind) = request.kind {
         match kind {
             OpenRequestKind::CliConnection(connection) => {
-                cx.spawn(async move |cx| handle_cli_connection(connection, app_state, cx).await)
-                    .detach();
+                let arrived_during_launch = request.arrived_during_launch;
+                cx.spawn(async move |cx| {
+                    handle_cli_connection(connection, arrived_during_launch, app_state, cx).await
+                })
+                .detach();
             }
             OpenRequestKind::FocusApp => {
                 cx.spawn(async move |cx| {
@@ -983,6 +1032,7 @@ pub(crate) async fn restore_or_create_workspace(
     cx: &mut AsyncApp,
 ) -> Result<()> {
     if let Some(multi_workspaces) = restorable_workspaces(cx, &app_state).await {
+        let restoring = zed::RestoringProjects::start(&multi_workspaces, cx);
         let mut error_count = 0;
         for multi_workspace in multi_workspaces {
             let result = restore_multiworkspace(multi_workspace, app_state.clone(), cx)
@@ -994,6 +1044,7 @@ pub(crate) async fn restore_or_create_workspace(
                 error_count += 1;
             }
         }
+        drop(restoring);
 
         if error_count > 0 {
             let message = if error_count == 1 {
@@ -1052,36 +1103,14 @@ pub(crate) async fn restore_or_create_workspace(
                     Default::default(),
                     app_state.clone(),
                     cx,
-                    |workspace, window, cx| {
-                        let restore_on_startup =
-                            WorkspaceSettings::get_global(cx).restore_on_startup;
-                        match restore_on_startup {
-                            workspace::RestoreOnStartupBehavior::Launchpad => {}
-                            _ => {
-                                Editor::new_file(workspace, &Default::default(), window, cx);
-                            }
-                        }
-                    },
+                    show_empty_file_at_once,
                 )
             })
             .await?;
         }
     } else {
         cx.update(|cx| {
-            workspace::open_new(
-                Default::default(),
-                app_state,
-                cx,
-                |workspace, window, cx| {
-                    let restore_on_startup = WorkspaceSettings::get_global(cx).restore_on_startup;
-                    match restore_on_startup {
-                        workspace::RestoreOnStartupBehavior::Launchpad => {}
-                        _ => {
-                            Editor::new_file(workspace, &Default::default(), window, cx);
-                        }
-                    }
-                },
-            )
+            workspace::open_new(Default::default(), app_state, cx, show_empty_file_at_once)
         })
         .await?;
     }
@@ -1272,6 +1301,7 @@ fn parse_url_arg(arg: &str) -> String {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn load_embedded_fonts(cx: &App) {
     let asset_source = cx.asset_source();
     let font_paths = asset_source.list("fonts").unwrap();
@@ -1452,6 +1482,7 @@ fn watch_languages(fs: Arc<dyn fs::Fs>, languages: Arc<LanguageRegistry>, cx: &m
     .detach();
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn dump_all_gpui_actions() {
     #[derive(Debug, serde::Serialize)]
     struct ActionDef {

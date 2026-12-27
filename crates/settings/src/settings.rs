@@ -1,3 +1,4 @@
+#![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
 mod base_keymap_setting;
 mod content_into_gpui;
 mod editable_setting_control;

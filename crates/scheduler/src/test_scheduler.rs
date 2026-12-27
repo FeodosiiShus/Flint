@@ -45,6 +45,7 @@ impl TestScheduler {
     }
 
     /// Run a test multiple times with sequential seeds (0, 1, 2, ...)
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn many<R>(
         default_iterations: usize,
         mut f: impl AsyncFnMut(Arc<TestScheduler>) -> R,
@@ -488,6 +489,7 @@ impl TestScheduler {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn park(&self, deadline: Option<Instant>) -> bool {
         if self.state.lock().allow_parking {
             let start = Instant::now();

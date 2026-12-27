@@ -1,5 +1,9 @@
 //! The terminal's commands typed into a thread whose Kiro answers with the
 //! frames Kiro CLI 3.13.0 sent, and whose `kiro-cli` and files are fakes.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2190 lines")
+)]
 
 use std::{
     cell::RefCell,
@@ -365,6 +369,7 @@ async fn a_chat_another_agent_works_in_is_not_loaded(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn chats_are_saved_and_loaded_with_kiro_cli(cx: &mut TestAppContext) {
     let launcher = kiro(|_, _| false);
     let thread = start(&launcher, cx);
@@ -1734,6 +1739,7 @@ async fn memories_are_listed_added_edited_and_moved(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn workflows_run_through_kiros_methods(cx: &mut TestAppContext) {
     let lists = AtomicUsize::new(0);
     let runs = AtomicUsize::new(0);

@@ -40,6 +40,7 @@ impl Element for Deferred {
         None
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn request_layout(
         &mut self,
         _id: Option<&GlobalElementId>,
@@ -51,6 +52,7 @@ impl Element for Deferred {
         (layout_id, ())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn prepaint(
         &mut self,
         _id: Option<&GlobalElementId>,

@@ -2,17 +2,16 @@
 //! `/prompts`, `/knowledge` and `/rewind`, as one panel over the composer,
 //! and the consent scope of its permission prompts.
 
-use gpui::{AnyElement, App, Context, Focusable as _, SharedString, Window};
+use gpui::{AnyElement, App, Context, Focusable as _, SharedString, WeakEntity, Window};
 use serde_json::json;
 use ui::{
-    CloseButton, CloseButtonSize, Indicator, ProgressBar, Switch, SwitchLabelPosition, ToggleState,
-    Tooltip, prelude::*,
+    CloseButton, CloseButtonSize, ContextMenu, Indicator, ProgressBar, Switch, SwitchLabelPosition,
+    ToggleState, Tooltip, prelude::*,
 };
 use util::ResultExt as _;
 
 use super::{composer::ComposerArea, named};
 use crate::{
-    harness::Harness,
     open_in_editor,
     thread::{
         ThreadEntry,
@@ -23,11 +22,28 @@ use crate::{
 /// How much of a user message a rewind row shows.
 const REWIND_PREVIEW_CHARS: usize = 120;
 
-impl ComposerArea {
-    fn is_kiro(&self, cx: &App) -> bool {
-        self.thread.read(cx).harness == Harness::KiroCli
-    }
+pub(super) fn add_kiro_menu_entries(
+    menu: ContextMenu,
+    view: &WeakEntity<ComposerArea>,
+) -> ContextMenu {
+    let view = view.clone();
+    menu.submenu_with_icon(
+        "More Kiro commands",
+        IconName::Ellipsis,
+        move |mut menu, _, _| {
+            for tab in KiroTab::ALL {
+                let view = view.clone();
+                menu = menu.entry(tab.label(), None, move |_, cx| {
+                    view.update(cx, |this, cx| this.open_kiro_tab(tab, cx))
+                        .log_err();
+                });
+            }
+            menu
+        },
+    )
+}
 
+impl ComposerArea {
     /// Commands that open something the view owns: `/chat` lists the past
     /// sessions like the history button.
     pub(super) fn run_kiro_view_command(
@@ -36,7 +52,7 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.is_kiro(cx) || !matches!(text.trim(), "/chat" | "/resume") {
+        if !self.thread.read(cx).runs_kiro_view_command(text) {
             return false;
         }
         if self.thread.read(cx).can_resume() {
@@ -89,16 +105,6 @@ impl ComposerArea {
         cx.notify();
     }
 
-    fn toggle_kiro_panel(&mut self, cx: &mut Context<Self>) {
-        match self.kiro_tab {
-            Some(_) => {
-                self.kiro_tab = None;
-                cx.notify();
-            }
-            None => self.open_kiro_tab(KiroTab::Context, cx),
-        }
-    }
-
     /// Puts `text` in the composer for the user to finish, such as the path
     /// of `/context add`.
     pub(super) fn prefill_composer(
@@ -107,38 +113,27 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.prefill_draft.is_none() {
+            self.prefill_draft = Some(self.draft(cx));
+        }
+        self.pasted_images.clear();
         self.composer.update(cx, |editor, cx| {
             editor.set_text(text, window, cx);
             editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
         });
         window.focus(&self.composer.focus_handle(cx), cx);
-    }
-
-    pub(super) fn render_kiro_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let thread = self.thread.read(cx);
-        thread.kiro()?;
-        let open = self.kiro_tab.is_some();
-        Some(
-            named(
-                "kiro-panel-toggle",
-                IconButton::new("kiro-panel-toggle", IconName::Settings)
-                    .icon_size(IconSize::Small)
-                    .icon_color(if open { Color::Accent } else { Color::Muted })
-                    .toggle_state(open)
-                    .tooltip(Tooltip::text(
-                        "Context, MCP servers, tools, hooks, steering, knowledge and rewind",
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_kiro_panel(cx))),
-            )
-            .into_any_element(),
-        )
+        cx.notify();
     }
 
     /// What else Kiro does with the conversation: compaction.
     pub(super) fn render_kiro_status(&self, cx: &App) -> Option<AnyElement> {
         let kiro = self.thread.read(cx).kiro()?;
-        kiro.compacting
-            .then(|| status_row(IconName::ArrowCircle, "Compacting the conversation…".into()))
+        kiro.compacting.then(|| {
+            status_row(
+                IconName::ArrowCircle,
+                SharedString::new_static("Compacting the conversation…"),
+            )
+        })
     }
 
     pub(super) fn render_kiro_panel(&self, tab: KiroTab, cx: &Context<Self>) -> Option<AnyElement> {
@@ -204,6 +199,7 @@ impl ComposerArea {
         )
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_kiro_context(&self, cx: &Context<Self>) -> AnyElement {
         let thread = self.thread.read(cx);
         let Some(kiro) = thread.kiro() else {
@@ -1016,7 +1012,7 @@ mod tests {
             let option = option(value, &[value, "off"]);
             assert_eq!(
                 kiro::toggled(&option),
-                Some((true, "off".to_string().into())),
+                Some((true, "off".into())),
                 "{value}"
             );
         }
@@ -1028,7 +1024,7 @@ mod tests {
             let option = option(value, &["on", value]);
             assert_eq!(
                 kiro::toggled(&option),
-                Some((false, "on".to_string().into())),
+                Some((false, "on".into())),
                 "{value}"
             );
         }

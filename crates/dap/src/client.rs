@@ -225,6 +225,7 @@ impl DebugAdapterClient {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn fake_reverse_request<R: dap_types::requests::Request>(&self, args: R::Arguments) {
         self.send_message(Message::Request(dap_types::messages::Request {
             seq: self.sequence_count.load(Ordering::Relaxed),
@@ -248,6 +249,7 @@ impl DebugAdapterClient {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn fake_event(&self, event: dap_types::messages::Events) {
         self.send_message(Message::Event(Box::new(event)))
             .await

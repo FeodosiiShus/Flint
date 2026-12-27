@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1658 lines")
+)]
 use crate::bindable::{Column, StaticColumnCount};
 use crate::connection::Connection;
 use crate::domain::{Domain, Migrator};
@@ -82,6 +86,10 @@ fn open_file_creates_usable_database() {
         Some(1)
     );
     drop(connection);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "The error has to be handled"
+    )]
     let _ = std::fs::remove_file(path);
 }
 
@@ -971,6 +979,10 @@ fn nested_savepoints_inner_rollback_keeps_outer_changes() {
             connection
                 .exec_bound::<i64>("INSERT INTO nested_sp (v) VALUES (?)")
                 .unwrap()(1)?;
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _: anyhow::Result<()> = connection.with_savepoint("inner", || {
                 connection
                     .exec_bound::<i64>("INSERT INTO nested_sp (v) VALUES (?)")
@@ -1217,6 +1229,10 @@ fn migration_formatting_difference_is_detected_as_change() {
 #[test]
 fn migration_removes_orphaned_child_rows() {
     let connection = Connection::open_memory(None);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "The error has to be handled"
+    )]
     let _ = connection.exec("PRAGMA foreign_keys = OFF").unwrap()();
     connection
         .migrate(
@@ -1619,6 +1635,10 @@ fn backup_main_to_file_creates_database_copy() {
         Some(88)
     );
     drop(destination);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "The error has to be handled"
+    )]
     let _ = std::fs::remove_file(path);
 }
 

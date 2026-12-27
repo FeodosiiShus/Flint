@@ -537,6 +537,7 @@ impl Element for TextElement {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn paint(
         &mut self,
         _id: Option<&GlobalElementId>,
@@ -692,6 +693,7 @@ impl Render for InputExample {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_example() {
     application().run(|cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(300.0), px(300.0)), cx);

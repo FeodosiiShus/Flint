@@ -20,6 +20,7 @@ impl Render for SetMenus {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_example() {
     application().run(|cx: &mut App| {
         cx.set_global(AppState::new());

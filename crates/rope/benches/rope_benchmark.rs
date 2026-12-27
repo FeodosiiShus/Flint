@@ -12,6 +12,7 @@ use util::RandomCharIter;
 ///
 /// The string is biased towards characters expected to occur in text or likely to exercise edge
 /// cases.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn generate_random_text(rng: &mut StdRng, len: usize) -> String {
     let mut str = String::with_capacity(len);
     let mut chars = RandomCharIter::new(rng);
@@ -69,6 +70,7 @@ fn generate_random_rope_points(rng: &mut StdRng, rope: &Rope) -> Vec<Point> {
     points
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn rope_benchmarks(c: &mut Criterion) {
     static SEED: u64 = 9999;
     static KB: usize = 1024;

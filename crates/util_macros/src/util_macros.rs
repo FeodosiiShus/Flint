@@ -1,3 +1,9 @@
+#![forbid(
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::unwrap_used
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 #![cfg_attr(not(target_os = "windows"), allow(unused))]
 #![allow(clippy::test_attr_in_doctest)]
 

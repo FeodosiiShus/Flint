@@ -1,6 +1,10 @@
 //! The GPUI geometry module is a collection of types and traits that
 //! can be used to describe common units, concepts, and the relationships
 //! between them.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4024 lines")
+)]
 
 use anyhow::{Context as _, anyhow};
 use core::fmt::Debug;

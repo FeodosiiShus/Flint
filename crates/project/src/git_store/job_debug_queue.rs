@@ -1,8 +1,9 @@
 use std::{collections::VecDeque, time::Instant};
 
 use gpui::SharedString;
+use util::{paths::PathStyle, rel_path::RelPath};
 
-use super::JobId;
+use super::{GitJobKey, JobId};
 
 pub struct GitJobDebugQueue {
     pending: VecDeque<PendingJob>,
@@ -11,6 +12,24 @@ pub struct GitJobDebugQueue {
 }
 
 const MAX_COMPLETED_JOBS: usize = 500;
+
+pub(super) fn format_job_key(key: &GitJobKey) -> SharedString {
+    match key {
+        GitJobKey::WriteIndex(paths) => {
+            let paths_str: Vec<_> = paths
+                .iter()
+                .map(|p| {
+                    let rel: &RelPath = p;
+                    rel.display(PathStyle::local())
+                })
+                .collect();
+            format!("WriteIndex({})", paths_str.join(", ")).into()
+        }
+        GitJobKey::ReloadBufferDiffBases => SharedString::new_static("ReloadBufferDiffBases"),
+        GitJobKey::RefreshStatuses => SharedString::new_static("RefreshStatuses"),
+        GitJobKey::ReloadGitState => SharedString::new_static("ReloadGitState"),
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct PendingJob {
@@ -64,6 +83,7 @@ impl GitJobDebugQueue {
         });
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn mark_running(&mut self, id: JobId) {
         let Some(index) = self.pending.iter().position(|job| job.id == id) else {
             return;
@@ -92,6 +112,7 @@ impl GitJobDebugQueue {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn mark_complete(&mut self, id: JobId, status: CompletedJobStatus) {
         let (enqueued_at, started_at, description, key) =
             if let Some(index) = self.running.iter().position(|job| job.id == id) {

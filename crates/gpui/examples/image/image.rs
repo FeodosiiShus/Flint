@@ -145,6 +145,7 @@ impl Render for ImageShowcase {
 
 actions!(image, [Quit]);
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_example() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 

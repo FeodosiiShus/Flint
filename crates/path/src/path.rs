@@ -5,6 +5,12 @@
 //! format regardless of host platform.
 //!
 //! Adapted from Zed's `util::rel_path` module.
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
 
 use std::{
     borrow::Cow,

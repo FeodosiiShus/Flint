@@ -12,7 +12,9 @@ Files aren't formatted while you type. Flint formats the open files you edited w
 
 Untitled, conflicted, deleted and read-only files are left alone.
 
-If another program, such as an agent, changed a file while you have unsaved edits in it, Flint doesn't overwrite the file. Your text stays in the editor, and `⌘S` asks which version to keep.
+If another program, such as an agent, changed a file while you have unsaved edits in it, Flint doesn't overwrite the file. Your text stays in the editor, and `⌘S` asks which version to keep. A program that writes the same text again doesn't cause that question.
+
+A file that another program empties is shown as empty after a second, because many commands empty a file just before they write it.
 
 If a file's encoding can't hold a character you typed, Flint doesn't save the file and names the character. Your text stays in the editor. Run `encoding selector: toggle` from the command palette, choose an encoding that can hold it, such as UTF-8, and save again.
 
@@ -25,6 +27,10 @@ If another program rewrites an open file in another encoding, Flint reads it in 
 }
 ```
 
+When another program, such as a coding agent, writes a file and removes something you typed and saved there, Flint says so and offers **Restore my edits**. This holds for 10 minutes after your last save. Restoring puts your edits back next to the newer changes. If both changed the same or neighbouring lines, or you have closed the file since, the file is left as it is and your version of it opens in a new, unsaved tab to copy from.
+
+Flint says nothing after its own git commands, after a checkpoint restore in the Agents window, and for edits that are already committed. The limits: files over 1 MB, edits of whitespace only, and a file written while its tab is closed, or one reopened after a restart are not covered, and a git command in a terminal can't be told apart from an agent. A git command from Flint that writes files ends this for all open files until you save again.
+
 Change `milliseconds` for a shorter or longer pause. `autosave` can also be:
 
 - `"on_window_change"`: save only when you switch to another app or to the terminal.
@@ -33,6 +39,20 @@ Change `milliseconds` for a shorter or longer pause. `autosave` can also be:
 
 Formatting follows `format_on_save`. The idle save is separate and takes 1 to 300 seconds.
 
+## Copies of what you save {#file-history}
+
+Flint keeps a copy of each file you save, as it was before your edit and after it, compressed, in `~/Library/Application Support/Flint/edit-history`. Only you can read the folder. There is no way yet to browse or restore these copies from Flint.
+
+Copies are kept for 5 days, up to 200 MB in all. The oldest go first, and copies that another program wrote over go after the others. The newest copy of every file is never removed, also after 5 days, so the folder can grow past 200 MB.
+
+Files that match `private_files` are never copied; copies made before a file matched stay until they expire, and the newest one stays. In the Settings window this is **Editor → Auto Save → Keep File History**. To keep no copies at all, which also removes the existing ones:
+
+```json [settings]
+{
+  "keep_file_history": false
+}
+```
+
 ## Quitting and restarting
 
 Flint reopens the windows, projects and tabs you had open, and keeps unsaved edits and untitled files without asking. It asks only about files it couldn't show you again:
@@ -40,6 +60,8 @@ Flint reopens the windows, projects and tabs you had open, and keeps unsaved edi
 - untitled files in a window without a project, if you close just that window or set `restore_on_startup` to something other than `"last_session"`
 - unsaved files in a window whose project is also open in another window, if you close just that window
 - all unsaved files, if Flint can't open the file it stores them in
+
+A file you saved that is no longer on disk, with no unsaved edits, is not reopened, and a message names it.
 
 If a file changed on disk while Flint was closed, your unsaved edits come back and `⌘S` asks which version to keep. If the file can't be opened any more, your edits come back in a tab named after it, and a message says why. `⌘S` then asks where to save them. If you leave them there, they return to the file as soon as Flint starts and can open it again.
 
@@ -91,6 +113,7 @@ Flint remembers the filters, the scope and the popup's size. If a symbol has one
 The top right corner of the editor counts errors, warnings and weak warnings, or shows a green check.
 
 - `F2` and `⇧F2` go to the next and previous problem. They visit errors first, and warnings only when no errors are left.
+- Point at the counts for buttons that go to the previous and next problem.
 - Click the counts to list the problems in the [Project Diagnostics](tool-windows.md#project-diagnostics) tool window.
 - Point at the counts to choose what this editor highlights: all problems, only errors, or nothing.
 
@@ -101,6 +124,18 @@ The top right corner of the editor counts errors, warnings and weak warnings, or
 A Markdown file opens with its preview beside the text. Three buttons at the right end of the tab bar switch between the editor, both, and the preview. Click the middle one again to put the preview below the text. Flint uses your last choice for the next file.
 
 The preview follows the editor as you type and scroll. Links, images and task list checkboxes work in it. Scrolling the preview doesn't move the editor.
+
+## Links
+
+What a link does, whether in a Markdown preview, the terminal, an agent's answer, a commit
+message, a diagnostic or a file you edit, depends on the kind of address:
+
+| Address | What happens |
+| --- | --- |
+| `http`, `https`, `mailto`, `tel` | Opens at once. In an agent's answer you are first asked to open or copy it. |
+| `file` and paths | Opens the file. A program, script or installer is shown in its folder instead. |
+| `smb`, `afp`, `ftp`, `ssh`, `nfs`, `shortcuts`, `applescript`, `vscode`, `zed`, `flint` and others that connect somewhere or run something | Can only be copied. |
+| Any other kind | Flint shows the address and asks before it opens it. |
 
 ## Images and videos
 
@@ -113,9 +148,17 @@ Images and videos open in a tab.
 
 AVIF, HEIC and JPEG XL images don't open. Videos with AV1 inside don't play in WebM and MKV files; VP8, VP9, H.264 and HEVC do.
 
+## Gutter, guides and scrollbar
+
+Breakpoints and run buttons stand before the line numbers, fold arrows after them.
+
+Indent guides are off. `"indent_guides": { "enabled": true }` shows them.
+
+The scrollbar shows the way macOS is set to show scroll bars, so it is usually there only while you scroll. `"scrollbar": { "show": "auto" }` keeps it on screen while it has something to mark, such as problems or changes.
+
 ## Breadcrumbs
 
-The strip below the editor shows which class and function the caret is in. Click it for the outline of the file, or right-click it to copy the file's path.
+The line at the bottom of the editor shows which class and function the caret is in. Click it for the outline of the file, or right-click it to copy the file's path.
 
 ```json
 {
@@ -131,6 +174,7 @@ The strip below the editor shows which class and function the caret is in. Click
 
 ## Tabs
 
+- A tab shows its close button when it is open or the mouse is over it, in a place of its own beside the name. A dot marks unsaved changes, and a pin a pinned tab. The name of a preview tab is in italics.
 - When tabs don't fit, a ˅ button lists the hidden ones.
 - The ⋮ button and the right-click menu of a tab have the actions for closing, splitting and pinning.
 - Test files, such as `a.spec.ts` or anything in `__tests__`, have a green tab. `"tabs": { "file_colors": false }` turns that off.

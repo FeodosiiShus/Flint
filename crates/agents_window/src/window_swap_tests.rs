@@ -16,7 +16,9 @@ use serde_json::{Value, json};
 use settings::KeymapFileLoadResult;
 use workspace::{AppState, CloseWindow, MultiWorkspace, NewFile, NewWindow, Workspace};
 
+mod editor_text_tests;
 mod opening_tests;
+mod restore_tests;
 
 use super::*;
 use crate::{
@@ -138,6 +140,13 @@ fn is_open(window: AnyWindowHandle, cx: &mut TestAppContext) -> bool {
 fn press(window: AnyWindowHandle, keystrokes: &str, cx: &mut TestAppContext) {
     VisualTestContext::from_window(window, cx).simulate_keystrokes(keystrokes);
     cx.run_until_parked();
+}
+
+/// Presses the shortcut and runs nothing that it leaves for later, such as what waits for the
+/// disk, a program or a clock.
+fn press_and_stop(window: AnyWindowHandle, cx: &mut TestAppContext) {
+    let keystroke = gpui::Keystroke::parse("cmd-i").expect("a keystroke");
+    cx.dispatch_keystroke(window, keystroke);
 }
 
 fn choose_in_menu(window: AnyWindowHandle, action: impl gpui::Action, cx: &mut TestAppContext) {

@@ -655,7 +655,7 @@ fn open_preview_url(
 ) {
     let decoded_path = urlencoding::decode(&url).unwrap_or_else(|_| Cow::Borrowed(&url));
     let Some(workspace) = workspace else {
-        cx.open_url(url.as_ref());
+        workspace::system_open::open_link(&url, window, cx);
         return;
     };
 
@@ -829,6 +829,7 @@ fn attached_markdown_preview(editor: &Entity<Editor>, cx: &App) -> Option<Entity
         .ok()
 }
 
+#[cfg_attr(dylint_lib = "lints", expect(blocking_io_on_foreground))]
 fn resolve_preview_image(
     dest_url: &str,
     base_directory: Option<&Path>,

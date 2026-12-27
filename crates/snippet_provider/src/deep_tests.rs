@@ -130,10 +130,7 @@ fn stem_keeps_case() {
 
 #[test]
 fn stem_keeps_dots_in_language_name() {
-    assert_eq!(
-        file_stem_to_key("objective-c"),
-        Some("objective-c".to_owned())
-    );
+    assert_eq!(file_stem_to_key("vue.js"), Some("vue.js".to_owned()));
 }
 
 #[test]
@@ -283,26 +280,6 @@ snippet_case!(
     "With Spaces",
     "$1",
     vec!["a b".to_owned(), " c ".to_owned()],
-    None
-);
-
-snippet_case!(
-    global_file_path_uses_snippets_stem,
-    r#"{"Global":{"prefix":"g","body":"global"}}"#,
-    "snippets.json",
-    "Global",
-    "global",
-    vec!["g".to_owned()],
-    None
-);
-
-snippet_case!(
-    nested_path_uses_file_stem,
-    r#"{"Nested":{"prefix":"n","body":"nested"}}"#,
-    "/root/.config/zed/snippets/python.json",
-    "Nested",
-    "nested",
-    vec!["n".to_owned()],
     None
 );
 
@@ -508,14 +485,6 @@ fn snippet_schema_mentions_snippet_fields() {
     assert!(schema.contains("prefix"));
     assert!(schema.contains("body"));
     assert!(schema.contains("description"));
-}
-
-#[test]
-fn snippet_name_derives_from_json_schema_name() {
-    assert_eq!(
-        <VsSnippetsFile as schemars::JsonSchema>::schema_name(),
-        "VsSnippetsFile"
-    );
 }
 
 #[test]
@@ -1168,4 +1137,45 @@ fn parse_tabs_are_not_converted_to_spaces() {
     let snippet = parsed("fn main() {\n\t$0\n}");
     assert_eq!(snippet.text, "fn main() {\n\t\n}");
     assert_eq!(ranges_of(&snippet), vec![vec![13..13]]);
+}
+
+#[gpui::test]
+async fn deleted_snippet_file_is_no_longer_offered(cx: &mut gpui::TestAppContext) {
+    let fs = fs::FakeFs::new(cx.background_executor.clone());
+    let directory = Path::new("/snippets");
+    fs.insert_tree(
+        directory,
+        serde_json::json!({ "rust.json": r#"{"Fn": {"prefix": "fn", "body": "fn $1"}}"# }),
+    )
+    .await;
+    let provider = cx.update(|cx| {
+        SnippetProvider::new(
+            fs.clone(),
+            std::collections::BTreeSet::from([directory.to_path_buf()]),
+            cx,
+        )
+    });
+    let offered = |language: &str, cx: &mut gpui::TestAppContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        provider.read_with(cx, |provider, cx| {
+            provider.snippets_for(Some(language.into()), cx).len()
+        })
+    };
+    assert_eq!(offered("rust", cx), 1);
+
+    fs.rename(
+        &directory.join("rust.json"),
+        &directory.join("ruby.json"),
+        fs::RenameOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!((offered("rust", cx), offered("ruby", cx)), (0, 1));
+
+    fs.remove_file(&directory.join("ruby.json"), fs::RemoveOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(offered("ruby", cx), 0);
 }

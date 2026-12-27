@@ -11,6 +11,7 @@ use settings::{CommandAliasTarget, SettingsStore};
 
 #[derive(RegisterSetting)]
 pub struct WorkspaceSettings {
+    pub agents_window_notifications: bool,
     pub active_pane_modifiers: ActivePanelModifiers,
     pub bottom_dock_layout: settings::BottomDockLayout,
     pub pane_split_direction_horizontal: settings::PaneSplitDirectionHorizontal,
@@ -166,6 +167,7 @@ pub struct TabBarSettings {
 }
 
 impl Settings for WorkspaceSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let workspace = &content.workspace;
         Self {
@@ -193,6 +195,7 @@ impl Settings for WorkspaceSettings {
             drop_target_size: workspace.drop_target_size.unwrap(),
             use_system_path_prompts: workspace.use_system_path_prompts.unwrap(),
             use_system_prompts: workspace.use_system_prompts.unwrap(),
+            agents_window_notifications: workspace.agents_window_notifications.unwrap(),
             accessible_mode: workspace.accessible_mode.unwrap(),
             command_aliases: workspace.command_aliases.clone(),
             max_tabs: workspace.max_tabs,
@@ -267,6 +270,7 @@ pub fn observe_accessible_mode(
 }
 
 impl Settings for TabBarSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let tab_bar = content.tab_bar.clone().unwrap();
         TabBarSettings {

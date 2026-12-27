@@ -1,3 +1,12 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2928 lines")
+)]
 use anyhow::Result;
 #[cfg(feature = "editing")]
 use serde::Serialize;
@@ -104,6 +113,8 @@ pub fn find_value_range_in_json_text<T: AsRef<str>>(
 
 /// * `replace_key` - When an exact key match according to `key_path` is found, replace the key with `replace_key` if `Some`.
 #[cfg(feature = "editing")]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn replace_value_in_json_text<T: AsRef<str>>(
     text: &str,
     key_path: &[T],
@@ -317,6 +328,7 @@ pub fn replace_value_in_json_text<T: AsRef<str>>(
 }
 
 #[cfg(feature = "editing")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn construct_json_value(
     key_path: &[impl AsRef<str>],
     new_value: Option<&serde_json::Value>,
@@ -414,6 +426,7 @@ const TS_ARRAY_KIND: &str = "array";
 const TS_COMMENT_KIND: &str = "comment";
 
 #[cfg(feature = "editing")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn replace_top_level_array_value_in_json_text(
     text: &str,
     key_path: &[impl AsRef<str>],
@@ -575,6 +588,7 @@ pub fn replace_top_level_array_value_in_json_text(
 }
 
 #[cfg(feature = "editing")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn append_top_level_array_value_in_json_text(
     text: &str,
     new_value: &Value,
@@ -701,6 +715,7 @@ fn is_error_of_kind(cursor: &mut tree_sitter::TreeCursor<'_>, kind: &str) -> boo
 /// Infers the indentation size used in JSON text by analyzing the tree structure.
 /// Returns the detected indent size, or a default of 2 if no indentation is found.
 #[cfg(feature = "editing")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn infer_json_indent_size(text: &str) -> usize {
     const MAX_INDENT_SIZE: usize = 64;
 
@@ -794,6 +809,7 @@ pub fn infer_json_indent_size(text: &str) -> usize {
 }
 
 #[cfg(feature = "editing")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn to_pretty_json(
     value: &impl Serialize,
     indent_size: usize,
@@ -835,6 +851,7 @@ mod tests {
     use unindent::Unindent;
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn object_replace() {
         #[track_caller]
         fn check_object_replace(
@@ -1338,6 +1355,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn object_replace_array() {
         // Tests replacing values within arrays that are nested inside objects.
         // Uses "#N" syntax in key paths to indicate array indices.
@@ -2021,6 +2039,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn array_replace() {
         #[track_caller]
         fn check_array_replace(
@@ -2411,6 +2430,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn array_append() {
         #[track_caller]
         fn check_array_append(input: impl ToString, value: Value, expected: impl ToString) {

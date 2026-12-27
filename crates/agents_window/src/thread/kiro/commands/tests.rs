@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2182 lines")
+)]
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};

@@ -1,3 +1,13 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::unwrap_used
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1589 lines")
+)]
 use std::any::TypeId;
 use std::ops::Range;
 use std::sync::Arc;
@@ -1347,6 +1357,7 @@ mod tests {
         );
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn assert_cmd_click(
         cx: &mut TestAppContext,
         hover: Option<bool>,

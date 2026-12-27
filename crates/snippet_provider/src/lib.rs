@@ -1,3 +1,10 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 mod extension_snippet;
 pub mod format;
 mod registry;
@@ -84,10 +91,10 @@ async fn process_updates(
         {
             continue;
         }
-        let entry_metadata = fs.metadata(&entry_path).await;
+        let entry_metadata = fs.metadata(&entry_path).await.ok().flatten();
         // Entry could have been removed, in which case we should no longer show completions for it.
-        let entry_exists = entry_metadata.is_ok();
-        if entry_metadata.is_ok_and(|entry| entry.is_some_and(|e| e.is_dir)) {
+        let entry_exists = entry_metadata.is_some();
+        if entry_metadata.is_some_and(|entry| entry.is_dir) {
             // Don't process dirs.
             continue;
         }

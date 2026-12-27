@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2545 lines")
+)]
 #[cfg(test)]
 mod syntax_map_tests;
 
@@ -28,6 +32,8 @@ use tree_sitter::{
 };
 
 pub const MAX_BYTES_TO_QUERY: usize = 16 * 1024;
+/// The longest node whose delimiters are looked up to indent the lines next to them.
+pub(crate) const MAX_LONG_NODE_BYTES: usize = 512 * 1024;
 
 pub struct SyntaxMap {
     snapshot: SyntaxSnapshot,
@@ -46,6 +52,7 @@ pub struct SyntaxSnapshot {
 // Dropping deep treesitter Trees can be quite slow due to deallocating lots of memory.
 // To avoid blocking the main thread, we offload the drop operation to a background thread.
 impl Drop for SyntaxSnapshot {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn drop(&mut self) {
         static DROP_TX: LazyLock<std::sync::mpsc::Sender<SumTree<SyntaxLayerEntry>>> =
             LazyLock::new(|| {
@@ -57,6 +64,10 @@ impl Drop for SyntaxSnapshot {
                 tx
             });
         // This does allocate a new Arc, but it's cheap and avoids blocking the main thread without needing to use an `Option` or `MaybeUninit`.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = DROP_TX.send(std::mem::replace(
             &mut self.layers,
             SumTree::from_summary(SyntaxLayerSummary {
@@ -407,6 +418,59 @@ impl SyntaxSnapshot {
         self.layers.is_empty()
     }
 
+    /// Returns the syntax of `text` as the syntax of `other_text`, a buffer with the same text.
+    /// The trees are shared. Returns `None` if `text` has changed since it was parsed.
+    pub(crate) fn for_same_text(
+        &self,
+        text: &BufferSnapshot,
+        other_text: &BufferSnapshot,
+    ) -> Option<Self> {
+        if self.is_empty()
+            || self.parsed_version != *text.version()
+            || self.interpolated_version != *text.version()
+            || text.len() != other_text.len()
+        {
+            return None;
+        }
+        let anchor = |anchor: &Anchor| {
+            if anchor.is_min() {
+                Anchor::min_for_buffer(other_text.remote_id())
+            } else if anchor.is_max() {
+                Anchor::max_for_buffer(other_text.remote_id())
+            } else {
+                other_text.anchor_at(anchor.to_offset(text), anchor.bias)
+            }
+        };
+        let range = |range: &Range<Anchor>| anchor(&range.start)..anchor(&range.end);
+        let layers = self.layers.iter().map(|layer| SyntaxLayerEntry {
+            depth: layer.depth,
+            range: range(&layer.range),
+            content: match &layer.content {
+                SyntaxLayerContent::Parsed {
+                    tree,
+                    language,
+                    included_sub_ranges,
+                } => SyntaxLayerContent::Parsed {
+                    tree: tree.clone(),
+                    language: language.clone(),
+                    included_sub_ranges: included_sub_ranges
+                        .as_ref()
+                        .map(|ranges| ranges.iter().map(range).collect()),
+                },
+                SyntaxLayerContent::Pending { language_name } => SyntaxLayerContent::Pending {
+                    language_name: language_name.clone(),
+                },
+            },
+        });
+        Some(Self {
+            layers: SumTree::from_iter(layers, other_text),
+            parsed_version: other_text.version().clone(),
+            interpolated_version: other_text.version().clone(),
+            language_registry_version: self.language_registry_version,
+            update_count: self.update_count,
+        })
+    }
+
     pub fn root_language(&self) -> Option<Arc<Language>> {
         match &self.layers.first()?.content {
             SyntaxLayerContent::Parsed { language, .. } => Some(language.clone()),
@@ -583,6 +647,9 @@ impl SyntaxSnapshot {
         if let Some(registry) = registry
             && registry.version() != self.language_registry_version
         {
+            // A language that finishes loading from here on is picked up by the next reparse.
+            let registry_version = registry.version();
+            let mut injection_languages = InjectionLanguages::new(&registry);
             let mut resolved_injection_ranges = Vec::new();
             let mut cursor = self
                 .layers
@@ -592,12 +659,7 @@ impl SyntaxSnapshot {
                 let SyntaxLayerContent::Pending { language_name } = &layer.content else {
                     unreachable!()
                 };
-                if registry
-                    .language_for_name_or_extension(language_name)
-                    .now_or_never()
-                    .and_then(|language| language.ok())
-                    .is_some()
-                {
+                if injection_languages.get(language_name).is_some() {
                     let range = layer.range.to_offset(text);
                     log::trace!("reparse range {range:?} for language {language_name:?}");
                     resolved_injection_ranges.push(range);
@@ -616,7 +678,7 @@ impl SyntaxSnapshot {
                     budget,
                 )?;
             }
-            self.language_registry_version = registry.version();
+            self.language_registry_version = registry_version;
         }
 
         self.update_count += 1;
@@ -624,6 +686,7 @@ impl SyntaxSnapshot {
     }
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn reparse_with_ranges(
         &mut self,
         text: &BufferSnapshot,
@@ -645,6 +708,7 @@ impl SyntaxSnapshot {
         let mut changed_regions = ChangeRegionSet::default();
         let mut queue = BinaryHeap::new();
         let mut injection_groups = HashMap::default();
+        let mut injection_languages = registry.map(InjectionLanguages::new);
         queue.push(ParseStep {
             depth: 0,
             language: ParseStepLanguage::Loaded {
@@ -899,8 +963,11 @@ impl SyntaxSnapshot {
                         changed_ranges = vec![step_start_byte..step_end_byte];
                     }
 
-                    if let (Some((config, registry)), false) = (
-                        grammar.injection_config.as_ref().zip(registry.as_ref()),
+                    if let (Some((config, injection_languages)), false) = (
+                        grammar
+                            .injection_config
+                            .as_ref()
+                            .zip(injection_languages.as_mut()),
                         changed_ranges.is_empty(),
                     ) {
                         // Handle invalidation and reactivation of injections on comment update
@@ -909,8 +976,13 @@ impl SyntaxSnapshot {
                             .map(|range| {
                                 let start_row = range.start.to_point(text).row.saturating_sub(1);
                                 let end_row = range.end.to_point(text).row.saturating_add(2);
+                                // Only this layer's injections are looked up again, so the
+                                // injections of a neighboring layer must stay valid.
                                 text.point_to_offset(Point::new(start_row, 0))
-                                    ..text.point_to_offset(Point::new(end_row, 0)).min(text.len())
+                                    .max(step_start_byte)
+                                    ..text
+                                        .point_to_offset(Point::new(end_row, 0))
+                                        .min(step_end_byte)
                             })
                             .collect();
                         expanded_ranges.sort_unstable_by_key(|r| r.start);
@@ -940,7 +1012,7 @@ impl SyntaxSnapshot {
                                 step_start_byte,
                                 step_start_point.to_ts_point(),
                             ),
-                            registry,
+                            injection_languages,
                             step.depth + 1,
                             &expanded_ranges,
                             &mut injection_groups,
@@ -1109,6 +1181,70 @@ impl SyntaxSnapshot {
             query,
             options,
         )
+    }
+
+    /// Runs a query on the nodes that begin or end in `range` and are too long for a query limited
+    /// to [`MAX_BYTES_TO_QUERY`]. Matches that start at a child of such a node can be reported too.
+    ///
+    /// Matching a node takes time for each of its children, so nodes that merely surround `range`
+    /// and nodes longer than [`MAX_LONG_NODE_BYTES`] are left out.
+    pub(crate) fn for_each_long_node_match(
+        &self,
+        range: Range<usize>,
+        buffer: &BufferSnapshot,
+        query: fn(&Grammar) -> Option<&Query>,
+        mut callback: impl FnMut(&Arc<Language>, &Grammar, &[QueryCapture]),
+    ) {
+        if range.len() > MAX_BYTES_TO_QUERY {
+            return;
+        }
+        for layer in self.layers_for_range(range.clone(), buffer, true) {
+            let Some(grammar) = layer.language.grammar.as_ref() else {
+                continue;
+            };
+            let Some(query) = query(grammar) else {
+                continue;
+            };
+            let mut nodes = vec![layer.node()];
+            while let Some(node) = nodes.pop() {
+                if node.byte_range().len() <= MAX_BYTES_TO_QUERY {
+                    continue;
+                }
+                let mut cursor = node.walk();
+                if cursor.goto_first_child_for_byte(range.start).is_some() {
+                    loop {
+                        let child = cursor.node();
+                        if child.start_byte() >= range.end {
+                            break;
+                        }
+                        nodes.push(child);
+                        if !cursor.goto_next_sibling() {
+                            break;
+                        }
+                    }
+                }
+
+                let begins_in_range = node.child(0).is_some_and(|child| {
+                    child.end_byte() >= range.start && child.start_byte() <= range.end
+                });
+                let ends_in_range = node.end_byte() >= range.start && node.end_byte() <= range.end;
+                if node.byte_range().len() > MAX_LONG_NODE_BYTES
+                    || !(begins_in_range || ends_in_range)
+                {
+                    continue;
+                }
+                let mut query_cursor = QueryCursorHandle::new();
+                // Tree-sitter starts patterns whose root is a wildcard at the first child.
+                query_cursor.set_max_start_depth(Some(1));
+                query_cursor.set_byte_range(range.clone());
+                let mut matches = query_cursor.matches(query, node, TextProvider(buffer.as_rope()));
+                while let Some(mat) = matches.next() {
+                    if satisfies_custom_predicates(query, mat) {
+                        callback(layer.language, grammar, mat.captures());
+                    }
+                }
+            }
+        }
     }
 
     pub fn languages<'a>(
@@ -1573,6 +1709,7 @@ fn has_parent(args: &[QueryPredicateArg], mat: &QueryMatch) -> bool {
         .is_some_and(|p| p.kind() == parent_kind.as_ref())
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn join_ranges(
     a: impl Iterator<Item = Range<usize>>,
     b: impl Iterator<Item = Range<usize>>,
@@ -1614,6 +1751,12 @@ impl std::fmt::Display for ParseTimeout {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "parse timeout")
     }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The length of all texts that were parsed, for the first time or again after an edit.
+    pub static PARSED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[ztracing::instrument(skip_all)]
@@ -1659,6 +1802,18 @@ fn parse_text(
                     }),
             )
             .inspect(|_| {
+                #[cfg(any(test, feature = "test-support"))]
+                PARSED_BYTES.with(|count| {
+                    let bytes = ranges
+                        .iter()
+                        .map(|range| {
+                            (start_byte + range.end_byte)
+                                .min(text.len())
+                                .saturating_sub(start_byte + range.start_byte)
+                        })
+                        .sum::<usize>();
+                    count.set(count.get() + bytes);
+                });
                 if let Some(parse_budget) = parse_budget {
                     *parse_budget = parse_budget.saturating_sub(now.elapsed());
                 }
@@ -1670,13 +1825,43 @@ fn parse_text(
     })
 }
 
+/// The languages of the injections found during one parse. A file can have thousands of injections
+/// of the same language, such as its comments, and finding a language goes through all of them.
+struct InjectionLanguages<'a> {
+    registry: &'a Arc<LanguageRegistry>,
+    languages: HashMap<Box<str>, Option<Arc<Language>>>,
+}
+
+impl<'a> InjectionLanguages<'a> {
+    fn new(registry: &'a Arc<LanguageRegistry>) -> Self {
+        Self {
+            registry,
+            languages: HashMap::default(),
+        }
+    }
+
+    fn get(&mut self, name: &str) -> Option<Arc<Language>> {
+        if let Some(language) = self.languages.get(name) {
+            return language.clone();
+        }
+        let language = self
+            .registry
+            .language_for_name_or_extension(name)
+            .now_or_never()
+            .and_then(|language| language.ok());
+        self.languages.insert(name.into(), language.clone());
+        language
+    }
+}
+
 #[ztracing::instrument(skip_all)]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn get_injections(
     config: &InjectionConfig,
     text: &BufferSnapshot,
     outer_range: Range<Anchor>,
     node: Node,
-    language_registry: &Arc<LanguageRegistry>,
+    injection_languages: &mut InjectionLanguages,
     depth: usize,
     changed_ranges: &[Range<usize>],
     injection_groups: &mut HashMap<InjectionGroupKey, (Arc<Language>, Vec<tree_sitter::Range>)>,
@@ -1690,10 +1875,7 @@ fn get_injections(
     injection_groups.clear();
     for pattern in &config.patterns {
         if let (Some(language_name), true) = (pattern.language.as_ref(), pattern.combined)
-            && let Some(language) = language_registry
-                .language_for_name_or_extension(language_name)
-                .now_or_never()
-                .and_then(|language| language.ok())
+            && let Some(language) = injection_languages.get(language_name)
         {
             injection_groups.insert(
                 InjectionGroupKey::Combined(language.id),
@@ -1757,10 +1939,7 @@ fn get_injections(
                 };
 
             if let Some(language_name) = language_name {
-                let language = language_registry
-                    .language_for_name_or_extension(&language_name)
-                    .now_or_never()
-                    .and_then(|language| language.ok());
+                let language = injection_languages.get(&language_name);
                 let range = text.anchor_before(step_range.start)..text.anchor_after(step_range.end);
 
                 if let Some(language) = language {
@@ -1842,6 +2021,7 @@ fn get_injections(
 ///
 /// Returns a new vector of ranges, and the range of the vector that was changed,
 /// from the previous `ranges` vector.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn splice_included_ranges(
     mut ranges: Vec<tree_sitter::Range>,
     removed_ranges: &[Range<usize>],
@@ -2011,10 +2191,6 @@ impl<'a> SyntaxLayer<'a> {
 
         let mut query_cursor = QueryCursorHandle::new();
         query_cursor.set_byte_range(offset.saturating_sub(1)..offset.saturating_add(1));
-        query_cursor.set_containing_byte_range(
-            offset.saturating_sub(MAX_BYTES_TO_QUERY / 2)
-                ..offset.saturating_add(MAX_BYTES_TO_QUERY / 2),
-        );
 
         let mut smallest_match: Option<(u32, Range<usize>)> = None;
         let mut matches = query_cursor.matches(&config.query, self.node(), text);
@@ -2273,23 +2449,27 @@ impl QueryCursorHandle {
 impl Deref for QueryCursorHandle {
     type Target = QueryCursor;
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn deref(&self) -> &Self::Target {
         self.0.as_ref().unwrap()
     }
 }
 
 impl DerefMut for QueryCursorHandle {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.0.as_mut().unwrap()
     }
 }
 
 impl Drop for QueryCursorHandle {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn drop(&mut self) {
         let mut cursor = self.0.take().unwrap();
         cursor.set_byte_range(0..usize::MAX);
         cursor.set_point_range(Point::zero().to_ts_point()..Point::MAX.to_ts_point());
         cursor.set_containing_byte_range(0..usize::MAX);
+        cursor.set_max_start_depth(None);
         cursor.set_containing_point_range(Point::zero().to_ts_point()..Point::MAX.to_ts_point());
         QUERY_CURSORS.lock().push(cursor)
     }

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1554 lines")
+)]
 use crate::*;
 use anyhow::{Context as _, Result, anyhow};
 use collections::HashMap;
@@ -238,6 +242,7 @@ impl VsCodeSettings {
             which_key: None,
             modeline_lines: None,
             feature_flags: None,
+            keep_file_history: None,
         }
     }
 
@@ -777,6 +782,7 @@ impl VsCodeSettings {
             sticky_scroll: None,
             auto_open: None,
             diagnostic_badges: None,
+            folder_diagnostics: None,
             git_status_indicator: None,
         };
 
@@ -922,6 +928,7 @@ impl VsCodeSettings {
 
     fn workspace_settings_content(&self) -> WorkspaceSettingsContent {
         WorkspaceSettingsContent {
+            agents_window_notifications: None,
             active_pane_modifiers: self.active_pane_modifiers(),
             accessible_mode: None,
             text_rendering_mode: None,
@@ -1142,7 +1149,6 @@ mod tests {
             serde_json::to_value(&imported.project.worktree.file_scan_exclusions)?,
             serde_json::json!(["**/build/**", "**/target/**", "..."])
         );
-
         let mut inherited = WorktreeSettingsContent {
             file_scan_exclusions: Some(SplicingVec::from(vec!["**/inherited/**".to_string()])),
             ..Default::default()

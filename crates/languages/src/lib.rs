@@ -1,3 +1,8 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
 use futures::FutureExt as _;
 use gpui::{App, SharedString, UpdateGlobal};
 use node_runtime::NodeRuntime;
@@ -48,6 +53,7 @@ pub static LANGUAGE_GIT_COMMIT: std::sync::LazyLock<Arc<Language>> =
         ))
     });
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub fn init(languages: Arc<LanguageRegistry>, fs: Arc<dyn Fs>, node: NodeRuntime, cx: &mut App) {
     #[cfg(feature = "load-grammars")]
     languages.register_native_grammars(grammars::native_grammars());
@@ -224,16 +230,21 @@ pub fn init(languages: Arc<LanguageRegistry>, fs: Arc<dyn Fs>, node: NodeRuntime
         LanguageServerName::new_static("vtsls"),
         Arc::new(tsgo::TypeScriptServerFit::vtsls()),
     );
-    // The ESLint server loads each project's own ESLint library, so one serves every version.
+    // One ESLint server for several folders loads a plugin that they resolve from the same
+    // `node_modules` once, and typescript-eslint then fails to parse the files of every folder but
+    // the first. Sharing saves next to nothing either: the memory goes to each folder's types.
     languages.register_server_project_fit(
         LanguageServerName::new_static("eslint"),
-        Arc::new(server_activation::InstalledToolFit::new("eslint", false)),
+        Arc::new(server_activation::InstalledToolFit::new(
+            "eslint",
+            server_activation::ServerSharing::Never,
+        )),
     );
     languages.register_server_project_fit(
         LanguageServerName::new_static("oxlint"),
         Arc::new(server_activation::InstalledToolFit::new(
             oxlint::PROJECT_PACKAGE,
-            true,
+            server_activation::ServerSharing::SameVersion,
         )),
     );
     // Biome also runs from `PATH` in projects that do not install it, such as ones formatting
@@ -351,6 +362,7 @@ fn register_highlight_only_language(languages: &LanguageRegistry, name: &'static
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn language(name: &str, grammar: tree_sitter::Language) -> Arc<Language> {
     Arc::new(
         Language::new(grammars::load_config(name), Some(grammar))
@@ -456,6 +468,66 @@ mod tests {
                 Some(expected),
                 "{path}"
             );
+        }
+    }
+
+    #[gpui::test]
+    async fn code_blocks_find_their_language_by_common_names(cx: &mut TestAppContext) {
+        let languages = highlight_only_registry(cx);
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            for name in [
+                "bash",
+                "css",
+                "diff",
+                "go",
+                "javascript",
+                "json",
+                "jsonc",
+                "markdown",
+                "python",
+                "rust",
+                "tsx",
+                "typescript",
+                "yaml",
+            ] {
+                register_language(&languages, name, Vec::new(), None, None, None, cx);
+            }
+        });
+
+        for (expected, names) in [
+            ("Shell Script", &["shell", "sh", "bash", "zsh"][..]),
+            ("Go", &["go", "golang"]),
+            ("Rust", &["rust", "rs"]),
+            ("Python", &["python", "py"]),
+            ("TypeScript", &["typescript", "ts"]),
+            ("TSX", &["tsx", "typescriptreact"]),
+            (
+                "JavaScript",
+                &["javascript", "js", "jsx", "javascriptreact"],
+            ),
+            ("JSON", &["json"]),
+            ("JSONC", &["jsonc"]),
+            ("YAML", &["yaml", "yml"]),
+            ("CSS", &["css"]),
+            ("HTML", &["html"]),
+            ("Markdown", &["markdown", "md"]),
+            ("Diff", &["diff", "patch"]),
+            ("Dockerfile", &["dockerfile", "docker"]),
+            ("Makefile", &["makefile", "make"]),
+            ("SQL", &["sql", "postgresql", "mysql"]),
+            ("HCL", &["hcl", "terraform", "tf"]),
+            ("CSharp", &["csharp", "c#", "cs"]),
+            ("C++", &["c++", "cpp"]),
+        ] {
+            for name in names {
+                let language = languages
+                    .language_for_name_or_extension(name)
+                    .await
+                    .unwrap_or_else(|error| panic!("{name}: {error:#}"));
+                assert_eq!(language.name().as_ref(), expected, "{name}");
+            }
         }
     }
 

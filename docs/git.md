@@ -27,11 +27,13 @@ Click the branch name at the right end of the title bar. From this popup you can
 - **Files that aren't in Git**: checkout, merge, rebase, pull, cherry-pick, revert, reset and unstash never replace an untracked or ignored file, such as your own `.env`. Flint stops before anything changes and lists the files. Move or rename them, then repeat the operation.
 - **Checkout and merge**: if your local changes are in the way, Flint offers to stash them, run the operation and bring them back.
 - **Rebase and update**: Flint stashes local changes when it needs to, without asking, and restores them afterwards.
+- **Updating a branch of another worktree**: a branch that another worktree has checked out is fast-forwarded there, together with its files. A branch with commits of its own is left as it is.
 - **Unfinished merge, cherry-pick or revert**: Flint doesn't stash until you complete or abort it, because stashing would make Git forget it.
+- **Merge without a commit**: if `branch.<name>.mergeOptions` contains `--no-commit`, Flint says that the merge isn't committed yet and keeps your stashed changes. Abort Merge brings them back; after a commit, restore them from the stash.
 - **Stash**: `git: stash tracked` takes only the changes to files that are already in Git. New files that you staged stay staged and don't get into the stash.
 - **Unstaging or restoring one hunk**: other staged changes in the file stay staged, also when the file no longer has them. Only staged lines that Git counts as one change with the hunk are unstaged together with it.
-- **Switching branches**: Flint remembers which files were open on each branch and reopens them when you return. `"git": { "restore_workspace_on_branch_switch": false }` turns that off.
-- **Deleting a branch**: a local branch or a tag is deleted without a question, and the notification has a Restore link. That notification closes after five seconds. Deleting a remote branch asks first.
+- **Switching branches**: Flint remembers which files were open on each branch and reopens them when you return. A file that is no longer on disk is left closed and named in the notice. `"git": { "restore_workspace_on_branch_switch": false }` turns that off.
+- **Deleting a branch**: a local branch or a tag is deleted without a question, and the notification has a Restore link. That notification stays until you close it or use one of its links other than View Commits. Deleting a remote branch asks first.
 
 ## Protected branches
 
@@ -59,12 +61,16 @@ A worktree is a second folder with another branch of the same repository checked
 
 By default the folder goes into `../worktrees` next to the repository. `git.worktree_directory` changes that, and the dialog remembers the last place you chose for each repository.
 
+The **Git: Worktree** picker also lists, opens and deletes worktrees. Creating one right away with `⌘Enter` (**Create Now**) makes no branch: the worktree starts with a detached HEAD, and the row shows its folder. Deleting a worktree closes the project that shows it. A locked worktree (`git worktree lock`) is not deleted, and Flint shows the reason; unlock it first.
+
 ## The Git tool window
 
 `⌘9` opens it.
 
 - **Log** shows the commit graph with branches on the left and the files and details of the selected commit on the right. Filter by text, branch, user, date or path. Right-click a commit to cherry-pick, revert, check out, tag, reset or compare it. The + button opens another log with its own filters.
 - **Console** shows the Git commands Flint ran and what they printed. Look here when something fails.
+
+The log and the [Agents window](agents.md) also follow what you do with Git outside Flint, for example in another app's terminal: a checkout, a new or deleted branch or worktree, a commit, a reset or a fetch.
 
 | Key in the log | Action                      |
 | -------------- | --------------------------- |

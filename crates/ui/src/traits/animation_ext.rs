@@ -50,7 +50,7 @@ impl<T: AnimationExt> CommonAnimationExt for T {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ActivityIndicator, ActivityIndicatorKind, LoadingLabel, SpinnerLabel};
+    use crate::{ActivityIndicator, ActivityIndicatorKind, LoadingLabel};
     use gpui::TestAppContext;
     use std::cell::Cell;
     use std::rc::Rc;
@@ -69,7 +69,9 @@ mod tests {
                     .into_any_element(),
                 ActivityIndicator::new(ActivityIndicatorKind::Running).into_any_element(),
                 ActivityIndicator::new(ActivityIndicatorKind::Running).into_any_element(),
-                SpinnerLabel::new().into_any_element(),
+                Icon::new(IconName::LoadCircle)
+                    .with_rotate_animation(3)
+                    .into_any_element(),
                 LoadingLabel::new("Loading").into_any_element(),
             ];
             h_flex()

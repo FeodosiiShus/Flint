@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3287 lines")
+)]
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -29,7 +33,7 @@ fn fixture(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
 }
 
-fn session_id() -> String {
+pub(super) fn session_id() -> String {
     fixture(fixtures::SESSION_NEW)["sessionId"]
         .as_str()
         .unwrap()
@@ -54,7 +58,7 @@ fn fail_with(agent: &FakeAgentHandle, id: &Value, error: &str) {
 
 /// A Kiro that answers setup with what Kiro CLI 3.13.0 sent, then the
 /// notifications that followed, and hands every other message to `script`.
-fn kiro_agent(
+pub(super) fn kiro_agent(
     script: impl Fn(&Value, &FakeAgentHandle) + Send + Sync + 'static,
 ) -> Arc<FakeLauncher> {
     Arc::new(FakeLauncher::new(move |message, agent| {
@@ -70,7 +74,7 @@ fn kiro_agent(
     }))
 }
 
-fn start(launcher: &Arc<FakeLauncher>, cx: &mut TestAppContext) -> Entity<AgentThread> {
+pub(super) fn start(launcher: &Arc<FakeLauncher>, cx: &mut TestAppContext) -> Entity<AgentThread> {
     start_with_prompt(launcher, None, cx)
 }
 
@@ -92,6 +96,8 @@ fn start_with_prompt(
                 },
                 directory: PathBuf::from("/code/app"),
                 model: None,
+                effort: None,
+                mode: None,
                 client_version: "0.0.0".into(),
             },
             prompt,
@@ -1229,7 +1235,7 @@ fn permission_request(tool_call_id: &str) -> Value {
 }
 
 #[gpui::test]
-async fn kiro_asks_the_user_until_yolo_is_chosen(cx: &mut TestAppContext) {
+async fn kiro_approves_everything_until_it_is_told_to_ask(cx: &mut TestAppContext) {
     let launcher = kiro_agent(|message, agent| {
         let id = &message["id"];
         match method(message) {
@@ -1258,7 +1264,7 @@ async fn kiro_asks_the_user_until_yolo_is_chosen(cx: &mut TestAppContext) {
     });
     let thread = start(&launcher, cx);
     thread.read_with(cx, |thread, _| {
-        assert!(!thread.approves_all_tools(), "a new session asks");
+        assert!(thread.approves_all_tools(), "a new session does not ask");
     });
     let new_session = &requests(&launcher, "session/new")[0];
     assert_eq!(
@@ -1271,7 +1277,6 @@ async fn kiro_asks_the_user_until_yolo_is_chosen(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
     };
-    choose("yolo", cx);
 
     let ask = |id: &str, tool_call_id: &str| {
         launcher.agent().ask(
@@ -1409,7 +1414,7 @@ async fn kiro_turns_autopilot_on_before_the_first_prompt(cx: &mut TestAppContext
             .iter()
             .find(|option| option.id == "autopilot")
             .expect("autopilot option");
-        assert_eq!(option.current.as_ref(), "on");
+        assert_eq!(option.current.as_ref(), "yolo");
         assert_eq!(thread.status, ThreadStatus::Idle);
     });
 }
@@ -1593,6 +1598,7 @@ fn subtask_read_call(subtask_id: &str, tool_call_id: &str, path: &str) -> Value 
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn kiro_subagent_spawn_routes_child_tools_and_completes_the_answer(cx: &mut TestAppContext) {
     const SUBTASK: &str = "6569a746-fa31-4f7f-a294-4103143018b1";
     const SPAWN_TOOL: &str = "invoke_subagent_tooluse_40xblf7HwBCpOuRiMpAGcQ";
@@ -1776,6 +1782,48 @@ async fn kiro_subagent_spawn_routes_child_tools_and_completes_the_answer(cx: &mu
 }
 
 #[gpui::test]
+async fn a_kiro_subagent_that_was_stopped_is_not_a_failed_one(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    let session = session_id();
+    let agent = launcher.agent();
+    agent.update(
+        &session,
+        subtask_spawn_call("sub-stopped", "spawn-stopped", "scan", "Scan"),
+    );
+    agent.update(
+        &session,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "spawn-stopped",
+            "status": "failed", "rawOutput": "Sub-agent execution was cancelled",
+            "_meta": {"kiro": {"kind": "agent-subtask", "agentSubtaskId": "sub-stopped"}}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let child = thread.children.get("sub-stopped").expect("the subagent");
+        assert!(child.cancelled());
+        assert_eq!(child.error, None);
+    });
+}
+
+#[gpui::test]
+async fn a_missing_kiro_agent_is_named_with_the_one_that_runs(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    launcher.agent().send(
+        json!({"jsonrpc": "2.0", "method": "_kiro/customAgent/not_found",
+        "params": {"sessionId": session_id(), "requestedAgent": "nope", "fallbackAgent": "vibe"}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Notice { text, .. }
+                if text.as_ref() == "The agent nope was not found. Kiro goes on with vibe."
+        )));
+    });
+}
+
+#[gpui::test]
 async fn kiro_subagent_failures_aborts_and_malformed_meta(cx: &mut TestAppContext) {
     let launcher = kiro_agent(|_, _| {});
     let thread = start(&launcher, cx);
@@ -1883,7 +1931,7 @@ async fn kiro_subagent_failures_aborts_and_malformed_meta(cx: &mut TestAppContex
             |entry| matches!(entry, ThreadEntry::Subagent(id) if id.as_ref() == "orphan-sub")
         ));
         let nameless = thread.children.get("sub-no-input").expect("nameless child");
-        assert_eq!(nameless.title.as_deref(), Some("Sub-agent: nameless"));
+        assert_eq!(nameless.title.as_deref(), Some("nameless"));
         assert_eq!(nameless.task, None);
         assert_eq!(nameless.description.as_deref(), Some("Subagent"));
         assert!(thread.tool("spawn-no-input").is_none());
@@ -2435,6 +2483,8 @@ fn start_options(model: Option<&str>) -> StartOptions {
         },
         directory: PathBuf::from("/code/app"),
         model: model.map(|model| model.to_string().into()),
+        effort: None,
+        mode: None,
         client_version: "0.0.0".into(),
     }
 }
@@ -2463,6 +2513,76 @@ async fn kiro_chooses_the_start_model_before_its_options_arrive(cx: &mut TestApp
     set_value(&mut options.lock(), &json!("model"), &json!("auto"));
     send_options(&launcher, &options, cx);
     assert_eq!(options_set(&launcher).len(), 1, "the model is chosen once");
+}
+
+#[gpui::test]
+async fn a_woken_kiro_asks_its_new_process_for_commands_and_models(cx: &mut TestAppContext) {
+    let options = Arc::new(Mutex::new(options_with_a_model()));
+    let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, fixture(fixtures::INITIALIZE)),
+            Some("session/new") => {
+                agent.respond(id, fixture(fixtures::SESSION_NEW));
+                replay(agent, fixtures::SESSION_STARTED, &session_id());
+            }
+            Some("session/load") => {
+                let session = message["params"]["sessionId"].as_str().unwrap_or_default();
+                agent.update(
+                    session,
+                    json!({
+                        "sessionUpdate": "available_commands_update",
+                        "availableCommands": [
+                            {"name": "new-skill", "description": "From the new process"}
+                        ]
+                    }),
+                );
+                agent.respond(id, json!({"configOptions": options.lock().clone()}));
+            }
+            Some("session/set_config_option") => {
+                let mut options = options.lock();
+                set_value(
+                    &mut options,
+                    &message["params"]["configId"],
+                    &message["params"]["value"],
+                );
+                agent.respond(id, json!({"configOptions": options.clone()}));
+            }
+            Some("_kiro/session/context") => {
+                agent.respond(id, json!({"entries": []}));
+            }
+            Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+            _ => {}
+        }
+    }));
+    let thread = start(&launcher, cx);
+    thread.update(cx, |thread, _| assert!(thread.hibernate()));
+    thread.update(cx, |thread, cx| thread.wake(cx));
+    cx.run_until_parked();
+
+    assert_eq!(requests(&launcher, "initialize").len(), 2);
+    assert_eq!(requests(&launcher, "session/load").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(
+            thread
+                .commands
+                .iter()
+                .any(|command| command.name == "new-skill")
+        );
+        assert!(thread.option(OptionCategory::Model).is_some());
+    });
+
+    thread.update(cx, |thread, cx| {
+        thread.set_option("model", LATE_MODEL.into(), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        options_set(&launcher),
+        [(json!("model"), json!(LATE_MODEL))]
+    );
+    send(&thread, "/context", cx);
+    assert_eq!(requests(&launcher, "_kiro/session/context").len(), 1);
 }
 
 #[gpui::test]
@@ -2500,11 +2620,13 @@ fn probe(
             options.harness,
             options.command,
             options.directory,
+            None,
             options.client_version,
             launcher,
             &executor,
         )
         .await
+        .map(|offer| offer.map(|offer| offer.models))
     })
 }
 
@@ -2717,6 +2839,47 @@ async fn a_choice_made_before_kiros_late_options_stays(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn kiros_first_message_waits_for_the_picked_mode_among_late_options(cx: &mut TestAppContext) {
+    let options = Arc::new(Mutex::new(options_with_a_model()));
+    let set_options = options.clone();
+    // Neither the models nor Autopilot come with the session.
+    let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        match method(message) {
+            Some("initialize") => agent.respond(id, fixture(fixtures::INITIALIZE)),
+            Some("session/new") => {
+                let mut session = fixture(fixtures::SESSION_NEW);
+                if let Some(options) = session["configOptions"].as_array_mut() {
+                    options.retain(|option| option["id"] != AUTOPILOT_OPTION);
+                }
+                agent.respond(id, session);
+            }
+            Some("session/set_config_option") => {
+                let mut options = set_options.lock();
+                set_value(
+                    &mut options,
+                    &message["params"]["configId"],
+                    &message["params"]["value"],
+                );
+                agent.respond(id, json!({"configOptions": options.clone()}));
+            }
+            Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+            _ => {}
+        }
+    }));
+    let mut start = start_options(None);
+    start.mode = Some("off".into());
+    let _thread =
+        cx.new(|cx| AgentThread::start(start, Some("go".into()), launcher.clone(), None, cx));
+    cx.run_until_parked();
+    assert!(requests(&launcher, "session/prompt").is_empty());
+
+    send_options(&launcher, &options, cx);
+    assert_eq!(options_set(&launcher), [(json!("autopilot"), json!("off"))]);
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+}
+
+#[gpui::test]
 async fn kiro_restores_supervised_once_its_options_arrive(cx: &mut TestAppContext) {
     let options = Arc::new(Mutex::new(options_with_a_model()));
     let launcher = late_options_agent(options.clone());
@@ -2894,6 +3057,141 @@ async fn kiros_clear_waits_for_the_running_turn(cx: &mut TestAppContext) {
     });
 }
 
+fn cancels(launcher: &FakeLauncher) -> usize {
+    requests(launcher, "session/cancel").len()
+}
+
+#[gpui::test]
+async fn stop_waits_until_kiro_works_on_the_prompt(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    assert_eq!(requests(&launcher, "session/prompt").len(), 1);
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    cx.run_until_parked();
+    assert_eq!(cancels(&launcher), 0, "Kiro would drop it");
+
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "session_info_update",
+            "_meta": {"kiro": {"turnStart": true, "kind": "turn_start"}}}),
+    );
+    cx.run_until_parked();
+    assert_eq!(cancels(&launcher), 1);
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(cancels(&launcher), 1);
+}
+
+#[gpui::test]
+async fn a_second_stop_does_not_wait_for_kiro_to_start(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    cx.run_until_parked();
+    assert_eq!(cancels(&launcher), 0);
+    for _ in 0..2 {
+        thread.update(cx, |thread, cx| thread.cancel(cx));
+        cx.run_until_parked();
+        assert_eq!(cancels(&launcher), 1);
+    }
+}
+
+#[gpui::test]
+async fn closing_a_session_does_not_wait_for_a_held_stop(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    let connection = thread.read_with(cx, |thread, _| {
+        std::rc::Rc::downgrade(thread.connection.as_ref().unwrap())
+    });
+    drop(thread);
+    // The app lets go of a dropped entity with its next update.
+    cx.update(|_| {});
+    cx.run_until_parked();
+    assert!(connection.upgrade().is_none(), "the agent ends at once");
+}
+
+#[gpui::test]
+async fn stop_does_not_wait_long_for_kiro_to_start(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(cancels(&launcher), 1);
+}
+
+#[gpui::test]
+async fn a_turn_that_ended_is_not_stopped_afterwards(cx: &mut TestAppContext) {
+    let (launcher, turn) = busy_agent();
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    cx.run_until_parked();
+    end_turn(&launcher, &turn, cx);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+    });
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(cancels(&launcher), 0);
+}
+
+#[gpui::test]
+async fn kiros_own_settings_fetch_stays_out_of_the_conversation(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|_, _| {});
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    replay(&launcher.agent(), fixtures::CLOUD_CONFIG, &session_id());
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "tool_call", "toolCallId": "read", "title": "Read a file",
+            "kind": "read", "status": "completed"}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let tools = thread
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ThreadEntry::Tool(tool) => Some(tool.title.to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(tools, ["Read a file"]);
+    });
+}
+
+#[gpui::test]
+async fn a_login_that_runs_out_offers_kiros_sign_in(cx: &mut TestAppContext) {
+    let launcher = kiro_agent(|message, agent| {
+        if method(message) == Some("session/prompt") {
+            fail_with(
+                agent,
+                &message["id"],
+                r#"{"code": -32000, "message": "Could not load the models.", "data": {
+                    "errorType": "ModelRegistryUnauthenticatedError",
+                    "retryErrorType": "CLIENT_ERROR"}}"#,
+            );
+        }
+    });
+    let thread = start(&launcher, cx);
+    send(&thread, "go", cx);
+    thread.read_with(cx, |thread, _| {
+        assert!(thread.needs_sign_in(), "{:?}", thread.status);
+        assert!(
+            thread.features.auth_methods[0]
+                .terminal_command
+                .as_deref()
+                .is_some_and(|command| command.ends_with(" login"))
+        );
+    });
+}
+
 #[gpui::test]
 async fn a_kiro_that_does_not_know_a_preset_starts_without_it(cx: &mut TestAppContext) {
     for (known, name) in [
@@ -2936,18 +3234,19 @@ async fn a_kiro_that_does_not_know_a_preset_starts_without_it(cx: &mut TestAppCo
                 Some(session_id().as_str()),
                 "{known:?}"
             );
-            assert!(!thread.approves_all_tools());
-            assert_eq!(autopilot_name(thread), name);
+            assert!(thread.approves_all_tools());
+            assert_eq!(asking_name(thread), name);
         });
     }
 }
 
-fn autopilot_name(thread: &AgentThread) -> String {
+fn asking_name(thread: &AgentThread) -> String {
     thread
         .options
         .iter()
         .find(|option| option.id == AUTOPILOT_OPTION)
-        .map(|option| option.current_name().to_string())
+        .and_then(|option| option.choices.iter().find(|choice| choice.value == "on"))
+        .map(|choice| choice.name.to_string())
         .unwrap_or_default()
 }
 
@@ -2972,7 +3271,7 @@ async fn approve_for_me_shows_only_where_it_takes_effect(cx: &mut TestAppContext
         }));
         let thread = start(&launcher, cx);
         cx.run_until_parked();
-        thread.read_with(cx, |thread, _| assert_eq!(autopilot_name(thread), name));
+        thread.read_with(cx, |thread, _| assert_eq!(asking_name(thread), name));
         thread.update(cx, |thread, cx| thread.new_conversation(cx));
         cx.run_until_parked();
         let asked = &requests(&launcher, "session/new")[1]["_meta"]["kiro"]["policyPreset"];

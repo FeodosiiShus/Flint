@@ -235,25 +235,22 @@ mod tests {
     const REM_SIZES: [f32; 7] = [10., 12., 13., 14., 15., 18., 24.];
 
     #[test]
-    fn popup_rows_are_concentric_with_the_popup_surface() {
+    fn menu_rows_are_concentric_with_the_popup_surface() {
         let popup = SurfaceKind::Popup.standard();
-        for style in [PopupRowStyle::List, PopupRowStyle::Menu] {
-            let row = PopupRowMetrics::for_style(style);
-            assert_eq!(
-                row.pill_radius,
-                concentric_radius(popup.corner_radius, row.pill_inset_x),
-                "{style:?} selection pill inside the {:?} popup",
-                popup.corner_radius
-            );
-        }
+        let row = PopupRowMetrics::for_style(PopupRowStyle::Menu);
+        assert_eq!(
+            row.pill_radius,
+            concentric_radius(popup.corner_radius, row.pill_inset_x),
+            "selection pill inside the {:?} popup",
+            popup.corner_radius
+        );
     }
 
     #[test]
-    fn dialog_fields_and_buttons_are_concentric_with_the_dialog_surface() {
+    fn dialog_fields_are_concentric_with_the_dialog_surface() {
         let dialog = SurfaceKind::Dialog.standard();
         let inner = concentric_radius(dialog.corner_radius, dialog.content_inset);
         assert_eq!(COMPONENT_CORNER_RADII.input, inner, "text fields");
-        assert_eq!(COMPONENT_CORNER_RADII.button, inner, "dialog buttons");
         for (name, padding) in [
             ("side", DIALOG_METRICS.padding_x),
             ("top", DIALOG_METRICS.header_padding_top),

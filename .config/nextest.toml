@@ -56,10 +56,24 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 [profile.ci.junit]
 path = "junit.xml"
 
+# Hundreds of seeds in one test take longer than a test may take otherwise.
+[profile.seeds]
+inherits = "ci"
+
+[[profile.seeds.overrides]]
+filter = 'all()'
+slow-timeout = { period = "600s", terminate-after = 6 }
+
+[profile.seeds.junit]
+path = "junit.xml"
+
 [profile.macos]
 inherits = "ci"
 default-filter = '''
 package(gpui_apple)
+| (package(title_bar) & test(external_git_))
+| (package(agents_window) & test(worktree_scenario_tests::external_git_tests::))
+| (package(project) & binary(integration) & test(external_git_))
 | package(gpui_macos)
 | (package(gpui) & kind(lib) & (
     test(test_wrap_shaped_line)
@@ -70,7 +84,7 @@ package(gpui_apple)
     | test(modifiers_secondary_)
   ))
 | (package(gpui) & (binary(rounded_content_mask) | binary(headless_test_context)))
-| (package(ui) & (binary(glass_pixels) | binary(islands_chrome_pixels) | binary(popup_pixels)))
+| (package(ui) & (binary(glass_pixels) | binary(islands_chrome_pixels) | binary(popup_pixels) | binary(spinner_pixels) | binary(design_pictures)))
 | (package(ui) & kind(lib) & test(platform_style_platform_matches_compile_target))
 | (package(zed) & kind(bin) & binary(flint) & (
     test(design_pixels::)

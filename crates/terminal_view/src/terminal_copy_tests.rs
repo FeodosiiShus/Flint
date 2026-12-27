@@ -1131,3 +1131,17 @@ async fn pasting_a_copied_selection_sends_the_same_text_back(cx: &mut TestAppCon
         );
     }
 }
+
+#[gpui::test]
+async fn a_clicked_address_that_connects_is_not_opened(cx: &mut TestAppContext) {
+    let mut harness = Harness::new(cx).await;
+    let session = harness.open(Placement::CenterTab, b"");
+    session.terminal.update(&mut harness.cx, |_, cx| {
+        cx.emit(terminal::Event::Open(terminal::MaybeNavigationTarget::Url(
+            "smb://host/share".into(),
+        )));
+    });
+    harness.cx.run_until_parked();
+    assert_eq!(harness.cx.opened_url(), None);
+    assert!(harness.cx.has_pending_prompt(), "the user is told");
+}

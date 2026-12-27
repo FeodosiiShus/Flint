@@ -1,4 +1,8 @@
-use crate::commit::{CommitDiffObject, CommitDiffObjectKind, parse_git_diff_raw};
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 16450 lines")
+)]
+use crate::commit::{CommitDiffObject, CommitDiffObjectKind};
 use crate::console::{GitConsoleRecorder, GitConsoleSink};
 use crate::remote_progress;
 use crate::stash::GitStash;
@@ -11,7 +15,7 @@ use async_channel::Sender;
 use collections::HashMap;
 use file_content::{ByteContent, decode_byte_header};
 use futures::channel::oneshot;
-use futures::future::BoxFuture;
+use futures::future::{BoxFuture, Either};
 use futures::io::BufWriter;
 use futures::{AsyncWriteExt, FutureExt as _, StreamExt as _, TryStreamExt as _, select_biased};
 use gpui::{AppContext as _, AsyncApp, BackgroundExecutor, SharedString, Task};
@@ -23,18 +27,16 @@ use smallvec::SmallVec;
 use smol::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use text::LineEnding;
 
-use std::borrow::Cow;
-use std::collections::HashSet;
-use std::ffi::{OsStr, OsString};
-use std::sync::atomic::AtomicBool;
-
-use std::process::{ExitStatus, Output};
-use std::str::FromStr;
-use std::time::SystemTime;
 use std::{
+    borrow::Cow,
     cmp::Ordering,
+    collections::HashSet,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
-    sync::Arc,
+    process::{ExitStatus, Output},
+    str::FromStr,
+    sync::{Arc, atomic::AtomicBool},
+    time::SystemTime,
 };
 use sum_tree::MapSeekTarget;
 use thiserror::Error;
@@ -44,7 +46,17 @@ use util::rel_path::RelPath;
 use util::{ResultExt, paths};
 use uuid::Uuid;
 
+mod fast_forward;
+mod forced_checkout;
+mod line_stats;
+mod main_worktree;
 pub use askpass::{AskPassDelegate, AskPassResult, AskPassSession};
+pub use forced_checkout::{DiscardedChanges, ForcedCheckout};
+
+mod staged_changes;
+mod stash_diff;
+mod worktree_merge;
+use worktree_merge::merge_in_worktree;
 
 pub const REMOTE_CANCELLED_BY_USER: &str = "Operation cancelled by user";
 
@@ -2056,48 +2068,6 @@ async fn qualify_ambiguous_reference(
     }
 }
 
-async fn merge_in_worktree(
-    git: Result<GitBinary>,
-    git_dir: PathBuf,
-    reference: String,
-    env: Arc<HashMap<String, String>>,
-) -> Result<MergeOutcome> {
-    let git = git?;
-    let reference = qualify_ambiguous_reference(&git, reference, &env).await?;
-    let merge_was_in_progress = git_dir.join(MERGE_HEAD_FILE).exists();
-    let unmerged_before_merge = has_unmerged_files(&git, &env).await?;
-    let could_have_started = !merge_was_in_progress && !unmerged_before_merge;
-    if could_have_started {
-        ensure_merge_keeps_local_files(&git, "merge", &reference, &env).await?;
-    }
-    let output = git
-        .build_stable_command_with_env(&["merge", "--no-edit", &reference], &env)
-        .output()
-        .await?;
-    if output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if mentions_any(&stdout, &ALREADY_UP_TO_DATE_MARKERS) {
-            return Ok(MergeOutcome::AlreadyUpToDate);
-        }
-        return Ok(MergeOutcome::Merged {
-            output: joined_output(&output),
-        });
-    }
-    if could_have_started {
-        if has_unmerged_files(&git, &env).await? {
-            return Ok(MergeOutcome::Conflicted {
-                output: joined_output(&output),
-            });
-        }
-        if git_dir.join(MERGE_HEAD_FILE).exists() {
-            return Ok(MergeOutcome::Uncommitted {
-                output: joined_output(&output),
-            });
-        }
-    }
-    Err(git_failure_from_output(&output))
-}
-
 async fn rebase_in_worktree(
     git: Result<GitBinary>,
     git_dir: PathBuf,
@@ -2302,24 +2272,6 @@ impl Worktree {
 
         dir_name.to_string()
     }
-}
-
-fn canonical_or_original(path: PathBuf) -> PathBuf {
-    std::fs::canonicalize(&path).unwrap_or(path)
-}
-
-async fn configured_work_tree(git: &GitBinary, common_dir: &Path) -> Option<PathBuf> {
-    let config_path = common_dir.join("config");
-    let work_tree = git
-        .run(&[
-            OsStr::new("config"),
-            OsStr::new("--file"),
-            config_path.as_os_str(),
-            OsStr::new("core.worktree"),
-        ])
-        .await
-        .ok()?;
-    Some(common_dir.join(work_tree))
 }
 
 fn parse_worktrees(output: &[u8], main_worktree_path: Option<&Path>) -> Vec<Worktree> {
@@ -3093,7 +3045,7 @@ pub fn delete_branch_flag(is_remote_tracking_ref: bool, force: bool) -> &'static
     }
 }
 
-pub trait GitRepository: Send + Sync {
+pub trait GitRepository: ForcedCheckout {
     /// Returns the contents of an entry in the repository's index, or None if there is no entry for the given path.
     ///
     /// Also returns `None` for symlinks.
@@ -3150,6 +3102,9 @@ pub trait GitRepository: Send + Sync {
     fn merge_message(&self) -> BoxFuture<'_, Option<String>>;
 
     fn status(&self, path_prefixes: &[RepoPath]) -> Task<Result<GitStatus>>;
+    /// The folders of the repositories that are neither tracked nor ignored, which
+    /// [`Self::status`] leaves out.
+    fn untracked_repositories(&self, path_prefixes: &[RepoPath]) -> Task<Result<Vec<RepoPath>>>;
     fn diff_tree(&self, request: DiffTreeType) -> BoxFuture<'_, Result<TreeDiff>>;
 
     fn stash_entries(&self) -> BoxFuture<'static, Result<GitStash>>;
@@ -4001,33 +3956,8 @@ impl GitRepository for RealGitRepository {
                 });
             }
 
-            let show_output = git
-                .build_command(&[
-                    "show",
-                    "--format=",
-                    "-z",
-                    "--no-renames",
-                    "--raw",
-                    "--no-abbrev",
-                    "--first-parent",
-                    "--root",
-                ])
-                .arg(&commit)
-                .arg("--")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output()
-                .await
-                .context("starting git show process")?;
-            anyhow::ensure!(
-                show_output.status.success(),
-                "git show failed: {}",
-                String::from_utf8_lossy(&show_output.stderr)
-            );
-
-            let show_stdout = String::from_utf8_lossy(&show_output.stdout);
-            let changes = parse_git_diff_raw(&show_stdout);
+            let (tracked, untracked) = stash_diff::raw_changes(&git, &commit).await?;
+            let changes = stash_diff::merge_changes(&tracked, &untracked)?;
 
             let mut cat_file_process = git
                 .build_command(&["cat-file", "--batch=%(objectsize)"])
@@ -4051,7 +3981,6 @@ impl GitRepository for RealGitRepository {
             let mut info_line = String::new();
             let mut newline = [b'\0'];
             for change in changes {
-                let change = change?;
                 let path = change.path;
                 // git-show outputs `/`-delimited paths even on Windows.
                 let Some(rel_path) = RelPath::from_unix_str(path).log_err() else {
@@ -4446,6 +4375,34 @@ impl GitRepository for RealGitRepository {
         })
     }
 
+    fn untracked_repositories(&self, path_prefixes: &[RepoPath]) -> Task<Result<Vec<RepoPath>>> {
+        let git = self.git_binary_in_worktree();
+        let mut args = ["ls-files", "--others", "--exclude-standard", "-z", "--"]
+            .map(OsString::from)
+            .to_vec();
+        args.extend(git_pathspecs(path_prefixes));
+        self.executor.spawn(async move {
+            let git = git?;
+            let output = git
+                .build_command(&args)
+                .env(LITERAL_PATHSPECS_ENV, "1")
+                .output()
+                .await?;
+            anyhow::ensure!(
+                output.status.success(),
+                "git ls-files failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            // Git lists a repository as a folder, and every other untracked file by itself.
+            Ok(String::from_utf8_lossy(&output.stdout)
+                .split('\0')
+                .filter_map(|entry| entry.strip_suffix('/'))
+                .filter_map(|path| RelPath::from_unix_str(path).log_err())
+                .map(RepoPath::from_rel_path)
+                .collect())
+        })
+    }
+
     fn check_access(&self) -> BoxFuture<'_, Result<()>> {
         let git = self.git_binary_in_worktree();
         self.executor
@@ -4456,6 +4413,7 @@ impl GitRepository for RealGitRepository {
             .boxed()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn diff_tree(&self, request: DiffTreeType) -> BoxFuture<'_, Result<TreeDiff>> {
         let git = self.git_binary_in_worktree();
         let working_directory = self.working_directory.clone();
@@ -4780,28 +4738,14 @@ impl GitRepository for RealGitRepository {
                     let stderr = String::from_utf8_lossy(&output.stderr);
                     anyhow::bail!("git worktree list failed: {stderr}");
                 }
-                if let Some(main_worktree_path) = original_repo_path_from_common_dir(&common_dir) {
-                    let main_worktree_path = canonical_or_original(main_worktree_path);
-                    return Ok(parse_worktrees(&output.stdout, Some(&main_worktree_path)));
-                }
-
-                let mut worktrees = parse_worktrees(&output.stdout, None);
-                let main_directory = if git_dir == common_dir {
-                    working_directory
-                } else {
-                    configured_work_tree(&git, &common_dir).await
-                };
-                if let Some(main_directory) = main_directory {
-                    let common_dir = canonical_or_original(common_dir);
-                    if let Some(main_worktree) = worktrees
-                        .iter_mut()
-                        .find(|worktree| worktree.path == common_dir)
-                    {
-                        main_worktree.path = canonical_or_original(main_directory);
-                        main_worktree.is_main = true;
-                    }
-                }
-                Ok(worktrees)
+                Ok(main_worktree::worktrees_with_main(
+                    &output.stdout,
+                    &git,
+                    &git_dir,
+                    &common_dir,
+                    working_directory,
+                )
+                .await)
             })
             .boxed()
     }
@@ -5402,17 +5346,12 @@ impl GitRepository for RealGitRepository {
     ) -> BoxFuture<'_, Result<RemoteCommandOutput>> {
         let executor = cx.background_executor().clone();
         let git = self.network_git_binary("fast-forward a branch", executor.clone());
-        let args = vec![
-            "fetch".to_string(),
+        let branch = fast_forward::Branch {
             remote,
-            format!("refs/heads/{remote_branch}:refs/heads/{local_branch}"),
-        ];
-        async move {
-            run_network_git_checked(git, args, ask_pass, env, executor)
-                .await
-                .map_err(into_git_failure)
-        }
-        .boxed()
+            remote_branch,
+            local_branch,
+        };
+        fast_forward::fast_forward(git, branch, ask_pass, env, executor).boxed()
     }
 
     fn delete_tag(&self, name: String) -> BoxFuture<'_, Result<()>> {
@@ -5707,51 +5646,7 @@ impl GitRepository for RealGitRepository {
         let git_binary = self.git_binary_in_worktree();
 
         self.executor
-            .spawn(async move {
-                let git_binary = git_binary?;
-                let base = match diff {
-                    DiffStatType::IndexToWorktree => None,
-                    DiffStatType::HeadToIndex | DiffStatType::HeadToWorktree => {
-                        Some(match resolve_commit(&git_binary, "HEAD").await? {
-                            Some(commit) => commit,
-                            None => empty_tree_oid(&git_binary).await?,
-                        })
-                    }
-                };
-                let mut args: Vec<String> = vec![
-                    "diff".into(),
-                    "--numstat".into(),
-                    "--diff-algorithm=histogram".into(),
-                    "--no-renames".into(),
-                    "--no-ext-diff".into(),
-                    "--no-textconv".into(),
-                    "--no-color".into(),
-                    "-z".into(),
-                ];
-                match diff {
-                    DiffStatType::HeadToIndex => {
-                        args.push("--cached".into());
-                        args.extend(base);
-                    }
-                    DiffStatType::HeadToWorktree => args.extend(base),
-                    DiffStatType::IndexToWorktree => {}
-                }
-                if !path_prefixes.is_empty() {
-                    args.push("--".into());
-                    args.extend(
-                        path_prefixes
-                            .iter()
-                            .map(|p| p.as_std_path().to_string_lossy().into_owned()),
-                    );
-                }
-                let mut command = git_binary.build_stable_command(&args);
-                if !path_prefixes.is_empty() {
-                    command.env(LITERAL_PATHSPECS_ENV, "1");
-                }
-                let output = ensure_git_success(command.output().await?)?;
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                Ok(crate::status::parse_numstat(&stdout))
-            })
+            .spawn(async move { line_stats::diff_stat(&git_binary?, diff, &path_prefixes).await })
             .boxed()
     }
 
@@ -6233,7 +6128,7 @@ impl GitRepository for RealGitRepository {
                 cmd.arg("--no-verify");
             }
 
-            if options.include_tracked_changes {
+            if options.include_tracked_changes && !staged_changes::exist(&git, &env).await? {
                 cmd.arg("--all");
             }
 
@@ -6403,8 +6298,13 @@ impl GitRepository for RealGitRepository {
                 use_askpass_session(&mut fetch, ask_pass, &env);
                 use_askpass_session(&mut pull, ask_pass, &env);
             }
+            let reuse_answers = ask_pass.as_ref().map(AskPassSession::reuse_answers);
             run_askpass_command(ask_pass, async {
                 let fetched = remote_command_output(fetch.output().await?)?;
+                // The pull connects to the remote again.
+                if let Some(reuse_answers) = reuse_answers {
+                    reuse_answers();
+                }
                 match preference {
                     PullPreference::Rebase => {
                         ensure_rebase_keeps_local_files(&git, "pull", "FETCH_HEAD", None, &env)
@@ -7720,14 +7620,18 @@ fn git_status_args(path_prefixes: &[RepoPath]) -> Vec<OsString> {
         OsString::from("-z"),
         OsString::from("--"),
     ];
-    args.extend(path_prefixes.iter().map(|path_prefix| {
+    args.extend(git_pathspecs(path_prefixes));
+    args
+}
+
+fn git_pathspecs(path_prefixes: &[RepoPath]) -> impl Iterator<Item = OsString> + '_ {
+    path_prefixes.iter().map(|path_prefix| {
         if path_prefix.is_empty() {
             Path::new(".").into()
         } else {
             path_prefix.as_std_path().into()
         }
-    }));
-    args
+    })
 }
 
 /// Lists untracked files that should be included in a checkpoint, skipping
@@ -7871,6 +7775,10 @@ impl GitBinary {
         self
     }
 
+    fn set_working_directory(&mut self, working_directory: PathBuf) {
+        self.working_directory = working_directory;
+    }
+
     fn with_console(mut self, console: Option<GitConsoleSink>) -> Self {
         self.console = console;
         self
@@ -7997,7 +7905,12 @@ impl GitBinary {
                 working_directory: self.working_directory.clone(),
                 subcommand_index,
             });
-        GitCommand { command, console }
+        GitCommand {
+            command,
+            console,
+            executor: self.executor.clone(),
+            has_stdin: false,
+        }
     }
 
     fn build_stable_command<S>(&self, args: &[S]) -> GitCommand
@@ -8049,6 +7962,8 @@ struct GitBinaryCommandError {
 pub(crate) struct GitCommand {
     command: util::command::Command,
     console: Option<GitCommandConsole>,
+    executor: BackgroundExecutor,
+    has_stdin: bool,
 }
 
 struct GitCommandConsole {
@@ -8088,6 +8003,7 @@ impl GitCommand {
     }
 
     pub(crate) fn stdin(&mut self, configuration: Stdio) -> &mut Self {
+        self.has_stdin = true;
         self.command.stdin(configuration);
         self
     }
@@ -8117,7 +8033,11 @@ impl GitCommand {
         self.use_english_output();
         let console = self.start_console_run();
         let child = self.command.spawn()?;
-        Ok(GitChild { child, console })
+        Ok(GitChild {
+            child,
+            console,
+            executor: self.executor.clone(),
+        })
     }
 
     async fn output_with_input(&mut self, input: &[u8]) -> Result<Output> {
@@ -8140,13 +8060,14 @@ impl GitCommand {
     }
 
     pub(crate) async fn output(&mut self) -> std::io::Result<Output> {
-        self.use_english_output();
-        let console = self.start_console_run();
-        let output = self.command.output().await?;
-        if let Some(console) = console {
-            console.record_output(&output.stdout, &output.stderr);
+        if !self.has_stdin {
+            self.stdin(Stdio::null());
         }
-        Ok(output)
+        self.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?
+            .output()
+            .await
     }
 
     fn start_console_run(&self) -> Option<GitConsoleRecorder> {
@@ -8167,12 +8088,12 @@ impl GitCommand {
 pub(crate) struct GitChild {
     child: util::command::Child,
     console: Option<GitConsoleRecorder>,
+    executor: BackgroundExecutor,
 }
 
 impl GitChild {
     pub(crate) async fn output(self) -> std::io::Result<Output> {
-        let GitChild { child, console } = self;
-        let output = child.output().await?;
+        let (output, console) = self.collect_output(None).await?;
         if let Some(console) = console {
             console.record_output(&output.stdout, &output.stderr);
         }
@@ -8183,21 +8104,66 @@ impl GitChild {
         self,
         progress: Option<RemoteProgressSender>,
     ) -> std::io::Result<Output> {
-        let GitChild { mut child, console } = self;
-        let status = child.status();
-        let stdout = read_pipe(child.stdout.take());
-        let stderr = read_stderr_reporting_progress(child.stderr.take(), progress);
-        let (stdout, stderr) = futures::future::try_join(stdout, stderr).await?;
-        let status = status.await?;
-        let stderr = remote_progress::without_progress_rewrites(&stderr);
+        let (mut output, console) = self.collect_output(progress).await?;
+        output.stderr = remote_progress::without_progress_rewrites(&output.stderr);
         if let Some(console) = console {
-            console.record_output(&stdout, &stderr);
+            console.record_output(&output.stdout, &output.stderr);
         }
-        Ok(Output {
-            status,
-            stdout,
-            stderr,
-        })
+        Ok(output)
+    }
+
+    /// Waits until Git exits and returns what it printed. A program that a hook left running keeps
+    /// Git's output open, so the end of the output can come much later, or never.
+    async fn collect_output(
+        self,
+        progress: Option<RemoteProgressSender>,
+    ) -> std::io::Result<(Output, Option<GitConsoleRecorder>)> {
+        let GitChild {
+            mut child,
+            console,
+            executor,
+        } = self;
+        let status = child.status();
+        let mut stdout_pipe = child.stdout.take();
+        let mut stderr_pipe = child.stderr.take();
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let read = futures::future::try_join(
+            read_pipe(stdout_pipe.as_mut(), &mut stdout),
+            read_stderr_reporting_progress(stderr_pipe.as_mut(), progress, &mut stderr),
+        );
+        let (status, reached_end) =
+            match futures::future::select(Box::pin(read), Box::pin(status)).await {
+                Either::Left((read, status)) => {
+                    read?;
+                    (status.await?, true)
+                }
+                Either::Right((status, read)) => {
+                    // Everything that Git printed is in the pipes by now, and one poll reads until
+                    // they are empty.
+                    let read = read.now_or_never().transpose()?;
+                    (status?, read.is_some())
+                }
+            };
+        if !reached_end {
+            // Closing the pipes would end the program at its next line of output.
+            executor
+                .spawn(async move {
+                    futures::future::join(discard_pipe(stdout_pipe), discard_pipe(stderr_pipe))
+                        .await;
+                })
+                .detach();
+        }
+
+        Ok((
+            Output {
+                status,
+                stdout,
+                stderr,
+            },
+            console,
+        ))
     }
 }
 
@@ -8215,23 +8181,32 @@ impl std::ops::DerefMut for GitChild {
     }
 }
 
-async fn read_pipe(pipe: Option<impl AsyncRead + Unpin>) -> std::io::Result<Vec<u8>> {
-    let mut contents = Vec::new();
+async fn read_pipe(
+    pipe: Option<impl AsyncRead + Unpin>,
+    contents: &mut Vec<u8>,
+) -> std::io::Result<()> {
     if let Some(mut pipe) = pipe {
-        pipe.read_to_end(&mut contents).await?;
+        pipe.read_to_end(contents).await?;
     }
-    Ok(contents)
+    Ok(())
 }
 
 async fn read_stderr_reporting_progress(
     stderr: Option<impl AsyncRead + Unpin>,
     progress: Option<RemoteProgressSender>,
-) -> std::io::Result<Vec<u8>> {
+    contents: &mut Vec<u8>,
+) -> std::io::Result<()> {
     match (stderr, progress) {
         (Some(stderr), Some(progress)) => {
-            remote_progress::read_reporting_progress(stderr, progress).await
+            remote_progress::read_reporting_progress(stderr, progress, contents).await
         }
-        (stderr, _) => read_pipe(stderr).await,
+        (stderr, _) => read_pipe(stderr, contents).await,
+    }
+}
+
+async fn discard_pipe(pipe: Option<impl AsyncRead + Unpin>) {
+    if let Some(pipe) = pipe {
+        smol::io::copy(pipe, smol::io::sink()).await.log_err();
     }
 }
 
@@ -8728,6 +8703,7 @@ impl RepoPath {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn repo_path<S: AsRef<str> + ?Sized>(s: &S) -> RepoPath {
     RepoPath(RelPath::from_unix_str(s.as_ref()).unwrap().into())
 }
@@ -15204,7 +15180,7 @@ exit 2
         use std::os::unix::fs::PermissionsExt as _;
 
         const FAKE_GIT_PUSH: &str = r#"#!/bin/sh
-printf 'Writing objects:  50%% (1/2)\r' >&2
+case " $* " in *" push "*) printf 'Writing objects:  50%% (1/2)\r' >&2 ;; *) exit 1 ;; esac
 attempts=0
 while [ ! -e "$RELEASE_FILE" ]; do
     attempts=$((attempts + 1))

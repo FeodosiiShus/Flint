@@ -3,6 +3,7 @@
 //! shows until the agent has loaded the rest. Beside them is how the user left the window, so that
 //! it opens again as it was.
 
+use crate::thread_view::delete_answer_pictures;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -117,6 +118,7 @@ const CATALOG_FORMAT: i64 = 1;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ModelCatalog {
     pub models: ThreadOption,
+    pub efforts: BTreeMap<SharedString, Option<ThreadOption>>,
     /// Tells the installed program from the ones before it.
     pub agent_version: String,
     /// Where the agent ran, since a project can have settings of its own for it.
@@ -281,6 +283,9 @@ impl Domain for ThreadDatabase {
                 models TEXT NOT NULL
             ) STRICT;
         ),
+        sql!(
+            ALTER TABLE agents_window_models ADD COLUMN efforts TEXT;
+        ),
     ];
 }
 
@@ -314,32 +319,46 @@ impl ThreadDatabase {
 
     /// One that cannot be read is fetched from the agent again.
     fn model_catalogs(&self) -> Result<HashMap<Harness, ModelCatalog>> {
-        let stored = self.select_bound::<i64, (String, String, PathBuf, String, String)>(
-            "SELECT harness, agent_version, directory, fetched_at, models \
-             FROM agents_window_models \
-             WHERE format = ?",
-        )?(CATALOG_FORMAT)?;
+        let stored = self
+            .select_bound::<i64, (String, String, PathBuf, String, String, Option<String>)>(
+                "SELECT harness, agent_version, directory, fetched_at, models, efforts \
+                 FROM agents_window_models \
+                 WHERE format = ?",
+            )?(CATALOG_FORMAT)?;
         Ok(stored
             .into_iter()
-            .filter_map(|(program, agent_version, directory, fetched_at, models)| {
-                let read = || {
-                    let harness = Harness::from_program(&program).context("no such harness")?;
-                    let fetched_at = DateTime::parse_from_rfc3339(&fetched_at)?.to_utc();
-                    let models = serde_json::from_str(&models)?;
-                    anyhow::Ok((
-                        harness,
-                        ModelCatalog {
-                            models,
-                            agent_version,
-                            directory,
-                            fetched_at,
-                        },
-                    ))
-                };
-                read()
-                    .with_context(|| format!("reading the stored models of {program:?}"))
-                    .log_err()
-            })
+            .filter_map(
+                |(program, agent_version, directory, fetched_at, models, efforts)| {
+                    let read = || {
+                        let harness = Harness::from_program(&program).context("no such harness")?;
+                        let fetched_at = DateTime::parse_from_rfc3339(&fetched_at)?.to_utc();
+                        let models = serde_json::from_str(&models)?;
+                        let efforts = efforts
+                            .as_deref()
+                            .and_then(|efforts| {
+                                serde_json::from_str(efforts)
+                                    .with_context(|| {
+                                        format!("reading the stored levels of {program:?}")
+                                    })
+                                    .log_err()
+                            })
+                            .unwrap_or_default();
+                        anyhow::Ok((
+                            harness,
+                            ModelCatalog {
+                                models,
+                                efforts,
+                                agent_version,
+                                directory,
+                                fetched_at,
+                            },
+                        ))
+                    };
+                    read()
+                        .with_context(|| format!("reading the stored models of {program:?}"))
+                        .log_err()
+                },
+            )
             .collect())
     }
 
@@ -349,6 +368,16 @@ impl ThreadDatabase {
         )?((id, TAIL_FORMAT))?
         .map(|tail| TranscriptTail::decode(&tail))
         .transpose()
+    }
+
+    fn transcripts(&self) -> Result<Vec<(ThreadId, Vec<u8>)>> {
+        let stored = self.select_bound::<i64, (Uuid, Vec<u8>)>(
+            "SELECT thread_id, tail FROM agents_window_transcripts WHERE format = ?",
+        )?(TAIL_FORMAT)?;
+        Ok(stored
+            .into_iter()
+            .map(|(id, tail)| (ThreadId(id), tail))
+            .collect())
     }
 
     async fn apply(&self, operations: Vec<DbOperation>) {
@@ -429,15 +458,16 @@ fn save_models(connection: &Connection, harness: Harness, catalog: &ModelCatalog
     let mut statement = Statement::prepare(
         connection,
         "INSERT OR REPLACE INTO agents_window_models\
-            (harness, format, agent_version, directory, fetched_at, models) \
-         VALUES (?, ?, ?, ?, ?, ?)",
+            (harness, format, agent_version, directory, fetched_at, models, efforts) \
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     )?;
     let next = statement.bind(&harness.program(), 1)?;
     let next = statement.bind(&CATALOG_FORMAT, next)?;
     let next = statement.bind(&catalog.agent_version, next)?;
     let next = statement.bind(&catalog.directory, next)?;
     let next = statement.bind(&catalog.fetched_at.to_rfc3339(), next)?;
-    statement.bind(&serde_json::to_string(&catalog.models)?, next)?;
+    let next = statement.bind(&serde_json::to_string(&catalog.models)?, next)?;
+    statement.bind(&serde_json::to_string(&catalog.efforts)?, next)?;
     statement.exec()
 }
 
@@ -672,6 +702,33 @@ impl ThreadStore {
         })
     }
 
+    /// The stored ends of all conversations, still encoded, to be searched.
+    pub(crate) fn transcripts(&self, cx: &App) -> Task<Result<Vec<(ThreadId, Vec<u8>)>>> {
+        let database = self.database.clone();
+        let is_written = self.flush();
+        cx.background_spawn(async move {
+            is_written.await;
+            database.transcripts()
+        })
+    }
+
+    /// Makes the stored end of a conversation unreadable.
+    #[cfg(test)]
+    pub(crate) fn damage_transcript(&self, id: ThreadId, cx: &App) -> Task<Result<()>> {
+        let database = self.database.clone();
+        let is_written = self.flush();
+        cx.background_spawn(async move {
+            is_written.await;
+            database
+                .write(move |connection| {
+                    connection.exec_bound::<ThreadId>(
+                        "UPDATE agents_window_transcripts SET tail = x'00' WHERE thread_id = ?",
+                    )?(id)
+                })
+                .await
+        })
+    }
+
     /// Resolves once every change made so far is in the database.
     pub(crate) fn flush(&self) -> impl Future<Output = ()> + use<> {
         let (written, is_written) = oneshot::channel();
@@ -750,6 +807,15 @@ impl ThreadStore {
         });
     }
 
+    pub(crate) fn set_branch(
+        &mut self,
+        id: ThreadId,
+        branch: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(id, cx, |thread| thread.branch = branch);
+    }
+
     pub(crate) fn set_title(&mut self, id: ThreadId, title: SharedString, cx: &mut Context<Self>) {
         if title != UNTITLED {
             self.edit(id, cx, |thread| thread.title = Some(title));
@@ -782,7 +848,9 @@ impl ThreadStore {
         if let Some(deleted) = &mut self.deleted_while_loading {
             deleted.insert(id);
         }
-        self.threads.remove(&id);
+        if let Some(deleted) = self.threads.remove(&id) {
+            delete_answer_pictures(&deleted.session_id, cx);
+        }
         self.write(DbOperation::Delete(id));
         cx.notify();
     }

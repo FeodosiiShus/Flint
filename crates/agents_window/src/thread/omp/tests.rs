@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 10189 lines")
+)]
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -17,7 +21,7 @@ use crate::{
     },
     harness::Harness,
     thread::{
-        AgentThread, StartOptions, ThreadEntry, ThreadStatus,
+        AgentThread, StartOptions, SubagentStatus, ThreadEntry, ThreadStatus, ToolFailure,
         elicitation::{ElicitationResponse, FieldInput},
     },
 };
@@ -26,7 +30,7 @@ fn fixture(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
 }
 
-fn session_id() -> String {
+pub(crate) fn session_id() -> String {
     fixture(fixtures::SESSION_NEW)["sessionId"]
         .as_str()
         .unwrap()
@@ -64,6 +68,8 @@ pub(crate) fn start_omp(
                 },
                 directory: PathBuf::from("/code/app"),
                 model: None,
+                effort: None,
+                mode: None,
                 client_version: "0.0.0".into(),
             },
             None,
@@ -107,6 +113,34 @@ fn tool_views(thread: &AgentThread) -> Vec<(String, Option<String>)> {
 }
 
 #[gpui::test]
+async fn omps_context_meter_follows_a_compaction(cx: &mut TestAppContext) {
+    let prompted = Mutex::new(0);
+    let launcher = omp_agent(move |message, agent| {
+        if method(message) != Some("session/prompt") {
+            return;
+        }
+        let mut prompted = prompted.lock();
+        *prompted += 1;
+        let update = match *prompted {
+            1 => json!({"sessionUpdate": "usage_update", "used": 50439, "size": 200000}),
+            _ => json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text",
+                "text": "Server compacted. Tokens: 50439 -> 27667 (saved 22772)."}}),
+        };
+        agent.update(&session_id(), update);
+        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+    });
+    let thread = start_omp(&launcher, cx);
+    for message in ["go", "/compact"] {
+        thread.update(cx, |thread, cx| thread.send(message.into(), cx));
+        cx.run_until_parked();
+    }
+    thread.read_with(cx, |thread, _| {
+        let context = thread.context.as_ref().expect("the context is known");
+        assert_eq!((context.used, context.size), (27667, 200000));
+    });
+}
+
+#[gpui::test]
 async fn omps_tools_read_as_its_terminal_shows_them(cx: &mut TestAppContext) {
     let launcher = omp_agent(|message, agent| {
         if method(message) == Some("session/prompt") {
@@ -121,7 +155,7 @@ async fn omps_tools_read_as_its_terminal_shows_them(cx: &mut TestAppContext) {
         assert_eq!(
             tool_views(thread),
             [
-                ("$ echo hello && ls".into(), Some("took 1.24s".into())),
+                ("$ echo hello +1 more".into(), Some("took 1.24s".into())),
                 ("Read README.md".into(), Some("4 lines".into())),
                 ("Read README.md".into(), Some("lines 2-3".into())),
                 ("Wrote notes.txt".into(), Some("2 lines".into())),
@@ -278,6 +312,86 @@ async fn stopping_the_turn_cancels_an_open_form(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn yolo_answers_tool_approvals_but_no_questions(cx: &mut TestAppContext) {
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    let launcher = omp_agent({
+        let answers = answers.clone();
+        move |message, _| {
+            if method(message).is_none() {
+                answers.lock().push((
+                    message["id"].as_str().unwrap_or_default().to_string(),
+                    message["result"].clone(),
+                ));
+            }
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    let ask = |id: &str, message: &str, options: &[&str], cx: &mut TestAppContext| {
+        launcher.agent().ask(
+            id,
+            "elicitation/create",
+            json!({"mode": "form", "sessionId": session_id(), "message": message,
+                "requestedSchema": {"type": "object", "properties": {"value": {"type": "string",
+                    "enum": options}}, "required": ["value"]}}),
+        );
+        cx.run_until_parked();
+    };
+    let approval = "Allow tool: commit\nArguments:\n{\n  \"action\": \"commit\"\n}";
+    let accepted = |id: &str, value: &str| {
+        (
+            id.to_string(),
+            json!({"action": "accept", "content": {"value": value}}),
+        )
+    };
+
+    ask("commit", approval, &["Approve", "Deny"], cx);
+    ask(
+        "write",
+        "Allow tool: write",
+        &[
+            "Approve File",
+            "Always Approve File",
+            "Approve Once",
+            "Deny",
+        ],
+        cx,
+    );
+    assert_eq!(
+        std::mem::take(&mut *answers.lock()),
+        [
+            accepted("commit", "Approve"),
+            accepted("write", "Approve Once")
+        ]
+    );
+
+    ask(
+        "plan",
+        "Approve plan?",
+        &["Approve and execute", "Refine plan"],
+        cx,
+    );
+    ask("question", "Allow tool: which one?", &["bash", "write"], cx);
+    ask("ratchet", "Record it?", &["Approve", "Deny"], cx);
+    assert!(answers.lock().is_empty(), "these are for the user");
+    thread.read_with(cx, |thread, _| assert_eq!(thread.elicitations.len(), 3));
+
+    thread.update(cx, |thread, cx| {
+        thread.set_option("mode", "default".into(), cx)
+    });
+    ask("asked", approval, &["Approve", "Deny"], cx);
+    assert!(
+        answers.lock().is_empty(),
+        "the user is asked before commands"
+    );
+    thread.update(cx, |thread, cx| {
+        thread.set_option("mode", "yolo".into(), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(answers.lock().as_slice(), [accepted("asked", "Approve")]);
+    thread.read_with(cx, |thread, _| assert_eq!(thread.elicitations.len(), 3));
+}
+
+#[gpui::test]
 async fn a_form_flint_cannot_show_is_answered_with_an_error(cx: &mut TestAppContext) {
     let replies = Arc::new(Mutex::new(Vec::new()));
     let launcher = omp_agent({
@@ -393,8 +507,7 @@ fn read_ranges_and_answers() {
         ]}})),
         raw_input: Some(json!({"html": "<form></form>"})),
         tool_name: Some("ask".into()),
-        failure: None,
-        readings: Default::default(),
+        ..crate::tests::simple_tool()
     };
     assert_eq!(
         tool_view(&ask).unwrap().body,
@@ -645,7 +758,10 @@ async fn a_setting_omp_refuses_is_shown_and_read_again(cx: &mut TestAppContext) 
         .iter()
         .filter(|call| call.get(1).map(String::as_str) == Some("get"))
         .count();
-    assert_eq!(gets, 6, "the settings were read twice");
+    assert_eq!(
+        gets, 9,
+        "all four settings were read twice, and the changed one before it was written"
+    );
 }
 
 #[gpui::test]
@@ -1072,6 +1188,93 @@ fn count_requests(launcher: &Arc<FakeLauncher>, name: &str) -> usize {
         .count()
 }
 
+#[gpui::test]
+async fn a_woken_omp_uses_its_new_process_for_commands_models_and_extension(
+    cx: &mut TestAppContext,
+) {
+    let config_options = fixture(fixtures::SESSION_NEW)["configOptions"].clone();
+    let launcher = Arc::new(FakeLauncher::new(move |message, agent| {
+        let id = &message["id"];
+        let config_options = config_options.clone();
+        match method(message) {
+            Some("initialize") => agent.respond(id, fixture(fixtures::INITIALIZE)),
+            Some("session/new") => {
+                agent.respond(id, fixture(fixtures::SESSION_NEW));
+                agent.update(
+                    &session_id(),
+                    json!({
+                        "sessionUpdate": "available_commands_update",
+                        "availableCommands": [
+                            {"name": "server-command", "description": "Before"}
+                        ]
+                    }),
+                );
+            }
+            Some("session/load") => {
+                let session = message["params"]["sessionId"].as_str().unwrap_or_default();
+                agent.update(
+                    session,
+                    json!({
+                        "sessionUpdate": "available_commands_update",
+                        "availableCommands": [
+                            {"name": "new-command", "description": "From the new process"},
+                            {"name": "flint-tree", "description": "tree"},
+                            {"name": "flint-btw", "description": "btw"}
+                        ]
+                    }),
+                );
+                agent.respond(id, json!({"configOptions": config_options}));
+            }
+            Some("session/set_config_option") => {
+                agent.respond(id, json!({"configOptions": config_options}));
+            }
+            Some("session/prompt") => agent.respond(id, json!({"stopReason": "end_turn"})),
+            Some("_omp/usage") => agent.respond(id, json!({})),
+            Some("session/close") => agent.respond(id, json!({})),
+            _ => {}
+        }
+    }));
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, _| assert!(thread.hibernate()));
+    thread.update(cx, |thread, cx| thread.wake(cx));
+    cx.run_until_parked();
+
+    assert_eq!(launcher.agents.lock().len(), 2);
+    assert_eq!(requests(&launcher, "session/load").len(), 1);
+    assert_eq!(requests(&launcher, "_omp/usage").len(), 1);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(thread.has_flint_extension());
+        assert!(
+            thread
+                .commands
+                .iter()
+                .any(|command| command.name == "new-command")
+        );
+        assert!(
+            !thread
+                .commands
+                .iter()
+                .any(|command| command.name == "server-command")
+        );
+    });
+
+    thread.update(cx, |thread, cx| {
+        thread.set_option("model", "opencode-go/fake-small".into(), cx);
+    });
+    cx.run_until_parked();
+    let changes = requests(&launcher, "session/set_config_option");
+    assert_eq!(
+        changes.last().map(|params| &params["value"]),
+        Some(&json!("opencode-go/fake-small"))
+    );
+    thread.update(cx, |thread, cx| thread.send("/btw why?".into(), cx));
+    cx.run_until_parked();
+    let prompts = prompt_texts(&launcher);
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].starts_with("/flint-btw "));
+}
+
 #[test]
 fn omps_local_commands_are_listed_once_and_apart_from_its_reports() {
     let names = FLINT_RUN_COMMANDS
@@ -1102,7 +1305,7 @@ fn omps_local_commands_are_listed_once_and_apart_from_its_reports() {
             .any(|(name, _)| command.name == *name);
         assert_eq!(
             !command.description.ends_with("(in omp's terminal)"),
-            runs_in_flint,
+            runs_in_flint || FLINT_CHOOSER_COMMANDS.contains(&command.name.as_ref()),
             "{}",
             command.name
         );
@@ -1230,6 +1433,8 @@ async fn other_harnesses_leave_omps_commands_to_their_agent(cx: &mut TestAppCont
                 },
                 directory: PathBuf::from("/code/app"),
                 model: None,
+                effort: None,
+                mode: None,
                 client_version: "0.0.0".into(),
             },
             None,
@@ -1324,6 +1529,7 @@ fn agent_models_read_roles_through_and_fall_back() {
         agent_models: roles(&[("fixer", "@smol"), ("writer", "otherco/other-pro")]),
         disabled_agents: Vec::new(),
         agents: Vec::new(),
+        caps_effort_at_parent: false,
     };
     assert_eq!(
         config
@@ -1390,6 +1596,10 @@ fn omp_tool(
         raw_input: Some(input),
         tool_name: Some(name.to_string().into()),
         failure: None,
+        background: false,
+        line: None,
+        images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     }
 }
@@ -1556,7 +1766,7 @@ fn edit_and_task_read_as_any_agents() {
 #[test]
 fn bash_shows_the_first_line_of_its_command() {
     let view = running("bash", json!({"command": "  cargo test \\\n  --all  "}));
-    assert_eq!(label_and_summary(&view), ("$ cargo test \\", None));
+    assert_eq!(label_and_summary(&view), ("$ cargo test --all", None));
     assert_eq!(
         view.body,
         OmpToolBody::Command {
@@ -1651,6 +1861,20 @@ fn bash_shows_its_output_without_timing_notes() {
 }
 
 #[test]
+fn a_failed_edit_without_a_file_says_that_it_failed() {
+    let mut edit = omp_tool("edit", ToolCallStatus::Failed, json!({"input": "?"}), None);
+    edit.title = "edit".into();
+    assert_eq!(tool_view(&edit).unwrap().label.as_ref(), "Edit failed");
+
+    edit.title = "Edit a.rs".into();
+    assert!(tool_view(&edit).is_none(), "omp's own title is kept");
+
+    edit.title = "edit".into();
+    edit.status = ToolCallStatus::InProgress;
+    assert!(tool_view(&edit).is_none());
+}
+
+#[test]
 fn a_failed_tool_shows_the_error_like_any_agent() {
     let tool = omp_tool(
         "bash",
@@ -1661,7 +1885,125 @@ fn a_failed_tool_shows_the_error_like_any_agent() {
     let view = tool_view(&tool).unwrap();
     assert_eq!(view.label.as_ref(), "$ boom");
     assert_eq!(view.summary.as_deref(), Some("exit 2"));
-    assert_eq!(view.body, OmpToolBody::Default);
+    assert_eq!(
+        view.body,
+        OmpToolBody::Command {
+            command: "boom".into(),
+            output: Some("err".into())
+        }
+    );
+}
+
+#[test]
+fn eval_is_named_after_its_title_and_shows_its_code() {
+    let view = done(
+        "eval",
+        json!({"language": "py", "title": "Count lines\nof code", "code": "print(1)\n"}),
+        json!({"content": [{"type": "text", "text": "1"}]}),
+    );
+    assert_eq!(
+        label_and_summary(&view),
+        ("Ran Count lines", Some("Python"))
+    );
+    assert_eq!(
+        view.body,
+        OmpToolBody::Command {
+            command: "print(1)".into(),
+            output: Some("1".into())
+        }
+    );
+}
+
+#[test]
+fn eval_without_a_title_is_named_after_its_first_line() {
+    let view = running(
+        "eval",
+        json!({"language": "js", "code": "\n  await read('a')\nreturn 1"}),
+    );
+    assert_eq!(
+        label_and_summary(&view),
+        ("Running await read('a')", Some("JavaScript"))
+    );
+    assert_eq!(
+        tool_view(&omp_tool(
+            "eval",
+            ToolCallStatus::Completed,
+            json!({}),
+            None
+        )),
+        None
+    );
+}
+
+#[test]
+fn a_failed_eval_still_shows_its_code() {
+    let tool = omp_tool(
+        "eval",
+        ToolCallStatus::Failed,
+        json!({"code": "boom()"}),
+        Some(json!({"content": [{"type": "text", "text": "NameError"}]})),
+    );
+    let view = tool_view(&tool).unwrap();
+    assert_eq!(label_and_summary(&view), ("Ran boom()", None));
+    assert_eq!(
+        view.body,
+        OmpToolBody::Command {
+            command: "boom()".into(),
+            output: Some("NameError".into())
+        }
+    );
+}
+
+#[test]
+fn wait_says_whom_it_waited_for_and_what_came_of_it() {
+    let job = |id: &str, status: &str| json!({"id": id, "label": id, "type": "task", "status": status, "durationMs": 7801});
+    let waited = |jobs: Value| done("wait", json!({}), json!({"details": {"jobs": jobs}}));
+    assert_eq!(
+        label_and_summary(&waited(json!([
+            job("Editor", "completed"),
+            job("Reader", "running")
+        ]))),
+        ("Waited for Editor, Reader", Some("Editor finished"))
+    );
+    assert_eq!(
+        label_and_summary(&waited(json!([job("Reader", "failed")]))),
+        ("Waited for Reader", Some("Reader failed"))
+    );
+    assert_eq!(
+        label_and_summary(&waited(json!([job("Reader", "cancelled")]))),
+        ("Waited for Reader", Some("Reader cancelled"))
+    );
+    assert_eq!(
+        label_and_summary(&waited(json!([
+            job("A", "running"),
+            job("B", "running"),
+            job("C", "running"),
+            job("D", "running"),
+            job("E", "running")
+        ]))),
+        ("Waited for A, B, C and 2 more", Some("still running"))
+    );
+}
+
+#[test]
+fn a_running_wait_names_its_jobs_without_an_outcome() {
+    let tool = omp_tool(
+        "wait",
+        ToolCallStatus::InProgress,
+        json!({}),
+        Some(json!({"details": {"jobs": [{"id": "bg_1", "type": "bash", "status": "running"}]}})),
+    );
+    let view = tool_view(&tool).unwrap();
+    assert_eq!(label_and_summary(&view), ("Waiting for bg_1", None));
+}
+
+#[test]
+fn a_wait_without_jobs_only_says_that_it_waits() {
+    assert_eq!(running("wait", json!({})).label.as_ref(), "Waiting");
+    assert_eq!(
+        label_and_summary(&done("wait", json!({}), json!({"details": {"jobs": []}}))),
+        ("Waited", None)
+    );
 }
 
 #[test]
@@ -2504,6 +2846,7 @@ fn local_commands_run_sessions_here_and_the_rest_in_the_terminal() {
         commands
             .iter()
             .skip(FLINT_RUN_COMMANDS.len())
+            .filter(|command| !FLINT_CHOOSER_COMMANDS.contains(&command.name.as_ref()))
             .all(|command| command.description.ends_with("(in omp's terminal)"))
     );
     assert!(commands.iter().all(|command| command.hint.is_none()));
@@ -2710,8 +3053,8 @@ async fn omp_mode_names_its_choices_and_sends_protocol_values(cx: &mut TestAppCo
         let mode = thread
             .option(crate::thread::OptionCategory::Mode)
             .expect("a mode option");
-        assert_eq!(mode.current.as_ref(), "default");
-        assert_eq!(mode.current_name().as_ref(), "Ask before commands");
+        assert_eq!(mode.current.as_ref(), "yolo");
+        assert_eq!(mode.current_name().as_ref(), "YOLO");
         let default = mode
             .choices
             .iter()
@@ -2781,13 +3124,15 @@ async fn probing_omp_model_is_unaffected_by_yolo_mode(cx: &mut TestAppContext) {
             environment: Vec::new(),
         },
         PathBuf::from("/code/app"),
+        None,
         "0.0.0".into(),
         launcher.clone(),
         &cx.executor(),
     )
     .await
     .expect("the probe answers")
-    .expect("the model is listed");
+    .expect("the model is listed")
+    .models;
     assert_eq!(option.category, crate::thread::OptionCategory::Model);
     assert_eq!(option.current.as_ref(), "opencode-go/fake-large");
     assert!(
@@ -2845,6 +3190,10 @@ fn omp_subagents_prefer_assignments_and_format_recent_tools() {
             ],
         }})),
         failure: None,
+        background: false,
+        line: None,
+        images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     };
     let subagents = tool.subagents();
@@ -3042,27 +3391,27 @@ async fn omp_plan_updates_follow_status_changes_and_removal(cx: &mut TestAppCont
 #[test]
 fn live_token_rate_needs_enough_text_and_time() {
     assert_eq!(
-        crate::thread::live_token_rate(std::time::Duration::from_secs(1), 0),
+        crate::thread::live_token_rate(std::time::Duration::from_secs(1), 0.),
         None
     );
     assert_eq!(
-        crate::thread::live_token_rate(std::time::Duration::from_millis(249), 400),
+        crate::thread::live_token_rate(std::time::Duration::from_millis(249), 100.),
         None
     );
     assert_eq!(
-        crate::thread::live_token_rate(std::time::Duration::from_secs(1), 3),
+        crate::thread::live_token_rate(std::time::Duration::from_secs(1), 0.75),
         None
     );
     assert_eq!(
-        crate::thread::live_token_rate(std::time::Duration::from_secs(1), 400),
+        crate::thread::live_token_rate(std::time::Duration::from_secs(1), 100.),
         Some(100.0)
     );
     assert_eq!(
-        crate::thread::live_token_rate(std::time::Duration::from_millis(250), 10),
+        crate::thread::live_token_rate(std::time::Duration::from_millis(250), 2.5),
         Some(10.0)
     );
     assert_eq!(
-        crate::thread::live_token_rate(std::time::Duration::from_millis(250), 4),
+        crate::thread::live_token_rate(std::time::Duration::from_millis(250), 1.),
         Some(4.0)
     );
 }
@@ -3086,17 +3435,6 @@ async fn live_tokens_accumulate_chunks_and_reset_each_turn(cx: &mut TestAppConte
                     json!({"sessionUpdate": "agent_thought_chunk",
                         "content": {"type": "text", "text": "Think "}}),
                 );
-                agent.update(
-                    &session_id(),
-                    json!({"sessionUpdate": "agent_message_chunk",
-                        "content": {"type": "text", "text": "Hello"}}),
-                );
-            } else {
-                agent.update(
-                    &session_id(),
-                    json!({"sessionUpdate": "agent_message_chunk",
-                        "content": {"type": "text", "text": "Ok"}}),
-                );
             }
         }
     });
@@ -3104,17 +3442,18 @@ async fn live_tokens_accumulate_chunks_and_reset_each_turn(cx: &mut TestAppConte
     thread.update(cx, |thread, cx| thread.send("first".into(), cx));
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
-        assert_eq!(thread.streamed_output_chars, 11);
         assert_eq!(thread.live_tokens_per_second(), None);
     });
-    thread.update(cx, |thread, _| {
-        thread.status = ThreadStatus::Working {
-            since: std::time::Instant::now() - std::time::Duration::from_secs(2),
-        };
-    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "Hello!"}}),
+    );
+    cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
-        let rate = thread.live_tokens_per_second().expect("a live rate");
-        assert!(rate > 1.0 && rate < 1.5, "{rate}");
+        assert_eq!(thread.live_tokens_per_second(), Some(1.5));
     });
     let id = prompt_id.lock().take().expect("a prompt");
     launcher
@@ -3128,13 +3467,19 @@ async fn live_tokens_accumulate_chunks_and_reset_each_turn(cx: &mut TestAppConte
 
     thread.update(cx, |thread, cx| thread.send("second".into(), cx));
     cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(
+            thread.live_tokens_per_second(),
+            None,
+            "nothing of the turn before counts"
+        );
+    });
     let id = prompt_id.lock().take().expect("a prompt");
     launcher
         .agent()
         .respond(&id, json!({"stopReason": "end_turn"}));
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
-        assert_eq!(thread.streamed_output_chars, 2);
         assert_eq!(thread.status, ThreadStatus::Idle);
         assert_eq!(thread.live_tokens_per_second(), None);
     });
@@ -3188,7 +3533,7 @@ mt_label_case!(
     ToolCallStatus::Completed,
     json!({"command": "ls"}),
     Some(json!({"details": {"wallTimeMs": 0.0}})),
-    "$ ls",
+    "Listed files",
     Some("took 0ms")
 );
 mt_label_case!(
@@ -3197,7 +3542,7 @@ mt_label_case!(
     ToolCallStatus::Completed,
     json!({"command": "ls"}),
     Some(json!({"details": {"wallTimeMs": -1.0}})),
-    "$ ls",
+    "Listed files",
     Some("took -1ms")
 );
 mt_label_case!(
@@ -3206,7 +3551,7 @@ mt_label_case!(
     ToolCallStatus::Completed,
     json!({"command": "ls"}),
     Some(json!({"details": {"wallTimeMs": 0.5}})),
-    "$ ls",
+    "Listed files",
     Some("took 1ms")
 );
 mt_label_case!(
@@ -3215,7 +3560,7 @@ mt_label_case!(
     ToolCallStatus::Completed,
     json!({"command": "ls"}),
     Some(json!({"details": {"wallTimeMs": 999.5}})),
-    "$ ls",
+    "Listed files",
     Some("took 1.00s")
 );
 mt_label_case!(
@@ -3224,7 +3569,7 @@ mt_label_case!(
     ToolCallStatus::Completed,
     json!({"command": "ls"}),
     Some(json!({"details": {"wallTimeMs": 123456.7}})),
-    "$ ls",
+    "Listed files",
     Some("took 123.46s")
 );
 mt_label_case!(
@@ -3233,7 +3578,7 @@ mt_label_case!(
     ToolCallStatus::Completed,
     json!({"command": "ls"}),
     Some(json!({"details": {"wallTimeMs": "100"}})),
-    "$ ls",
+    "Listed files",
     None
 );
 mt_label_case!(
@@ -3269,7 +3614,7 @@ mt_label_case!(
     ToolCallStatus::InProgress,
     json!({"command": "  first line\nsecond line  "}),
     None,
-    "$ first line",
+    "$ first line +1 more",
     None
 );
 mt_label_case!(
@@ -3278,7 +3623,7 @@ mt_label_case!(
     ToolCallStatus::Pending,
     json!({"command": "ls"}),
     Some(json!({"details": {"wallTimeMs": 500.0}})),
-    "$ ls",
+    "Listing files",
     None
 );
 mt_label_case!(
@@ -4015,12 +4360,15 @@ mt_body_case!(
     }
 );
 mt_body_case!(
-    bash_matrix_body_failed_default,
+    bash_matrix_body_failed_keeps_command_and_error,
     "bash",
     ToolCallStatus::Failed,
     json!({"command": "ls"}),
     Some(json!({"content": [{"type": "text", "text": "err"}]})),
-    OmpToolBody::Default
+    OmpToolBody::Command {
+        command: "ls".into(),
+        output: Some("err".into())
+    }
 );
 mt_body_case!(
     bash_matrix_body_pending_keeps_early_output,
@@ -5581,6 +5929,7 @@ fn local_commands_terminal_commands_are_suffixed() {
         commands
             .iter()
             .skip(FLINT_RUN_COMMANDS.len())
+            .filter(|command| !FLINT_CHOOSER_COMMANDS.contains(&command.name.as_ref()))
             .all(|command| command.description.ends_with("(in omp's terminal)"))
     );
     assert!(
@@ -8280,6 +8629,233 @@ async fn omp_reports_on_background_jobs_are_not_the_users_words(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn omp_background_command_survives_stop_and_waits_before_the_next_answer(
+    cx: &mut TestAppContext,
+) {
+    let first_prompt = Arc::new(Mutex::new(None::<Value>));
+    let second_prompt = Arc::new(Mutex::new(None::<Value>));
+    let launcher = omp_agent({
+        let first = first_prompt;
+        let second = second_prompt.clone();
+        move |message, agent| {
+            let session = session_id();
+            match method(message) {
+                Some("session/prompt") => {
+                    let text = message["params"]["prompt"][0]["text"]
+                        .as_str()
+                        .unwrap_or_default();
+                    if text == "run sleep 47" {
+                        *first.lock() = Some(message["id"].clone());
+                        agent.update(
+                            &session,
+                            json!({"sessionUpdate": "tool_call", "toolCallId": "toolu_A",
+                                "name": "bash", "title": "$ sleep 47", "kind": "execute",
+                                "status": "in_progress",
+                                "rawInput": {"command": "sleep 47"}}),
+                        );
+                    } else if text == "say only the word fine" {
+                        *second.lock() = Some(message["id"].clone());
+                        agent.update(
+                            &session,
+                            json!({"sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": "fine"}}),
+                        );
+                    }
+                }
+                Some("session/cancel") => {
+                    agent.update(
+                        &session,
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_A",
+                            "_meta": {"terminal_exit": {"terminal_id": "T",
+                                "exit_code": null, "signal": null}}}),
+                    );
+                    if let Some(id) = first.lock().take() {
+                        agent.respond(&id, json!({"stopReason": "cancelled"}));
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("run sleep 47".into(), cx));
+    cx.run_until_parked();
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_A",
+            "status": "completed",
+            "rawOutput": {
+                "content": [{"type": "text", "text":
+                    "[backgrounded as sleep-1 (incoming message), deadline 60s total; result arrives as follow-up; never poll]"}],
+                "details": {"async": {"state": "running", "jobId": "sleep-1",
+                    "type": "bash"}}}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let tool = thread.tool("toolu_A").expect("the command");
+        assert_eq!(tool.status, ToolCallStatus::Completed);
+        assert!(tool.background, "the command runs in the background");
+        assert!(thread.has_background_work());
+        assert!(
+            thread
+                .background_work_label()
+                .is_some_and(|label| label.contains("sleep 47"))
+        );
+    });
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        let tool = thread.tool("toolu_A").expect("the command");
+        assert_eq!(tool.status, ToolCallStatus::Completed);
+        assert!(tool.background, "Stop ends only the answer");
+        assert!(thread.has_background_work());
+        assert!(
+            thread
+                .background_work_label()
+                .is_some_and(|label| label.contains("sleep 47")),
+            "the thread names the command that runs on"
+        );
+    });
+    thread.update(cx, |thread, cx| {
+        thread.send("say only the word fine".into(), cx)
+    });
+    cx.run_until_parked();
+    assert!(second_prompt.lock().is_some());
+    thread.read_with(cx, |thread, _| {
+        assert!(matches!(thread.status, ThreadStatus::Working { .. }));
+        assert!(thread.is_waiting_for_background());
+        assert!(
+            thread
+                .background_work_label()
+                .is_some_and(|label| label.contains("sleep 47")),
+            "the answer waits for the command"
+        );
+    });
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_A",
+            "status": "in_progress",
+            "rawOutput": {
+                "content": [{"type": "text", "text": ""}],
+                "details": {"async": {"state": "running", "jobId": "sleep-1",
+                    "type": "bash"}}}}),
+    );
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_A",
+            "status": "completed",
+            "rawOutput": {
+                "content": [{"type": "text",
+                    "text": "(no output, exit code 0)\n\n[took 47.05s]"}],
+                "details": {"timeoutSeconds": 60, "wallTimeMs": 47046.6}}}),
+    );
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        let tool = thread.tool("toolu_A").expect("the command");
+        assert!(!tool.background);
+        assert!(!thread.has_background_work());
+    });
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "user_message_chunk",
+            "content": {"type": "text",
+                "text": "Background job sleep-1 finished after 47.0s: sleep 47"}}),
+    );
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text",
+                "text": "The `sleep 47` job finished with exit code 0 after 47.05s."}}),
+    );
+    cx.run_until_parked();
+    let id = second_prompt.lock().take().expect("the second prompt");
+    launcher
+        .agent()
+        .respond(&id, json!({"stopReason": "end_turn"}));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(!thread.has_background_work());
+        assert!(!thread.is_waiting_for_background());
+    });
+}
+
+#[gpui::test]
+async fn stopping_omp_background_work_sends_jobs_kill_all(cx: &mut TestAppContext) {
+    let prompt_id = Arc::new(Mutex::new(None::<Value>));
+    let launcher = omp_agent(move |message, agent| {
+        let session = session_id();
+        match method(message) {
+            Some("session/prompt") => {
+                let text = message["params"]["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default();
+                if text == "run sleep 47" {
+                    *prompt_id.lock() = Some(message["id"].clone());
+                    agent.update(
+                        &session,
+                        json!({"sessionUpdate": "tool_call", "toolCallId": "toolu_A",
+                                "name": "bash", "title": "$ sleep 47", "kind": "execute",
+                                "status": "in_progress",
+                                "rawInput": {"command": "sleep 47"}}),
+                    );
+                } else if text == "/jobs kill all" {
+                    agent.update(
+                            &session,
+                            json!({"sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": "Cancelled 1 background job."}}),
+                        );
+                    agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
+                }
+            }
+            Some("session/cancel") => {
+                if let Some(id) = prompt_id.lock().take() {
+                    agent.respond(&id, json!({"stopReason": "cancelled"}));
+                }
+            }
+            _ => {}
+        }
+    });
+    let thread = start_omp(&launcher, cx);
+    thread.update(cx, |thread, cx| thread.send("run sleep 47".into(), cx));
+    cx.run_until_parked();
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_A",
+            "status": "completed",
+            "rawOutput": {"details": {"async": {"state": "running", "jobId": "sleep-1",
+                "type": "bash"}}}}),
+    );
+    cx.run_until_parked();
+    thread.update(cx, |thread, cx| thread.cancel(cx));
+    cx.run_until_parked();
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(thread.has_background_work());
+        assert!(thread.can_stop_background_work());
+    });
+    thread.update(cx, |thread, cx| thread.stop_background_work(cx));
+    cx.run_until_parked();
+    assert_eq!(prompt_texts(&launcher), ["run sleep 47", "/jobs kill all"]);
+    thread.read_with(cx, |thread, _| {
+        assert_eq!(thread.status, ThreadStatus::Idle);
+        assert!(!thread.has_background_work());
+        assert!(
+            thread.last_turn_stopped(),
+            "no notification says it finished"
+        );
+        let tool = thread.tool("toolu_A").expect("the command");
+        assert_eq!(tool.status, ToolCallStatus::Failed);
+        assert_eq!(tool.failure, Some(ToolFailure::Cancelled));
+        assert!(!thread.entries.iter().any(|entry| matches!(
+            entry,
+            ThreadEntry::Assistant { text, .. } if text.contains("Cancelled")
+        )));
+    });
+}
+
+#[gpui::test]
 async fn omp_matrix_follow_up_when_idle_sends_directly(cx: &mut TestAppContext) {
     let launcher = prompt_answering_omp();
     let thread = start_omp(&launcher, cx);
@@ -8960,6 +9536,8 @@ async fn omp_matrix_startup_model_is_applied_for_omp(cx: &mut TestAppContext) {
                 },
                 directory: PathBuf::from("/code/app"),
                 model: Some("opencode-go/fake-small".into()),
+                effort: None,
+                mode: None,
                 client_version: "0.0.0".into(),
             },
             None,
@@ -9374,6 +9952,156 @@ async fn an_omp_edit_that_failed_in_part_counts_what_it_applied(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn nothing_of_a_replayed_omp_session_runs_in_the_background(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) != Some("session/load") {
+            return;
+        }
+        agent.update(
+            &session_id(),
+            json!({"sessionUpdate": "tool_call", "toolCallId": "bash", "name": "bash",
+                "title": "$ sleep 47", "kind": "execute", "status": "completed",
+                "rawInput": {"command": "sleep 47"},
+                "rawOutput": {"details": {"async": {"state": "running", "jobId": "sleep-1",
+                    "type": "bash"}}}}),
+        );
+        agent.respond(&message["id"], fixture(fixtures::SESSION_NEW));
+    });
+    let thread = restore_omp(launcher, cx);
+
+    thread.read_with(cx, |thread, _| {
+        assert!(!thread.has_background_work());
+        let tool = thread.tool("bash").expect("the command was replayed");
+        assert_eq!(tool.status, ToolCallStatus::Completed);
+        assert_eq!(tool.failure, None, "nothing says that it was stopped");
+    });
+}
+
+#[gpui::test]
+async fn an_omp_task_is_in_the_background_until_its_last_subagent_ended(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|_, _| {});
+    let thread = start_omp(&launcher, cx);
+    let started = ["One", "Two"]
+        .map(|id| json!({"id": id, "agent": "task", "status": "running", "durationMs": 0}));
+    launcher.agent().update(
+        &session_id(),
+        json!({"sessionUpdate": "tool_call", "toolCallId": "task", "name": "task",
+            "title": "task", "kind": "other", "status": "completed",
+            "rawOutput": {"details": {"progress": started, "results": [],
+                "async": {"state": "running", "jobId": "One", "jobIds": ["One", "Two"]}}}}),
+    );
+    let background = |report: &str, cx: &mut TestAppContext| {
+        launcher.agent().update(
+            &session_id(),
+            json!({"sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": report}}),
+        );
+        cx.run_until_parked();
+        thread.read_with(cx, |thread, _| {
+            thread.tool("task").expect("the task").background
+        })
+    };
+    assert!(background("Background job One finished after 3s: One", cx));
+    assert!(!background("Background job Two finished after 4s: Two", cx));
+}
+
+#[gpui::test]
+async fn a_replayed_omp_session_knows_how_its_subagents_ended(cx: &mut TestAppContext) {
+    let launcher = omp_agent(|message, agent| {
+        if method(message) != Some("session/load") {
+            return;
+        }
+        let started = ["Waited", "Reported", "Cancelled", "Lost"]
+            .map(|id| json!({"id": id, "agent": "task", "status": "pending", "durationMs": 0}));
+        agent.update(
+            &session_id(),
+            json!({"sessionUpdate": "tool_call", "toolCallId": "task", "name": "task",
+                "title": "task", "kind": "other", "status": "completed",
+                "rawOutput": {"details": {"progress": started, "results": [],
+                    "async": {"state": "running", "jobId": "Waited",
+                        "jobIds": ["Waited", "Reported", "Cancelled", "Lost"]}}}}),
+        );
+        agent.update(
+            &session_id(),
+            json!({"sessionUpdate": "tool_call", "toolCallId": "wait", "name": "wait",
+                "title": "wait", "kind": "other", "status": "pending"}),
+        );
+        agent.update(
+            &session_id(),
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "wait",
+            "status": "completed", "rawOutput": {"details": {"op": "wait", "jobs": [
+                {"id": "Waited", "type": "task", "status": "completed", "durationMs": 15876},
+                {"id": "Lost", "type": "task", "status": "running", "durationMs": 9000},
+                {"id": "Reported", "type": "bash", "status": "completed", "durationMs": 1},
+            ]}}}),
+        );
+        agent.update(
+            &session_id(),
+            json!({"sessionUpdate": "user_message_chunk", "messageId": "report",
+                "content": {"type": "text", "text":
+                    "Background job Reported failed after 3s: Reported\n\
+                     Background job Cancelled was cancelled after 4s: Cancelled"}}),
+        );
+        agent.respond(&message["id"], fixture(fixtures::SESSION_NEW));
+    });
+    let thread = restore_omp(launcher, cx);
+
+    thread.read_with(cx, |thread, _| {
+        let subagents = thread
+            .tool("task")
+            .expect("the task was replayed")
+            .subagents();
+        assert_eq!(
+            subagents
+                .iter()
+                .map(|subagent| (subagent.id.as_ref(), subagent.status, subagent.duration))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "Waited",
+                    SubagentStatus::Completed,
+                    Some(Duration::from_millis(15876))
+                ),
+                ("Reported", SubagentStatus::Failed, None),
+                ("Cancelled", SubagentStatus::Aborted, None),
+                ("Lost", SubagentStatus::Aborted, None),
+            ]
+        );
+    });
+}
+
+fn restore_omp(launcher: Arc<FakeLauncher>, cx: &mut TestAppContext) -> Entity<AgentThread> {
+    let thread = cx.new(|cx| {
+        AgentThread::restore(
+            StartOptions {
+                harness: Harness::Omp,
+                command: AgentCommand {
+                    program: PathBuf::from("omp"),
+                    arguments: vec!["acp".to_string()],
+                    environment: Vec::new(),
+                },
+                directory: PathBuf::from("/code/app"),
+                model: None,
+                effort: None,
+                mode: None,
+                client_version: "0.0.0".into(),
+            },
+            crate::thread::sessions::PastSession {
+                id: session_id().into(),
+                cwd: PathBuf::from("/code/app"),
+                title: Some("replayed".into()),
+                updated_at: None,
+            },
+            launcher,
+            None,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    thread
+}
+
+#[gpui::test]
 async fn a_replayed_omp_job_report_stays_a_notice(cx: &mut TestAppContext) {
     let launcher = omp_agent(|message, agent| {
         if method(message) != Some("session/load") {
@@ -9400,31 +10128,7 @@ async fn a_replayed_omp_job_report_stays_a_notice(cx: &mut TestAppContext) {
         }
         agent.respond(&message["id"], fixture(fixtures::SESSION_NEW));
     });
-    let thread = cx.new(|cx| {
-        AgentThread::restore(
-            StartOptions {
-                harness: Harness::Omp,
-                command: AgentCommand {
-                    program: PathBuf::from("omp"),
-                    arguments: vec!["acp".to_string()],
-                    environment: Vec::new(),
-                },
-                directory: PathBuf::from("/code/app"),
-                model: None,
-                client_version: "0.0.0".into(),
-            },
-            crate::thread::sessions::PastSession {
-                id: session_id().into(),
-                cwd: PathBuf::from("/code/app"),
-                title: Some("sleep".into()),
-                updated_at: None,
-            },
-            launcher,
-            None,
-            cx,
-        )
-    });
-    cx.run_until_parked();
+    let thread = restore_omp(launcher, cx);
 
     thread.read_with(cx, |thread, _| {
         let messages = thread

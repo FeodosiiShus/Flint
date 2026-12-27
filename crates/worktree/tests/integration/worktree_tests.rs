@@ -1,3 +1,14 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 9311 lines")
+)]
+mod changed_ignore_rules;
+mod linked_git_dir;
 mod worktree_settings_tests;
 
 use anyhow::Result;
@@ -399,6 +410,7 @@ async fn test_circular_symlinks(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_symlinks_pointing_outside(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.background_executor.clone());
@@ -1806,6 +1818,7 @@ async fn test_gitignore_applies_when_a_line_cannot_be_read(cx: &mut TestAppConte
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn scanned_worktree(
     path: impl AsRef<Path>,
     fs: Arc<FakeFs>,
@@ -2732,132 +2745,6 @@ async fn test_removing_a_folder_removes_the_repositories_in_it(cx: &mut TestAppC
 }
 
 #[gpui::test]
-async fn test_dirs_no_longer_ignored(cx: &mut TestAppContext) {
-    init_test(cx);
-    stop_excluding_node_modules(cx);
-    let fs = FakeFs::new(cx.background_executor.clone());
-    fs.insert_tree(
-        "/root",
-        json!({
-            ".gitignore": "node_modules\n",
-            "a": {
-                "a.js": "",
-            },
-            "b": {
-                "b.js": "",
-            },
-            "node_modules": {
-                "c": {
-                    "c.js": "",
-                },
-                "d": {
-                    "d.js": "",
-                    "e": {
-                        "e1.js": "",
-                        "e2.js": "",
-                    },
-                    "f": {
-                        "f1.js": "",
-                        "f2.js": "",
-                    }
-                },
-            },
-        }),
-    )
-    .await;
-
-    let tree = Worktree::local(
-        Path::new("/root"),
-        true,
-        fs.clone(),
-        Default::default(),
-        true,
-        WorktreeId::from_proto(0),
-        &mut cx.to_async(),
-    )
-    .await
-    .unwrap();
-
-    cx.read(|cx| tree.read(cx).as_local().unwrap().scan_complete())
-        .await;
-
-    // Open a file within the gitignored directory, forcing some of its
-    // subdirectories to be read, but not all.
-    let read_dir_count_1 = fs.read_dir_call_count();
-    tree.read_with(cx, |tree, _| {
-        tree.as_local()
-            .unwrap()
-            .refresh_entries_for_paths(vec![rel_path("node_modules/d/d.js").into()])
-    })
-    .recv()
-    .await;
-
-    // Those subdirectories are now loaded.
-    tree.read_with(cx, |tree, _| {
-        assert_eq!(
-            tree.entries(true, 0)
-                .map(|e| (e.path.as_ref(), e.is_ignored))
-                .collect::<Vec<_>>(),
-            &[
-                (rel_path(""), false),
-                (rel_path(".gitignore"), false),
-                (rel_path("a"), false),
-                (rel_path("a/a.js"), false),
-                (rel_path("b"), false),
-                (rel_path("b/b.js"), false),
-                (rel_path("node_modules"), true),
-                (rel_path("node_modules/c"), true),
-                (rel_path("node_modules/d"), true),
-                (rel_path("node_modules/d/d.js"), true),
-                (rel_path("node_modules/d/e"), true),
-                (rel_path("node_modules/d/f"), true),
-            ]
-        );
-    });
-    let read_dir_count_2 = fs.read_dir_call_count();
-    assert_eq!(read_dir_count_2 - read_dir_count_1, 2);
-
-    // Update the gitignore so that node_modules is no longer ignored,
-    // but a subdirectory is ignored
-    fs.save("/root/.gitignore".as_ref(), &"e".into(), Default::default())
-        .await
-        .unwrap();
-    cx.executor().run_until_parked();
-
-    // All of the directories that are no longer ignored are now loaded.
-    tree.read_with(cx, |tree, _| {
-        assert_eq!(
-            tree.entries(true, 0)
-                .map(|e| (e.path.as_ref(), e.is_ignored))
-                .collect::<Vec<_>>(),
-            &[
-                (rel_path(""), false),
-                (rel_path(".gitignore"), false),
-                (rel_path("a"), false),
-                (rel_path("a/a.js"), false),
-                (rel_path("b"), false),
-                (rel_path("b/b.js"), false),
-                // This directory is no longer ignored
-                (rel_path("node_modules"), false),
-                (rel_path("node_modules/c"), false),
-                (rel_path("node_modules/c/c.js"), false),
-                (rel_path("node_modules/d"), false),
-                (rel_path("node_modules/d/d.js"), false),
-                // This subdirectory is now ignored
-                (rel_path("node_modules/d/e"), true),
-                (rel_path("node_modules/d/f"), false),
-                (rel_path("node_modules/d/f/f1.js"), false),
-                (rel_path("node_modules/d/f/f2.js"), false),
-            ]
-        );
-    });
-
-    // Each of the newly-loaded directories is scanned only once.
-    let read_dir_count_3 = fs.read_dir_call_count();
-    assert_eq!(read_dir_count_3 - read_dir_count_2, 2);
-}
-
-#[gpui::test]
 async fn test_write_file(cx: &mut TestAppContext) {
     init_test(cx);
     cx.executor().allow_parking();
@@ -3001,6 +2888,7 @@ async fn test_file_scan_inclusions(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_file_scan_inclusions_from_project_settings(cx: &mut TestAppContext) {
     init_test(cx);
     stop_excluding_node_modules(cx);
@@ -5212,6 +5100,7 @@ async fn test_random_git_updates_with_watcher_overflows(cx: &mut TestAppContext,
 
 // The worktree's `UpdatedEntries` event can be used to follow along with
 // all changes to the worktree's snapshot.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn check_worktree_change_events(tree: &mut Worktree, cx: &mut Context<Worktree>) {
     let mut entries = tree.entries(true, 0).cloned().collect::<Vec<_>>();
     cx.subscribe(&cx.entity(), move |tree, _, event, _| {
@@ -5248,6 +5137,7 @@ fn check_worktree_change_events(tree: &mut Worktree, cx: &mut Context<Worktree>)
     .detach();
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn randomly_mutate_worktree(
     worktree: &mut Worktree,
     rng: &mut impl Rng,
@@ -5306,6 +5196,7 @@ fn randomly_mutate_worktree(
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn randomly_mutate_fs(
     fs: &Arc<dyn Fs>,
     root_path: &Path,
@@ -6800,6 +6691,60 @@ async fn test_watcher_overflow_rescan_reloads_git_state(cx: &mut TestAppContext)
         repo_update_count.get() > 0,
         "a watcher overflow rescan should reload git state, since the dropped \
          events may have included .git changes"
+    );
+}
+
+#[gpui::test]
+async fn test_git_events_with_the_real_path_reload_a_project_opened_through_a_symlink(
+    cx: &mut TestAppContext,
+) {
+    // macOS reports a change under the real path of a folder, also when it is watched through
+    // a link.
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree(
+        path!("/target"),
+        json!({ ".git": {}, "file.txt": "content" }),
+    )
+    .await;
+    fs.create_symlink(path!("/link").as_ref(), path!("/target").into())
+        .await
+        .unwrap();
+
+    let tree = Worktree::local(
+        path!("/link").as_ref(),
+        true,
+        fs.clone(),
+        Default::default(),
+        true,
+        WorktreeId::from_proto(0),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
+    tree.update(cx, |tree, _| tree.as_local().unwrap().scan_complete())
+        .await;
+    cx.run_until_parked();
+
+    let repo_update_count: Rc<Cell<usize>> = Rc::new(Cell::new(0));
+    tree.update(cx, {
+        let repo_update_count = repo_update_count.clone();
+        |_, cx| {
+            cx.subscribe(&cx.entity(), move |_, _, event, _| {
+                if matches!(event, Event::UpdatedGitRepositories(_)) {
+                    repo_update_count.set(repo_update_count.get() + 1);
+                }
+            })
+            .detach();
+        }
+    });
+
+    fs.set_branch_name(path!("/target/.git").as_ref(), Some("topic"));
+    cx.run_until_parked();
+
+    assert!(
+        repo_update_count.get() > 0,
+        "a change in the real Git directory should reload the repository"
     );
 }
 
@@ -8905,6 +8850,7 @@ async fn test_file_scan_depth_git_init_above_deferred_dirs(cx: &mut TestAppConte
     });
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn build_worktree(fs: Arc<FakeFs>, root: &str, cx: &mut TestAppContext) -> Entity<Worktree> {
     let tree = Worktree::local(
         Path::new(root),
@@ -8932,6 +8878,7 @@ fn set_file_scan_depth(cx: &mut TestAppContext, depth: Option<u32>) {
     });
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn extra_gitignore(root: &str, lines: &[&str]) -> Arc<ignore::gitignore::Gitignore> {
     let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
     for line in lines {
@@ -9274,21 +9221,6 @@ fn extra_for_local_worktree_ignores_exclusions_for_other_root(cx: &mut TestAppCo
             Path::new(path!("/other")),
             cx,
         );
-        assert!(!settings.is_directory_excluded(rel_path("generated")));
-    });
-}
-
-#[gpui::test]
-fn extra_for_local_worktree_without_global_exclusions(cx: &mut TestAppContext) {
-    init_test(cx);
-    let root = path!("/root");
-    cx.update(|cx| {
-        let location = settings::SettingsLocation {
-            worktree_id: WorktreeId::from_proto(1),
-            path: RelPath::empty(),
-        };
-        let settings =
-            worktree::WorktreeSettings::for_local_worktree(location, Path::new(root), cx);
         assert!(!settings.is_directory_excluded(rel_path("generated")));
     });
 }

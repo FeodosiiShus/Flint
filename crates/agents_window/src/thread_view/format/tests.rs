@@ -58,6 +58,8 @@ fn a_turn_line_shows_time_tokens_rate_and_cost() {
         total_tokens: Some(18_376),
         cost: Some(0.21),
         credits: None,
+        generating: None,
+        estimated_output_tokens: None,
     };
     assert_eq!(
         turn_summary(&stats),
@@ -176,6 +178,26 @@ fn a_turn_without_usage_shows_only_its_time() {
         ..TurnStats::default()
     };
     assert_eq!(turn_summary(&stats), "1.2s");
+}
+
+#[test]
+fn a_long_turn_shows_its_time_as_the_clock_did() {
+    let took = |duration: Duration| {
+        turn_summary(&TurnStats {
+            duration,
+            cost: Some(0.05),
+            ..TurnStats::default()
+        })
+    };
+    assert_eq!(
+        took(Duration::from_millis(1_843_200)),
+        "30m 43s · $0.05 this turn"
+    );
+    assert_eq!(took(Duration::from_secs(60)), "1m 0s · $0.05 this turn");
+    assert_eq!(
+        took(Duration::from_millis(59_940)),
+        "59.9s · $0.05 this turn"
+    );
 }
 
 #[test]
@@ -362,6 +384,10 @@ fn labelled_tool(kind: ToolKind, status: ToolCallStatus, paths: &[&str]) -> Tool
         raw_input: None,
         tool_name: None,
         failure: None,
+        background: false,
+        line: None,
+        images: Vec::new(),
+        files: Vec::new(),
         readings: Default::default(),
     }
 }
@@ -417,6 +443,43 @@ fn running_and_finished_file_tools_name_their_files() {
     assert_eq!(tool_label(&fileless).as_ref(), "Agent title");
     let search = labelled_tool(ToolKind::Search, ToolCallStatus::Completed, &["/a/x.rs"]);
     assert_eq!(tool_label(&search).as_ref(), "Agent title");
+}
+
+#[test]
+fn a_thought_preview_is_its_first_line_without_markdown_marks() {
+    let preview = |text: &str| thought_preview(text).map(|preview| preview.to_string());
+    assert_eq!(
+        preview("\n  ## **Plan** for `omp.rs`\nmore").as_deref(),
+        Some("Plan for omp.rs")
+    );
+    assert_eq!(
+        preview("```rust\nlet a = 1;").as_deref(),
+        Some("let a = 1;")
+    );
+    assert_eq!(preview("#12 is broken").as_deref(), Some("#12 is broken"));
+    assert_eq!(preview("**\n\n  "), None);
+    assert_eq!(preview(""), None);
+}
+
+#[test]
+fn a_command_is_read_in_plain_words_unless_the_title_says_more() {
+    let mut tool = labelled_tool(ToolKind::Execute, ToolCallStatus::Completed, &[]);
+    tool.raw_input = Some(serde_json::json!({"command": "cat src/a.rs"}));
+    for title in [
+        "cat src/a.rs",
+        "`cat src/a.rs`",
+        "Terminal",
+        "$ cat src/a.rs",
+    ] {
+        tool.title = title.into();
+        assert_eq!(tool_label(&tool).as_ref(), "Read a.rs", "{title}");
+    }
+    tool.title = "Show the module".into();
+    assert_eq!(tool_label(&tool).as_ref(), "Ran Show the module");
+    tool.raw_input =
+        Some(serde_json::json!({"command": ["bash", "-lc", "cargo check\ncargo test"]}));
+    tool.title = "bash -lc 'cargo check\ncargo test'".into();
+    assert_eq!(tool_label(&tool).as_ref(), "$ cargo check +1 more");
 }
 
 #[test]
@@ -838,6 +901,17 @@ fn live_rate_label_uses_compact_mega_suffix() {
 }
 
 #[test]
+fn a_turn_without_token_counts_shows_the_estimated_rate() {
+    let stats = TurnStats {
+        duration: Duration::from_secs(32),
+        generating: Some(Duration::from_secs(2)),
+        estimated_output_tokens: Some(20),
+        ..TurnStats::default()
+    };
+    assert_eq!(turn_summary(&stats), "32.0s · ~10.0 tok/s");
+}
+
+#[test]
 fn turn_summary_zero_duration_has_no_rate() {
     let stats = TurnStats {
         duration: Duration::ZERO,
@@ -1186,4 +1260,16 @@ fn total_counts_are_those_of_the_diffs_compared_so_far() {
     ));
     assert_eq!(too_large.state, DiffState::TooLarge);
     assert_eq!(total_counts_if_known(&[too_large]), None);
+}
+
+#[test]
+fn change_name_shows_the_path_a_file_was_renamed_from() {
+    let directory = Path::new("/code/app");
+    let path = Path::new("/code/app/src/core.rs");
+    let old_path = Path::new("/code/app/src/big.rs");
+    assert_eq!(
+        change_name(path, Some(old_path), directory),
+        "src/big.rs → src/core.rs"
+    );
+    assert_eq!(change_name(path, None, directory), "src/core.rs");
 }

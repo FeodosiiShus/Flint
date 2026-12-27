@@ -1,66 +1,93 @@
 //! What floats over the end of the transcript: the box to answer the agent in, what the agent
 //! waits on above it, and the session's numbers below it. It is a view of its own, so typing
 //! draws nothing of the transcript, and the transcript growing nothing of it.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2505 lines")
+)]
 
+mod column_edges;
+mod keyword_paint;
+mod option_triggers;
+#[cfg(test)]
+use keyword_paint::keyword_highlight_key;
+pub(crate) use keyword_paint::paint_keywords;
+mod usage_table;
+
+use column_edges::{footer_room, transcript_edge};
+pub(crate) use option_triggers::option_trigger_colored;
+use option_triggers::{model_trigger, option_trigger};
 use std::{
-    cell::Cell,
-    collections::{HashMap, HashSet},
+    cell::{Cell, RefCell},
+    collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, atomic::AtomicBool},
-    time::{Duration, Instant},
+    time::Duration,
 };
+use usage_table::usage_details_table;
 
 use agent_client_protocol_schema::v1::PlanEntryStatus;
 use chrono::Utc;
 use editor::{Editor, EditorEvent, HighlightKey, MultiBufferOffset};
 use gpui::{
-    AnyElement, App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
-    HighlightStyle, Hsla, Pixels, Point, Rems, ScrollHandle, SharedString, Subscription, Task,
-    TextRun, UniformListScrollHandle, WeakEntity, Window, deferred, px, rems,
+    AnyElement, App, Context, Entity, EntityId, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable, HighlightStyle, Hsla, Pixels, Point, Rems, ScrollHandle, SharedString, Subscription,
+    Task, TextRun, WeakEntity, Window, deferred, px, rems,
 };
 use picker::Picker;
 use theme::ActiveTheme as _;
 use ui::{
-    CircularProgress, ContextMenu, GatedSurface as _, LoadingGate, PopoverMenu, PopoverMenuHandle,
-    ReadyGate, SurfaceMotion, SurfacePresence, Tooltip, prelude::*,
+    ButtonLike, CircularProgress, ContextMenu, ContextMenuEntry, GLASS_RADIUS_MEDIUM,
+    GatedSurface as _, LoadingGate, PopoverMenu, PopoverMenuHandle, ReadyGate, SurfaceMotion,
+    SurfacePresence, Tooltip, prelude::*,
 };
+use util::ResultExt as _;
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use super::{
-    TIMELINE_WIDTH,
     activity_bar::ActivitySection,
-    elicitation_card::ElicitationCard,
-    format::{
-        format_cost, format_credits, format_duration, format_rate, format_tokens, live_rate_label,
+    attachments::{
+        Incoming, PastedImage, accept_file_drops, attached_images_strip, hide_image_markers,
+        image_marker, images_still_marked, next_image_number, pick_files, without_markers,
     },
-    image_paste::PastedImage,
+    child_session_view::SubagentClocks,
+    elicitation_card::{ElicitationCard, request_inset},
+    format::{
+        format_cost, format_credits, format_duration, format_tokens, live_rate_label,
+        turn_rate_label,
+    },
+    model_hub::ModelHub,
     model_picker::{ModelPickerDelegate, model_button_label},
     named,
-    omp_panel::OmpTab,
-    permission_prompts::{PermissionPrompts, is_in_transcript},
-    session_controls::SessionPickerDelegate,
-    suggestions::{SuggestionKind, Suggestions},
+    omp_panel::{OmpTab, add_omp_menu_entries},
+    permission_prompts::{
+        PermissionPrompts, command_box, is_in_transcript, question_header, question_title,
+    },
+    prompt_history::{Recall, RecalledPrompt},
+    pulse::Pulses,
+    session_controls::{SessionPickerDelegate, history_entry_label},
+    suggestions::{Completes, Completion, EarlyKey, SuggestionKind},
+    timeline::EntryKey,
+    tool_body::ToolSection,
     tool_body::{ToolCache, ToolLook, render_sections},
 };
 use crate::{
-    COMPOSER_CONTROL_RADIUS, SendMessage, StopTurn, composer_card,
+    SendMessage, StopTurn, composer_card, design,
     harness::Harness,
     shell_environment,
     text_style::{AgentText, text_field},
+    thread::working_folder::WorkingFolder,
     thread::{
         AgentThread, OptionCategory, PendingPermission, PlanItem, ThreadEvent, ThreadOption,
-        ThreadStatus, TurnStats, keywords,
+        ThreadStatus,
+        elicitation::ElicitationResponse,
+        keywords,
         kiro::{self, KiroTab},
-        mentions::FileIndex,
+        message_queue::UserMessage,
     },
     usage::{self, UsageMonitor, UsageReport, UsageState},
 };
-
-/// How high the details of a permission get above the composer before they scroll, so that its
-/// answers stay in sight.
-const MAX_PERMISSION_DETAILS_HEIGHT: Rems = rems(18.);
 
 const TRANSCRIPT_FADE_HEIGHT: Pixels = px(24.);
 const TRANSCRIPT_FADE_STEPS: usize = 12;
@@ -70,9 +97,12 @@ const SHORT_PLACEHOLDER: &str = "Send follow-up…";
 const COMPOSER_CONTROL_WIDTH: Rems = rems(1.75);
 const MIN_OPTION_WIDTH: Rems = rems(3.5);
 const TRAILING_CONTROLS: usize = 3;
-const FOOTER_ICON_WIDTH: Rems = rems(1.);
-const FOOTER_SEPARATOR_GAPS: Rems = rems(0.5);
-const FOOTER_BRANCH_WIDTH: Rems = rems(6.);
+const FOOTER_SIDE_PADDING: Pixels = px(9.);
+const FOOTER_ITEM_PADDING: Pixels = px(7.);
+const FOOTER_ITEM_GAP: Pixels = px(2.);
+const FOOTER_ICON_SIDE: Pixels = px(14.);
+const FOOTER_ICON_GAP: Pixels = design::LOCATION_ICON_GAP;
+const FOOTER_BRANCH_WIDTH: Pixels = px(90.);
 /// From here on the agent soon has to forget something.
 const NEARLY_FULL_CONTEXT_PERCENT: f32 = 85.;
 
@@ -84,20 +114,75 @@ pub(crate) enum ComposerEvent {
     Sent,
     /// The changes are to be reviewed, starting with the given file.
     ShowChanges(Option<PathBuf>),
+    /// The file is to be opened in the review panel.
+    OpenFile(PathBuf),
+    /// The file is to be opened in Flint.
+    OpenInFlint(PathBuf),
     /// The tool call with this id is to be scrolled to.
     ShowTool(SharedString),
+    ToggleSubagent(EntryKey),
     OpenTerminal,
 }
 
 /// What the user wrote in the composer and has not sent.
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct ComposerDraft {
     pub(crate) text: String,
-    images: Vec<PastedImage>,
+    pub(crate) images: Vec<PastedImage>,
 }
 
 impl ComposerDraft {
     pub(crate) fn new(text: String, images: Vec<PastedImage>) -> Self {
         Self { text, images }
+    }
+
+    /// The text for where the images do not go along, without their places in it.
+    pub(crate) fn text_without_images(&self) -> String {
+        without_markers(&self.text, &self.images)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+
+    /// Puts `later` below this text. The numbers of its images go on after the ones here.
+    pub(crate) fn append(&mut self, mut later: Self) {
+        if later.is_empty() {
+            return;
+        }
+        if self.is_empty() {
+            *self = later;
+            return;
+        }
+        let taken = next_image_number(&self.images) - 1;
+        if taken > 0 {
+            // From the last one on, so that no new number is taken for an old one.
+            for pasted in later.images.iter_mut().rev() {
+                let marker = image_marker(pasted.number);
+                pasted.number += taken;
+                later.text = later.text.replace(&marker, &image_marker(pasted.number));
+            }
+        }
+        self.text = format!("{}\n\n{}", self.text.trim_end(), later.text);
+        self.images.append(&mut later.images);
+    }
+}
+
+impl From<UserMessage> for ComposerDraft {
+    fn from(message: UserMessage) -> Self {
+        let numbers = message
+            .text
+            .split("[Image #")
+            .skip(1)
+            .filter_map(|rest| rest.split_once(']')?.0.parse::<usize>().ok())
+            .collect::<BTreeSet<_>>();
+        // A message holds its images in the order of their numbers.
+        let images = numbers
+            .into_iter()
+            .zip(message.images)
+            .map(|(number, image)| PastedImage { number, image })
+            .collect();
+        Self::new(message.text.to_string(), images)
     }
 }
 
@@ -127,20 +212,19 @@ enum ComposerCard {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum FooterRank {
-    Status,
+    Folder,
     Branch,
-    Harness,
     Schedule,
     Quota,
-    Cost,
-    Rate,
-    Plan,
-    Credits,
-    Provider,
     Worktree,
 }
 
 const USAGE_PROBLEM_SELECTOR: &str = "footer-usage-problem";
+/// An invisible part as wide as limits get. It keeps their place until they are
+/// known, so that in a narrow window they neither push others out nor let them
+/// in.
+const USAGE_PENDING_SELECTOR: &str = "footer-usage-pending";
+const USAGE_PENDING_TEXT: &str = "5h 100% (4h 59m) · 7d 100% (6d 23h)";
 
 struct FooterPart {
     rank: FooterRank,
@@ -156,10 +240,14 @@ pub(crate) struct ComposerArea {
     pub(super) thread: Entity<AgentThread>,
     pub(super) composer: Entity<Editor>,
     width: Rc<Cell<Pixels>>,
+    pub(super) pulses: Pulses,
     placeholder_shortened: bool,
+    placeholder_shown: &'static str,
     pub(super) settled_plan: Vec<PlanItem>,
     branch: Option<SharedString>,
     is_linked_worktree: bool,
+    /// Set while the agent works outside the session's checkout.
+    working: Option<WorkingFolder>,
     /// Subscription numbers of harnesses that report them outside the
     /// session; omp's come from the session itself.
     pub(super) usage: Entity<UsageMonitor>,
@@ -167,7 +255,11 @@ pub(crate) struct ComposerArea {
     max_height: Rc<Cell<Pixels>>,
     pub(super) cards_scroll: ScrollHandle,
     pub(super) history_menu: PopoverMenuHandle<Picker<SessionPickerDelegate>>,
+    pub(super) model_menu: PopoverMenuHandle<Picker<ModelPickerDelegate>>,
+    pub(super) effort_menu: PopoverMenuHandle<ContextMenu>,
+    pub(super) model_hub: Option<(Entity<ModelHub>, Subscription)>,
     pub(super) pasted_images: Vec<PastedImage>,
+    pub(super) prefill_draft: Option<ComposerDraft>,
     /// The tab of Kiro's panel that is open, if any.
     pub(super) kiro_tab: Option<KiroTab>,
     pub(super) omp_tab: Option<OmpTab>,
@@ -177,25 +269,25 @@ pub(crate) struct ComposerArea {
     pub(super) harness_panel_gate: Option<ReadyGate>,
     pub(super) harness_panel_scroll: ScrollHandle,
     pub(super) harness_panel_loading: LoadingGate,
-    pub(super) suggestions_loading: LoadingGate,
     /// The cards above the composer now; `None` until it is drawn for the first time.
     cards: Option<HashMap<ComposerCard, SurfacePresence>>,
     pub(super) permission_prompts: Entity<PermissionPrompts>,
     /// The parts of the activity bar shown the other way than at first.
     pub(super) toggled_sections: HashSet<ActivitySection>,
+    pub(super) sections_opened_beside_question: HashSet<ActivitySection>,
+    pub(super) section_scrolls: RefCell<HashMap<ActivitySection, ScrollHandle>>,
+    pub(super) subagent_clocks: SubagentClocks,
+    pub(super) opened_subagent: Option<EntryKey>,
     /// The box a waiting message is changed in.
     pub(super) queued_edit: Option<(Entity<Editor>, Subscription)>,
-    pub(crate) suggestions: Option<Suggestions>,
-    pub(super) suggestion_scroll: UniformListScrollHandle,
-    /// The session folder's files for `@`, built when first needed.
-    pub(crate) mention_index: Option<Arc<FileIndex>>,
-    pub(super) mention_index_built: Option<Instant>,
-    pub(super) mention_index_building: bool,
-    pub(super) mention_cancel: Arc<AtomicBool>,
+    pub(super) queued_edit_images: Vec<PastedImage>,
+    /// The earlier prompt that Up and Down brought into the composer.
+    pub(super) recalled: Option<RecalledPrompt>,
+    /// Drafts older than the one in the composer, most recent first.
+    pub(super) below_drafts: Vec<ComposerDraft>,
+    pub(crate) completion: Completion,
     /// The keyword colours painted in the composer now.
     pub(super) highlighted_stops: Vec<usize>,
-    pub(super) _mention_index_task: Task<()>,
-    pub(super) _mention_search: Task<()>,
     pub(super) elicitation_cards: Vec<Entity<ElicitationCard>>,
     elicitation_subscriptions: Vec<Subscription>,
     /// The tools permission is asked for, with their diffs ready to draw.
@@ -217,12 +309,13 @@ impl ComposerArea {
         is_linked_worktree: bool,
         usage: Entity<UsageMonitor>,
         permission_prompts: Entity<PermissionPrompts>,
+        subagent_clocks: SubagentClocks,
         max_height: Rc<Cell<Pixels>>,
         width: Rc<Cell<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let placeholder = placeholder(thread.read(cx).harness);
+        let placeholder = SHORT_PLACEHOLDER;
         let composer = cx.new(|cx| {
             let mut editor = Editor::auto_height(1, 10, window, cx);
             editor.set_placeholder_text(placeholder, window, cx);
@@ -238,6 +331,7 @@ impl ComposerArea {
                 this.sync_elicitation_cards(window, cx);
                 // New commands from the agent show in an open list right away.
                 if this
+                    .completion
                     .suggestions
                     .as_ref()
                     .is_some_and(|suggestions| suggestions.kind == SuggestionKind::Commands)
@@ -245,17 +339,30 @@ impl ComposerArea {
                     this.update_suggestions(cx);
                 }
                 this.streaming_refresh = None;
+                this.choose_usage_source(cx);
                 cx.notify();
             }),
             cx.subscribe(&thread, |this, _, event, cx| this.follow_thread(event, cx)),
-            cx.subscribe(&composer, |this, _, event: &EditorEvent, cx| match event {
-                EditorEvent::BufferEdited => {
-                    this.paint_keywords(cx);
-                    this.update_suggestions(cx);
-                }
-                EditorEvent::SelectionsChanged { .. } => this.update_suggestions(cx),
-                _ => {}
-            }),
+            cx.subscribe_in(
+                &composer,
+                window,
+                |this, _, event: &EditorEvent, window, cx| match event {
+                    EditorEvent::BufferEdited => {
+                        if this.prefill_draft.is_some()
+                            && this.composer.read(cx).text(cx).is_empty()
+                        {
+                            let draft = this.prefill_draft.take().unwrap_or_default();
+                            cx.defer_in(window, move |this, window, cx| {
+                                this.restore_draft(draft, window, cx);
+                            });
+                        }
+                        this.paint_keywords(cx);
+                        this.update_suggestions(cx);
+                    }
+                    EditorEvent::SelectionsChanged { .. } => this.update_suggestions(cx),
+                    _ => {}
+                },
+            ),
             cx.observe(&usage, |_, _, cx| cx.notify()),
             cx.observe(&permission_prompts, |_, _, cx| cx.notify()),
         ];
@@ -263,15 +370,22 @@ impl ComposerArea {
             thread,
             composer,
             width,
+            pulses: Pulses::default(),
             placeholder_shortened: false,
+            placeholder_shown: placeholder,
             settled_plan: Vec::new(),
             branch,
+            working: None,
             is_linked_worktree,
             usage,
             max_height,
             cards_scroll: ScrollHandle::new(),
             history_menu: PopoverMenuHandle::default(),
+            model_menu: PopoverMenuHandle::default(),
+            effort_menu: PopoverMenuHandle::default(),
+            model_hub: None,
             pasted_images: Vec::new(),
+            prefill_draft: None,
             kiro_tab: None,
             omp_tab: None,
             harness_panel: None,
@@ -279,20 +393,19 @@ impl ComposerArea {
             harness_panel_gate: None,
             harness_panel_scroll: ScrollHandle::new(),
             harness_panel_loading: LoadingGate::new(),
-            suggestions_loading: LoadingGate::new(),
             cards: None,
             permission_prompts,
             toggled_sections: HashSet::default(),
+            sections_opened_beside_question: HashSet::default(),
+            section_scrolls: RefCell::default(),
+            subagent_clocks,
+            opened_subagent: None,
             queued_edit: None,
-            suggestions: None,
-            suggestion_scroll: UniformListScrollHandle::new(),
-            mention_index: None,
-            mention_index_built: None,
-            mention_index_building: false,
-            mention_cancel: Arc::new(AtomicBool::new(false)),
+            queued_edit_images: Vec::new(),
+            recalled: None,
+            below_drafts: Vec::new(),
+            completion: Completion::new(),
             highlighted_stops: Vec::new(),
-            _mention_index_task: Task::ready(()),
-            _mention_search: Task::ready(()),
             elicitation_cards: Vec::new(),
             elicitation_subscriptions: Vec::new(),
             permission_tools: ToolCache::default(),
@@ -304,6 +417,7 @@ impl ComposerArea {
             _subscriptions: subscriptions,
         };
         this.sync_elicitation_cards(window, cx);
+        this.choose_usage_source(cx);
         if !this.thread.read(cx).status.is_running() {
             this.settle_plan(cx);
         }
@@ -321,24 +435,36 @@ impl ComposerArea {
         }
     }
 
-    fn column_width(&self, window: &Window) -> Option<Pixels> {
+    fn column_width(&self) -> Option<Pixels> {
         let width = self.width.get();
-        (width > px(0.))
-            .then(|| width.min(px(TIMELINE_WIDTH)) - rems(2.).to_pixels(window.rem_size()))
+        (width > px(0.)).then(|| {
+            (width - design::COLUMN_MARGIN * 2.)
+                .max(px(0.))
+                .min(design::COLUMN_WIDTH)
+        })
     }
 
     fn fit_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(column) = self.column_width(window) else {
+        let Some(column) = self.column_width() else {
             return;
         };
-        let full = placeholder(self.thread.read(cx).harness);
-        let room = column - rems(1.5).to_pixels(window.rem_size());
-        let is_cut = text_width(SharedString::new_static(full), AgentText::Body, window, cx) > room;
-        if is_cut == self.placeholder_shortened {
+        let full = {
+            let thread = self.thread.read(cx);
+            thread.message_placeholder().unwrap_or(SHORT_PLACEHOLDER)
+        };
+        let room = column - design::COLUMN_INSET * 2.;
+        let is_cut = text_width(
+            SharedString::new_static(full),
+            AgentText::Message,
+            window,
+            cx,
+        ) > room;
+        let shown = if is_cut { SHORT_PLACEHOLDER } else { full };
+        if is_cut == self.placeholder_shortened && shown == self.placeholder_shown {
             return;
         }
         self.placeholder_shortened = is_cut;
-        let shown = if is_cut { SHORT_PLACEHOLDER } else { full };
+        self.placeholder_shown = shown;
         self.composer.update(cx, |editor, cx| {
             editor.set_placeholder_text(shown, window, cx)
         });
@@ -355,10 +481,58 @@ impl ComposerArea {
     }
 
     pub(crate) fn draft(&self, cx: &App) -> ComposerDraft {
-        ComposerDraft {
+        if let Some(draft) = &self.prefill_draft {
+            let text = self.composer.read(cx).text(cx);
+            // A command of Kiro's panel is not kept, but a message typed over it is.
+            if text.starts_with('/') {
+                return draft.clone();
+            }
+            let mut typed = ComposerDraft {
+                text,
+                images: self.pasted_images.clone(),
+            };
+            typed.append(draft.clone());
+            return typed;
+        }
+        if let Some(draft) = self.draft_behind_recalled_prompt(cx) {
+            let mut draft = draft.clone();
+            if let Some(recalled) = &self.recalled {
+                for later in recalled.drafts.iter().skip(1) {
+                    draft.append(later.clone());
+                }
+            }
+            return draft;
+        }
+        let mut draft = ComposerDraft {
             text: self.composer.read(cx).text(cx),
             images: self.pasted_images.clone(),
+        };
+        let later = match &self.recalled {
+            Some(recalled) => recalled.drafts.iter().collect::<Vec<_>>(),
+            None => self.below_drafts.iter().collect(),
+        };
+        for later in later {
+            draft.append(later.clone());
         }
+        draft
+    }
+
+    /// Everything the user wrote here that no agent took, in the order it would go out.
+    pub(crate) fn unsent(&self, cx: &App) -> ComposerDraft {
+        let thread = self.thread.read(cx);
+        let queue = thread.queue();
+        let mut unsent = ComposerDraft::default();
+        for message in thread.untaken_messages() {
+            unsent.append(message.into());
+        }
+        for queued in queue.iter() {
+            let changed = self
+                .changed_message(cx)
+                .filter(|_| queue.edited() == Some(queued.id));
+            unsent.append(changed.unwrap_or_else(|| queued.message.clone()).into());
+        }
+        unsent.append(self.draft(cx));
+        unsent
     }
 
     pub(crate) fn restore_draft(
@@ -367,18 +541,24 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pasted_images = draft.images;
+        self.recalled = None;
+        self.prefill_draft = None;
+        self.below_drafts.clear();
+        let ComposerDraft { text, images } = draft;
+        self.pasted_images = images;
         self.composer.update(cx, |editor, cx| {
-            editor.set_text(draft.text, window, cx);
+            editor.set_text(text, window, cx);
             editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
         });
+        hide_image_markers(&self.composer, &self.pasted_images, window, cx);
+        cx.notify();
     }
 
     /// Draws the composer again for what the thread only tells with an event: at once for what it
     /// shows, and a few times a second for the numbers that follow the transcript.
     fn follow_thread(&mut self, event: &ThreadEvent, cx: &mut Context<Self>) {
         match event {
-            ThreadEvent::NewEntry
+            ThreadEvent::NewEntry(_)
             | ThreadEvent::EntryUpdated(_)
             | ThreadEvent::EntriesRemoved(_)
             | ThreadEvent::EntriesReset => {
@@ -402,7 +582,9 @@ impl ComposerArea {
             | ThreadEvent::SessionChanged { .. }
             | ThreadEvent::StatusChanged
             | ThreadEvent::TitleChanged
-            | ThreadEvent::SpawnSession { .. } => {}
+            | ThreadEvent::SpawnSession { .. }
+            | ThreadEvent::SubagentRanCommand
+            | ThreadEvent::WorkingFolderMoved => {}
         }
     }
 
@@ -411,11 +593,31 @@ impl ComposerArea {
         !self.thread.read(cx).permissions.is_empty() || self.kiro_tab == Some(KiroTab::Rewind)
     }
 
-    /// Draws the clock of a running turn again.
+    /// Draws the clocks of a running turn and of subagents again.
     pub(super) fn tick(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.thread.read(cx).status, ThreadStatus::Working { .. }) {
+        let thread = self.thread.read(cx);
+        if matches!(thread.status, ThreadStatus::Working { .. }) || thread.children.any_running() {
             cx.notify();
         }
+    }
+
+    pub(crate) fn set_working_folder(
+        &mut self,
+        working: Option<WorkingFolder>,
+        cx: &mut Context<Self>,
+    ) {
+        self.working = working;
+        cx.notify();
+    }
+
+    pub(crate) fn set_branch(&mut self, branch: Option<SharedString>, cx: &mut Context<Self>) {
+        self.branch = branch;
+        cx.notify();
+    }
+
+    pub(super) fn set_opened_subagent(&mut self, key: Option<EntryKey>, cx: &mut Context<Self>) {
+        self.opened_subagent = key;
+        cx.notify();
     }
 
     pub(super) fn send_message(
@@ -424,7 +626,10 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.send_or_accept_suggestion(window, cx);
+        // Held down, Enter would choose a suggestion and then send it.
+        if !window.last_input_was_key_repeat() {
+            self.send_or_accept_suggestion(window, cx);
+        }
     }
 
     pub(crate) fn send_or_accept_suggestion(
@@ -432,24 +637,106 @@ impl ComposerArea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.wait_for_files(EarlyKey::Enter, window, cx) {
+            return;
+        }
         if self.has_open_suggestions(cx) && self.enter_takes_suggestion() {
-            self.accept_selected_suggestion(window, cx);
+            self.choose_selected_suggestion(window, cx);
             return;
         }
         self.send_composer_text(window, cx);
+    }
+
+    pub(super) fn pick_option_number(
+        &self,
+        digit: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(card) = self.elicitation_cards.first().cloned() else {
+            return false;
+        };
+        card.update(cx, |card, cx| card.choose_number(digit, window, cx))
+    }
+
+    /// What is typed in the answer to a question, when the keyboard is there.
+    pub(super) fn focused_answer(&self, window: &Window, cx: &App) -> Option<String> {
+        self.elicitation_cards
+            .first()?
+            .read(cx)
+            .focused_answer(window, cx)
+            .map(|(_, text)| text)
+    }
+
+    fn press_enter_on_card(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(card) = self.elicitation_cards.first().cloned() {
+            card.update(cx, |card, cx| card.press_enter(window, cx));
+        }
     }
 
     fn send_composer_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_send(cx) {
             return;
         }
-        self.suggestions = None;
+        self.completion.suggestions = None;
         let text = self.composer.read(cx).text(cx);
         if text.trim().is_empty() {
+            self.press_enter_on_card(window, cx);
+            return;
+        }
+        if self.holds_refused_pictures(cx) {
+            return;
+        }
+        if self.run_chooser_command(&text, window, cx) {
+            self.finish_send(window, cx);
             return;
         }
         let consumed = self.run_kiro_view_command(&text, window, cx)
             || self.run_flint_command(&text, window, cx);
+        if !consumed {
+            let answer = {
+                let thread = self.thread.read(cx);
+                if thread.message_refuses_request() {
+                    None
+                } else {
+                    thread.message_text_answer(&text)
+                }
+            };
+            if let Some((request_id, answer)) = answer {
+                match answer {
+                    Ok(content) => {
+                        match self.answer_with_pictures(&request_id, &text, cx) {
+                            Some(false) => return,
+                            Some(true) => {}
+                            None => self.thread.update(cx, |thread, cx| {
+                                thread.answer_elicitation(
+                                    &request_id,
+                                    ElicitationResponse::Accept(content),
+                                    cx,
+                                )
+                            }),
+                        }
+                        self.pasted_images.clear();
+                        self.finish_send(window, cx);
+                        cx.emit(ComposerEvent::Sent);
+                    }
+                    Err(error) => {
+                        let card = self
+                            .elicitation_cards
+                            .iter()
+                            .find(|card| card.read(cx).request_id() == &request_id)
+                            .cloned();
+                        if let Some(card) = card {
+                            card.update(cx, |card, cx| {
+                                card.error = Some(error.into());
+                                cx.notify();
+                            });
+                        }
+                    }
+                }
+                return;
+            }
+        }
         if consumed {
             self.pasted_images.clear();
         } else {
@@ -459,9 +746,35 @@ impl ComposerArea {
                 thread.send(text, cx)
             });
         }
+        self.finish_send(window, cx);
+        cx.emit(ComposerEvent::Sent);
+    }
+
+    /// Empties the message field for what the user had not sent when an earlier prompt or a command
+    /// took its place.
+    fn finish_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = self.prefill_draft.take() {
+            self.restore_draft(draft, window, cx);
+            return;
+        }
+        let mut unsent = match self.recalled.take() {
+            Some(recalled) => recalled.drafts,
+            None => std::mem::take(&mut self.below_drafts),
+        };
+        unsent.retain(|draft| !draft.text.trim().is_empty());
+        self.clear_composer(window, cx);
+        if !unsent.is_empty() {
+            let draft = unsent.remove(0);
+            self.restore_draft(draft, window, cx);
+            self.below_drafts = unsent;
+        }
+    }
+
+    pub(super) fn clear_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recalled = None;
+        self.below_drafts.clear();
         self.composer
             .update(cx, |editor, cx| editor.set_text("", window, cx));
-        cx.emit(ComposerEvent::Sent);
         cx.notify();
     }
 
@@ -476,8 +789,7 @@ impl ComposerArea {
 
     /// Closes the open list of suggestions, or else stops the turn; false when there was neither.
     pub(super) fn stop(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.suggestions.take().is_some() {
-            cx.notify();
+        if self.close_suggestions(cx) {
             return true;
         }
         if !self.thread.read(cx).status.is_running() {
@@ -491,7 +803,7 @@ impl ComposerArea {
         if !self.thread.read(cx).status.is_running() {
             return;
         }
-        self.suggestions = None;
+        self.completion.suggestions = None;
         self.thread.update(cx, |thread, cx| thread.cancel(cx));
         cx.notify();
     }
@@ -518,44 +830,39 @@ impl ComposerArea {
             .map(|(index, permission)| {
                 let tool_id =
                     is_in_transcript(thread, permission).then(|| permission.tool_call_id.clone());
-                composer_card(cx)
-                    .debug_selector(move || format!("permission-card-{index}"))
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(cx.theme().status().warning_border)
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .px_2()
-                            .py_1p5()
-                            .gap_2()
-                            .child(
-                                Icon::new(IconName::Warning)
-                                    .size(IconSize::Small)
-                                    .color(Color::Warning),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Label::new(permission.title.clone())),
-                            )
-                            .children(tool_id.map(|tool_id| {
-                                named(
-                                    format!("show-permission-{index}"),
-                                    Button::new(("show-permission", index), "Show")
-                                        .size(ButtonSize::Compact)
-                                        .label_size(LabelSize::Small)
-                                        .color(Color::Muted)
-                                        .tooltip(Tooltip::text("Scroll to the Tool Call"))
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.emit(ComposerEvent::ShowTool(tool_id.clone()))
-                                        })),
-                                )
+                let show = tool_id.map(|tool_id| {
+                    named(
+                        format!("show-permission-{index}"),
+                        Button::new(("show-permission", index), "Show")
+                            .size(ButtonSize::Compact)
+                            .label_size(LabelSize::Small)
+                            .color(Color::Muted)
+                            .tooltip(Tooltip::text("Scroll to the Tool Call"))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(ComposerEvent::ShowTool(tool_id.clone()))
                             })),
                     )
-                    .children(self.render_permission_details(index, permission, window, cx))
+                    .into_any_element()
+                });
+                let (details, shows_call) = self
+                    .render_permission_details(index, permission, window, cx)
+                    .map_or((None, false), |(details, shows_call)| {
+                        (Some(details), shows_call)
+                    });
+                // The title is often the command, and the output beside it need not repeat it.
+                let title = (!shows_call).then(|| {
+                    command_box(permission.title.clone(), cx)
+                        .debug_selector(move || format!("permission-title-{index}"))
+                });
+                design::question_card(cx)
+                    .debug_selector(move || format!("permission-card-{index}"))
+                    .child(question_header(
+                        question_title(thread, permission),
+                        show,
+                        cx,
+                    ))
+                    .children(title)
+                    .children(details)
                     .child(PermissionPrompts::render_answers(
                         &self.permission_prompts,
                         index,
@@ -569,25 +876,16 @@ impl ComposerArea {
 
     /// What a permission is asked for, as the terminal's prompt shows it: the
     /// plan Claude Code's ExitPlanMode wants approved, the edit or the
-    /// command; and the subagent that asks.
+    /// command. The flag says that the command or the change itself is among it.
     fn render_permission_details(
         &self,
         index: usize,
         permission: &PendingPermission,
         window: &Window,
         cx: &App,
-    ) -> Option<AnyElement> {
+    ) -> Option<(AnyElement, bool)> {
         let thread = self.thread.read(cx);
-        let asker = permission
-            .child_session
-            .as_ref()
-            .and_then(|child| thread.children.get(child))
-            .map(|child| {
-                Label::new(format!("Asked by the {} subagent", child.label()))
-                    .size(LabelSize::Small)
-                    .color(Color::Muted)
-            });
-        let details = thread
+        let sections = thread
             .permission_tool(permission)
             .and_then(|tool| {
                 self.permission_tools
@@ -599,37 +897,33 @@ impl ComposerArea {
                     )
                     .sections
             })
-            .filter(|sections| !sections.is_empty());
-        if asker.is_none() && details.is_none() {
-            return None;
-        }
-        Some(
-            v_flex()
-                .id(("permission-details", index))
+            .filter(|sections| !sections.is_empty())?;
+        let shows_call = sections.iter().any(|section| {
+            matches!(
+                section,
+                ToolSection::Command { .. } | ToolSection::Diff { .. }
+            )
+        });
+        let scroll = self.permission_prompts.read(cx).details_scroll(permission);
+        Some((
+            request_inset(("permission-details", index), &scroll, cx)
                 .debug_selector(move || format!("permission-details-{index}"))
-                .w_full()
-                .min_w_0()
-                .max_h(MAX_PERMISSION_DETAILS_HEIGHT)
-                .overflow_y_scroll()
-                .px_2()
-                .pb_2()
-                .gap_2()
-                .children(asker)
-                .when_some(details, |this, sections| {
-                    this.children(
-                        render_sections(
-                            &format!("permission-{}", permission.request_id),
-                            &sections,
-                            &thread.directory,
-                            window,
-                            cx,
-                        )
-                        .into_iter()
-                        .map(|section| div().flex_none().w_full().min_w_0().child(section)),
+                .children(
+                    render_sections(
+                        &format!("permission-{}", permission.request_id),
+                        &sections,
+                        &thread.directory,
+                        None,
+                        None,
+                        window,
+                        cx,
                     )
-                })
+                    .into_iter()
+                    .map(|section| div().flex_none().w_full().min_w_0().child(section)),
+                )
                 .into_any_element(),
-        )
+            shows_call,
+        ))
     }
 
     /// Keeps one card per form the agent waits on, so what the user has
@@ -662,7 +956,12 @@ impl ComposerArea {
         self.elicitation_subscriptions = self
             .elicitation_cards
             .iter()
-            .map(|card| cx.observe(card, |_, _, cx| cx.notify()))
+            .map(|card| {
+                cx.observe_in(card, window, |this, card, window, cx| {
+                    this.take_back_answer(&card, window, cx);
+                    cx.notify();
+                })
+            })
             .collect();
         // The answered card takes its focused field with it.
         if previous
@@ -673,25 +972,27 @@ impl ComposerArea {
         }
     }
 
-    fn render_options(&self, cx: &App) -> Vec<AnyElement> {
+    fn render_control_options(&self, cx: &App) -> (Vec<AnyElement>, Vec<AnyElement>) {
         let thread = self.thread.read(cx);
         if let Some(model) = thread.stored_model() {
-            // The agent has to run before another one can be chosen.
-            let label = model_button_label(&model.choices, &model.current).text();
-            return vec![
-                div()
-                    .min_w_0()
-                    .debug_selector(|| "stored-model".into())
-                    .child(option_trigger("stored-model", label).disabled(true))
-                    .into_any_element(),
-            ];
+            let full = model_button_label(&model.choices, &model.current).text();
+            let shown = without_claude_prefix(full.clone());
+            let stored = div()
+                .min_w_0()
+                .debug_selector(|| "stored-model".into())
+                .child(
+                    option_trigger("stored-model", shown)
+                        .disabled(true)
+                        .tooltip(Tooltip::text(full)),
+                )
+                .into_any_element();
+            return (Vec::new(), vec![stored]);
         }
         let is_kiro = thread.harness == Harness::KiroCli;
         let mut options = thread
             .options
             .iter()
             .filter(|option| {
-                // One model is a choice too when the session runs one that is not offered.
                 let runs_unoffered_model = thread.harness == Harness::Omp
                     && option.category == OptionCategory::Model
                     && !option.choices.is_empty()
@@ -709,63 +1010,94 @@ impl ComposerArea {
             OptionCategory::Thinking => 2,
             OptionCategory::Other => 3,
         });
-        options
-            .into_iter()
-            .map(|option| match option.category {
-                OptionCategory::Model => self.render_model_picker(option),
-                OptionCategory::Mode | OptionCategory::Thinking | OptionCategory::Other => {
-                    self.render_option_menu(option)
+        let mut left = Vec::new();
+        let mut models = Vec::new();
+        let mut efforts = Vec::new();
+        for option in options {
+            match option.category {
+                OptionCategory::Model => models.push(option),
+                OptionCategory::Mode | OptionCategory::Other => {
+                    left.push(self.render_option_menu(option, false, cx))
                 }
-            })
-            .collect()
+                OptionCategory::Thinking => efforts.push(option),
+            }
+        }
+        let has_effort = !efforts.is_empty();
+        let mut right = Vec::new();
+        for model in models {
+            right.push(self.render_model_picker(model, has_effort));
+        }
+        for effort in efforts {
+            let menu = self.render_option_menu(effort, true, cx);
+            // The two buttons read as one label, "Opus 5.6 Max".
+            right.push(
+                div()
+                    .min_w_0()
+                    .ml(design::EFFORT_PULL)
+                    .child(menu)
+                    .into_any_element(),
+            );
+        }
+        (left, right)
     }
 
     /// An option's menu is built when it is opened, from what the option offers then.
-    fn render_option_menu(&self, option: &ThreadOption) -> AnyElement {
+    fn render_option_menu(&self, option: &ThreadOption, on_right: bool, cx: &App) -> AnyElement {
         let id = SharedString::from(format!("thread-option-{}", option.id));
         let selector = id.clone();
         let thread = self.thread.downgrade();
         let option_id = option.id.clone();
         #[cfg(test)]
         let menus_built = self.menus_built.clone();
+        let color = if option.category == OptionCategory::Thinking {
+            Color::Muted
+        } else {
+            Color::Default
+        };
+        let anchor = if on_right {
+            gpui::Anchor::BottomRight
+        } else {
+            gpui::Anchor::BottomLeft
+        };
         div()
             .min_w_0()
             .debug_selector(move || selector.to_string())
             .child(
                 PopoverMenu::new(id)
+                    .when(option.category == OptionCategory::Thinking, |menu| {
+                        menu.with_handle(self.effort_menu.clone())
+                    })
                     .menu(move |window, cx| {
                         #[cfg(test)]
                         menus_built.set(menus_built.get() + 1);
                         option_menu(&thread, &option_id, window, cx)
                     })
                     .trigger_with_tooltip(
-                        option_trigger("option-menu-trigger", option.current_name()),
+                        option_trigger_colored(
+                            "option-menu-trigger",
+                            option.current_name(),
+                            design::option_color(color, cx),
+                        ),
                         Tooltip::text(option.name.clone()),
                     )
-                    .anchor(gpui::Anchor::BottomLeft),
+                    .anchor(anchor),
             )
             .into_any_element()
     }
 
     /// Models go in a searchable list grouped by provider: omp offers
     /// hundreds.
-    fn render_model_picker(&self, option: &ThreadOption) -> AnyElement {
+    fn render_model_picker(&self, option: &ThreadOption, with_effort: bool) -> AnyElement {
         let thread = self.thread.downgrade();
         let option_id = option.id.clone();
-        let tooltip: SharedString = match option
-            .choices
-            .iter()
-            .find(|choice| choice.value == option.current)
-            .and_then(|choice| choice.group.clone())
-        {
-            Some(provider) => format!("{} · {provider}", option.name).into(),
-            None => option.name.clone(),
-        };
+        let full = model_button_label(&option.choices, &option.current).text();
+        let shown = without_claude_prefix(full.clone());
         div()
             .min_w_0()
             .debug_selector(|| "thread-model-picker".into())
             .child(
                 PopoverMenu::new(SharedString::from(format!("thread-option-{}", option.id)))
+                    .with_handle(self.model_menu.clone())
                     .menu(move |window, cx| {
                         let delegate = thread
                             .read_with(cx, |current, _| {
@@ -782,21 +1114,26 @@ impl ComposerArea {
                         }))
                     })
                     .trigger_with_tooltip(
-                        option_trigger(
-                            "model-picker-trigger",
-                            model_button_label(&option.choices, &option.current).text(),
-                        ),
-                        Tooltip::text(tooltip),
+                        model_trigger("model-picker-trigger", shown, !with_effort),
+                        Tooltip::text(full),
                     )
-                    .anchor(gpui::Anchor::BottomLeft),
+                    .anchor(gpui::Anchor::BottomRight),
             )
             .into_any_element()
     }
 
-    /// Whether what is sent now waits for the turn to end instead of joining it.
+    /// Whether what is typed waits for the turn to end when it is sent now.
     fn sending_queues(&self, cx: &App) -> bool {
         let thread = self.thread.read(cx);
-        thread.status.is_running() && !thread.supports_steering && thread.kiro().is_none()
+        if !thread.status.is_running() {
+            return false;
+        }
+        let text = self.composer.read(cx).text(cx);
+        let images = images_still_marked(self.pasted_images.clone(), &text);
+        thread.would_queue(&UserMessage {
+            text: text.trim().to_string().into(),
+            images,
+        })
     }
 
     /// Stopping is always possible while a turn runs, and so is sending what is typed: the agent
@@ -804,37 +1141,64 @@ impl ComposerArea {
     fn render_actions(&self, cx: &Context<Self>) -> AnyElement {
         let running = self.thread.read(cx).status.is_running();
         let has_text = !self.composer.read(cx).text(cx).trim().is_empty();
+        let can_send = self.can_send(cx);
         let (icon, title) = if self.sending_queues(cx) {
             (IconName::QueueMessage, "Queue for After This Turn")
         } else {
             (IconName::ArrowUp, "Send")
         };
+        let send_fill = if can_send && has_text {
+            cx.theme().colors().text_accent
+        } else {
+            ui::raised_fill(cx)
+        };
+        let send_icon_color = if can_send && has_text {
+            Color::Custom(gpui::white())
+        } else {
+            Color::Placeholder
+        };
+        let stop_fill = if cx.theme().appearance().is_light() {
+            gpui::black().opacity(0.10)
+        } else {
+            gpui::white().opacity(0.14)
+        };
         h_flex()
             .flex_none()
-            .gap_1()
+            .items_center()
+            .gap(px(2.))
             .when(!running || has_text, |this| {
-                this.child(
-                    IconButton::new("send-message", icon)
-                        .style(ButtonStyle::Filled)
-                        .corner_radius(COMPOSER_CONTROL_RADIUS)
-                        .disabled(!self.can_send(cx))
-                        .aria_label(title)
+                let button =
+                    ButtonLike::new("send-message")
+                        .style(ButtonStyle::Transparent)
+                        .width(design::ROUND_BUTTON_SIDE)
+                        .height(design::ROUND_BUTTON_SIDE.into())
+                        .disabled(!can_send)
+                        .aria_label(SharedString::from(title))
                         .tooltip(Tooltip::for_action_title(title, &SendMessage))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.send_or_accept_suggestion(window, cx)
-                        })),
-                )
+                        }))
+                        .child(
+                            Icon::new(icon)
+                                .size(IconSize::Medium)
+                                .color(send_icon_color),
+                        );
+                this.child(round_action_button(icon, send_fill, button))
             })
             .when(running, |this| {
-                this.child(
-                    IconButton::new("stop-turn", IconName::Stop)
-                        .style(ButtonStyle::Filled)
-                        .corner_radius(COMPOSER_CONTROL_RADIUS)
-                        .icon_color(Color::Error)
-                        .aria_label("Stop")
-                        .tooltip(Tooltip::for_action_title("Stop", &StopTurn))
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_turn(cx))),
-                )
+                let button = ButtonLike::new("stop-turn")
+                    .style(ButtonStyle::Transparent)
+                    .width(design::ROUND_BUTTON_SIDE)
+                    .height(design::ROUND_BUTTON_SIDE.into())
+                    .aria_label("Stop")
+                    .tooltip(Tooltip::for_action_title("Stop", &StopTurn))
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_turn(cx)))
+                    .child(
+                        Icon::new(IconName::Stop)
+                            .size(IconSize::Medium)
+                            .color(Color::Default),
+                    );
+                this.child(round_action_button(IconName::Stop, stop_fill, button))
             })
             .into_any_element()
     }
@@ -884,96 +1248,250 @@ impl ComposerArea {
     }
 
     fn render_composer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let options = self.render_options(cx);
-        let kiro_button = self.render_kiro_button(cx);
-        let omp_button = self.render_omp_button(cx);
+        let (left_options, right_options) = self.render_control_options(cx);
+        let option_count = left_options.len() + right_options.len();
+        let plus = self.render_plus_button(cx);
         let actions = self.render_actions(cx);
-        let controls = self
-            .render_history_button(cx)
-            .into_iter()
-            .chain(kiro_button.map(IntoElement::into_any_element))
-            .chain(omp_button.map(IntoElement::into_any_element))
-            .chain(self.render_attach_button(cx))
-            .collect::<Vec<_>>();
         let rem_size = window.rem_size();
         let room = self
-            .column_width(window)
-            .map(|column| column - rems(1.).to_pixels(rem_size));
-        let options_width = MIN_OPTION_WIDTH.to_pixels(rem_size) * options.len() as f32;
-        let controls_width = COMPOSER_CONTROL_WIDTH.to_pixels(rem_size)
-            * (controls.len() + TRAILING_CONTROLS) as f32;
+            .column_width()
+            .map(|column| column - (px(1.) + px(8.)) * 2.);
+        let options_width = MIN_OPTION_WIDTH.to_pixels(rem_size) * option_count as f32;
+        let controls_width =
+            COMPOSER_CONTROL_WIDTH.to_pixels(rem_size) * (1 + TRAILING_CONTROLS) as f32;
         let stacks_options =
-            !options.is_empty() && room.is_some_and(|room| controls_width + options_width > room);
+            option_count > 0 && room.is_some_and(|room| controls_width + options_width > room);
         let wraps_options = room.is_some_and(|room| options_width > room);
-        let options = h_flex()
-            .debug_selector(|| "composer-options".into())
+        let left_options = h_flex()
+            .min_w_0()
+            .ml(design::PLUS_GAP)
+            .items_center()
+            .gap(px(2.))
+            .children(left_options);
+        let right_options = h_flex()
             .min_w_0()
             .items_center()
-            .gap_0p5()
-            .children(options);
-        let controls = h_flex().gap_1().min_w_0().items_center().children(controls);
+            .gap(px(2.))
+            .children(right_options);
         let context_usage = self.render_context_usage(cx);
         let toolbar = if stacks_options {
             v_flex()
                 .min_w_0()
                 .gap_1()
                 .child(
-                    options
+                    h_flex()
                         .w_full()
-                        .when(wraps_options, |options| options.flex_wrap()),
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(2.))
+                        .when(wraps_options, |row| row.flex_wrap())
+                        .child(left_options)
+                        .child(div().flex_1())
+                        .child(right_options),
                 )
                 .child(
-                    controls
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(2.))
+                        .child(plus)
                         .child(div().flex_1())
                         .children(context_usage)
-                        .child(actions),
+                        .child(div().ml(design::RING_GAP).child(actions)),
                 )
         } else {
-            controls
-                .child(options.flex_1())
+            h_flex()
+                .min_w_0()
+                .items_center()
+                .gap(px(2.))
+                .child(plus)
+                .child(left_options)
+                .child(div().flex_1())
+                .child(right_options)
                 .children(context_usage)
-                .child(actions)
+                .child(div().ml(design::RING_GAP).child(actions))
         };
-        composer_card(cx)
+        let queued = self.render_queue(cx);
+        let strip = self.render_strip(cx);
+        let edits = self.render_edit_files(cx);
+        let card = composer_card(cx)
             .debug_selector(|| "thread-composer".into())
             .key_context("AgentComposer")
             .on_action(cx.listener(Self::send_message))
             .on_action(cx.listener(Self::cycle_mode))
-            // Before the editor moves its cursor: the keys walk an open list.
-            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
-                if this.move_suggestion(-1, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                if this.move_suggestion(1, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
-                if this.paste_images(window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .capture_action(cx.listener(|this, _: &editor::actions::Tab, window, cx| {
-                if this.has_open_suggestions(cx) {
-                    this.accept_selected_suggestion(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .gap_1()
-            .p_2()
+            .overflow_hidden()
+            .children(queued)
+            .children(strip)
+            .children(edits)
+            .children(
+                attached_images_strip(&self.pasted_images, &self.composer, cx)
+                    .map(|strip| strip.pt(px(12.)).px(px(12.))),
+            )
+            .children(self.refused_pictures_note(cx))
             .child(
                 div()
-                    .px_1()
-                    .child(text_field(&self.composer, AgentText::Body, cx)),
+                    .pt(px(12.))
+                    .px(px(15.))
+                    .pb(px(6.))
+                    // On the field alone: the card also holds the box of a waiting message.
+                    // Before the editor moves its cursor: the keys walk an open list.
+                    .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                        if this.move_suggestion(-1, cx)
+                            || this.recall_prompt(Recall::Earlier, window, cx)
+                        {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                        if this.move_suggestion(1, cx)
+                            || this.recall_prompt(Recall::Later, window, cx)
+                        {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
+                        if this.paste_attachments(window, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .capture_action(cx.listener(|this, _: &editor::actions::Tab, window, cx| {
+                        if this.wait_for_files(EarlyKey::Tab, window, cx) {
+                            cx.stop_propagation();
+                        } else if this.has_open_suggestions(cx) {
+                            this.accept_open_suggestion(window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(text_field(&self.composer, AgentText::Message, cx)),
             )
-            .child(toolbar)
+            .child(div().pt(px(2.)).px(px(8.)).pb(px(8.)).child(toolbar));
+        accept_file_drops(
+            card,
+            cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.attach(Incoming::Files(paths.paths().to_vec()), window, cx)
+            }),
+        )
+        .into_any_element()
+    }
+
+    fn render_plus_button(&self, cx: &Context<Self>) -> AnyElement {
+        let weak_thread = self.thread.downgrade();
+        let weak_view = cx.entity().downgrade();
+        let history_menu = self.history_menu.clone();
+        let menu = PopoverMenu::new("composer-menu")
+            .menu(move |window, cx| {
+                let weak_thread = weak_thread.clone();
+                let weak_view = weak_view.clone();
+                let history_menu = history_menu.clone();
+                Some(ContextMenu::build(
+                    window,
+                    cx,
+                    move |mut menu, _window, cx| {
+                        menu = menu.fixed_width(px(250.).into());
+                        let attach_view = weak_view.clone();
+                        menu = menu.item(
+                            ContextMenuEntry::new("Attach files…")
+                                .icon(IconName::Image)
+                                .handler(move |window, cx| {
+                                    attach_view
+                                        .update(cx, |_, cx| {
+                                            pick_files(
+                                                window,
+                                                cx,
+                                                |this: &mut ComposerArea, paths, window, cx| {
+                                                    this.attach(Incoming::Files(paths), window, cx);
+                                                },
+                                            );
+                                        })
+                                        .log_err();
+                                }),
+                        );
+                        let history = weak_thread
+                            .read_with(cx, |thread, _| history_entry_label(thread))
+                            .ok()
+                            .flatten();
+                        if let Some(label) = history {
+                            let running = weak_thread
+                                .read_with(cx, |thread, _| thread.status.is_running())
+                                .unwrap_or(true);
+                            let show = history_menu.clone();
+                            let can_resume = weak_thread
+                                .read_with(cx, |thread, _| thread.can_resume())
+                                .unwrap_or(false);
+                            let icon = if can_resume {
+                                IconName::Clock
+                            } else {
+                                IconName::Plus
+                            };
+                            let entry = ContextMenuEntry::new(label).icon(icon);
+                            menu = menu.item(entry.disabled(running).handler(move |window, cx| {
+                                let show = show.clone();
+                                // Opened after this menu has given the focus back, so
+                                // that closing the list returns it there again.
+                                window.defer(cx, move |window, cx| {
+                                    window.defer(cx, move |window, cx| show.show(window, cx));
+                                });
+                            }));
+                        }
+                        let running = weak_thread
+                            .read_with(cx, |thread, _| thread.status.is_running())
+                            .unwrap_or(true);
+                        let is_kiro = weak_thread
+                            .read_with(cx, |thread, _| thread.kiro().is_some())
+                            .unwrap_or(false);
+                        if is_kiro {
+                            menu = menu.separator();
+                            menu = super::kiro_panel::add_kiro_menu_entries(menu, &weak_view);
+                        } else if !running {
+                            let is_omp = weak_thread
+                                .read_with(cx, |thread, _| thread.harness == Harness::Omp)
+                                .unwrap_or(false);
+                            if is_omp {
+                                menu = menu.separator();
+                                menu = add_omp_menu_entries(menu, &weak_thread, &weak_view);
+                            }
+                        }
+                        menu
+                    },
+                ))
+            })
+            .trigger_with_tooltip(
+                IconButton::new("composer-menu", IconName::Plus)
+                    .icon_size(IconSize::Medium)
+                    .icon_color(Color::Muted)
+                    .box_size(design::ROUND_BUTTON_SIDE)
+                    .corner_radius(GLASS_RADIUS_MEDIUM)
+                    .aria_label("Add files and more"),
+                Tooltip::text("Add files and more"),
+            )
+            .anchor(gpui::Anchor::BottomLeft);
+        let wrapper = h_flex()
+            .relative()
+            .flex_none()
+            .debug_selector(|| "composer-menu".into())
+            .child(menu);
+        wrapper
+            .when_some(self.render_history_menu(cx), |this, history| {
+                this.child(history)
+            })
             .into_any_element()
     }
 
-    /// The subscription numbers for the model the session runs: omp's own
-    /// report for the model's provider, or the harness's sign-in otherwise.
+    /// Has the numbers read with the harness's own sign-in when its agent does
+    /// not tell them.
+    fn choose_usage_source(&self, cx: &mut Context<Self>) {
+        let thread = self.thread.read(cx);
+        if thread.features.quota == Some(false) {
+            let harness = thread.harness;
+            self.usage
+                .update(cx, |usage, cx| usage.read_from_sign_in(harness, cx));
+        }
+    }
+
+    /// The subscription numbers for the model the session runs: the agent's own
+    /// report, for omp the one of the model's provider, or the harness's
+    /// sign-in otherwise.
     fn quota(&self, cx: &App) -> Option<UsageReport> {
         let thread = self.thread.read(cx);
         if thread.harness == Harness::Omp {
@@ -985,33 +1503,33 @@ impl ComposerArea {
                 Utc::now(),
             );
         }
+        if thread.features.quota == Some(true) {
+            // The plan is known earlier, but it stands before the numbers and
+            // would show on its own first.
+            let pools = &thread.agent_quota.as_ref()?.pools;
+            return Some(UsageReport {
+                plan: thread.agent_plan.clone(),
+                ..usage::agent_usage(pools)
+            });
+        }
         match self.usage.read(cx).state(thread.harness) {
             UsageState::Ready(report) | UsageState::Stale { report, .. } => Some(report.clone()),
             _ => None,
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn footer_status(&self, cx: &App) -> Option<SharedString> {
-        self.footer_parts(cx)
-            .into_iter()
-            .find(|part| part.selector == "footer-status")
-            .map(|part| part.text)
-    }
-
-    /// Reads like omp's status line: what runs and what is left of the
-    /// subscription on the left, what the session holds and spent on the right.
-    fn footer_parts(&self, cx: &App) -> Vec<FooterPart> {
+    pub(super) fn status_text(&self, cx: &App) -> SharedString {
         let thread = self.thread.read(cx);
-        let status: SharedString = match &thread.status {
+        match &thread.status {
             ThreadStatus::Starting
                 if !thread.has_agent_command() && shell_environment::is_slow(cx) =>
             {
-                "Waiting for your shell to start…".into()
+                SharedString::new_static("Waiting for your shell to start…")
             }
             ThreadStatus::Starting => format!("Starting {}…", thread.harness.name()).into(),
             ThreadStatus::Idle if thread.last_turn_failed() => "Last turn failed".into(),
             ThreadStatus::Idle => "Ready".into(),
+            ThreadStatus::Working { .. } if thread.is_stopping() => "Stopping…".into(),
             ThreadStatus::Working { since } => {
                 format!("Working {}", format_duration(since.elapsed())).into()
             }
@@ -1019,77 +1537,208 @@ impl ComposerArea {
             ThreadStatus::NeedsApproval => "Waiting for approval".into(),
             ThreadStatus::Failed(_) => "Failed".into(),
             ThreadStatus::Closed(_) => "Stopped".into(),
-        };
+        }
+    }
+
+    pub(super) fn status_color(&self, cx: &App) -> Color {
+        let thread = self.thread.read(cx);
+        match &thread.status {
+            ThreadStatus::Failed(_) => Color::Error,
+            ThreadStatus::Idle if thread.last_turn_failed() => Color::Error,
+            ThreadStatus::NeedsApproval => ui::waiting_color(cx),
+            _ => Color::Muted,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn footer_status(&self, cx: &App) -> Option<SharedString> {
+        Some(self.status_text(cx))
+    }
+
+    pub(crate) fn usage_details(&self, cx: &App) -> Vec<(SharedString, SharedString)> {
+        let thread = self.thread.read(cx);
         let now = Utc::now();
-        let mut parts = Vec::new();
-        let usage_problem = if thread.harness != Harness::Omp
+        let quota = self.quota(cx);
+        let mut rows = Vec::new();
+        if let Some(quota) = &quota {
+            if let Some(plan) = &quota.plan {
+                rows.push((plan.clone(), SharedString::from("")));
+            }
+            for window in &quota.windows {
+                let label: SharedString = usage::quota_label(window).into();
+                let percent = usage::quota_percent(window);
+                let value: SharedString = match usage::quota_reset(window, now) {
+                    Some(reset) => format!("{percent} · resets in {reset}").into(),
+                    None => percent.into(),
+                };
+                rows.push((label, value));
+            }
+        }
+        if thread.harness == Harness::Omp
+            && let Some((provider, _)) = thread.model_route()
+        {
+            rows.push(("Provider".into(), provider.to_string().into()));
+        }
+        if let Some((percent, _)) = self.context_usage(cx) {
+            rows.push(("Context".into(), format!("{percent:.0}%").into()));
+        }
+        let speed = if matches!(thread.status, ThreadStatus::Working { .. }) {
+            thread.live_tokens_per_second().map(live_rate_label)
+        } else {
+            thread.last_turn.as_ref().and_then(turn_rate_label)
+        };
+        if let Some(speed) = speed {
+            rows.push(("Speed".into(), speed.into()));
+        }
+        if let Some(cost) = &thread.cost {
+            let text = if cost.currency.eq_ignore_ascii_case("USD") {
+                format_cost(cost.amount)
+            } else {
+                format!("{:.2} {}", cost.amount, cost.currency)
+            };
+            rows.push(("Cost".into(), text.into()));
+        }
+        if let Some(credits) = quota.as_ref().and_then(|quota| quota.credits.clone()) {
+            rows.push(("Credits".into(), credits));
+        }
+        if let Some(credits) = thread.credits {
+            let label = if quota.as_ref().is_some_and(|quota| quota.credits.is_some()) {
+                "Credits spent"
+            } else {
+                "Credits"
+            };
+            rows.push((label.into(), format_credits(credits).into()));
+        }
+        rows
+    }
+
+    /// The words of the line under the message field, for tests.
+    #[cfg(test)]
+    pub(crate) fn footer_texts(&self, cx: &App) -> Vec<SharedString> {
+        self.footer_parts(cx)
+            .into_iter()
+            .map(|part| part.text)
+            .collect()
+    }
+
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    fn footer_parts(&self, cx: &App) -> Vec<FooterPart> {
+        let thread = self.thread.read(cx);
+        let now = Utc::now();
+        let agent_quota = thread
+            .agent_quota
+            .as_ref()
+            .filter(|_| thread.features.quota == Some(true));
+        let usage_problem = if thread.features.quota != Some(true)
+            && thread.harness != Harness::Omp
             && let UsageState::Unavailable(reason) = self.usage.read(cx).state(thread.harness)
         {
             Some(reason.clone())
         } else {
             None
         };
-        let mut leading = |rank, selector, icon, text: SharedString, color| {
+        let stale: Option<(SharedString, Option<SharedString>)> = if thread.harness == Harness::Omp
+        {
+            thread.quota_reports_stale.then(|| {
+                (
+                    usage::stale_text(thread.quota_reports_time, chrono::Local::now()).into(),
+                    None,
+                )
+            })
+        } else if thread.features.quota == Some(true) {
+            thread
+                .agent_quota
+                .as_ref()
+                .filter(|quota| quota.is_stale)
+                .map(|_| {
+                    (
+                        usage::stale_text(thread.agent_quota_time, chrono::Local::now()).into(),
+                        None,
+                    )
+                })
+        } else if let UsageState::Stale { reason, .. } = self.usage.read(cx).state(thread.harness) {
+            Some((
+                usage::stale_text(
+                    self.usage.read(cx).answered_at(thread.harness),
+                    chrono::Local::now(),
+                )
+                .into(),
+                Some(reason.clone()),
+            ))
+        } else {
+            None
+        };
+        let stale_text = stale.as_ref().map(|(text, _)| text.clone());
+        let stale_tooltip = stale.as_ref().and_then(|(_, reason)| reason.clone());
+        let mut parts = Vec::new();
+        let mut push = |rank,
+                        selector,
+                        icon,
+                        text: SharedString,
+                        color,
+                        is_trailing,
+                        tooltip: Option<SharedString>| {
             parts.push(FooterPart {
                 rank,
                 selector,
                 icon,
                 text,
                 color,
-                is_trailing: false,
-                tooltip: usage_problem
-                    .clone()
-                    .filter(|_| selector == USAGE_PROBLEM_SELECTOR),
+                is_trailing,
+                tooltip,
             })
         };
-        leading(
-            FooterRank::Harness,
-            "footer-harness",
-            Some(thread.harness.icon()),
-            thread.harness.name().into(),
-            Color::Muted,
+        let shown_folder = self
+            .working
+            .as_ref()
+            .map_or(&thread.directory, |working| &working.folder);
+        let folder: SharedString = shown_folder
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| shown_folder.to_string_lossy().into_owned())
+            .into();
+        let branch = match &self.working {
+            Some(working) => working.branch.clone(),
+            None => self.branch.clone(),
+        };
+        push(
+            FooterRank::Folder,
+            "footer-folder",
+            Some(IconName::Folder),
+            folder,
+            Color::Placeholder,
+            false,
+            self.working
+                .as_ref()
+                .map(|working| working.folder.to_string_lossy().into_owned().into()),
         );
-        if let Some(quota) = self.quota(cx) {
-            if let Some(plan) = quota.plan.clone() {
-                leading(FooterRank::Plan, "footer-plan", None, plan, Color::Accent);
-            }
-            for window in &quota.windows {
-                leading(
-                    FooterRank::Quota,
-                    "footer-quota",
-                    None,
-                    usage::quota_text(window, now).into(),
-                    quota_color(window.used_percent),
-                );
-            }
-            if let Some(credits) = quota.credits {
-                leading(
-                    FooterRank::Credits,
-                    "footer-quota-credits",
-                    None,
-                    credits,
-                    Color::Muted,
-                );
-            }
-        } else if usage_problem.is_some() {
-            leading(
-                FooterRank::Quota,
-                USAGE_PROBLEM_SELECTOR,
+        push(
+            FooterRank::Branch,
+            "footer-branch",
+            Some(IconName::GitBranch),
+            branch.unwrap_or_else(|| "Local".into()),
+            Color::Placeholder,
+            false,
+            None,
+        );
+        let is_linked_worktree = self
+            .working
+            .as_ref()
+            .map_or(self.is_linked_worktree, |working| {
+                working.is_linked_worktree
+            });
+        if is_linked_worktree {
+            push(
+                FooterRank::Worktree,
+                "footer-worktree",
                 None,
-                "Usage unavailable".into(),
-                Color::Muted,
+                "Worktree".into(),
+                Color::Placeholder,
+                false,
+                None,
             );
         }
         if thread.harness == Harness::Omp {
-            if let Some((provider, _)) = thread.model_route() {
-                leading(
-                    FooterRank::Provider,
-                    "footer-provider",
-                    None,
-                    provider.to_string().into(),
-                    Color::Muted,
-                );
-            }
             for status in [
                 thread.omp.scheduling.loop_status(),
                 thread.omp.scheduling.schedule_status(now),
@@ -1097,108 +1746,135 @@ impl ComposerArea {
             .into_iter()
             .flatten()
             {
-                leading(
+                push(
                     FooterRank::Schedule,
                     "footer-schedule",
                     None,
                     status.into(),
                     Color::Accent,
-                );
-            }
-        }
-
-        let mut trailing = |rank, selector, icon, text: SharedString| {
-            parts.push(FooterPart {
-                rank,
-                selector,
-                icon,
-                text,
-                color: Color::Muted,
-                is_trailing: true,
-                tooltip: None,
-            })
-        };
-        trailing(
-            FooterRank::Branch,
-            "footer-branch",
-            Some(IconName::GitBranch),
-            self.branch.clone().unwrap_or_else(|| "Local".into()),
-        );
-        if self.is_linked_worktree {
-            trailing(
-                FooterRank::Worktree,
-                "footer-worktree",
-                None,
-                "Worktree".into(),
-            );
-        }
-        if matches!(thread.status, ThreadStatus::Working { .. }) {
-            if let Some(rate) = thread.live_tokens_per_second() {
-                trailing(
-                    FooterRank::Rate,
-                    "footer-live-rate",
+                    true,
                     None,
-                    live_rate_label(rate).into(),
                 );
             }
-        } else if let Some(rate) = thread
-            .last_turn
-            .as_ref()
-            .and_then(TurnStats::tokens_per_second)
-        {
-            trailing(
-                FooterRank::Rate,
-                "footer-turn-rate",
+        }
+        if let Some(quota) = self.quota(cx) {
+            for window in &quota.windows {
+                let color = match quota_color(window.used_percent) {
+                    Color::Muted => Color::Placeholder,
+                    color => color,
+                };
+                push(
+                    FooterRank::Quota,
+                    "footer-quota",
+                    None,
+                    format!(
+                        "{} {}",
+                        usage::quota_label(window),
+                        usage::quota_percent(window)
+                    )
+                    .into(),
+                    color,
+                    true,
+                    None,
+                );
+            }
+            if agent_quota.is_some() && quota.windows.is_empty() && quota.credits.is_none() {
+                push(
+                    FooterRank::Quota,
+                    "footer-no-usage",
+                    None,
+                    "No usage data".into(),
+                    Color::Placeholder,
+                    true,
+                    None,
+                );
+            }
+            if quota.windows.is_empty()
+                && let Some(credits) = quota.credits
+            {
+                push(
+                    FooterRank::Quota,
+                    "footer-quota-credits",
+                    None,
+                    credits,
+                    Color::Placeholder,
+                    true,
+                    None,
+                );
+            }
+            if let Some(stale_text) = stale_text {
+                push(
+                    FooterRank::Quota,
+                    "footer-usage-stale",
+                    None,
+                    stale_text,
+                    Color::Placeholder,
+                    true,
+                    stale_tooltip,
+                );
+            }
+        } else if usage_problem.is_some() {
+            push(
+                FooterRank::Quota,
+                USAGE_PROBLEM_SELECTOR,
                 None,
-                format_rate(rate).into(),
+                "Usage unavailable".into(),
+                Color::Placeholder,
+                true,
+                usage_problem,
+            );
+        } else if thread.harness != Harness::Omp {
+            push(
+                FooterRank::Quota,
+                USAGE_PENDING_SELECTOR,
+                None,
+                USAGE_PENDING_TEXT.into(),
+                Color::Placeholder,
+                true,
+                None,
             );
         }
-        if let Some(cost) = &thread.cost {
-            trailing(
-                FooterRank::Cost,
-                "footer-cost",
-                None,
-                if cost.currency.eq_ignore_ascii_case("USD") {
-                    format_cost(cost.amount).into()
-                } else {
-                    format!("{:.2} {}", cost.amount, cost.currency).into()
-                },
-            );
-        }
-        if let Some(credits) = thread.credits {
-            trailing(
-                FooterRank::Credits,
-                "footer-credits",
-                None,
-                format_credits(credits).into(),
-            );
-        }
-        trailing(FooterRank::Status, "footer-status", None, status);
         parts
     }
 
     fn render_footer(&self, window: &Window, cx: &App) -> AnyElement {
         let mut parts = self.footer_parts(cx);
-        if let Some(column) = self.column_width(window) {
-            let rem_size = window.rem_size();
-            let room = column - rems(1.).to_pixels(rem_size);
-            let separator = FOOTER_SEPARATOR_GAPS.to_pixels(rem_size)
-                + text_width("·".into(), AgentText::Caption, window, cx);
-            let widths = parts
+        if let Some(column) = self.column_width() {
+            let separator =
+                FOOTER_ITEM_GAP * 2. + text_width("·".into(), AgentText::Caption, window, cx);
+            let mut widths = parts
                 .iter()
                 .map(|part| {
+                    let padding = FOOTER_ITEM_PADDING * 2.;
                     let icon = part
                         .icon
-                        .map_or(px(0.), |_| FOOTER_ICON_WIDTH.to_pixels(rem_size));
+                        .map_or(px(0.), |_| FOOTER_ICON_SIDE + FOOTER_ICON_GAP);
                     let text = text_width(part.text.clone(), AgentText::Caption, window, cx);
                     let text = if part.rank == FooterRank::Branch {
-                        text.min(FOOTER_BRANCH_WIDTH.to_pixels(rem_size))
+                        text.min(FOOTER_BRANCH_WIDTH)
                     } else {
                         text
                     };
-                    icon + separator + text
+                    let separator = if part.is_trailing { separator } else { px(0.) };
+                    padding + icon + text + separator
                 })
                 .collect::<Vec<_>>();
+            if self.thread.read(cx).harness != Harness::Omp {
+                let quota = parts
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, part)| (part.rank == FooterRank::Quota).then_some(index))
+                    .collect::<Vec<_>>();
+                let used = quota
+                    .iter()
+                    .fold(px(0.), |used, index| used + widths[*index]);
+                let reserved = separator
+                    + text_width(USAGE_PENDING_TEXT.into(), AgentText::Caption, window, cx);
+                if let Some(first) = quota.first() {
+                    widths[*first] += (reserved - used).max(px(0.));
+                }
+            }
+            let room = column - FOOTER_SIDE_PADDING * 2.;
             let mut order = parts.iter().zip(widths).enumerate().collect::<Vec<_>>();
             order.sort_by_key(|(_, (part, _))| part.rank);
             let mut used = px(0.);
@@ -1216,19 +1892,46 @@ impl ComposerArea {
                 is_kept
             });
         }
-        let (trailing, leading): (Vec<_>, Vec<_>) =
+        let (mut right, left): (Vec<_>, Vec<_>) =
             parts.into_iter().partition(|part| part.is_trailing);
+        let details = self.usage_details(cx);
+        // The details need something to point at, also without limits or room for them.
+        if right.is_empty() && !details.is_empty() {
+            right.push(FooterPart {
+                rank: FooterRank::Quota,
+                selector: "footer-usage-details",
+                icon: None,
+                text: "Usage".into(),
+                color: Color::Placeholder,
+                is_trailing: true,
+                tooltip: None,
+            });
+        }
+        let tooltip_rows = details.clone();
+        let right = h_flex()
+            .id("session-footer-right")
+            .min_w_0()
+            .items_center()
+            .when(!details.is_empty(), |this| {
+                this.tooltip(move |_, cx| {
+                    let rows = tooltip_rows.clone();
+                    cx.new(|_| UsageCard { rows }).into()
+                })
+            })
+            .child(footer_parts_row(right, true));
         h_flex()
             .id("session-footer")
             .debug_selector(|| "session-footer".into())
             .w_full()
             .min_w_0()
+            .h(px(30.))
+            .px(FOOTER_SIDE_PADDING)
+            .gap(FOOTER_ITEM_GAP)
+            .items_center()
             .overflow_hidden()
-            .px_2()
-            .gap_3()
             .justify_between()
-            .child(dotted_row(leading).flex_none())
-            .child(dotted_row(trailing))
+            .child(footer_parts_row(left, false).flex_none())
+            .child(right)
             .into_any_element()
     }
 }
@@ -1332,6 +2035,7 @@ impl Focusable for ComposerArea {
 
 impl Render for ComposerArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.pulses.clear();
         #[cfg(test)]
         {
             self.renders += 1;
@@ -1380,11 +2084,15 @@ impl Render for ComposerArea {
             }
         }
         let is_searching = self
+            .completion
             .suggestions
             .as_ref()
             .is_some_and(|suggestions| suggestions.searching);
-        self.suggestions_loading.set_loading(is_searching, cx);
+        self.completion
+            .suggestions_loading
+            .set_loading(is_searching, cx);
         let suggestions = self.render_suggestions(cx);
+        let model_hub = self.render_model_hub(cx);
         self.fit_placeholder(window, cx);
         let composer = self.render_composer(window, cx);
         let footer = self.render_footer(window, cx);
@@ -1397,124 +2105,99 @@ impl Render for ComposerArea {
             .block_mouse_except_scroll()
             .child(transcript_edge())
             .child(
-                v_flex()
-                    .relative()
-                    .mx_auto()
-                    .w_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .max_w(px(TIMELINE_WIDTH))
-                    .px_4()
-                    .pt(TRANSCRIPT_FADE_HEIGHT)
-                    .pb_2()
-                    .gap_2()
-                    .debug_selector(|| "thread-composer-column".into())
-                    .when(!cards.is_empty() || shown_panel.is_some(), |this| {
-                        // The composer always stays in sight: cards that would push it out
-                        // scroll instead.
-                        this.child(
-                            v_flex()
-                                .id("thread-composer-cards")
-                                .debug_selector(|| "thread-composer-cards".into())
-                                .w_full()
-                                .min_w_0()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.cards_scroll)
-                                .when(self.harness_panel_presence.is_shown(), |this| {
-                                    this.occlude()
-                                })
-                                .gap_2()
-                                .children(
-                                    cards.into_iter().map(|card| {
+                v_flex().w_full().min_h_0().px(design::COLUMN_MARGIN).child(
+                    design::column()
+                        .v_flex()
+                        .relative()
+                        .min_h_0()
+                        .pt(TRANSCRIPT_FADE_HEIGHT)
+                        .pb(design::FOOTER_BOTTOM)
+                        .gap_2()
+                        .debug_selector(|| "thread-composer-column".into())
+                        .when(!cards.is_empty() || shown_panel.is_some(), |this| {
+                            // The composer always stays in sight: cards that would push it out
+                            // scroll instead.
+                            this.child(
+                                v_flex()
+                                    .id("thread-composer-cards")
+                                    .debug_selector(|| "thread-composer-cards".into())
+                                    .w_full()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.cards_scroll)
+                                    .when(self.harness_panel_presence.is_shown(), |this| {
+                                        this.occlude()
+                                    })
+                                    .gap_2()
+                                    .children(cards.into_iter().map(|card| {
                                         div().flex_none().w_full().min_w_0().child(card)
-                                    }),
-                                )
-                                .children(shown_panel.map(|panel| {
-                                    v_flex().w_full().min_w_0().min_h_0().child(panel)
-                                })),
+                                    }))
+                                    .children(shown_panel.map(|panel| {
+                                        v_flex().w_full().min_w_0().min_h_0().child(panel)
+                                    })),
+                            )
+                        })
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .child(composer)
+                                .children(leaving_panel.map(|panel| {
+                                    // Closed, it has no room of its own any more: it fades out where
+                                    // it stood, over the transcript.
+                                    deferred(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .bottom(relative(1.))
+                                            .w_full()
+                                            .pb_2()
+                                            .child(panel),
+                                    )
+                                }))
+                                .children(suggestions.map(|suggestions| {
+                                    deferred(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .bottom(relative(1.))
+                                            .w_full()
+                                            .pb_2()
+                                            .occlude()
+                                            .child(suggestions),
+                                    )
+                                }))
+                                .children(model_hub),
                         )
-                    })
-                    .child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .child(composer)
-                            .children(leaving_panel.map(|panel| {
-                                // Closed, it has no room of its own any more: it fades out where
-                                // it stood, over the transcript.
-                                deferred(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .bottom(relative(1.))
-                                        .w_full()
-                                        .pb_2()
-                                        .child(panel),
-                                )
-                            }))
-                            .children(suggestions.map(|suggestions| {
-                                deferred(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .bottom(relative(1.))
-                                        .w_full()
-                                        .pb_2()
-                                        .occlude()
-                                        .child(suggestions),
-                                )
-                            })),
-                    )
-                    .child(div().flex_none().child(footer)),
+                        .child(footer_room(footer)),
+                ),
             )
     }
-}
-
-/// The fade behind the composer: the timeline's last lines dissolve into the island as they
-/// scroll under it, so the cards, the gaps between them and the footer stay readable, as
-/// macOS 26 fades content under a bottom bar.
-fn transcript_edge() -> impl IntoElement {
-    let step_height = TRANSCRIPT_FADE_HEIGHT / TRANSCRIPT_FADE_STEPS as f32;
-    div()
-        .absolute()
-        .inset_0()
-        .children((0..TRANSCRIPT_FADE_STEPS).map(move |step| {
-            div()
-                .absolute()
-                .left_0()
-                .w_full()
-                .top(step_height * step as f32)
-                .h(step_height)
-                .child(ui::fading_island_cover_layer(
-                    (step + 1) as f32 / (TRANSCRIPT_FADE_STEPS + 1) as f32,
-                ))
-        }))
-        .child(
-            div()
-                .absolute()
-                .left_0()
-                .w_full()
-                .top(TRANSCRIPT_FADE_HEIGHT)
-                .bottom_0()
-                .child(ui::island_cover_layer()),
-        )
 }
 
 fn find_option<'a>(thread: &'a AgentThread, id: &str) -> Option<&'a ThreadOption> {
     thread.options.iter().find(|option| option.id == id)
 }
 
-fn option_trigger(id: &'static str, label: SharedString) -> Button {
-    Button::new(id, label)
-        .style(ButtonStyle::Transparent)
-        .size(ButtonSize::Compact)
-        .truncate(true)
-        .end_icon(
-            Icon::new(IconName::ChevronDown)
-                .size(IconSize::XSmall)
-                .color(Color::Muted),
-        )
+fn without_claude_prefix(label: SharedString) -> SharedString {
+    match label.strip_prefix("Claude ") {
+        Some(rest) => rest.to_string().into(),
+        None => label,
+    }
+}
+
+fn round_action_button(icon: IconName, fill: Hsla, button: ButtonLike) -> AnyElement {
+    named(
+        format!("ICON-{icon:?}"),
+        div()
+            .size(design::ROUND_BUTTON_SIDE)
+            .rounded_full()
+            .flex_none()
+            .bg(fill)
+            .child(button),
+    )
+    .into_any_element()
 }
 
 fn option_menu(
@@ -1528,7 +2211,27 @@ fn option_menu(
         .ok()
         .flatten()?;
     let thread = thread.clone();
-    Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
+    let option_id = option.id.clone();
+    Some(choices_menu(
+        option,
+        move |value, cx| {
+            thread
+                .update(cx, |thread, cx| thread.set_option(&option_id, value, cx))
+                .ok();
+        },
+        window,
+        cx,
+    ))
+}
+
+/// The list of an option's choices, with the current one marked.
+pub(crate) fn choices_menu(
+    option: ThreadOption,
+    on_pick: impl Fn(SharedString, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ContextMenu> {
+    ContextMenu::build(window, cx, move |mut menu, _, _| {
         let mut group = None;
         for choice in option.choices {
             if choice.group.is_some() && choice.group != group {
@@ -1540,33 +2243,18 @@ fn option_menu(
                     menu = menu.header(group.clone());
                 }
             }
-            let thread = thread.clone();
-            let option_id = option.id.clone();
+            let on_pick = on_pick.clone();
             let is_current = choice.value == option.current;
             menu = menu.toggleable_entry(
                 choice.name,
                 is_current,
                 ui::IconPosition::Start,
                 None,
-                move |_, cx| {
-                    thread
-                        .update(cx, |thread, cx| {
-                            thread.set_option(&option_id, choice.value.clone(), cx)
-                        })
-                        .ok();
-                },
+                move |_, cx| on_pick(choice.value.clone(), cx),
             );
         }
         menu
-    }))
-}
-
-fn placeholder(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Omp => "Send follow-up…  / for commands, @ for files, ^ for models",
-        Harness::Codex => "Send follow-up…  / for commands, $ for skills, @ for files",
-        Harness::ClaudeCode | Harness::KiroCli => "Send follow-up…  / for commands, @ for files",
-    }
+    })
 }
 
 pub(super) fn context_ring_track(cx: &App) -> Hsla {
@@ -1597,102 +2285,81 @@ fn quota_color(used_percent: f32) -> Color {
     }
 }
 
-fn dotted_row(parts: Vec<FooterPart>) -> Div {
-    let count = parts.len();
+fn footer_parts_row(parts: Vec<FooterPart>, with_separators: bool) -> Div {
+    let visible_count = parts
+        .iter()
+        .filter(|part| part.selector != USAGE_PENDING_SELECTOR)
+        .count();
+    let mut elements = Vec::new();
+    let mut shown = 0;
+    for part in parts {
+        let is_pending = part.selector == USAGE_PENDING_SELECTOR;
+        let selector = part.selector;
+        let item = h_flex()
+            .debug_selector(move || selector.into())
+            .px(FOOTER_ITEM_PADDING)
+            .items_center()
+            .gap(FOOTER_ICON_GAP)
+            .when(part.rank == FooterRank::Branch, |item| item.min_w_0())
+            .when(is_pending, |item| item.invisible())
+            .when(!is_pending, |item| item.flex_none())
+            .children(
+                part.icon
+                    .map(|icon| Icon::new(icon).size(IconSize::Small).color(part.color)),
+            )
+            .child(
+                Label::new(part.text)
+                    .size(LabelSize::Small)
+                    .color(part.color)
+                    .truncate(),
+            );
+        let item = match part.tooltip {
+            Some(tooltip) => item
+                .id(selector)
+                .tooltip(Tooltip::text(tooltip))
+                .into_any_element(),
+            None => item.into_any_element(),
+        };
+        elements.push(item);
+        if !is_pending {
+            shown += 1;
+            if with_separators && shown < visible_count {
+                elements.push(
+                    Label::new("·")
+                        .size(LabelSize::Small)
+                        .color(Color::Placeholder)
+                        .into_any_element(),
+                );
+            }
+        }
+    }
     h_flex()
         .min_w_0()
-        .gap_1()
-        .children(
-            parts
-                .into_iter()
-                .enumerate()
-                .flat_map(move |(index, part)| {
-                    let separator = (index + 1 < count).then(|| {
-                        Label::new("·")
-                            .size(LabelSize::Small)
-                            .color(Color::Placeholder)
-                            .into_any_element()
-                    });
-                    let selector = part.selector;
-                    let item =
-                        h_flex()
-                            .debug_selector(move || selector.into())
-                            .gap_1()
-                            .map(|item| {
-                                if part.rank == FooterRank::Branch {
-                                    item.min_w_0()
-                                } else {
-                                    item.flex_none()
-                                }
-                            })
-                            .children(part.icon.map(|icon| {
-                                Icon::new(icon).size(IconSize::XSmall).color(Color::Muted)
-                            }))
-                            .child(
-                                Label::new(part.text)
-                                    .size(LabelSize::Small)
-                                    .color(part.color)
-                                    .truncate(),
-                            );
-                    let item = match part.tooltip {
-                        Some(tooltip) => item
-                            .id(selector)
-                            .tooltip(Tooltip::text(tooltip))
-                            .into_any_element(),
-                        None => item.into_any_element(),
-                    };
-                    std::iter::once(item).chain(separator)
-                }),
-        )
+        .items_center()
+        .gap(FOOTER_ITEM_GAP)
+        .children(elements)
 }
 
-/// Paints the words `harness` acts on in `editor`, the way its terminal does, and returns the
-/// colour layers now in use so the next call can clear the ones a change left unused.
-pub(crate) fn paint_keywords(
-    editor: &Entity<Editor>,
-    harness: Harness,
-    previous_stops: Vec<usize>,
-    cx: &mut App,
-) -> Vec<usize> {
-    let mut painted_stops = Vec::new();
-    editor.update(cx, |editor, cx| {
-        let text = editor.text(cx);
-        let letters = keywords::keyword_letters(harness, &text);
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let mut by_stop: Vec<(usize, gpui::Hsla, Vec<Range<editor::Anchor>>)> = Vec::new();
-        for letter in letters {
-            let range = snapshot.anchor_after(MultiBufferOffset(letter.range.start))
-                ..snapshot.anchor_before(MultiBufferOffset(letter.range.end));
-            match by_stop.iter_mut().find(|(stop, _, _)| *stop == letter.stop) {
-                Some((_, _, ranges)) => ranges.push(range),
-                None => by_stop.push((letter.stop, letter.color, vec![range])),
-            }
-        }
-        for (stop, color, ranges) in by_stop {
-            editor.highlight_text(
-                keyword_highlight_key(stop),
-                ranges,
-                HighlightStyle {
-                    color: Some(color),
-                    ..HighlightStyle::default()
-                },
-                cx,
-            );
-            painted_stops.push(stop);
-        }
-        for stop in previous_stops {
-            if !painted_stops.contains(&stop) {
-                editor.clear_highlights(keyword_highlight_key(stop), cx);
-            }
-        }
-    });
-    painted_stops
+/// The card has room to spell out the short names of the line under the message field.
+fn limit_name(label: &SharedString) -> SharedString {
+    match label.as_ref() {
+        "5h" => "5 hours".into(),
+        "7d" => "7 days".into(),
+        _ => label.clone(),
+    }
 }
 
-/// The composer never shows a console, so the console's numbered highlight
-/// layers give each keyword colour a layer of its own.
-fn keyword_highlight_key(stop: usize) -> HighlightKey {
-    HighlightKey::ConsoleAnsiHighlight(stop)
+/// The card of the limits. A plain tooltip stops at the width of a sentence, which cuts it off.
+struct UsageCard {
+    rows: Vec<(SharedString, SharedString)>,
+}
+
+impl Render for UsageCard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        ui::tooltip_container(cx, |container, _| {
+            container.child(usage_details_table(&self.rows))
+        })
+    }
 }
 
 #[cfg(test)]

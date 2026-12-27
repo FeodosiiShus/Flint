@@ -1,12 +1,20 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 14052 lines")
+)]
+mod accessibility;
+mod design_details;
 pub(crate) mod gutter_geometry;
 mod header;
 pub(crate) mod inlay_hint_pill;
 mod inspection_widget;
 mod mouse;
+mod redactions;
 
+use design_details::{gutter_marker_color, mute_scrollbar_markers};
 use gutter_geometry::{
-    VcsMarkerPlacement, crease_toggle_x, gutter_button_x, gutter_separator_bounds,
-    left_edge_strip_width, line_number_button_x, line_number_font_size,
+    VcsMarkerPlacement, crease_toggle_x, gutter_button_x, left_edge_strip_width,
+    line_number_button_x, line_number_font_size,
 };
 #[cfg(test)]
 pub(crate) use header::StickyHeader;
@@ -389,6 +397,7 @@ impl EditorElement {
         self.split_side = Some(side);
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn register_actions(&self, window: &mut Window, cx: &mut App) {
         let editor = &self.editor;
         editor.update(cx, |editor, cx| {
@@ -1105,6 +1114,7 @@ impl EditorElement {
         cursors
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn layout_visible_cursors(
         &self,
         snapshot: &EditorSnapshot,
@@ -2573,6 +2583,7 @@ impl EditorElement {
             .collect()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn layout_line_numbers(
         &self,
         gutter: &Gutter<'_>,
@@ -3017,6 +3028,7 @@ impl EditorElement {
         line_elements
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_block(
         &self,
         block: &Block,
@@ -3351,6 +3363,7 @@ impl EditorElement {
             .into_any()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_blocks(
         &self,
         rows: Range<DisplayRow>,
@@ -4129,6 +4142,7 @@ impl EditorElement {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn layout_hover_popovers(
         &self,
         snapshot: &EditorSnapshot,
@@ -4712,21 +4726,33 @@ impl EditorElement {
         window.defer_draw(element, final_origin, 2, None);
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn paint_background(&self, layout: &EditorLayout, window: &mut Window, cx: &mut App) {
         // On glass these fills are left transparent by the surface (`Styled::glass_fills`), while
         // the style keeps the theme's background that text and selection colors are blended
         // against.
         let gutter_bg = cx.theme().colors().editor_gutter_background;
         let text_bg = self.style.background;
+        // The gutter and the text meet on a whole device pixel: at a fraction of one, two
+        // translucent fills leave a visible seam between them.
+        let mut gutter_bounds = layout.gutter_hitbox.bounds;
+        let mut text_bounds = layout.position_map.text_hitbox.bounds;
+        if gutter_bounds.size.width > Pixels::ZERO {
+            let edge = window.pixel_snap(text_bounds.left());
+            gutter_bounds.size.width = edge - gutter_bounds.left();
+            text_bounds.size.width = text_bounds.right() - edge;
+            text_bounds.origin.x = edge;
+        }
         window.paint_layer(layout.hitbox.bounds, |window| {
-            window.paint_quad(fill(layout.gutter_hitbox.bounds, gutter_bg));
-            window.paint_quad(fill(layout.position_map.text_hitbox.bounds, text_bg));
+            window.paint_quad(fill(gutter_bounds, gutter_bg));
+            window.paint_quad(fill(text_bounds, text_bg));
         });
 
         if !matches!(layout.mode, EditorMode::SingleLine) {
             let image_area = ui::window_background_image_area(window);
             ui::paint_background_image(
-                layout.gutter_hitbox.bounds,
+                gutter_bounds,
                 image_area,
                 ui::BackgroundImageTarget::EditorAndTools,
                 gutter_bg,
@@ -4736,7 +4762,7 @@ impl EditorElement {
                 cx,
             );
             ui::paint_background_image(
-                layout.position_map.text_hitbox.bounds,
+                text_bounds,
                 image_area,
                 ui::BackgroundImageTarget::EditorAndTools,
                 text_bg,
@@ -4903,15 +4929,6 @@ impl EditorElement {
                             size: size(px(1.), layout.position_map.text_hitbox.size.height),
                         }),
                         color,
-                    ));
-                }
-
-                if layout.gutter_hitbox.size.width > Pixels::ZERO {
-                    window.paint_quad(fill(
-                        window.pixel_snap_bounds(gutter_separator_bounds(
-                            layout.gutter_hitbox.bounds,
-                        )),
-                        cx.theme().colors().editor_indent_guide,
                     ));
                 }
             }
@@ -5087,7 +5104,7 @@ impl EditorElement {
                         );
                         Some((
                             hunk_bounds,
-                            cx.theme().colors().version_control_modified,
+                            gutter_marker_color(DiffHunkStatusKind::Modified, cx.theme()),
                             vcs_marker_placement.marker_corner_radii(),
                             DiffHunkStatus::modified_none(),
                         ))
@@ -5100,17 +5117,7 @@ impl EditorElement {
                         let color = match split_side {
                             Some(SplitSide::Left) => cx.theme().colors().version_control_deleted,
                             Some(SplitSide::Right) => cx.theme().colors().version_control_added,
-                            None => match status.kind {
-                                DiffHunkStatusKind::Added => {
-                                    cx.theme().colors().version_control_added
-                                }
-                                DiffHunkStatusKind::Modified => {
-                                    cx.theme().colors().version_control_modified
-                                }
-                                DiffHunkStatusKind::Deleted => {
-                                    cx.theme().colors().version_control_deleted
-                                }
-                            },
+                            None => gutter_marker_color(status.kind, cx.theme()),
                         };
                         match status.kind {
                             DiffHunkStatusKind::Deleted if display_row_range.is_empty() => {
@@ -5671,7 +5678,7 @@ impl EditorElement {
             line_with_invisibles.draw(
                 layout,
                 row,
-                layout.content_origin,
+                self.lines_origin(layout),
                 whitespace_setting,
                 invisible_display_ranges,
                 window,
@@ -5694,31 +5701,6 @@ impl EditorElement {
             let row = DisplayRow(layout.visible_display_row_range.start.0 + ix as u32);
             line_with_invisibles.draw_background(layout, row, layout.content_origin, window, cx);
         }
-    }
-
-    fn paint_redactions(&mut self, layout: &EditorLayout, window: &mut Window) {
-        if layout.redacted_ranges.is_empty() {
-            return;
-        }
-
-        let line_end_overshoot = layout.line_end_overshoot();
-
-        // A softer than perfect black
-        let redaction_color = gpui::rgb(0x0e1111);
-
-        window.paint_layer(layout.position_map.text_hitbox.bounds, |window| {
-            for range in layout.redacted_ranges.iter() {
-                self.paint_highlighted_range(
-                    range.clone(),
-                    true,
-                    redaction_color.into(),
-                    Pixels::ZERO,
-                    line_end_overshoot,
-                    layout,
-                    window,
-                );
-            }
-        });
     }
 
     fn paint_navigation_overlays(
@@ -5783,6 +5765,7 @@ impl EditorElement {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn paint_scrollbars(&mut self, layout: &mut EditorLayout, window: &mut Window, cx: &mut App) {
         let Some(scrollbars_layout) = layout.scrollbars_layout.take() else {
             return;
@@ -6036,6 +6019,7 @@ impl EditorElement {
         scrollbar_layout.marker_quads_for_ranges(cursor_ranges, ScrollbarMarkerLane::Cursor)
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn refresh_slow_scrollbar_markers(
         &self,
         layout: &EditorLayout,
@@ -6131,18 +6115,16 @@ impl EditorElement {
                                     if is_symbol_occurrences {
                                         color.fade_out(0.5);
                                     }
-                                    let marker_row_ranges = background_ranges.iter().map(|range| {
-                                        let display_start = range
-                                            .start
-                                            .to_display_point(&snapshot.display_snapshot);
-                                        let display_end =
-                                            range.end.to_display_point(&snapshot.display_snapshot);
-                                        ColoredRange {
-                                            start: display_start.row(),
-                                            end: display_end.row(),
-                                            color,
-                                        }
-                                    });
+                                    let marker_row_ranges = scrollbar_layout.marker_row_ranges(
+                                        background_ranges,
+                                        color,
+                                        &snapshot.display_snapshot,
+                                        |anchor| {
+                                            anchor
+                                                .to_display_point(&snapshot.display_snapshot)
+                                                .row()
+                                        },
+                                    );
                                     marker_quads.extend(scrollbar_layout.marker_quads_for_ranges(
                                         marker_row_ranges,
                                         ScrollbarMarkerLane::Wide,
@@ -6213,6 +6195,7 @@ impl EditorElement {
                                 ));
                             }
 
+                            mute_scrollbar_markers(&mut marker_quads, &theme);
                             Arc::from(marker_quads)
                         }))
                         .await;
@@ -6608,6 +6591,7 @@ impl Gutter<'_> {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn render_breadcrumb_text(
     mut segments: Vec<HighlightedText>,
     breadcrumb_font: Option<Font>,
@@ -6743,14 +6727,17 @@ pub fn render_breadcrumb_text(
     }
 }
 
-const BOTTOM_BREADCRUMB_HORIZONTAL_PADDING: f32 = 5.;
+const BOTTOM_BREADCRUMB_HORIZONTAL_PADDING: f32 = 3.;
 const BOTTOM_BREADCRUMB_VERTICAL_PADDING: f32 = 3.;
-const BOTTOM_BREADCRUMB_LEFT_GAP: f32 = 5.;
-const BOTTOM_BREADCRUMB_RIGHT_GAP: f32 = 9.;
+const BOTTOM_BREADCRUMB_SEPARATOR_WIDTH: f32 = 11.;
+/// Puts the first name 16 px from the island's edge, under the line numbers.
+const BOTTOM_BREADCRUMB_LEFT_GAP: f32 = 15.;
+/// The room below the names, which keeps them clear of the island's rounded corner.
+const BOTTOM_BREADCRUMB_BOTTOM_GAP: f32 = 2.;
 
 fn bottom_breadcrumb_strip_min_height(window: &Window, cx: &App) -> Pixels {
     let mut text_style = window.text_style();
-    text_style.font_size = TextSize::default().pixels(cx).into();
+    text_style.font_size = TextSize::Small.pixels(cx).into();
     let crumb_line_height = text_style.line_height_in_pixels(window.rem_size());
     px(BOTTOM_BREADCRUMB_VERTICAL_PADDING) * 2. + crumb_line_height
 }
@@ -6769,27 +6756,32 @@ fn render_bottom_breadcrumb_strip(
 
     let crumbs = segments.into_iter().enumerate().map(|(index, segment)| {
         let color = if index == last_crumb_index {
-            Color::Default
-        } else {
             Color::Muted
+        } else {
+            Color::Placeholder
         };
         div()
             .flex_none()
             .px(px(BOTTOM_BREADCRUMB_HORIZONTAL_PADDING))
             .py(px(BOTTOM_BREADCRUMB_VERTICAL_PADDING))
             .hover(move |style| style.bg(crumb_hover_background))
-            .child(Label::new(segment.text).color(color).single_line())
+            .child(
+                Label::new(segment.text)
+                    .size(LabelSize::Small)
+                    .color(color)
+                    .single_line(),
+            )
             .into_any_element()
     });
 
     let crumbs = Itertools::intersperse_with(crumbs, || {
         h_flex()
             .flex_none()
-            .w(px(BOTTOM_BREADCRUMB_LEFT_GAP + BOTTOM_BREADCRUMB_RIGHT_GAP))
+            .w(px(BOTTOM_BREADCRUMB_SEPARATOR_WIDTH))
             .justify_center()
             .child(
-                Icon::new(IconName::ChevronRight)
-                    .size(IconSize::XSmall)
+                Label::new("›")
+                    .size(LabelSize::Small)
                     .color(Color::Placeholder),
             )
             .into_any_element()
@@ -6797,6 +6789,7 @@ fn render_bottom_breadcrumb_strip(
 
     let crumb_row = h_flex()
         .id("breadcrumb_strip")
+        .debug_selector(|| "breadcrumb_row".into())
         .w_full()
         .pl(px(BOTTOM_BREADCRUMB_LEFT_GAP))
         .min_h(bottom_breadcrumb_strip_min_height(window, cx))
@@ -6832,14 +6825,18 @@ fn render_bottom_breadcrumb_strip(
         .relative()
         .w_full()
         .flex_none()
-        .border_t_1()
-        .border_color(colors.editor_indent_guide)
-        // Solid, without the editor image: the strip is empty whenever the cursor is outside
-        // every symbol, and an empty band that shows the wallpaper like the editor above it
-        // reads as a gap between the editor and the tool window below.
+        .pb(px(BOTTOM_BREADCRUMB_BOTTOM_GAP))
+        // The same ground as the code above it, so that the two read as one island.
         .bg(colors.editor_background)
+        .child(ui::background_image_layer(
+            ui::BackgroundImageTarget::EditorAndTools,
+            ui::BackgroundImageArea::Window,
+            colors.editor_background,
+            true,
+            gpui::Corners::default(),
+        ))
         .font_ui(cx)
-        .text_ui(cx)
+        .text_ui_sm(cx)
         .child(crumb_row)
         .into_any_element()
 }
@@ -7168,6 +7165,7 @@ impl fmt::Debug for LineFragment {
 }
 
 impl LineWithInvisibles {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn from_chunks<'a>(
         chunks: impl Iterator<Item = HighlightedChunk<'a>>,
         editor_style: &EditorStyle,
@@ -7694,6 +7692,7 @@ impl LineWithInvisibles {
         );
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn draw_with_custom_offset(
         &self,
         layout: &EditorLayout,
@@ -8410,6 +8409,9 @@ impl Element for EditorElement {
         })
     }
 
+    #[expect(clippy::excessive_nesting, reason = "Has to be split")]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
@@ -9164,6 +9166,17 @@ impl Element for EditorElement {
                         let scroll_pixel_position = point(
                             scroll_position.x * f64::from(em_layout_width),
                             scroll_position.y * f64::from(line_height),
+                        );
+                        self.add_accessible_lines(
+                            &snapshot,
+                            start_row..end_row,
+                            &redacted_ranges,
+                            content_origin,
+                            scroll_pixel_position,
+                            line_height,
+                            bounds,
+                            window,
+                            cx,
                         );
                         let sticky_headers = if is_singleton
                             && EditorSettings::get_global(cx).sticky_scroll.enabled
@@ -10326,6 +10339,58 @@ impl ScrollbarLayout {
             .is_some_and(|bounds| bounds.contains(position))
     }
 
+    /// Returns the rows of the markers for `ranges`, which are sorted and don't overlap.
+    ///
+    /// Finding the display row of a position is slow, and in a long file with many matches most
+    /// markers end up on the same pixels. So ranges that [`Self::marker_quads_for_ranges`] would
+    /// merge into the marker before them are skipped with a binary search.
+    fn marker_row_ranges(
+        &self,
+        ranges: &[Range<Anchor>],
+        color: Hsla,
+        snapshot: &DisplaySnapshot,
+        mut display_row: impl FnMut(&Anchor) -> DisplayRow,
+    ) -> Vec<ColoredRange<DisplayRow>> {
+        let ScrollbarMarkerLaneGeometry {
+            min_height,
+            max_height,
+            ..
+        } = ScrollbarMarkerLane::Wide.geometry(self.hitbox.size.width);
+        let marker_height = self.text_unit_size.max(min_height).min(max_height);
+        let max_row = snapshot.max_point().row();
+        let buffer_snapshot = snapshot.buffer_snapshot();
+
+        let mut rows = Vec::new();
+        let mut remaining = ranges;
+        while let Some((range, rest)) = remaining.split_first() {
+            remaining = rest;
+            let start = display_row(&range.start);
+            let mut end = display_row(&range.end);
+            loop {
+                // Every range that starts above this row touches the marker.
+                let covered_rows = ((end.as_f64() as f32 * self.text_unit_size + marker_height)
+                    / self.text_unit_size)
+                    .floor() as u32;
+                let row = DisplayRow(covered_rows);
+                let covered_count = if row > max_row {
+                    remaining.len()
+                } else {
+                    let row_start = DisplayPoint::new(row, 0).to_offset(snapshot, Bias::Left);
+                    remaining
+                        .partition_point(|range| range.start.to_offset(buffer_snapshot) < row_start)
+                };
+                let (covered, rest) = remaining.split_at(covered_count);
+                let Some(last_covered) = covered.last() else {
+                    break;
+                };
+                remaining = rest;
+                end = end.max(display_row(&last_covered.end));
+            }
+            rows.push(ColoredRange { start, end, color });
+        }
+        rows
+    }
+
     fn marker_quads_for_ranges(
         &self,
         row_ranges: impl IntoIterator<Item = ColoredRange<DisplayRow>>,
@@ -10619,6 +10684,7 @@ pub(crate) struct BlockLayout {
     pub(crate) is_buffer_header: bool,
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn layout_line(
     row: DisplayRow,
     snapshot: &EditorSnapshot,
@@ -10878,6 +10944,7 @@ impl HighlightedRange {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn paint_lines(
         &self,
         start_y: Pixels,
@@ -10996,6 +11063,7 @@ enum CursorPopoverType {
     CodeContextMenu,
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn register_action<T: Action>(
     editor: &Entity<Editor>,
     window: &mut Window,
@@ -11044,6 +11112,7 @@ fn calculate_wrap_width(
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn compute_auto_height_layout(
     editor: &mut Editor,
     min_lines: usize,
@@ -11382,7 +11451,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_gutter_separator_and_right_margin_use_the_theme_line_colors(cx: &mut TestAppContext) {
+    fn test_the_gutter_has_no_separator_and_the_right_margin_uses_its_theme_color(
+        cx: &mut TestAppContext,
+    ) {
         init_test(cx, |_| {});
         update_test_language_settings(cx, &|settings| {
             settings.defaults.preferred_line_length = Some(20);
@@ -11443,23 +11514,15 @@ mod tests {
         };
         let separators = one_pixel_lines(separator_color);
         let margins = one_pixel_lines(margin_color);
-        assert_eq!(
-            separators.len(),
-            1,
-            "IntelliJ's New UI draws the gutter separator as one line in INDENT_GUIDE, which \
-             Flint's editor.indent_guide carries: {separators:?}"
+        assert!(
+            separators.is_empty(),
+            "the design has no line between the gutter and the code: {separators:?}"
         );
         assert_eq!(
             margins.len(),
             1,
             "the right margin is one line in RIGHT_MARGIN_COLOR, Flint's editor.wrap_guide: \
              {margins:?}"
-        );
-        assert!(
-            separators[0] < margins[0],
-            "the gutter separator {:?} sits left of the right margin {:?}",
-            separators[0],
-            margins[0]
         );
     }
 
@@ -13846,5 +13909,125 @@ mod tests {
             },
             "cursor positions stay exactly 2 px tall"
         );
+    }
+
+    #[gpui::test]
+    fn test_scrollbar_markers_of_many_matches_convert_few_positions(cx: &mut TestAppContext) {
+        const LINES: u32 = 400;
+        init_test(cx, |_| {});
+        let window = cx.add_window(|window, cx| {
+            let text = "match match\n".repeat(LINES as usize);
+            let mut editor =
+                Editor::for_multibuffer(MultiBuffer::build_simple(&text, cx), None, window, cx);
+            // Folded matches share a display row.
+            editor.fold_ranges(
+                vec![Point::new(40, 3)..Point::new(160, 3)],
+                false,
+                window,
+                cx,
+            );
+            editor
+        });
+        let snapshot = window
+            .update(cx, |editor, window, cx| editor.snapshot(window, cx))
+            .unwrap()
+            .display_snapshot;
+        let buffer = snapshot.buffer_snapshot();
+        let ranges_in = |rows: &mut dyn Iterator<Item = u32>| {
+            rows.flat_map(|row| [0, 6].map(|column| (row, column)))
+                .map(|(row, column)| {
+                    buffer.anchor_after(Point::new(row, column))
+                        ..buffer.anchor_before(Point::new(row, column + 5))
+                })
+                .collect::<Vec<_>>()
+        };
+        let display_row = |anchor: &Anchor| anchor.to_display_point(&snapshot).row();
+        let color = Hsla::black();
+        let track_height = px(200.);
+
+        for (name, ranges, unit) in [
+            (
+                "every line",
+                ranges_in(&mut (0..LINES)),
+                track_height / LINES as f32,
+            ),
+            (
+                "clusters",
+                ranges_in(&mut (0..LINES).filter(|row| row % 100 < 30)),
+                track_height / LINES as f32,
+            ),
+            (
+                "a short document",
+                ranges_in(&mut (0..90).step_by(7)),
+                px(20.),
+            ),
+            ("nothing", Vec::new(), px(20.)),
+        ] {
+            let scrollbar = ScrollbarLayout {
+                hitbox: placeholder_hitbox(),
+                visible_range: 0.0..10.0,
+                text_unit_size: unit,
+                thumb_bounds: None,
+                thumb_state: ScrollbarThumbState::Idle,
+            };
+            let all_rows = ranges.iter().map(|range| ColoredRange {
+                start: display_row(&range.start),
+                end: display_row(&range.end),
+                color,
+            });
+            let expected = scrollbar.marker_quads_for_ranges(all_rows, ScrollbarMarkerLane::Wide);
+
+            let mut converted = 0;
+            let rows = scrollbar.marker_row_ranges(&ranges, color, &snapshot, |anchor| {
+                converted += 1;
+                display_row(anchor)
+            });
+            let markers = scrollbar.marker_quads_for_ranges(rows, ScrollbarMarkerLane::Wide);
+
+            assert_eq!(
+                markers.iter().map(|quad| quad.bounds).collect::<Vec<_>>(),
+                expected.iter().map(|quad| quad.bounds).collect::<Vec<_>>(),
+                "{name}"
+            );
+            assert!(
+                converted <= 200,
+                "converted {converted} positions of {} ranges for {name}",
+                ranges.len()
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn test_highlighting_the_same_ranges_keeps_the_scrollbar_markers(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let window = cx.add_window(|window, cx| {
+            Editor::for_multibuffer(MultiBuffer::build_simple("one two", cx), None, window, cx)
+        });
+        window
+            .update(cx, |editor, _, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let word = |start, end| {
+                    snapshot.anchor_after(Point::new(0, start))
+                        ..snapshot.anchor_before(Point::new(0, end))
+                };
+                let key = HighlightKey::BufferSearchHighlights;
+                let color_of_first = |editor: &Editor, cx: &App| {
+                    let (color, _) = &editor.background_highlights[&key];
+                    color(&0, cx.theme())
+                };
+
+                let ranges = [word(0, 3), word(4, 7)];
+                editor.highlight_background(key, &ranges, |_, _| Hsla::black(), cx);
+                assert!(editor.scrollbar_marker_state.dirty);
+
+                editor.scrollbar_marker_state.dirty = false;
+                editor.highlight_background(key, &ranges, |_, _| Hsla::white(), cx);
+                assert!(!editor.scrollbar_marker_state.dirty);
+                assert_eq!(color_of_first(editor, cx), Hsla::white());
+
+                editor.highlight_background(key, &ranges[..1], |_, _| Hsla::white(), cx);
+                assert!(editor.scrollbar_marker_state.dirty);
+            })
+            .unwrap();
     }
 }

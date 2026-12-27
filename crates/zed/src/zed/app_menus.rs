@@ -2,6 +2,7 @@ use gpui::{Menu, MenuItem, OsAction};
 use terminal_view::terminal_panel;
 use zed_actions::{Quit, git_panel, project_panel, search_panel};
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub fn app_menus() -> Vec<Menu> {
     let mut view_items = vec![
         MenuItem::action(

@@ -301,6 +301,7 @@ impl Output {
 
     /// Collapses the `PerfReport` into a `HashMap` over `Importance`, with
     /// each importance category having its tests contained.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn collapse(self) -> HashMap<Importance, CategoryInfo> {
         let mut categories = HashMap::<Importance, HashMap<String, _>>::default();
         for entry in self.tests {
@@ -319,6 +320,7 @@ impl Output {
 }
 
 impl std::fmt::Display for Output {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Don't print the header for an empty run.
         if self.tests.is_empty() {

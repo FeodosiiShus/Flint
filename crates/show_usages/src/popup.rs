@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2109 lines")
+)]
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
@@ -68,7 +72,7 @@ const USAGES_LABEL: &str = "Usages";
 const SETTINGS_BUTTON_GAP: Pixels = px(8.);
 
 const ROW_METRICS: PopupRowMetrics = PopupRowMetrics::for_style(PopupRowStyle::List);
-const ROW_HEIGHT: Pixels = ROW_METRICS.pill_height;
+const ROW_HEIGHT: Pixels = ui::DENSE_ROW_HEIGHT;
 const ROW_INSET: Pixels = ROW_METRICS.pill_inset_x;
 const ROW_PADDING: Pixels = ROW_METRICS.content_padding_x;
 const SELECTION_RADIUS: Pixels = ROW_METRICS.pill_radius;

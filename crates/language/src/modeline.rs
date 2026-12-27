@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1228 lines")
+)]
 use regex::Regex;
 use std::{num::NonZeroU32, sync::LazyLock};
 

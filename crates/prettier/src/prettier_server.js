@@ -36,10 +36,16 @@ class Prettier {
   let config;
   try {
     prettier = await loadPrettier(prettierPath);
-    config = (await prettier.resolveConfig(prettierPath)) || {};
   } catch (e) {
     process.stderr.write(`Failed to load prettier: ${e}\n`);
     process.exit(1);
+  }
+  try {
+    config = (await prettier.resolveConfig(prettierPath)) || {};
+  } catch (e) {
+    // The config can be fixed while this process runs. Until then every format request reports the error.
+    process.stderr.write(`Failed to load the prettier config: ${e}\n`);
+    config = {};
   }
   process.stderr.write(`Prettier at path '${prettierPath}' loaded successfully, config: ${JSON.stringify(config)}\n`);
   process.stdin.resume();
@@ -211,7 +217,7 @@ async function handleMessage(message, prettier) {
       ...(params.options.prettierOptions || prettier.config),
       ...resolvedConfig,
       plugins,
-      parser: params.options.parser,
+      parser: params.options.parser ?? resolvedConfig.parser,
       filepath: params.options.filepath,
       ...rangeOptions
     };

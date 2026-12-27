@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4169 lines")
+)]
 use std::path::{Path, PathBuf};
 
 use agent_client_protocol_schema::v1 as schema;
@@ -2314,7 +2318,7 @@ fn subtask_spawn_uses_title_when_name_missing() {
         "_meta": {"kiro": {"kind": "agent-subtask", "agentSubtaskId": "sub-1"}},
     }));
     let spawn = subtask_spawn(&call).unwrap();
-    assert_eq!(spawn.name.as_deref(), Some("Sub-agent: scan"));
+    assert_eq!(spawn.name.as_deref(), Some("scan"));
     assert_eq!(spawn.prompt.as_deref(), Some("Scan it"));
 }
 
@@ -2328,7 +2332,7 @@ fn subtask_spawn_uses_title_when_input_name_blank() {
     }));
     assert_eq!(
         subtask_spawn(&call).unwrap().name.as_deref(),
-        Some("Sub-agent: fallback")
+        Some("fallback")
     );
 }
 
@@ -2353,7 +2357,7 @@ fn subtask_spawn_input_not_object_uses_title() {
         "_meta": {"kiro": {"kind": "agent-subtask", "agentSubtaskId": "sub-1"}},
     }));
     let spawn = subtask_spawn(&call).unwrap();
-    assert_eq!(spawn.name.as_deref(), Some("Sub-agent: bare"));
+    assert_eq!(spawn.name.as_deref(), Some("bare"));
     assert_eq!(spawn.prompt, None);
 }
 

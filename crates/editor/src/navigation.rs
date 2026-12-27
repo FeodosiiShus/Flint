@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2568 lines")
+)]
 use super::*;
 
 impl Editor {
@@ -1167,7 +1171,7 @@ impl Editor {
             };
 
             if let Some(url) = url {
-                cx.update(|_, cx| cx.open_url(&url))?;
+                cx.update(|window, cx| workspace::follow_link(&url, window, cx))?;
             }
 
             anyhow::Ok(())
@@ -1370,6 +1374,7 @@ impl Editor {
         Some(cx.spawn(async move |_, _| Ok(references.await?.unwrap_or_default())))
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn find_all_references(
         &mut self,
         action: &FindAllReferences,
@@ -1705,6 +1710,7 @@ impl Editor {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn navigate_to_hover_links(
         &mut self,
         kind: Option<GotoDefinitionKind>,
@@ -1854,7 +1860,7 @@ impl Editor {
                 // If there is one url or file, open it directly
                 match first_url_or_file {
                     Some(Either::Left(url)) => {
-                        cx.update(|_, cx| cx.open_url(&url))?;
+                        cx.update(|window, cx| workspace::follow_link(&url, window, cx))?;
                         Ok(Navigated::Yes)
                     }
                     Some(Either::Right(file_target)) => {

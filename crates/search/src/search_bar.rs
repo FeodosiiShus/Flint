@@ -2,7 +2,7 @@ use editor::{Editor, EditorElement, EditorStyle, MultiBufferOffset, ToOffset};
 use gpui::{Action, App, Entity, FocusHandle, Hsla, IntoElement, TextStyle};
 use settings::Settings;
 use theme_settings::ThemeSettings;
-use ui::{IconButton, IconButtonShape};
+use ui::{IconButton, IconButtonShape, SurfaceMotion};
 use ui::{Tooltip, prelude::*};
 
 pub(super) enum HistoryNavigationDirection {
@@ -132,6 +132,15 @@ pub(crate) fn render_text_input(
     }
 
     EditorElement::new(editor, editor_style)
+}
+
+pub(crate) fn input_error_line(id: impl Into<ElementId>, error: &str, cx: &App) -> AnyElement {
+    let label = Label::new(error.to_string())
+        .size(LabelSize::Small)
+        .color(Color::Error)
+        .mt_neg_1()
+        .ml_2();
+    SurfaceMotion::ROW.present(id, label, cx)
 }
 
 /// This element makes all search inputs align as if they were in the same column

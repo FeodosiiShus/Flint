@@ -1,3 +1,5 @@
+#![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
@@ -7,6 +9,8 @@ use syn::{
 };
 
 #[proc_macro_derive(Refineable, attributes(refineable))]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn derive_refineable(input: TokenStream) -> TokenStream {
     let DeriveInput {
         ident,
@@ -23,6 +27,10 @@ pub fn derive_refineable(input: TokenStream) -> TokenStream {
     let mut refinement_traits_to_derive = vec![];
 
     if let Some(refineable_attr) = refineable_attr {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = refineable_attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("Debug") {
                 impl_debug_on_refinement = true;
@@ -521,6 +529,7 @@ fn is_optional_field(f: &Field) -> bool {
     false
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn get_wrapper_type(field: &Field, ty: &Type) -> syn::Type {
     if is_refineable_field(field) {
         let struct_name = if let Type::Path(tp) = ty {

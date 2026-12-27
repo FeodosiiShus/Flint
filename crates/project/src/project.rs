@@ -1,3 +1,8 @@
+#![forbid(clippy::mod_module_files)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4883 lines")
+)]
 pub mod bookmark_store;
 pub mod buffer_store;
 pub mod color_extractor;
@@ -131,7 +136,7 @@ use worktree::{CreatedEntry, Snapshot, Traversal};
 pub use worktree::{
     Entry, EntryKind, FS_WATCH_LATENCY, File, LocalWorktree, PathChange, ProjectEntryId,
     UpdatedEntriesSet, UpdatedGitRepositoriesSet, Worktree, WorktreeId, WorktreeSettings,
-    discover_root_repo_common_dir,
+    discover_root_repo_common_dir, git_dir_watches,
 };
 use worktree_store::{WorktreeStore, WorktreeStoreEvent};
 
@@ -726,6 +731,8 @@ pub struct CodeAction {
     pub lsp_action: LspAction,
     /// Whether the action needs to be resolved using the language server.
     pub resolved: bool,
+    /// The open files when the action was requested, `None` for actions without edits.
+    pub open_buffer_versions: Option<OpenBufferVersions>,
 }
 
 /// An action sent back by a language server.
@@ -1264,6 +1271,7 @@ impl Project {
     }
 
     #[cfg(feature = "test-support")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn example(
         root_paths: impl IntoIterator<Item = &Path>,
         cx: &mut AsyncApp,
@@ -1319,6 +1327,7 @@ impl Project {
     }
 
     #[cfg(feature = "test-support")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn test_project(
         fs: Arc<dyn Fs>,
         root_paths: impl IntoIterator<Item = &Path>,
@@ -1769,6 +1778,7 @@ impl Project {
     ///
     /// `new_path` is a relative path to worktree root.
     /// If root entry is renamed then its new root name is used instead.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn rename_entry(
         &mut self,
         entry_id: ProjectEntryId,
@@ -2381,6 +2391,7 @@ impl Project {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn on_lsp_store_event(
         &mut self,
         _: Entity<LspStore>,
@@ -2732,7 +2743,7 @@ impl Project {
         cx: &mut Context<Self>,
     ) {
         buffer.update(cx, |buffer, _| {
-            buffer.set_content_language_detection_enabled(false);
+            buffer.keep_language_chosen_by_user();
         });
         self.lsp_store.update(cx, |lsp_store, cx| {
             lsp_store.set_language_for_buffer(buffer, new_language, cx)
@@ -3259,6 +3270,7 @@ impl Project {
             new_name,
             push_to_history,
             language_server_id,
+            open_buffer_versions: OpenBufferVersions::new(self.buffer_store.read(cx), cx),
         };
         if let Some(server_id) = request.language_server_id {
             let server_is_capable = !self.is_local()
@@ -3583,6 +3595,10 @@ impl Project {
         let release_subscription =
             cx.observe_release(&worktree, move |_project, _released_worktree, _cx| {
                 if let Some(released_tx) = released_tx.lock().take() {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = released_tx.send(());
                 }
             });
@@ -3856,6 +3872,7 @@ impl Project {
     }
 
     // Collab sends UpdateWorktree protos as messages
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn handle_update_worktree(
         this: Entity<Self>,
         envelope: TypedEnvelope<proto::UpdateWorktree>,
@@ -4283,6 +4300,7 @@ impl Project {
     }
 
     #[cfg(feature = "test-support")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn git_scans_complete(&self, cx: &Context<Self>) -> Task<()> {
         use futures::future::join_all;
         cx.spawn(async move |this, cx| {

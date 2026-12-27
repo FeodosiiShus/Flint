@@ -50,6 +50,10 @@ async fn find_best_executable(
                 }
             }
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = child.kill();
     }
     None

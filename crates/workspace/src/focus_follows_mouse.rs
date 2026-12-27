@@ -50,6 +50,10 @@ pub trait FocusFollowsMouse<E: Focusable>: StatefulInteractiveElement {
                                 return;
                             };
 
+                            #[expect(
+                                clippy::let_underscore_must_use,
+                                reason = "The error has to be handled"
+                            )]
                             let _ = cx.update_window(window, move |_view, window, cx| {
                                 window.focus(&focus, cx);
                             });

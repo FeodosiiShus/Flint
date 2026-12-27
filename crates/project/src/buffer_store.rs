@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2054 lines")
+)]
 use crate::{
     ProjectPath,
     lsp_store::OpenLspBufferHandle,
@@ -734,6 +738,7 @@ impl LocalBufferStore {
     }
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn open_buffer(
         &self,
         path: Arc<RelPath>,
@@ -862,10 +867,19 @@ impl LocalBufferStore {
         push_to_history: bool,
         cx: &mut Context<BufferStore>,
     ) -> Task<Result<ProjectTransaction>> {
+        // Started right away: what is typed before a buffer starts to reload would be taken for
+        // text to replace.
+        let reloads = buffers
+            .into_iter()
+            .map(|buffer| {
+                let reload = buffer.update(cx, |buffer, cx| buffer.reload(cx));
+                (buffer, reload)
+            })
+            .collect::<Vec<_>>();
         cx.spawn(async move |_, cx| {
             let mut project_transaction = ProjectTransaction::default();
-            for buffer in buffers {
-                let transaction = buffer.update(cx, |buffer, cx| buffer.reload(cx)).await?;
+            for (buffer, reload) in reloads {
+                let transaction = reload.await??;
                 buffer.update(cx, |buffer, cx| {
                     if let Some(transaction) = transaction {
                         if !push_to_history {
@@ -899,6 +913,7 @@ impl BufferStore {
     }
 
     /// Creates a buffer store, optionally retaining its buffers.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn local(worktree_store: Entity<WorktreeStore>, cx: &mut Context<Self>) -> Self {
         Self {
             state: BufferStoreState::Local(LocalBufferStore {

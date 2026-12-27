@@ -270,7 +270,7 @@ async fn test_language_services_panel_default_size_is_the_height_at_the_bottom_a
     };
     assert_eq!(
         default_size(cx),
-        px(320.),
+        px(304.),
         "the bottom dock uses language_services_panel.default_height"
     );
     for position in [DockPosition::Left, DockPosition::Right] {

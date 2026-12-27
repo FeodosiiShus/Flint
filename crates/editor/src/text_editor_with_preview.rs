@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1107 lines")
+)]
 use std::time::{Duration, Instant};
 
 use db::kvp::KeyValueStore;
@@ -295,7 +299,12 @@ impl Editor {
 
     pub(crate) fn render_preview_tab_bar_actions(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let buttons = self.preview_layout_buttons(LayoutButtonPlacement::TabBar, cx)?;
-        Some(h_flex().children(buttons).into_any_element())
+        Some(
+            h_flex()
+                .gap(ui::PILL_TAB_GAP)
+                .children(buttons)
+                .into_any_element(),
+        )
     }
 
     fn attach_preview(
@@ -691,7 +700,9 @@ impl Editor {
                     editor.select_preview_layout(layout, window, cx)
                 }))
                 .map(|button| match placement {
-                    LayoutButtonPlacement::TabBar => button.chrome_region(ui::ChromeRegion::TabBar),
+                    LayoutButtonPlacement::TabBar => {
+                        ui::tab_row_button(button, cx).chrome_region(ui::ChromeRegion::TabBar)
+                    }
                     LayoutButtonPlacement::FloatingToolbar => button.shape(IconButtonShape::Square),
                 })
         }))
@@ -1050,7 +1061,7 @@ mod tests {
                 cx.theme()
                     .colors()
                     .elevated_surface_background
-                    .opacity(ui::GLASS_TINT),
+                    .opacity(ui::DARK_SURFACE_TINT),
             )
         });
         let (painted_quads, scale_factor) =

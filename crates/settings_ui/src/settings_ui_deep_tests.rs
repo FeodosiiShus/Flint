@@ -681,3 +681,59 @@ fn input_confirmed_value_normalizes_empty() {
         Some("hello".to_string())
     );
 }
+
+struct KeepFileHistoryRow;
+
+impl Render for KeepFileHistoryRow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let field = SettingField::<bool> {
+            json_path: Some("keep_file_history"),
+            pick: |content| content.keep_file_history.as_ref(),
+            write: |content, value, _| content.keep_file_history = value,
+        };
+        let shown = crate::page_data::settings_data(cx)
+            .iter()
+            .flat_map(|page| page.items.iter())
+            .any(|item| {
+                matches!(item, SettingsPageItem::SettingItem(setting)
+                    if setting.field.json_path() == field.json_path)
+            });
+        assert!(shown, "the window lists the setting");
+        div().size_full().child(render_checkbox(
+            field,
+            SettingsUiFile::User,
+            None,
+            "Keep File History",
+            "",
+            window,
+            cx,
+        ))
+    }
+}
+
+#[gpui::test]
+async fn clicking_keep_file_history_switches_it_off(cx: &mut TestAppContext) {
+    let fs = fs::FakeFs::new(cx.executor());
+    fs::Fs::create_dir(fs.as_ref(), paths::config_dir())
+        .await
+        .expect("a directory");
+    cx.update(|cx| {
+        crate::test::register_settings(cx);
+        let app_state = workspace::AppState::test(cx);
+        workspace::AppState::set_global(app_state, cx);
+        <dyn fs::Fs>::set_global(fs.clone(), cx);
+    });
+    let (_row, cx) = cx.add_window_view(|_, _| KeepFileHistoryRow);
+    cx.run_until_parked();
+
+    cx.simulate_click(gpui::point(px(8.), px(8.)), gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    let written = fs::Fs::load(fs.as_ref(), paths::settings_file())
+        .await
+        .expect("the settings are written");
+    assert!(
+        written.contains("\"keep_file_history\": false"),
+        "{written}"
+    );
+}

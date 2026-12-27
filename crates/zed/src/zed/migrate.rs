@@ -7,6 +7,7 @@ use settings::{KeymapFile, Settings, SettingsStore};
 use util::ResultExt;
 use workspace::notifications::NotifyTaskExt;
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{Entity, EventEmitter, Global, Task, TextStyle, TextStyleRefinement};
@@ -154,31 +155,17 @@ impl ToolbarItemView for MigrationBanner {
             return ToolbarItemLocation::Hidden;
         };
 
-        if &target == paths::keymap_file() {
-            self.migration_type = Some(MigrationType::Keymap);
-            let fs = <dyn Fs>::global(cx);
-            let should_migrate = cx.background_spawn(should_migrate_keymap(fs));
-            self.should_migrate_task = Some(cx.spawn_in(window, async move |this, cx| {
-                if let Ok(true) = should_migrate.await {
-                    this.update(cx, |this, cx| {
-                        this.show(cx);
-                    })
-                    .log_err();
-                }
-            }));
-        } else if &target == paths::settings_file() {
-            self.migration_type = Some(MigrationType::Settings);
-            let fs = <dyn Fs>::global(cx);
-            let should_migrate = cx.background_spawn(should_migrate_settings(fs));
-            self.should_migrate_task = Some(cx.spawn_in(window, async move |this, cx| {
-                if let Ok(true) = should_migrate.await {
-                    this.update(cx, |this, cx| {
-                        this.show(cx);
-                    })
-                    .log_err();
-                }
-            }));
-        }
+        let fs = <dyn Fs>::global(cx);
+        let pending_migration = cx.background_spawn(pending_migration(target, fs));
+        self.should_migrate_task = Some(cx.spawn_in(window, async move |this, cx| {
+            if let Some(migration_type) = pending_migration.await {
+                this.update(cx, |this, cx| {
+                    this.migration_type = Some(migration_type);
+                    this.show(cx);
+                })
+                .log_err();
+            }
+        }));
 
         ToolbarItemLocation::Hidden
     }
@@ -237,7 +224,7 @@ impl Render for MigrationBanner {
                             }),
                     ),
             )
-            .child(
+            .child(div().debug_selector(|| "BACKUP_AND_MIGRATE".into()).child(
                 Button::new("backup-and-migrate", "Backup and Update").on_click({
                     let workspace = self.workspace.clone();
                     move |_, window, cx| {
@@ -254,9 +241,35 @@ impl Render for MigrationBanner {
                         task.detach_and_notify_err(workspace.clone(), window, cx);
                     }
                 }),
-            )
+            ))
             .into_any_element()
     }
+}
+
+/// The migration to offer for the file at `target`, if it is an outdated settings or keymap file.
+async fn pending_migration(target: PathBuf, fs: Arc<dyn Fs>) -> Option<MigrationType> {
+    // Files are opened by their resolved path, so a linked config file arrives as the link's target.
+    let is_target = async |config_file: &Path| {
+        target == config_file
+            || fs
+                .canonicalize(config_file)
+                .await
+                .is_ok_and(|resolved| target == resolved)
+    };
+    let (migration_type, should_migrate) = if is_target(paths::keymap_file()).await {
+        (
+            MigrationType::Keymap,
+            should_migrate_keymap(fs.clone()).await,
+        )
+    } else if is_target(paths::settings_file()).await {
+        (
+            MigrationType::Settings,
+            should_migrate_settings(fs.clone()).await,
+        )
+    } else {
+        return None;
+    };
+    matches!(should_migrate, Ok(true)).then_some(migration_type)
 }
 
 async fn should_migrate_keymap(fs: Arc<dyn Fs>) -> Result<bool> {
@@ -324,3 +337,6 @@ async fn write_settings_migration(fs: Arc<dyn Fs>) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod migrate_tests;

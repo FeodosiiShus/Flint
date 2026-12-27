@@ -11,6 +11,10 @@
 //! feed entries to [`IntervalSealer`], a pure state machine that groups all work
 //! preceding each boundary into a [`FrameSnapshot`]. The sealer does not infer
 //! boundaries from elapsed time or from incidental event kinds such as draws.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3530 lines")
+)]
 
 use std::cell::{RefCell, UnsafeCell};
 use std::collections::{HashMap, VecDeque};
@@ -434,6 +438,10 @@ impl ForegroundRunnableCounter {
     }
 
     fn finished(&self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = self
             .0
             .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {

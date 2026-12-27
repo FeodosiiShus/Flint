@@ -1,10 +1,14 @@
 //! A searchable list of a session's models, grouped by provider the way
 //! omp's own model picker is: omp can offer hundreds of models.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1559 lines")
+)]
 
 use std::{
     collections::HashMap,
     rc::Rc,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, OnceLock, atomic::AtomicBool},
 };
 
 use fuzzy::{StringMatch, StringMatchCandidate};
@@ -50,7 +54,7 @@ pub(crate) struct ModelPickerDelegate {
     option_id: SharedString,
     current: SharedString,
     choices: Arc<[OptionChoice]>,
-    candidates: Arc<Vec<StringMatchCandidate>>,
+    candidates: ModelCandidates,
     pub(crate) entries: Vec<ModelEntry>,
     selected_index: usize,
     loading: bool,
@@ -67,20 +71,13 @@ pub(crate) struct ModelsProblem {
 impl ModelPickerDelegate {
     pub(crate) fn new(thread: WeakEntity<AgentThread>, option: &ThreadOption) -> Self {
         let choices: Arc<[OptionChoice]> = option.choices.clone().into();
-        // The name is matched first so its letters are the ones highlighted;
-        // the group and value let "anthropic" or an id find a model too.
-        let candidates = choices
-            .iter()
-            .enumerate()
-            .map(|(index, choice)| StringMatchCandidate::new(index, &candidate_text(choice)))
-            .collect();
         let mut delegate = Self {
             thread,
             on_pick: None,
             option_id: option.id.clone(),
             current: option.current.clone(),
+            candidates: ModelCandidates::new(choices.clone()),
             choices,
-            candidates: Arc::new(candidates),
             entries: Vec::new(),
             selected_index: 0,
             loading: false,
@@ -128,9 +125,52 @@ impl ModelPickerDelegate {
 
 /// What a model is found by: its name first, so its letters are the ones
 /// highlighted, then its group and value.
-fn candidate_text(choice: &OptionChoice) -> String {
+pub(super) fn candidate_text(choice: &OptionChoice) -> String {
     let group = choice.group.as_deref().unwrap_or_default();
     format!("{} {group} {}", choice.name, choice.value)
+}
+
+#[derive(Clone)]
+struct ModelCandidates {
+    choices: Arc<[OptionChoice]>,
+    built: Arc<OnceLock<Arc<Vec<StringMatchCandidate>>>>,
+}
+
+impl ModelCandidates {
+    fn new(choices: Arc<[OptionChoice]>) -> Self {
+        Self {
+            choices,
+            built: Arc::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl ModelCandidates {
+    fn get(&self) -> &[StringMatchCandidate] {
+        self.built
+            .get_or_init(|| Arc::new(model_candidates(&self.choices)))
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, StringMatchCandidate> {
+        self.get().iter()
+    }
+
+    fn len(&self) -> usize {
+        self.get().len()
+    }
+
+    fn is_built(&self) -> bool {
+        self.built.get().is_some()
+    }
+}
+
+fn model_candidates(choices: &[OptionChoice]) -> Vec<StringMatchCandidate> {
+    choices
+        .iter()
+        .enumerate()
+        .map(|(index, choice)| StringMatchCandidate::new(index, &candidate_text(choice)))
+        .collect()
 }
 
 fn choice_provider(choice: &OptionChoice) -> Option<&str> {
@@ -147,7 +187,7 @@ fn choice_provider(choice: &OptionChoice) -> Option<&str> {
         })
 }
 
-fn provider_for_value(choices: &[OptionChoice], value: &str) -> Option<SharedString> {
+pub(super) fn provider_for_value(choices: &[OptionChoice], value: &str) -> Option<SharedString> {
     let provider = choices
         .iter()
         .find(|choice| choice.value == value)
@@ -214,7 +254,7 @@ fn grouped_entries(choices: &[OptionChoice]) -> Vec<ModelEntry> {
 
 /// The best matches first; positions only cover the model's name, which is
 /// the part shown highlighted.
-fn matched_entries_ranked(
+pub(super) fn matched_entries_ranked(
     choices: &[OptionChoice],
     mut matches: Vec<StringMatch>,
     preferred_provider: Option<&str>,
@@ -329,9 +369,20 @@ impl PickerDelegate for ModelPickerDelegate {
         let candidates = self.candidates.clone();
         let executor = cx.background_executor().clone();
         cx.spawn_in(window, async move |picker, cx| {
+            let built = match candidates.built.get() {
+                Some(built) => built.clone(),
+                None => {
+                    let choices = candidates.choices.clone();
+                    Arc::new(
+                        cx.background_executor()
+                            .spawn(async move { model_candidates(&choices) })
+                            .await,
+                    )
+                }
+            };
             let cancel = AtomicBool::new(false);
             let matches = fuzzy::match_strings(
-                candidates.as_slice(),
+                built.as_slice(),
                 query.trim(),
                 false,
                 true,
@@ -343,6 +394,7 @@ impl PickerDelegate for ModelPickerDelegate {
             picker
                 .update(cx, |picker, cx| {
                     let delegate = &mut picker.delegate;
+                    delegate.candidates.built.get_or_init(|| built);
                     let entries = delegate.matched_entries_for_current(matches);
                     delegate.entries = entries;
                     delegate.selected_index = 0;
@@ -616,6 +668,23 @@ mod tests {
         assert_eq!(delegate.selected_index, 0);
         assert_eq!(selected_value(&delegate), None);
         assert_eq!(matched_entries_ranked(&[], Vec::new(), None), Vec::new());
+    }
+
+    #[test]
+    fn the_search_keys_of_the_models_wait_for_a_query() {
+        let choices = vec![
+            choice("anthropic/opus", "Opus", Some("anthropic")),
+            choice("openai/gpt", "GPT", Some("openai")),
+        ];
+        let delegate = ModelPickerDelegate::new(
+            WeakEntity::new_invalid(),
+            &model_option("anthropic/opus", choices),
+        );
+        assert!(
+            !delegate.candidates.is_built(),
+            "no search keys are made for a list nobody searches"
+        );
+        assert_eq!(delegate.entries.len(), 4);
     }
 
     #[test]

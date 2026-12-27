@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3160 lines")
+)]
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use itertools::Itertools;
 use regex::Regex;
@@ -606,6 +610,7 @@ impl PathWithPosition {
     ///     column: Some(3),
     /// });
     /// ```
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn parse_str(s: &str) -> Self {
         let trimmed = s.trim();
         let path = Path::new(trimmed);

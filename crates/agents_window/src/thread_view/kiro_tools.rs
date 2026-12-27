@@ -5,7 +5,7 @@ use serde_json::Value;
 use ui::prelude::*;
 
 use super::format::tool_label;
-use crate::thread::ToolEntry;
+use crate::thread::{ToolEntry, command_summary::command_label};
 
 pub(super) fn kiro_fallback_label(tool: &ToolEntry) -> SharedString {
     let label = tool_label(tool);
@@ -128,7 +128,7 @@ fn kiro_number(value: &Value, keys: &[&str]) -> Option<u64> {
     None
 }
 
-fn clean_kiro_command_output(output: &str) -> String {
+pub(super) fn clean_kiro_command_output(output: &str) -> String {
     let lines = output
         .lines()
         .filter(|line| {
@@ -177,6 +177,14 @@ fn kiro_command_output(tool: &ToolEntry) -> Option<String> {
 
 fn kiro_exit_code(tool: &ToolEntry) -> Option<u64> {
     let parsed = kiro_parsed(tool.raw_output.as_ref())?;
+    // A loaded session has it only in the text.
+    if let Value::String(text) = &parsed {
+        let code = text
+            .lines()
+            .rev()
+            .find_map(|line| line.trim().strip_prefix("Exit Code:"))?;
+        return code.trim().parse().ok();
+    }
     let object = parsed.as_object()?;
     let value = object.get("exitCode").or_else(|| object.get("exit_code"))?;
     if let Some(code) = value.as_i64() {
@@ -243,18 +251,6 @@ fn kiro_file_name(path: &str) -> String {
         .to_string()
 }
 
-fn kiro_truncate(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-    let mut truncated = text
-        .chars()
-        .take(max_chars.saturating_sub(1))
-        .collect::<String>();
-    truncated.push('…');
-    truncated
-}
-
 fn kiro_range_summary(input: &Value) -> Option<SharedString> {
     let offset = kiro_number(input, &["offset"]).map(|offset| offset.max(1));
     let limit = kiro_number(input, &["limit"]);
@@ -297,8 +293,11 @@ pub(crate) fn kiro_tool_view(tool: &ToolEntry) -> Option<KiroToolView> {
         .map(str::trim)
         .filter(|command| !command.is_empty())
     {
-        let first_line = command.lines().next().unwrap_or(command);
-        let label = format!("$ {}", kiro_truncate(first_line, 96)).into();
+        let is_done = !matches!(
+            tool.status,
+            ToolCallStatus::Pending | ToolCallStatus::InProgress
+        );
+        let label = command_label(command, is_done).into();
         let summary = kiro_exit_code(tool)
             .filter(|code| *code != 0)
             .map(|code| format!("exit {code}").into());
@@ -397,7 +396,12 @@ pub(super) fn kiro_tool_has_details(view: &KiroToolView, tool: &ToolEntry) -> bo
         KiroToolKind::Command => view.command.is_some() || view.output.is_some(),
         KiroToolKind::Read => !view.lines.is_empty(),
         KiroToolKind::Write | KiroToolKind::Edit => {
-            !tool.diffs.is_empty() || view.text.is_some() || tool.output.is_some()
+            !tool.diffs.is_empty()
+                || view.text.is_some()
+                || tool
+                    .output
+                    .as_ref()
+                    .is_some_and(|output| output.as_ref().is_some())
         }
     }
 }

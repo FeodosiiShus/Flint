@@ -1,3 +1,4 @@
+#![forbid(clippy::let_underscore_must_use, clippy::mod_module_files)]
 pub mod language_services_panel;
 pub mod lsp_button;
 pub mod lsp_log_view;

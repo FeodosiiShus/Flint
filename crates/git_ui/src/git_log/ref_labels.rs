@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1447 lines")
+)]
 use crate::branch_refs::is_branch_of_known_remote;
 use git::repository::split_remote_branch;
 use std::{cmp::Ordering, ops::Range};

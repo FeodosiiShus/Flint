@@ -1,11 +1,12 @@
 use std::{
+    fs::{File, OpenOptions, TryLockError},
     io::{Read, Write},
     net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream},
+    path::Path,
+    sync::OnceLock,
     thread,
     time::Duration,
 };
-
-use sysinfo::System;
 
 use release_channel::ReleaseChannel;
 
@@ -16,6 +17,13 @@ const SEND_TIMEOUT: Duration = Duration::from_millis(20);
 const USER_BLOCK: u16 = 100;
 
 fn address() -> SocketAddr {
+    // SAFETY: `getuid` has no preconditions and always succeeds.
+    let user_id = unsafe { libc::getuid() };
+    let port = port(*release_channel::RELEASE_CHANNEL, user_id);
+    SocketAddr::V4(SocketAddrV4::new(LOCALHOST, port))
+}
+
+fn port(channel: ReleaseChannel, user_id: u32) -> u16 {
     // These port numbers are offset by the user ID to avoid conflicts between
     // different users on the same machine. In addition to that the ports for each
     // release channel are spaced out by 100 to avoid conflicts between different
@@ -28,46 +36,17 @@ fn address() -> SocketAddr {
     // 44338, 44438, and 44538 for the preview, stable, and nightly channels,
     // respectively. User 502 will use ports 44339, 44439, and 44539 for the preview,
     // stable, and nightly channels, respectively.
-    let port = match *release_channel::RELEASE_CHANNEL {
+    let port = match channel {
         ReleaseChannel::Dev => 43737,
         ReleaseChannel::Preview => 43737 + USER_BLOCK,
         ReleaseChannel::Stable => 43737 + (2 * USER_BLOCK),
         ReleaseChannel::Nightly => 43737 + (3 * USER_BLOCK),
     };
-    let mut user_port = port;
-    let mut sys = System::new_all();
-    sys.refresh_all();
-    if let Ok(current_pid) = sysinfo::get_current_pid()
-        && let Some(uid) = sys
-            .process(current_pid)
-            .and_then(|process| process.user_id())
-    {
-        let uid_u32 = get_uid_as_u32(uid);
-        // Ensure that the user ID is not too large to avoid overflow when
-        // calculating the port number. This seems unlikely but it doesn't
-        // hurt to be safe.
-        let max_port = 65535;
-        let max_uid: u32 = max_port - port as u32;
-        let wrapped_uid: u16 = (uid_u32 % max_uid) as u16;
-        user_port += wrapped_uid;
-    }
-
-    SocketAddr::V4(SocketAddrV4::new(LOCALHOST, user_port))
-}
-
-#[cfg(unix)]
-fn get_uid_as_u32(uid: &sysinfo::Uid) -> u32 {
-    *uid.clone()
-}
-
-#[cfg(windows)]
-fn get_uid_as_u32(uid: &sysinfo::Uid) -> u32 {
-    // Extract the RID which is an integer
-    uid.to_string()
-        .rsplit('-')
-        .next()
-        .and_then(|rid| rid.parse::<u32>().ok())
-        .unwrap_or(0)
+    // Ensure that the user ID is not too large to avoid overflow when
+    // calculating the port number. This seems unlikely but it doesn't
+    // hurt to be safe.
+    let max_user_id = u32::from(u16::MAX - port);
+    port + (user_id % max_user_id) as u16
 }
 
 fn instance_handshake() -> &'static str {
@@ -86,28 +65,57 @@ pub enum IsOnlyInstance {
 }
 
 pub fn ensure_only_instance() -> IsOnlyInstance {
-    if check_got_handshake() {
-        return IsOnlyInstance::No;
+    static CLAIM: OnceLock<InstanceClaim> = OnceLock::new();
+    match claim_instance(address(), paths::data_dir()) {
+        Some(claim) => {
+            // Held until the process ends.
+            CLAIM.get_or_init(|| claim);
+            IsOnlyInstance::Yes
+        }
+        None => IsOnlyInstance::No,
+    }
+}
+
+/// What makes this process the one Flint that runs.
+pub(crate) struct InstanceClaim {
+    /// Locked until it is closed, so also when the process crashes.
+    _lock: Option<File>,
+}
+
+/// Returns `None` if another Flint runs already.
+pub(crate) fn claim_instance(address: SocketAddr, data_dir: &Path) -> Option<InstanceClaim> {
+    if check_got_handshake(address) {
+        return None;
     }
 
-    let listener = match TcpListener::bind(address()) {
+    // A busy Flint doesn't answer in time, but it keeps its lock.
+    let lock = match lock_data_dir(data_dir) {
+        Ok(lock) => Some(lock),
+        Err(TryLockError::WouldBlock) => return None,
+        Err(TryLockError::Error(error)) => {
+            log::error!("Failed to lock the data directory: {error}");
+            None
+        }
+    };
+
+    let listener = match TcpListener::bind(address) {
         Ok(listener) => listener,
 
         Err(err) => {
             log::warn!("Error binding to single instance port: {err}");
-            if check_got_handshake() {
-                return IsOnlyInstance::No;
+            if check_got_handshake(address) {
+                return None;
             }
 
             // Avoid failing to start when some other application by chance already has
             // a claim on the port. This is sub-par as any other instance that gets launched
             // will be unable to communicate with this instance and will duplicate
             log::warn!("Backup handshake request failed, continuing without handshake");
-            return IsOnlyInstance::Yes;
+            return Some(InstanceClaim { _lock: lock });
         }
     };
 
-    thread::Builder::new()
+    let answering = thread::Builder::new()
         .name("EnsureSingleton".to_string())
         .spawn(move || {
             for stream in listener.incoming() {
@@ -120,14 +128,33 @@ pub fn ensure_only_instance() -> IsOnlyInstance {
                 _ = stream.set_read_timeout(Some(SEND_TIMEOUT));
                 _ = stream.write_all(instance_handshake().as_bytes());
             }
-        })
-        .unwrap();
+        });
+    if let Err(error) = answering {
+        log::error!("Failed to answer later launches: {error}");
+    }
 
-    IsOnlyInstance::Yes
+    Some(InstanceClaim { _lock: lock })
 }
 
-fn check_got_handshake() -> bool {
-    match TcpStream::connect_timeout(&address(), CONNECT_TIMEOUT) {
+/// Each release channel has a database of its own, so also a lock of its own.
+fn lock_data_dir(data_dir: &Path) -> Result<File, TryLockError> {
+    let name = format!(
+        "instance-{}.lock",
+        release_channel::RELEASE_CHANNEL.dev_name()
+    );
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data_dir.join(name))
+        .map_err(TryLockError::Error)?;
+    file.try_lock()?;
+    Ok(file)
+}
+
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
+fn check_got_handshake(address: SocketAddr) -> bool {
+    match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
         Ok(mut stream) => {
             let mut buf = vec![0u8; instance_handshake().len()];
 
@@ -147,5 +174,69 @@ fn check_got_handshake() -> bool {
         }
 
         Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    /// A port that was free a moment ago.
+    fn free_address() -> SocketAddr {
+        SocketAddr::V4(SocketAddrV4::new(LOCALHOST, 0))
+    }
+
+    /// Takes connections and never answers, like a Flint that is busy or another program.
+    fn silent_listener() -> (TcpListener, SocketAddr) {
+        let listener = TcpListener::bind(free_address()).expect("a port is free");
+        let address = listener.local_addr().expect("the listener has an address");
+        (listener, address)
+    }
+
+    #[test]
+    fn a_second_flint_does_not_start_beside_a_busy_one() {
+        let data_dir = tempfile::tempdir().expect("a temporary directory can be made");
+        let _first = claim_instance(free_address(), data_dir.path()).expect("nothing runs yet");
+        let (_busy, address) = silent_listener();
+        assert!(claim_instance(address, data_dir.path()).is_none());
+    }
+
+    #[test]
+    fn another_program_on_the_port_does_not_keep_flint_from_starting() {
+        let data_dir = tempfile::tempdir().expect("a temporary directory can be made");
+        let (_other_program, address) = silent_listener();
+        assert!(claim_instance(address, data_dir.path()).is_some());
+    }
+
+    /// Copies of different versions only find each other if they agree on the port.
+    #[test]
+    fn a_user_keeps_the_port_of_earlier_versions() {
+        assert_eq!(port(ReleaseChannel::Dev, 501), 44238);
+        assert_eq!(port(ReleaseChannel::Preview, 501), 44338);
+        assert_eq!(port(ReleaseChannel::Stable, 501), 44438);
+        assert_eq!(port(ReleaseChannel::Nightly, 501), 44538);
+        assert_eq!(port(ReleaseChannel::Stable, 502), 44439);
+        assert_eq!(port(ReleaseChannel::Stable, 0), 43937);
+        assert_eq!(port(ReleaseChannel::Stable, 21597), 65534);
+        assert_eq!(port(ReleaseChannel::Stable, 21598), 43937);
+        assert_eq!(port(ReleaseChannel::Stable, u32::MAX), 54550);
+    }
+
+    /// Earlier versions took the user from the list of processes.
+    #[test]
+    fn the_user_is_the_one_that_the_process_list_names() {
+        let process_id = sysinfo::get_current_pid().unwrap();
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[process_id]),
+            false,
+            ProcessRefreshKind::nothing().with_user(UpdateKind::Always),
+        );
+        let user_id = **system.process(process_id).unwrap().user_id().unwrap();
+        assert_eq!(
+            address().port(),
+            port(*release_channel::RELEASE_CHANNEL, user_id)
+        );
     }
 }

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3044 lines")
+)]
 use editor::{CursorLayout, EditorSettings, HighlightedRange, HighlightedRangeLine};
 use gpui::{
     AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Element,
@@ -431,6 +435,7 @@ impl TerminalElement {
         .track_focus(&focus)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn layout_grid<T: TerminalLayoutCell>(
         grid: impl Iterator<Item = T>,
         start_line_offset: i32,
@@ -1143,6 +1148,8 @@ impl Element for TerminalElement {
         (layout_id, ())
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn prepaint(
         &mut self,
         global_id: Option<&GlobalElementId>,
@@ -1555,6 +1562,7 @@ impl Element for TerminalElement {
         )
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn paint(
         &mut self,
         global_id: Option<&GlobalElementId>,

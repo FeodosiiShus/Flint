@@ -1,4 +1,10 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1631 lines")
+)]
 use super::*;
+
+mod on_type_formatting;
 
 impl Editor {
     pub fn set_completion_provider(&mut self, provider: Option<Rc<dyn CompletionProvider>>) {
@@ -191,134 +197,7 @@ impl Editor {
             .collect()
     }
 
-    pub(super) fn trigger_on_type_formatting(
-        &self,
-        input: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Task<Result<()>>> {
-        if input.chars().count() != 1 {
-            return None;
-        }
-
-        let project = self.project()?;
-        let position = self.selections.newest_anchor().head();
-        let (buffer, buffer_position) = self
-            .buffer
-            .read(cx)
-            .text_anchor_for_position(position, cx)?;
-
-        let settings = LanguageSettings::for_buffer_at(&buffer.read(cx), buffer_position, cx);
-        if !settings.use_on_type_format {
-            return None;
-        }
-
-        // OnTypeFormatting returns a list of edits, no need to pass them between Zed instances,
-        // hence we do LSP request & edit on host side only — add formats to host's history.
-        let push_to_lsp_host_history = true;
-        // If this is not the host, append its history with new edits.
-        let push_to_client_history = project.read(cx).is_via_collab();
-
-        let on_type_formatting = project.update(cx, |project, cx| {
-            project.on_type_format(
-                buffer.clone(),
-                buffer_position,
-                input,
-                push_to_lsp_host_history,
-                cx,
-            )
-        })?;
-
-        // Cursors are right-biased, so an edit inserting text at one drags it along. Pin a
-        // left-biased copy, keyed by the current anchor so cursors the user moves are skipped.
-        let snapshot = self.buffer.read(cx).snapshot(cx);
-        let cursors_to_pin = self
-            .selections
-            .disjoint_anchors()
-            .iter()
-            .filter(|selection| selection.start == selection.end)
-            .map(|selection| (selection.head(), snapshot.anchor_before(selection.head())))
-            .collect::<HashMap<_, _>>();
-
-        Some(cx.spawn_in(window, async move |editor, cx| {
-            if let Some(transaction) = on_type_formatting.await? {
-                let (formatted_buffer_id, formatted_ranges) = buffer.update(cx, |buffer, _| {
-                    let formatted_ranges = buffer
-                        .edited_ranges_for_transaction::<usize>(&transaction)
-                        .collect::<Vec<_>>();
-                    if push_to_client_history {
-                        buffer.push_transaction(transaction, Instant::now());
-                        buffer.finalize_last_transaction();
-                    }
-                    (buffer.remote_id(), formatted_ranges)
-                });
-                editor.update_in(cx, |editor, window, cx| {
-                    let snapshot = editor.buffer.read(cx).snapshot(cx);
-                    let pinned_cursor = |selection: &Selection<Anchor>| {
-                        if selection.start != selection.end {
-                            return None;
-                        }
-                        let head = selection.head();
-                        let &cursor = cursors_to_pin.get(&head)?;
-                        let (buffer_cursor, cursor_snapshot) =
-                            snapshot.anchor_to_buffer_anchor(cursor)?;
-                        let (buffer_head, head_snapshot) =
-                            snapshot.anchor_to_buffer_anchor(head)?;
-                        if cursor_snapshot.remote_id() != formatted_buffer_id
-                            || head_snapshot.remote_id() != formatted_buffer_id
-                        {
-                            return None;
-                        }
-                        let cursor_offset = buffer_cursor.to_offset(cursor_snapshot);
-                        let head_offset = buffer_head.to_offset(head_snapshot);
-                        if cursor_offset == head_offset {
-                            return None;
-                        }
-                        // A gap in the formatter's edits means something else, such as a user edit
-                        // while the request was in flight, moved the cursor.
-                        let mut formatted_end = cursor_offset;
-                        for range in &formatted_ranges {
-                            if range.end <= formatted_end {
-                                continue;
-                            }
-                            if range.start > formatted_end || range.end > head_offset {
-                                break;
-                            }
-                            formatted_end = range.end;
-                        }
-                        (formatted_end == head_offset).then_some(cursor)
-                    };
-
-                    let mut restored_any_cursor = false;
-                    let pinned = editor
-                        .selections
-                        .disjoint_anchors()
-                        .iter()
-                        .map(|selection| match pinned_cursor(selection) {
-                            Some(cursor) => {
-                                restored_any_cursor = true;
-                                Selection {
-                                    start: cursor,
-                                    end: cursor,
-                                    goal: SelectionGoal::None,
-                                    ..*selection
-                                }
-                            }
-                            None => *selection,
-                        })
-                        .collect();
-                    if restored_any_cursor {
-                        editor.change_selections(SelectionEffects::no_scroll(), window, cx, |s| {
-                            s.select_anchors(pinned)
-                        });
-                    }
-                    editor.refresh_document_highlights(cx);
-                })?;
-            }
-            Ok(())
-        }))
-    }
-
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(super) fn open_or_update_completions_menu(
         &mut self,
         requested_source: Option<CompletionsMenuSource>,
@@ -785,6 +664,11 @@ impl Editor {
 
             editor
                 .update_in(cx, |editor, window, cx| {
+                    // The answer can arrive after the cursor left the word it was requested for.
+                    // Confirming it then would change the text at the old place.
+                    let menu = menu.filter(|menu| {
+                        editor.is_completions_menu_for_cursor(menu, is_showing_snippet_choices, cx)
+                    });
                     if editor.focus_handle.is_focused(window)
                         && let Some(menu) = menu
                     {
@@ -810,6 +694,24 @@ impl Editor {
         });
 
         self.completion_tasks.push((id, task));
+    }
+
+    fn is_completions_menu_for_cursor(
+        &self,
+        menu: &CompletionsMenu,
+        is_showing_snippet_choices: bool,
+        cx: &App,
+    ) -> bool {
+        let snapshot = self.buffer.read(cx).read(cx);
+        let selection = self.selections.newest_anchor();
+        let position = if is_showing_snippet_choices {
+            selection.start
+        } else {
+            selection.head()
+        };
+        menu.initial_position.to_offset(&snapshot) == position.to_offset(&snapshot)
+            && Self::completion_query(&snapshot, menu.initial_position)
+                == menu.initial_query.as_deref().cloned()
     }
 
     pub(super) fn with_completions_menu_matching_id<R>(
@@ -842,6 +744,7 @@ impl Editor {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn do_completion(
         &mut self,
         item_ix: Option<usize>,
@@ -1037,6 +940,7 @@ impl Editor {
                     range: language::Anchor::min_min_range_for_buffer(buffer.remote_id()),
                     lsp_action: LspAction::Command(lsp_command.clone()),
                     resolved: false,
+                    open_buffer_versions: None,
                 })
             } else {
                 None
@@ -1065,8 +969,28 @@ impl Editor {
         self.buffer
             .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
 
+        // Undoing the completion also takes back what it still waits for, such as an import. Those
+        // edits could not be undone any more, because the transaction they belong to is gone.
+        let (undone_tx, undone_rx) = futures::channel::oneshot::channel::<()>();
+        let mut undone_tx = Some(undone_tx);
+        let undo_subscription = cx.subscribe(&self.buffer, move |_, _, event, _| {
+            if let multi_buffer::Event::TransactionUndone { transaction_id } = event
+                && Some(*transaction_id) == tx_id
+                && let Some(undone_tx) = undone_tx.take()
+            {
+                undone_tx.send(()).ok();
+            }
+        });
+
         Some(cx.spawn_in(window, async move |editor, cx| {
-            let additional_edits_tx = apply_edits.await?;
+            let additional_edits_tx = {
+                let _undo_subscription = undo_subscription;
+                match future::select(undone_rx, apply_edits).await {
+                    future::Either::Left((Ok(()), _)) => return Ok(()),
+                    future::Either::Left((Err(_), apply_edits)) => apply_edits.await?,
+                    future::Either::Right((additional_edits_tx, _)) => additional_edits_tx?,
+                }
+            };
 
             if let Some((lsp_store, command)) = lsp_store.zip(command) {
                 let title = command.lsp_action.title().to_owned();
@@ -1210,6 +1134,7 @@ fn has_strong_snippet_prefix_match(
     })
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn snippet_completions(
     project: &Project,
     buffer: &Entity<Buffer>,

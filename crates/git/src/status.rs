@@ -435,6 +435,7 @@ pub struct GitStatus {
 impl FromStr for GitStatus {
     type Err = anyhow::Error;
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_str(s: &str) -> Result<Self> {
         let mut entries = s
             .split('\0')

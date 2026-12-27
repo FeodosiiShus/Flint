@@ -8,10 +8,10 @@
 //! A failure prints the seed and the shortest list of steps that was found. To repeat it, set
 //! `SEED`, or pass the steps to [`replay`].
 
+mod runner;
+
 use std::{
-    any::Any,
     collections::{BTreeMap, BTreeSet},
-    panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -21,7 +21,7 @@ use editor::Editor;
 use fs::{Fs as _, RemoveOptions, RenameOptions};
 use gpui::{
     Action, AnyWindowHandle, BorrowAppContext as _, EntityId, Keystroke, Modifiers, MouseButton,
-    Task, TestAppContext, TestDispatcher, VisualTestContext, WindowHandle,
+    Task, TestAppContext, VisualTestContext, WindowHandle,
 };
 use serde_json::json;
 use settings::{AutosaveSetting, SettingsStore};
@@ -37,6 +37,7 @@ use workspace::{
 };
 
 use super::tests::init_test;
+use runner::use_with_seeds;
 
 const PROJECTS: [&str; 2] = [path!("/projects/first"), path!("/projects/second")];
 const FILES: [&str; 4] = ["a.txt", "b.txt", "src/c.txt", "src/d.txt"];
@@ -298,6 +299,34 @@ fn marks(text: &str) -> BTreeSet<String> {
     marks
 }
 
+fn tab_path_in_project(tab: &Tab) -> Option<String> {
+    let path = tab.path.as_ref()?;
+    let relative = tab
+        .roots
+        .iter()
+        .find_map(|root| path.strip_prefix(root).ok())
+        .unwrap_or(path.as_path());
+    Some(relative.display().to_string())
+}
+
+fn tab_matches_prompt(message: &str, detail: &str, tab: &Tab) -> bool {
+    if message.contains("contains unsaved edits") {
+        return match tab.path.as_ref() {
+            None => message.starts_with("This buffer"),
+            Some(_) => message
+                .strip_prefix('`')
+                .and_then(|message| message.split_once("` contains unsaved edits"))
+                .is_some_and(|(path, _)| tab_path_in_project(tab).as_deref() == Some(path)),
+        };
+    }
+    let name = tab
+        .path
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .map_or("untitled", |name| name.to_str().unwrap_or_default());
+    detail.is_empty() || detail.lines().any(|line| line == name)
+}
+
 fn workspace_windows(cx: &TestAppContext) -> Vec<WindowHandle<MultiWorkspace>> {
     cx.windows()
         .into_iter()
@@ -521,135 +550,6 @@ impl<'a> Usage<'a> {
         self.cx.has_pending_prompt() || self.cx.did_prompt_for_new_path()
     }
 
-    /// Files and the database stay as they are at this moment. Whatever the ended app would still
-    /// do is thrown away.
-    async fn end_and_launch(&mut self, crashed: bool) -> Result<(), String> {
-        self.quitting = None;
-        // A project that was about to close may already have left the session. Its text is stored
-        // and comes back with the project.
-        let closing_projects = self
-            .closing
-            .take()
-            .filter(|closing| closing.kind != ClosingKind::Tabs)
-            .map(|closing| {
-                self.tabs()
-                    .into_iter()
-                    .filter(|tab| closing.items.contains(&tab.item) && !tab.roots.is_empty())
-                    .map(|tab| (tab.roots, marks(&tab.text)))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        for tab in &mut self.last_tabs {
-            tab.roots.clear();
-        }
-        let ended_at = self.now();
-        let files = self.files();
-        let database = db::AppDatabase::test_new();
-        let source = self.cx.read(|cx| db::AppDatabase::global(cx).clone());
-        database
-            .0
-            .write(move |destination| source.backup_main(destination))
-            .await
-            .map_err(|error| format!("copying the database: {error:#}"))?;
-
-        let fs = self.app_state.fs.as_fake();
-        fs.clear_buffered_events();
-        while self.asks() {
-            if self.cx.did_prompt_for_new_path() {
-                self.cx.simulate_new_path_selection(|_| None);
-            } else {
-                self.answer_prompt(answers_that_change_nothing);
-            }
-        }
-        for window in workspace_windows(self.cx) {
-            window
-                .update(self.cx, |_, window, _| window.remove_window())
-                .ok();
-        }
-        self.cx.run_until_parked();
-        while self.asks() {
-            if self.cx.did_prompt_for_new_path() {
-                self.cx.simulate_new_path_selection(|_| None);
-            } else {
-                self.answer_prompt(answers_that_change_nothing);
-            }
-            self.cx.run_until_parked();
-        }
-        let files_after = self.files();
-        for path in files_after.keys() {
-            if !files.contains_key(path) {
-                fs.remove_file(path, RemoveOptions::default())
-                    .await
-                    .map_err(|error| error.to_string())?;
-            }
-        }
-        for (path, text) in &files {
-            if files_after.get(path) != Some(text) {
-                if let Some(folder) = path.parent() {
-                    self.app_state
-                        .fs
-                        .create_dir(folder)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                }
-                fs.insert_file(path, text.clone().into_bytes()).await;
-            }
-        }
-        fs.unpause_events_and_flush();
-        self.file_events_are_delayed = false;
-
-        self.cx.update(|cx| {
-            cx.set_global(database);
-            self.app_state.session.update(cx, |app_session, _| {
-                let last_session = app_session.id().to_string();
-                app_session.replace_session_for_test(session::Session::test_with_old_session(
-                    last_session,
-                ));
-            });
-        });
-        crate::restore_or_create_workspace(self.app_state.clone(), &mut self.cx.to_async())
-            .await
-            .map_err(|error| format!("restoring the windows: {error:#}"))?;
-        self.cx.run_until_parked();
-
-        let seen = self.seen_marks();
-        let on_disk = self.marks_on_disk();
-        self.tally.restored += self
-            .alive
-            .keys()
-            .filter(|mark| seen.contains(*mark) && !on_disk.contains(*mark))
-            .count();
-        for stored in self.stored.values_mut() {
-            stored.returns_at_launch = false;
-        }
-        if crashed {
-            let not_stored_yet = self
-                .alive
-                .iter()
-                .filter(|(mark, typed_at)| {
-                    !seen.contains(*mark)
-                        && !self.stored.contains_key(*mark)
-                        && ended_at.duration_since(**typed_at) < STORED_AFTER
-                })
-                .map(|(mark, _)| mark.clone())
-                .collect::<Vec<_>>();
-            self.give_up(Reason::TypedJustBeforeCrash, not_stored_yet);
-        }
-        for (roots, marks) in closing_projects {
-            for mark in marks.difference(&seen) {
-                self.stored.entry(mark.clone()).or_insert_with(|| Stored {
-                    roots: roots.clone(),
-                    returns_at_launch: false,
-                });
-            }
-        }
-        for mark in &seen {
-            self.stored.remove(mark);
-        }
-        self.stored.retain(|_, stored| !stored.roots.is_empty());
-        Ok(())
-    }
-
     fn seen_marks(&self) -> BTreeSet<String> {
         let mut seen = self.marks_on_disk();
         for tab in self.tabs() {
@@ -673,12 +573,7 @@ impl<'a> Usage<'a> {
         let after = self.marks_on_disk();
         let mut kept = after;
         for tab in self.tabs() {
-            let is_unsaved = tab.is_dirty || tab.has_conflict;
-            let was_written = tab
-                .path
-                .as_ref()
-                .is_some_and(|path| before.get(path) == Some(&tab.text));
-            if is_unsaved && !was_written {
+            if tab.is_dirty || tab.has_conflict {
                 kept.extend(marks(&tab.text));
             }
         }
@@ -796,33 +691,48 @@ impl<'a> Usage<'a> {
             .as_ref()
             .map(|closing| closing.items.clone())
             .unwrap_or_default();
+        let active_window = self.cx.read(|cx| cx.active_window());
+        let requires_active_in_pane =
+            detail.is_empty() && !message.contains("contains unsaved edits");
         let is_asked = |tab: &Tab| {
-            let name = tab
-                .path
-                .as_ref()
-                .and_then(|path| path.file_name())
-                .map_or("untitled", |name| name.to_str().unwrap_or_default());
-            let is_named = if message.contains("contains unsaved edits") {
-                match &tab.path {
-                    Some(_) => message.contains(name),
-                    None => message.starts_with("This buffer"),
-                }
-            } else {
-                detail.is_empty() || detail.lines().any(|line| line == name)
-            };
-            tab.is_active_in_pane && (tab.is_dirty || tab.has_conflict) && is_named
+            tab.is_shown
+                && (!requires_active_in_pane || tab.is_active_in_pane)
+                && (tab.is_dirty || tab.has_conflict)
+                && tab_matches_prompt(&message, &detail, tab)
+                && (closing.is_empty() || closing.contains(&tab.item))
         };
         let mut asked = tabs.iter().filter(|tab| is_asked(tab)).collect::<Vec<_>>();
         if asked.iter().any(|tab| tab.is_active) {
             asked.retain(|tab| tab.is_active);
+        } else if active_window.is_some() {
+            let in_active_window = asked
+                .iter()
+                .copied()
+                .filter(|tab| Some(AnyWindowHandle::from(tab.window)) == active_window)
+                .collect::<Vec<_>>();
+            if !in_active_window.is_empty() {
+                asked = in_active_window;
+            }
         }
         let on_disk = self.files();
         match answer {
             "Discard all" => {
-                let discarded = tabs
+                let mut discarded = tabs
                     .iter()
-                    .filter(|tab| closing.contains(&tab.item) && tab.is_dirty)
+                    .filter(|tab| {
+                        closing.contains(&tab.item)
+                            && tab.is_dirty
+                            && tab.is_shown
+                            && (active_window.is_none()
+                                || Some(AnyWindowHandle::from(tab.window)) == active_window)
+                    })
                     .collect::<Vec<_>>();
+                if discarded.is_empty() {
+                    discarded = tabs
+                        .iter()
+                        .filter(|tab| closing.contains(&tab.item) && tab.is_dirty && tab.is_shown)
+                        .collect::<Vec<_>>();
+                }
                 self.give_up_tabs(&tabs, &discarded);
             }
             "Don't Save" | "Close" | "Close Without Saving" => {
@@ -882,25 +792,35 @@ impl<'a> Usage<'a> {
         self.log.push(format!("  name: {}", path.display()));
         // The system asks before it returns the name of an existing file, so its text is replaced
         // on purpose, together with the tab that shows it.
-        let saved = self
-            .tabs()
-            .into_iter()
-            .filter(|tab| tab.is_active)
+        let tabs = self.tabs();
+        let active = tabs.iter().find(|tab| tab.is_active);
+        let mut kept = active
+            .iter()
             .flat_map(|tab| marks(&tab.text))
             .collect::<BTreeSet<_>>();
+        for tab in &tabs {
+            if Some(tab.item) == active.map(|tab| tab.item) {
+                continue;
+            }
+            let same_path = tab.path.as_ref() == Some(&path);
+            let removed_from_active_pane = active.is_some_and(|active| tab.pane == active.pane);
+            if same_path && !removed_from_active_pane && (tab.is_dirty || tab.has_conflict) {
+                kept.extend(marks(&tab.text));
+            }
+        }
         let mut replaced = self
             .files()
             .get(&path)
             .map(|text| marks(text))
             .unwrap_or_default();
-        for tab in self.tabs() {
+        for tab in &tabs {
             if tab.path.as_ref() == Some(&path) {
                 replaced.extend(marks(&tab.text));
             }
         }
         self.give_up(
             Reason::Overwritten,
-            replaced.difference(&saved).cloned().collect::<Vec<_>>(),
+            replaced.difference(&kept).cloned().collect::<Vec<_>>(),
         );
         self.cx.simulate_new_path_selection(|_| Some(path));
     }
@@ -959,7 +879,9 @@ impl<'a> Usage<'a> {
 
     fn open_project(&mut self, window: WindowHandle<MultiWorkspace>, project: usize) {
         self.log.push(format!("  opens {}", PROJECTS[project]));
-        self.start_closing_projects(|tab| tab.window == window && tab.is_shown);
+        self.start_closing_projects(|tab| {
+            tab.window == window && tab.is_shown && tab.roots.is_empty()
+        });
         window
             .update(self.cx, |multi_workspace, window, cx| {
                 multi_workspace.retain_active_workspace(cx);
@@ -1000,6 +922,9 @@ impl<'a> Usage<'a> {
             self.settle(None).await?;
             if !is_other_program && self.asks() {
                 return Ok(());
+            }
+            if !self.asks() && self.quitting.is_none() {
+                self.closing = None;
             }
         }
         let mut step = step;
@@ -1113,12 +1038,22 @@ impl<'a> Usage<'a> {
             Step::ReloadFromDisk => {
                 let tabs = self.tabs();
                 if let Some(tab) = tabs.iter().find(|tab| tab.is_active && tab.path.is_some()) {
-                    let on_disk = self.marks_on_disk();
-                    let gone = marks(&tab.text)
-                        .difference(&on_disk)
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    self.give_up(Reason::ReloadedByUser, gone);
+                    let files = self.files();
+                    if tab
+                        .path
+                        .as_ref()
+                        .is_some_and(|path| files.contains_key(path))
+                    {
+                        let on_disk = files
+                            .values()
+                            .flat_map(|text| marks(text))
+                            .collect::<BTreeSet<_>>();
+                        let gone = marks(&tab.text)
+                            .difference(&on_disk)
+                            .cloned()
+                            .collect::<Vec<_>>();
+                        self.give_up(Reason::ReloadedByUser, gone);
+                    }
                     self.dispatch(editor::actions::ReloadFile);
                 }
             }
@@ -1350,17 +1285,17 @@ impl<'a> Usage<'a> {
             ));
         }
 
-        if self.is_idle {
-            for tab in &tabs {
-                if tab.is_active
-                    && let Some(painted) = &tab.painted_text
-                    && *painted != tab.text
-                {
-                    return Err(format!(
-                        "the screen shows {painted:?}, but the tab has {:?}",
-                        tab.text
-                    ));
-                }
+        if self.is_idle
+            && let Some(tab) = tabs.iter().find(|tab| tab.is_active)
+        {
+            let Some(painted) = &tab.painted_text else {
+                return Err("the active tab was never drawn".to_string());
+            };
+            if *painted != tab.text {
+                return Err(format!(
+                    "the screen shows {painted:?}, but the tab has {:?}",
+                    tab.text
+                ));
             }
         }
 
@@ -1415,51 +1350,6 @@ impl<'a> Usage<'a> {
         }
         projects
     }
-
-    /// Everything that is alive has to outlive some restarts, and what was stored with a closed
-    /// project has to come back with it.
-    async fn finish(&mut self) -> Result<(), String> {
-        self.log.push("the end".into());
-        while self.asks() {
-            if self.cx.did_prompt_for_new_path() {
-                self.cx.simulate_new_path_selection(|_| None);
-            } else {
-                self.answer_prompt(answers_that_change_nothing);
-            }
-            self.settle(None).await?;
-        }
-        self.app_state.fs.as_fake().unpause_events_and_flush();
-        self.file_events_are_delayed = false;
-        for _ in 0..RESTARTS_WITHOUT_LOSS {
-            self.cx.executor().advance_clock(STORED_AFTER);
-            self.settle(None).await?;
-            self.cx.executor().advance_clock(STORED_AFTER);
-            self.settle(None).await?;
-            self.check(false)?;
-            self.log.push("the last restarts".into());
-            self.end_and_launch(true).await?;
-            self.check(false)?;
-        }
-        let closed_projects = self
-            .stored
-            .values()
-            .map(|stored| stored.roots.clone())
-            .collect::<BTreeSet<_>>();
-        for roots in closed_projects {
-            self.log.push(format!("open {roots:?} again"));
-            let app_state = self.app_state.clone();
-            self.cx
-                .update(|cx| open_paths(&roots, app_state, OpenOptions::default(), cx))
-                .await
-                .map_err(|error| format!("opening {roots:?} again: {error:#}"))?;
-            self.settle(None).await?;
-        }
-        self.cx.executor().advance_clock(Duration::from_secs(1));
-        self.settle(None).await?;
-        self.check(true)?;
-        self.tally.alive_at_the_end = self.alive.len();
-        Ok(())
-    }
 }
 
 fn file_path(file: usize) -> PathBuf {
@@ -1488,148 +1378,6 @@ fn answers_that_change_nothing(answers: &'static [&'static str]) -> &'static str
     answers[answers.len() - 1]
 }
 
-struct Failure {
-    message: String,
-    log: Vec<String>,
-}
-
-fn panic_message(payload: Box<dyn Any + Send>) -> String {
-    match payload.downcast::<String>() {
-        Ok(message) => *message,
-        Err(payload) => payload
-            .downcast_ref::<&str>()
-            .map_or_else(|| "a panic".to_string(), |message| message.to_string()),
-    }
-}
-
-fn replay(seed: u64, moves: &[Move]) -> Result<(Tally, Vec<String>), Failure> {
-    let log = std::sync::Mutex::new(Vec::new());
-    let result = panic::catch_unwind(AssertUnwindSafe(|| {
-        let dispatcher = TestDispatcher::new(seed);
-        let mut cx = TestAppContext::build(dispatcher.clone(), None);
-        let executor = cx.foreground_executor().clone();
-        let result = executor.block_test(async {
-            let mut usage = Usage::start(seed, &mut cx).await;
-            let result = async {
-                for Move {
-                    step,
-                    choice,
-                    ticks,
-                } in moves
-                {
-                    usage.perform(*step, *choice).await?;
-                    usage.settle(*ticks).await?;
-                    let waited = matches!(step, Step::Wait(milliseconds) if *milliseconds >= 600);
-                    usage.check(waited && ticks.is_none())?;
-                    *log.lock().expect("no other thread logs") = usage.log.clone();
-                }
-                usage.finish().await?;
-                Ok(usage.tally.clone())
-            }
-            .await;
-            *log.lock().expect("no other thread logs") = usage.log.clone();
-            result
-        });
-        cx.run_until_parked();
-        cx.update(|cx| {
-            cx.background_executor().forbid_parking();
-            cx.quit();
-        });
-        cx.run_until_parked();
-        drop(cx);
-        dispatcher.drain_tasks();
-        result
-    }));
-    let log = log.into_inner().unwrap_or_default();
-    let message = match result {
-        Ok(Ok(tally)) => return Ok((tally, log)),
-        Ok(Err(message)) => message,
-        Err(payload) => {
-            let message = panic_message(payload);
-            let message = message.split("Stack backtrace").next().unwrap_or_default();
-            format!("panicked: {}", message.trim_end())
-        }
-    };
-    Err(Failure { message, log })
-}
-
-/// Leaves out steps as long as the app still fails.
-fn shorten(seed: u64, mut moves: Vec<Move>, mut failure: Failure) -> (Vec<Move>, Failure) {
-    let started = Instant::now();
-    let mut size = moves.len().div_ceil(2);
-    while size > 0 {
-        let mut start = 0;
-        while start < moves.len() {
-            if started.elapsed() > TIME_TO_SHORTEN {
-                return (moves, failure);
-            }
-            let mut fewer = moves.clone();
-            fewer.drain(start..(start + size).min(moves.len()));
-            match replay(seed, &fewer) {
-                Err(shorter) => {
-                    moves = fewer;
-                    failure = shorter;
-                }
-                Ok(_) => start += size,
-            }
-        }
-        size /= 2;
-    }
-    (moves, failure)
-}
-
-fn use_at_random(seed: u64, other_programs: OtherPrograms) -> Result<Tally, String> {
-    let moves = random_moves(seed, STEPS_PER_RUN, other_programs);
-    let failure = match replay(seed, &moves) {
-        Ok((tally, log)) => {
-            eprintln!("{}", log.join("\n"));
-            return Ok(tally);
-        }
-        Err(failure) => failure,
-    };
-    let first_message = failure.message.clone();
-    let (moves, failure) = shorten(seed, moves, failure);
-    Err(format!(
-        "seed {seed}: {}\nWithout shortening: {first_message}\n\nWhat happened:\n{}\n\nSteps:\n{}",
-        failure.message,
-        failure.log.join("\n"),
-        moves
-            .iter()
-            .map(|step| format!("{step:?},"))
-            .collect::<Vec<_>>()
-            .join("\n"),
-    ))
-}
-
-fn use_with_seeds(count: u64, other_programs: OtherPrograms) {
-    let (seeds, _) = gpui::calculate_seeds(count, &[]);
-    use_with(seeds, other_programs);
-}
-
-fn use_with(seeds: impl IntoIterator<Item = u64>, other_programs: OtherPrograms) {
-    let started = Instant::now();
-    let mut tally = Tally::default();
-    let mut failures = Vec::new();
-    let mut finished = 0;
-    for seed in seeds {
-        match use_at_random(seed, other_programs) {
-            Ok(seed_tally) => tally.add(seed_tally),
-            Err(failure) => failures.push(failure),
-        }
-        finished += 1;
-        if !failures.is_empty() && started.elapsed() > TIME_TO_LOOK_FOR_MORE_FAILURES {
-            break;
-        }
-    }
-    let summary = format!("{finished} seeds in {:?}: {tally:#?}", started.elapsed());
-    eprintln!("{summary}");
-    assert!(
-        failures.is_empty(),
-        "{}\n\n{summary}",
-        failures.join("\n\n--------\n\n")
-    );
-}
-
 #[test]
 fn test_random_use_loses_no_edits() {
     use_with_seeds(4, OtherPrograms::None);
@@ -1638,24 +1386,4 @@ fn test_random_use_loses_no_edits() {
 #[test]
 fn test_random_use_next_to_other_programs_loses_no_edits() {
     use_with_seeds(4, OtherPrograms::ChangeFiles);
-}
-
-macro_rules! search {
-    ($($name:ident: $seeds:expr, $other_programs:expr;)*) => {
-        $(
-            #[test]
-            fn $name() {
-                use_with($seeds, $other_programs);
-            }
-        )*
-    };
-}
-
-search! {
-    search_alone_0: 100..106, OtherPrograms::None;
-    search_alone_1: 106..112, OtherPrograms::None;
-    search_with_agent_0: 200..206, OtherPrograms::ChangeFiles;
-    search_with_agent_1: 206..212, OtherPrograms::ChangeFiles;
-    search_with_agent_2: 212..218, OtherPrograms::ChangeFiles;
-    search_with_agent_3: 218..224, OtherPrograms::ChangeFiles;
 }

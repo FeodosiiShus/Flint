@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 9780 lines")
+)]
 use super::*;
 use buffer_diff::{DiffHunkStatus, DiffHunkStatusKind};
 use gpui::{App, Entity, TestAppContext};
@@ -131,6 +135,7 @@ fn test_remote(cx: &mut App) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn test_excerpt_boundaries_and_clipping(cx: &mut App) {
     let buffer_1 = cx.new(|cx| Buffer::local(sample_text(7, 6, 'a'), cx));
     let buffer_2 = cx.new(|cx| Buffer::local(sample_text(7, 6, 'g'), cx));
@@ -1706,6 +1711,7 @@ fn test_multibuffer_anchors(cx: &mut App) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_basic_diff_hunks(cx: &mut TestAppContext) {
     let text = indoc!(
         "
@@ -2226,6 +2232,7 @@ fn test_set_excerpts_for_buffer_ordering(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn test_set_excerpts_for_buffer(cx: &mut TestAppContext) {
     let buf1 = cx.new(|cx| {
         Buffer::local(
@@ -2422,6 +2429,7 @@ fn test_set_excerpts_for_buffer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn test_update_excerpt_ranges_for_path(cx: &mut TestAppContext) {
     let buffer = cx.new(|cx| {
         Buffer::local(
@@ -2930,6 +2938,7 @@ fn test_stale_anchor_after_buffer_removal_and_path_reuse(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_map_excerpt_ranges(cx: &mut TestAppContext) {
     let base_text = indoc!(
         "
@@ -3099,6 +3108,7 @@ async fn test_map_excerpt_ranges(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_diff_hunks_with_multiple_excerpts(cx: &mut TestAppContext) {
     let base_text_1 = indoc!(
         "
@@ -3516,6 +3526,7 @@ impl ReferenceMultibuffer {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn expected_content(
         &self,
         cx: &App,
@@ -4049,6 +4060,7 @@ async fn test_random_set_ranges(cx: &mut TestAppContext, mut rng: StdRng) {
 }
 
 #[gpui::test(iterations = 100)]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_random_multibuffer(cx: &mut TestAppContext, mut rng: StdRng) {
     let operations = env::var("OPERATIONS")
         .map(|i| i.parse().expect("invalid `OPERATIONS` variable"))
@@ -4362,6 +4374,7 @@ fn mutate_excerpt_ranges(
     existing_ranges.sort_by_key(|r| r.start);
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn check_multibuffer(
     multibuffer: &MultiBuffer,
     reference: &ReferenceMultibuffer,
@@ -9720,4 +9733,48 @@ fn extra_two_buffer_path_key_for_buffer_remote_id(cx: &mut App) {
     let remote_id_string = remote_id.to_string();
     assert_eq!(key.sort_prefix, None);
     assert_eq!(key.path, rel_path(remote_id_string.as_str()).into_arc());
+}
+
+#[gpui::test]
+fn excerpt_boundaries_in_range_stop_at_the_end_of_the_range(cx: &mut App) {
+    const BUFFERS: u32 = 200;
+    let multibuffer = cx.new(|_| MultiBuffer::new(Capability::ReadWrite));
+    multibuffer.update(cx, |multibuffer, cx| {
+        for index in 0..BUFFERS {
+            let buffer = cx.new(|cx| Buffer::local("one\ntwo", cx));
+            multibuffer.set_excerpts_for_path(
+                PathKey::sorted(index as u64),
+                buffer,
+                [Point::zero()..Point::new(1, 3)],
+                0,
+                cx,
+            );
+        }
+    });
+    let snapshot = multibuffer.read(cx).snapshot(cx);
+    let rows_in = |range: Range<Point>| {
+        snapshot
+            .excerpt_boundaries_in_range(range)
+            .map(|boundary| boundary.row.0)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rows_in(Point::zero()..snapshot.max_point()),
+        (0..BUFFERS).map(|index| index * 2).collect::<Vec<_>>()
+    );
+
+    for (range, expected) in [
+        (Point::new(0, 0)..Point::new(1, 0), vec![0]),
+        (Point::new(0, 0)..Point::new(2, 0), vec![0]),
+        (Point::new(1, 0)..Point::new(4, 1), vec![2, 4]),
+        (Point::new(101, 0)..Point::new(101, 2), vec![]),
+    ] {
+        VISITED_BOUNDARIES.set(0);
+        assert_eq!(rows_in(range.clone()), expected, "{range:?}");
+        assert!(
+            VISITED_BOUNDARIES.get() <= expected.len() + 2,
+            "looked at {} excerpts for {range:?}",
+            VISITED_BOUNDARIES.get()
+        );
+    }
 }

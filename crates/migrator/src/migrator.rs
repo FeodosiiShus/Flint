@@ -13,6 +13,15 @@
 //! Modifying existing migrations means they will only work for users upgrading from version x-1 to x, but not from x-2 to x, and so on, where x is the latest version.
 //!
 //! You only need to write replacement logic for x-1 to x because you can be certain that, internally, every user will be at x-1, regardless of their on disk state.
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 5092 lines")
+)]
 
 use anyhow::{Context as _, Result};
 use settings_json::{infer_json_indent_size, parse_json_with_comments, update_value_in_json_text};
@@ -68,6 +77,7 @@ fn migrate(text: &str, patterns: MigrationPatterns, query: &Query) -> Result<Opt
 
 /// Runs the provided migrations on the given text.
 /// Will automatically return `Ok(None)` if there's no content to migrate.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_migrations(text: &str, migrations: &[MigrationType]) -> Result<Option<String>> {
     if text.is_empty() {
         return Ok(None);
@@ -381,6 +391,7 @@ define_query!(
 );
 
 // custom query
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 static EDIT_PREDICTION_SETTINGS_MIGRATION_QUERY: LazyLock<Query> = LazyLock::new(|| {
     Query::new(
         &tree_sitter_json::LANGUAGE.into(),
@@ -1419,6 +1430,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_flatten_code_action_formatters_array_with_format_on_save_and_multiple_languages() {
         assert_migrate_with_migrations(
             &[MigrationType::Json(
@@ -2450,6 +2462,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_migrate_experimental_sweep_mercury() {
         assert_migrate_with_migrations(
             &[MigrationType::Json(
@@ -2672,6 +2685,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_migrate_always_allow_tool_actions_to_default() {
         // No agent settings - no change
         assert_migrate_with_migrations(

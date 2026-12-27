@@ -100,6 +100,10 @@
 //! 	1 Renamed(README.md, readme.md)
 //! 	2 Restored(ProjectPath)
 //!     2 +++cursor+++
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1039 lines")
+)]
 
 //!
 //! create A;                                                      A
@@ -478,11 +482,19 @@ impl Inner {
                 }
                 UndoMessage::Undo => {
                     let res = self.undo(&mut cx).await;
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = self.panel.update(&mut cx, |_, cx| cx.notify());
                     res
                 }
                 UndoMessage::Redo => {
                     let res = self.redo(&mut cx).await;
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = self.panel.update(&mut cx, |_, cx| cx.notify());
                     res
                 }

@@ -121,6 +121,10 @@ impl MetalAtlasTextures {
         texture.allocate(size)
     }
 
+    #[cfg_attr(
+        target_os = "macos",
+        expect(clippy::unwrap_used, reason = "Has to return an error")
+    )]
     fn push_texture(
         &mut self,
         min_size: Size<DevicePixels>,

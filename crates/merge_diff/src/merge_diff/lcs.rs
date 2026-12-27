@@ -88,6 +88,7 @@ impl<'a> Myers<'a> {
         self.run(0, count1, 0, count2, threshold.min(count1 + count2), throw)
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn run(
         &mut self,
         old_start: i64,

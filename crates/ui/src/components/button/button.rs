@@ -2,11 +2,10 @@ use crate::component_prelude::*;
 use gpui::{AnyElement, AnyView, DefiniteLength};
 use ui_macros::RegisterComponent;
 
-use crate::traits::animation_ext::CommonAnimationExt;
 use crate::{ButtonCommon, ButtonLike, ButtonSize, ButtonStyle, Icon, Label};
 use crate::{
     ButtonMetrics, Color, DynamicSpacing, ElevationIndex, KeyBinding, KeybindingPosition,
-    TintColor, prelude::*, ui_density,
+    SPINNER_SIZE, Spinner, prelude::*, ui_density,
 };
 
 /// An element that creates a button with a label and optional icons.
@@ -90,11 +89,21 @@ pub struct Button {
     key_binding_position: KeybindingPosition,
     alpha: Option<f32>,
     truncate: bool,
+    natural_width: bool,
     loading: bool,
     spread_content: bool,
+    leading: Option<AnyElement>,
+    icon_gap: Option<Pixels>,
 }
 
 impl Button {
+    /// Between the label and the icons beside it, where the design leaves more room than the
+    /// size of the button gives.
+    pub fn icon_gap(mut self, gap: Pixels) -> Self {
+        self.icon_gap = Some(gap);
+        self
+    }
+
     /// Creates a new [`Button`] with a specified identifier and label.
     ///
     /// This is the primary constructor for a [`Button`] component. It initializes
@@ -115,8 +124,11 @@ impl Button {
             key_binding_position: KeybindingPosition::default(),
             alpha: None,
             truncate: false,
+            natural_width: false,
             loading: false,
             spread_content: false,
+            leading: None,
+            icon_gap: None,
         }
     }
 
@@ -237,10 +249,15 @@ impl Button {
         self
     }
 
-    /// Displays a rotating loading spinner in place of the `start_icon`.
-    ///
-    /// When `loading` is `true`, any `start_icon` is ignored. and a rotating
-    /// loading spinner is shown instead.
+    /// As wide as its text and padding, without the least width of a form button: for a plain
+    /// word beside other buttons, which that width would set apart from them.
+    pub fn natural_width(mut self) -> Self {
+        self.natural_width = true;
+        self
+    }
+
+    /// Shows a [`Spinner`] in place of the `start_icon`, or of the label if there is no icon. The
+    /// button keeps its width, and its label stays its name for screen readers.
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
         self
@@ -248,6 +265,11 @@ impl Button {
 
     pub fn chrome_region(mut self, region: crate::ChromeRegion) -> Self {
         self.base = self.base.chrome_region(region);
+        self
+    }
+
+    pub(crate) fn leading(mut self, element: Option<AnyElement>) -> Self {
+        self.leading = element;
         self
     }
 
@@ -263,11 +285,6 @@ impl Button {
 
     pub fn corner_radius(mut self, radius: Pixels) -> Self {
         self.base = self.base.corner_radius(radius);
-        self
-    }
-
-    pub fn focus_ring(mut self) -> Self {
-        self.base = self.base.focus_ring();
         self
     }
 }
@@ -482,56 +499,77 @@ impl RenderOnce for Button {
 
         let label_color = if is_disabled {
             Color::Disabled
-        } else if is_selected {
-            self.selected_label_color.unwrap_or(Color::Selected)
+        } else if is_selected && let Some(color) = self.selected_label_color {
+            color
         } else {
-            self.label_color.unwrap_or_default()
+            self.label_color.unwrap_or_else(|| {
+                let style = self
+                    .base
+                    .selected_style
+                    .filter(|_| is_selected)
+                    .unwrap_or(self.base.style);
+                style.text_color(cx)
+            })
         };
         let loading_icon_id = (self.base.id().clone(), "loading");
         let chrome_region = self.base.chrome_region;
         let loading_icon_size = match chrome_region {
-            Some(region) => crate::chrome_icon_size(region, IconSize::Small, cx),
-            None => IconSize::Small,
+            Some(region) => crate::chrome_icon_size(region, SPINNER_SIZE, cx),
+            None => SPINNER_SIZE,
         };
         if let Some(region) = chrome_region {
             self.start_icon = scale_icon(self.start_icon, region, cx);
             self.end_icon = scale_icon(self.end_icon, region, cx);
         }
 
+        let replaced_icon_width = self.start_icon.as_ref().map(Icon::size_rems);
+
         let metrics = ButtonMetrics::for_size(self.base.size, ui_density(cx));
-        let icon_gap = match metrics.icon_gap {
+        let icon_gap = match self.icon_gap.or(metrics.icon_gap) {
             Some(gap) => DefiniteLength::from(gap),
             None => DefiniteLength::from(DynamicSpacing::Base04.rems(cx)),
         };
-        if let Some(minimum_width) = metrics.minimum_width {
-            self.base.base = self.base.base.min_w(minimum_width);
+        if let Some(minimum_width) = metrics.minimum_width.filter(|_| !self.natural_width) {
+            self.base.base = self.base.base.min_w(minimum_width).justify_center();
         }
+
+        let spinner = self.loading.then(|| {
+            Spinner::new(loading_icon_id)
+                .size(loading_icon_size)
+                .color(label_color)
+        });
+        let (spinner_as_icon, spinner_as_label) = match replaced_icon_width {
+            Some(width) => (spinner.map(|spinner| (width, spinner)), None),
+            None => (None, spinner),
+        };
+        let label = Label::new(label)
+            .color(label_color)
+            .size(self.label_size.unwrap_or_default())
+            .when_some(self.alpha, |this, alpha| this.alpha(alpha))
+            .when(self.truncate, |this| this.truncate());
 
         self.base.child(
             h_flex()
                 .when(self.truncate, |this| this.min_w_0().overflow_hidden())
                 .gap(icon_gap)
                 .when(self.spread_content, |this| this.w_full().justify_between())
-                .when_else(
-                    self.loading,
-                    |this| {
-                        this.child(
-                            Icon::new(IconName::LoadCircle)
-                                .size(loading_icon_size)
-                                .color(Color::Muted)
-                                .with_keyed_rotate_animation(loading_icon_id, 2),
-                        )
-                    },
-                    |this| {
-                        this.when_some(self.start_icon, |this, icon| {
-                            this.child(if is_disabled {
-                                icon.color(Color::Disabled)
-                            } else {
-                                icon
-                            })
-                        })
-                    },
-                )
+                .map(|this| match spinner_as_icon {
+                    Some((width, spinner)) => this.child(
+                        h_flex()
+                            .flex_none()
+                            .justify_center()
+                            .w(width)
+                            .child(spinner),
+                    ),
+                    None => this.children(self.start_icon.map(|icon| {
+                        if is_disabled {
+                            icon.color(Color::Disabled)
+                        } else {
+                            icon
+                        }
+                    })),
+                })
+                .children(self.leading)
                 .child(
                     h_flex()
                         .when(self.truncate, |this| this.min_w_0().overflow_hidden())
@@ -541,13 +579,10 @@ impl RenderOnce for Button {
                         )
                         .gap(DynamicSpacing::Base06.rems(cx))
                         .justify_between()
-                        .child(
-                            Label::new(label)
-                                .color(label_color)
-                                .size(self.label_size.unwrap_or_default())
-                                .when_some(self.alpha, |this, alpha| this.alpha(alpha))
-                                .when(self.truncate, |this| this.truncate()),
-                        )
+                        .child(match spinner_as_label {
+                            Some(spinner) => spinner_over_label(spinner, label),
+                            None => label.into_any_element(),
+                        })
                         .children(self.key_binding),
                 )
                 .when_some(self.end_icon, |this, icon| {
@@ -559,6 +594,22 @@ impl RenderOnce for Button {
                 }),
         )
     }
+}
+
+/// The label isn't painted but keeps its room, so the button keeps its width.
+fn spinner_over_label(spinner: Spinner, label: Label) -> AnyElement {
+    div()
+        .relative()
+        .min_w_0()
+        .child(div().min_w_0().invisible().child(label))
+        .child(
+            h_flex()
+                .absolute()
+                .inset_0()
+                .justify_center()
+                .child(spinner),
+        )
+        .into_any_element()
 }
 
 fn scale_icon(icon: Option<Icon>, region: crate::ChromeRegion, cx: &App) -> Option<Icon> {
@@ -582,127 +633,127 @@ impl Component for Button {
     }
 
     fn description() -> &'static str {
-        "A button triggers an event or action."
+        "Triggers an action. Its style says what the action means, its size where it stands."
     }
 
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
+        let states = |style: ButtonStyle, name: &'static str| {
+            let button = move |state: &'static str| {
+                Button::new(example_id(name, state), name)
+                    .style(style)
+                    .size(ButtonSize::Medium)
+                    .tab_index(0isize)
+            };
+            let example =
+                move |state: &'static str| single_example(state, button(state).into_any_element());
+            vec![
+                example("Rest"),
+                example("Mouse over it").state(ExampleState::Hovered),
+                example("Pressed").state(ExampleState::Pressed),
+                example("Keyboard focus").state(ExampleState::Focused),
+                single_example(
+                    "Can't be used",
+                    button("Can't be used").disabled(true).into_any_element(),
+                ),
+            ]
+        };
+        let toolbar = |id: &'static str| Button::new(id, "Fetch");
+
         v_flex()
-            .gap_6()
-            .children(vec![
+            .child(
+                example_group_with_title("Primary", states(ButtonStyle::Primary, "Commit"))
+                    .description("The main action, one per dialog or card. 28 px high."),
+            )
+            .child(
                 example_group_with_title(
-                    "Button Styles",
+                    "Secondary",
+                    states(ButtonStyle::Secondary, "Always allow"),
+                )
+                .description("Other actions beside it."),
+            )
+            .child(
+                example_group_with_title("Danger", states(ButtonStyle::Danger, "Delete branch"))
+                    .description("Deletes or discards something for good."),
+            )
+            .child(
+                example_group_with_title("Ghost", states(ButtonStyle::Ghost, "Cancel"))
+                    .description("Everything else. No fill until the mouse is over it."),
+            )
+            .child(
+                example_group_with_title(
+                    "In a toolbar or a row",
                     vec![
+                        single_example("Rest", toolbar("rest").into_any_element()),
+                        single_example("Mouse over it", toolbar("hovered").into_any_element())
+                            .state(ExampleState::Hovered),
+                        single_example("Pressed", toolbar("pressed").into_any_element())
+                            .state(ExampleState::Pressed),
                         single_example(
-                            "Default",
-                            Button::new("default", "Default").into_any_element(),
+                            "Keyboard focus",
+                            toolbar("focused").tab_index(0isize).into_any_element(),
+                        )
+                        .state(ExampleState::Focused),
+                        single_example(
+                            "Its menu is open",
+                            toolbar("open").toggle_state(true).into_any_element(),
                         ),
                         single_example(
-                            "Filled",
-                            Button::new("filled", "Filled")
-                                .style(ButtonStyle::Filled)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Subtle",
-                            Button::new("outline", "Subtle")
-                                .style(ButtonStyle::Subtle)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Tinted",
-                            Button::new("tinted_accent_style", "Accent")
-                                .style(ButtonStyle::Tinted(TintColor::Accent))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Transparent",
-                            Button::new("transparent", "Transparent")
-                                .style(ButtonStyle::Transparent)
-                                .into_any_element(),
+                            "Can't be used",
+                            toolbar("disabled").disabled(true).into_any_element(),
                         ),
                     ],
-                ),
-                example_group_with_title(
-                    "Tint Styles",
-                    vec![
-                        single_example(
-                            "Accent",
-                            Button::new("tinted_accent", "Accent")
-                                .style(ButtonStyle::Tinted(TintColor::Accent))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Error",
-                            Button::new("tinted_negative", "Error")
-                                .style(ButtonStyle::Tinted(TintColor::Error))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Warning",
-                            Button::new("tinted_warning", "Warning")
-                                .style(ButtonStyle::Tinted(TintColor::Warning))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Success",
-                            Button::new("tinted_positive", "Success")
-                                .style(ButtonStyle::Tinted(TintColor::Success))
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-                example_group_with_title(
-                    "Special States",
-                    vec![
-                        single_example(
-                            "Default",
-                            Button::new("default_state", "Default").into_any_element(),
-                        ),
-                        single_example(
-                            "Disabled",
-                            Button::new("disabled", "Disabled")
-                                .disabled(true)
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Selected",
-                            Button::new("selected", "Selected")
-                                .toggle_state(true)
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-                example_group_with_title(
-                    "Buttons with Icons",
-                    vec![
-                        single_example(
-                            "Start Icon",
-                            Button::new("icon_start", "Start Icon")
-                                .start_icon(Icon::new(IconName::Check))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "End Icon",
-                            Button::new("icon_end", "End Icon")
-                                .end_icon(Icon::new(IconName::Check))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Both Icons",
-                            Button::new("both_icons", "Both Icons")
-                                .start_icon(Icon::new(IconName::Check))
-                                .end_icon(Icon::new(IconName::ChevronDown))
-                                .into_any_element(),
-                        ),
-                        single_example(
-                            "Icon Color",
-                            Button::new("icon_color", "Icon Color")
-                                .start_icon(Icon::new(IconName::Check).color(Color::Accent))
-                                .into_any_element(),
-                        ),
-                    ],
-                ),
-            ])
+                )
+                .description("22 px high. The default size."),
+            )
+            .child(example_group_with_title(
+                "With icons and keys",
+                vec![
+                    single_example(
+                        "Icon",
+                        Button::new("icon", "Pull")
+                            .style(ButtonStyle::Secondary)
+                            .size(ButtonSize::Medium)
+                            .start_icon(Icon::new(IconName::ArrowDown))
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "Opens a menu",
+                        Button::new("menu", "main")
+                            .end_icon(
+                                Icon::new(IconName::ChevronDown)
+                                    .size(IconSize::Small)
+                                    .color(Color::Muted),
+                            )
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "Works, with an icon",
+                        Button::new("loading-icon", "Pull")
+                            .style(ButtonStyle::Secondary)
+                            .size(ButtonSize::Medium)
+                            .start_icon(Icon::new(IconName::ArrowDown))
+                            .loading(true)
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "Works, without an icon",
+                        Button::new("loading", "Pushing")
+                            .style(ButtonStyle::Primary)
+                            .size(ButtonSize::Medium)
+                            .loading(true)
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "Full width",
+                        Button::new("wide", "Create branch")
+                            .style(ButtonStyle::Primary)
+                            .size(ButtonSize::Medium)
+                            .full_width()
+                            .into_any_element(),
+                    )
+                    .width(px(200.)),
+                ],
+            ))
             .into_any_element()
     }
 }

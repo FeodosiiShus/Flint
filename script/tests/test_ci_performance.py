@@ -155,6 +155,118 @@ class MeasureTest(PerformanceTest):
         self.assertIn("::error::", output)
 
 
+class BuildTest(PerformanceTest):
+    def program_file(self, name):
+        path = self.directory / "target" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"#!/usr/bin/env bash\necho {name}\n")
+        path.chmod(0o755)
+        return path
+
+    def run_build(self, programs, messages):
+        commands = []
+
+        def run(command, **options):
+            commands.append(command)
+            return subprocess.CompletedProcess(
+                command, 0, "\n".join(json.dumps(message) for message in messages).encode()
+            )
+
+        with mock.patch.object(ci_performance.subprocess, "run", side_effect=run):
+            status, output = self.run_script("build", self.directory / "head", "--programs", *programs)
+        self.assertEqual(status, 0, output)
+        self.assertEqual(len(commands), 1)
+        return commands[0]
+
+    def test_all_programs_are_built_with_one_cargo_command(self):
+        files = {name: self.program_file(name) for name in ci_performance.PROGRAMS}
+        messages = [
+            {
+                "reason": "compiler-artifact",
+                "target": {"name": name},
+                "executable": str(files[name]),
+            }
+            for name in ci_performance.PROGRAMS
+        ]
+        command = self.run_build(list(ci_performance.PROGRAMS), messages)
+        self.assertEqual(
+            command,
+            [
+                "cargo",
+                "build",
+                "--locked",
+                "--package",
+                "performance_checks",
+                "--features",
+                "bench-support",
+                "--profile",
+                "release-fast",
+                "--bench",
+                "foreground",
+                "--test",
+                "memory",
+                "--test",
+                "frames",
+                "--message-format=json-render-diagnostics",
+            ],
+        )
+        for name, target in (
+            ("foreground", self.directory / "head"),
+            ("memory", self.directory / "memory"),
+            ("frames", self.directory / "frames"),
+        ):
+            self.assertEqual(target.read_text(), files[name].read_text())
+            self.assertTrue(os.access(target, os.X_OK))
+
+    def test_the_default_builds_only_the_benchmark(self):
+        foreground = self.program_file("foreground")
+        command = self.run_build(
+            ["foreground"],
+            [
+                {
+                    "reason": "compiler-artifact",
+                    "target": {"name": "foreground"},
+                    "executable": str(foreground),
+                }
+            ],
+        )
+        self.assertEqual(command.count("--bench"), 1)
+        self.assertNotIn("--test", command)
+        self.assertTrue((self.directory / "head").exists())
+        self.assertFalse((self.directory / "memory").exists())
+
+
+class RunTest(PerformanceTest):
+    def test_a_program_runs_in_the_package_with_the_manifest_path(self):
+        result = self.directory / "result"
+        program = self.program(
+            f'printf "%s\\n%s\\n" "$PWD" "$CARGO_MANIFEST_DIR" > "{result}"'
+        )
+        status, _ = self.run_script("run", program)
+        self.assertEqual(status, 0)
+        package = ci_performance.REPOSITORY_ROOT / "crates" / "performance_checks"
+        self.assertEqual(result.read_text().splitlines(), [str(package), str(package)])
+
+    def test_a_failing_program_fails_the_step(self):
+        status, _ = self.run_script("run", self.program("exit 3"))
+        self.assertEqual(status, 3)
+
+
+class RunnerVersionTest(unittest.TestCase):
+    def test_the_version_comes_from_cargo_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Cargo.lock").write_text(
+                'version = 4\n\n[[package]]\nname = "gungraun"\nversion = "0.20.2"\n'
+            )
+            output = io.StringIO()
+            with mock.patch.object(ci_performance, "REPOSITORY_ROOT", root):
+                with contextlib.redirect_stdout(output):
+                    status = ci_performance.main(["runner-version"])
+        self.assertEqual(status, 0)
+        self.assertEqual(output.getvalue().strip(), "0.20.2")
+
+
 class FindTest(PerformanceTest):
     def artifact(self, identifier, created_at, expired=False, head_repository=1):
         return {
@@ -201,9 +313,87 @@ class FindTest(PerformanceTest):
     def test_missing_numbers_are_measured_again(self):
         self.assertIn("found=false", self.find([])[0])
 
+    def test_numbers_of_all_parts_are_used_when_the_part_has_none(self):
+        searches = []
+
+        def github(path):
+            if path.endswith("/zip"):
+                content = io.BytesIO()
+                with zipfile.ZipFile(content, "w") as archive:
+                    archive.writestr(f"{NUMBERS}.out.base@measured", "old")
+                return content.getvalue()
+            searches.append(path.partition("name=")[2].partition("&")[0])
+            usable = [self.artifact(1, "2026-01-01T00:00:00Z")] if searches[-1] == "all" else []
+            return json.dumps({"artifacts": usable}).encode()
+
+        numbers = self.directory / "numbers"
+        with mock.patch.object(ci_performance, "github", github):
+            _, output = self.run_script("find", "part", "all", "other", "--numbers", numbers)
+        self.assertEqual(searches, ["part", "all"])
+        self.assertIn("found=true", output)
+
     def test_a_failed_download_measures_again_instead_of_failing(self):
         output, _, _ = self.find([self.artifact(1, "2026-01-01T00:00:00Z")], downloadable=False)
         self.assertIn("found=false", output)
+
+
+class WaitTest(PerformanceTest):
+    """Numbers that "Measure main" is taking right now are waited for, not measured a second time."""
+
+    def find(self, job_states, found_after):
+        """`job_states` is what each look at the measuring jobs sees, `found_after` the number of
+        searches for the numbers that find nothing."""
+        states = iter(job_states)
+        searches = []
+
+        def github(path):
+            if path.endswith("/zip"):
+                content = io.BytesIO()
+                with zipfile.ZipFile(content, "w") as archive:
+                    archive.writestr(f"{NUMBERS}.out.base@measured", "old")
+                return content.getvalue()
+            if "measure-main.yml/runs" in path:
+                return json.dumps({"workflow_runs": [{"id": 5}]}).encode()
+            if "/jobs" in path:
+                name, status = next(states, ("Measure aaa", "in_progress"))
+                return json.dumps({"jobs": [{"name": name, "status": status}]}).encode()
+            searches.append(path)
+            usable = {
+                "id": 1,
+                "created_at": "2026-01-01T00:00:00Z",
+                "expired": False,
+                "workflow_run": {"repository_id": 1, "head_repository_id": 1},
+            }
+            return json.dumps({"artifacts": [usable] if len(searches) > found_after else []}).encode()
+
+        clock = iter(range(0, 100000, 60))
+        with mock.patch.object(ci_performance, "github", github):
+            with mock.patch.object(ci_performance.time, "sleep") as sleep:
+                with mock.patch.object(ci_performance.time, "monotonic", lambda: next(clock)):
+                    status, output = self.run_script(
+                        "find", "performance-key", "--numbers", self.directory / "numbers",
+                        "--wait-for", "aaa",
+                    )  # fmt: skip
+        self.assertEqual(status, 0)
+        return output, sleep.call_count
+
+    def test_a_running_measurement_of_the_same_code_is_waited_for(self):
+        running = ("Measure aaa", "in_progress")
+        output, waited = self.find([running, running, ("Measure aaa", "completed")], found_after=1)
+        self.assertIn("found=true", output)
+        self.assertEqual(waited, 2)
+
+    def test_another_code_or_a_job_without_a_runner_is_not_waited_for(self):
+        for state in (("Measure bbb", "in_progress"), ("Measure aaa", "queued")):
+            with self.subTest(state):
+                output, waited = self.find([state], found_after=9)
+                self.assertIn("found=false", output)
+                self.assertEqual(waited, 0)
+
+    def test_waiting_has_a_limit(self):
+        output, waited = self.find([], found_after=9)
+        self.assertIn("found=false", output)
+        self.assertLess(waited, 20)
 
 
 class CheckComparisonTest(PerformanceTest):

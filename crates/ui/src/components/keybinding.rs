@@ -1,8 +1,12 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1058 lines")
+)]
 use std::rc::Rc;
 
 use crate::PlatformStyle;
 use crate::utils::capitalize;
-use crate::{COMPONENT_CORNER_RADII, Icon, IconName, IconSize, h_flex, prelude::*};
+use crate::{GLASS_RADIUS_XSMALL, Icon, IconName, IconSize, h_flex, prelude::*};
 use gpui::{
     Action, AnyElement, App, FocusHandle, Global, IntoElement, KeybindingKeystroke, Keystroke,
     Modifiers, Window, relative,
@@ -54,6 +58,7 @@ pub struct KeyBinding {
     vim_mode: bool,
     /// Indicates whether the keybinding is currently disabled.
     disabled: bool,
+    joins_repeated_keys: bool,
 }
 
 /// Controls how a [`KeyBinding`] is presented.
@@ -134,6 +139,7 @@ impl KeyBinding {
             vim_mode: KeyBinding::is_vim_mode(cx),
             platform_style: PlatformStyle::platform(),
             disabled: false,
+            joins_repeated_keys: false,
         }
     }
 
@@ -146,12 +152,20 @@ impl KeyBinding {
             vim_mode,
             platform_style: PlatformStyle::platform(),
             disabled: false,
+            joins_repeated_keys: false,
         }
     }
 
     /// Sets the [`PlatformStyle`] for this [`KeyBinding`].
     pub fn platform_style(mut self, platform_style: PlatformStyle) -> Self {
         self.platform_style = platform_style;
+        self
+    }
+
+    /// Leaves no room between the keystrokes of a binding that repeats one key, such as Double
+    /// Shift. Different keystrokes stay apart.
+    pub fn join_repeated_keys(mut self) -> Self {
+        self.joins_repeated_keys = true;
         self
     }
 
@@ -277,19 +291,23 @@ impl RenderOnce for KeyBinding {
                             .join(" ")
                     )
                 })
-                .gap(DynamicSpacing::Base04.rems(cx))
+                .when(
+                    !(self.joins_repeated_keys
+                        && keystrokes.windows(2).all(|pair| pair[0] == pair[1])),
+                    |this| this.gap(DynamicSpacing::Base04.rems(cx)),
+                )
                 .flex_none()
                 .children(keystrokes.iter().map(|keystroke| {
                     h_flex()
                         .flex_none()
                         .when(self.style == KeyBindingStyle::Default, |this| this.py_0p5())
-                        .rounded(COMPONENT_CORNER_RADII.button)
+                        .rounded(GLASS_RADIUS_XSMALL)
                         .text_color(color.unwrap_or(Color::Muted).color(cx))
                         .children(render_keybinding_keystroke_with_style(
                             keystroke,
                             color,
                             self.size,
-                            PlatformStyle::platform(),
+                            self.platform_style,
                             self.vim_mode,
                             self.style,
                         ))

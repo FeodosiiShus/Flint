@@ -4,6 +4,10 @@
 //!
 //! The core of this module is the [`InlayMap`] struct, which maintains a vec of [`Inlay`]s, and
 //! [`InlaySnapshot`], which holds a sum tree of [`Transform`]s.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2647 lines")
+)]
 
 use crate::{
     ChunkRenderer, HighlightStyles,
@@ -268,6 +272,8 @@ impl<'a> Iterator for InlayChunks<'a> {
     type Item = InlayChunk<'a>;
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn next(&mut self) -> Option<Self::Item> {
         if self.output_offset == self.max_output_offset {
             return None;
@@ -489,6 +495,7 @@ impl Iterator for InlayBufferRows<'_> {
     type Item = RowInfo;
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn next(&mut self) -> Option<Self::Item> {
         let buffer_row = if self.inlay_row == 0 {
             self.buffer_rows.next().unwrap()
@@ -753,6 +760,7 @@ impl InlayMap {
 
     #[cfg(test)]
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn randomly_mutate(
         &mut self,
         next_inlay_id: &mut usize,
@@ -1400,6 +1408,7 @@ impl BufferOffsetToInlayPointCursor<'_> {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn push_isomorphic(sum_tree: &mut SumTree<Transform>, summary: MBTextSummary) {
     if summary.len == MultiBufferOffset(0) {
         return;
@@ -1548,6 +1557,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_basic_inlays(cx: &mut App) {
         let buffer = MultiBuffer::build_simple("abcdefghi", cx);
         let buffer_edits = buffer.update(cx, |buffer, _| buffer.subscribe());
@@ -1915,6 +1925,7 @@ mod tests {
     }
 
     #[gpui::test(iterations = 100)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_random_inlays(cx: &mut App, mut rng: StdRng) {
         init_test(cx);
 

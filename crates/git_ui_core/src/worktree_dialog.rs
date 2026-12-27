@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 6719 lines")
+)]
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -32,11 +36,13 @@ use util::paths::{PathExt as _, PathStyle};
 use workspace::{ModalView, Workspace, dock::DockPosition};
 use zed_actions::NewWorktreeBranchTarget;
 
+use self::refs_state::RefsState;
 use crate::notifications::show_error_toast;
 use crate::worktree_service::RemoteBranchName;
 
 #[cfg(test)]
 mod deep_tests;
+mod refs_state;
 
 actions!(
     git,
@@ -914,26 +920,6 @@ enum FormField {
     BranchList,
     Folder,
     Location,
-}
-
-#[derive(Debug)]
-enum RefsState {
-    NoRepository,
-    Loading,
-    Loaded(Arc<LoadedRefs>),
-    Failed(SharedString),
-}
-
-impl RefsState {
-    /// The refs, or why the form cannot ask for a worktree before they are read.
-    fn loaded(&self) -> Result<&Arc<LoadedRefs>, String> {
-        match self {
-            RefsState::Loaded(refs) => Ok(refs),
-            RefsState::Loading => Err("Loading branches…".to_string()),
-            RefsState::Failed(error) => Err(format!("Cannot read the branches: {error}")),
-            RefsState::NoRepository => Err("Choose a repository".to_string()),
-        }
-    }
 }
 
 /// The fields of a new worktree: repository, branch, folder and location. Hosts give it a surface
@@ -5470,16 +5456,10 @@ mod tests {
                 taken.display()
             )))
             .expect("the receiver waits");
-        let fs_for_rollback: Arc<dyn Fs> = fs.clone();
         let task = workspace.update_in(cx, |_, window, cx| {
             let creation = vec![(repository.clone(), taken.clone(), receiver)];
             cx.spawn_in(window, async move |_, cx| {
-                crate::worktree_service::await_and_rollback_on_failure(
-                    creation,
-                    fs_for_rollback,
-                    cx,
-                )
-                .await
+                crate::worktree_service::await_and_rollback_on_failure(creation, cx).await
             })
         });
         cx.run_until_parked();

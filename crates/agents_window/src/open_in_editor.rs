@@ -4,16 +4,22 @@
 //! The agents window and the editor the user came from share one place on screen: showing one
 //! hides the other.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use gpui::{AnyWindowHandle, App, Task, Window, WindowHandle};
+use fs::Fs;
+use gpui::{
+    AnyWindowHandle, App, AsyncWindowContext, PromptLevel, Task, TaskExt as _, Window, WindowHandle,
+};
 use workspace::{
     AppState, MultiWorkspace, OpenOptions, OpenResult, invalid_item_view::InvalidItemView,
     notifications::DetachAndPromptErr as _,
 };
 
 use crate::agents_window_handle;
+
+pub(crate) const FILE_IS_MISSING: &str = "This file does not exist.";
+pub(crate) const FOLDER_IS_MISSING: &str = "This folder does not exist.";
 
 /// Shows `editor_window` instead of the agents window.
 pub(crate) fn show_editor_window(editor_window: &Window, agents_window: AnyWindowHandle, cx: &App) {
@@ -27,6 +33,50 @@ pub(crate) fn show_editor_window(editor_window: &Window, agents_window: AnyWindo
 pub(crate) fn show_in_editor(path: PathBuf, window: &Window, cx: &mut App) {
     let message = format!("Could not open {} in the editor", path.display());
     open_paths(vec![path], true, cx).detach_and_prompt_err(&message, window, cx, |_, _, _| None);
+}
+
+/// Like [`show_in_editor`], for a file that may be gone.
+pub(crate) fn show_file_in_editor(path: PathBuf, window: &Window, cx: &mut App) {
+    show_existing_in_editor(path, FILE_IS_MISSING, window, cx);
+}
+
+/// Like [`show_in_editor`], for a folder that may be gone.
+pub(crate) fn show_folder_in_editor(path: PathBuf, window: &Window, cx: &mut App) {
+    show_existing_in_editor(path, FOLDER_IS_MISSING, window, cx);
+}
+
+/// The editor opens an empty document in the place of what is missing, and saving that would
+/// bring the file back.
+fn show_existing_in_editor(path: PathBuf, missing: &'static str, window: &Window, cx: &mut App) {
+    let Some(app_state) = AppState::try_global(cx) else {
+        return show_in_editor(path, window, cx);
+    };
+    window
+        .spawn(cx, async move |cx| {
+            if !is_on_disk(app_state.fs.as_ref(), &path, missing, cx).await {
+                return anyhow::Ok(());
+            }
+            cx.update(|window, cx| show_in_editor(path, window, cx))
+        })
+        .detach_and_log_err(cx);
+}
+
+/// Whether `path` is on disk. If it isn't, the window says `missing`.
+pub(crate) async fn is_on_disk(
+    fs: &dyn Fs,
+    path: &Path,
+    missing: &str,
+    cx: &mut AsyncWindowContext,
+) -> bool {
+    // What can't be looked at is left to whoever opens it, who can say why.
+    if !matches!(fs.metadata(path).await, Ok(None)) {
+        return true;
+    }
+    let detail = path.to_string_lossy().into_owned();
+    cx.prompt(PromptLevel::Warning, missing, Some(&detail), &["OK"])
+        .await
+        .ok();
+    false
 }
 
 /// Opens `paths` like [`show_in_editor`], but changes nothing on screen: for files an agent opens

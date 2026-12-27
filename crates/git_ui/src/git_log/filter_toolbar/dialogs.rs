@@ -8,7 +8,7 @@ use project::git_store::Repository;
 use time::{Date, Month, OffsetDateTime, UtcOffset};
 use ui::{
     Checkbox, DIALOG_METRICS, DialogButton, DialogWidth, Modal, ModalFooter, ModalHeader,
-    ToggleState, prelude::*,
+    SurfaceMotion, ToggleState, prelude::*,
 };
 use util::ResultExt as _;
 use workspace::ModalView;
@@ -197,7 +197,7 @@ impl Render for ValuesPopup {
             )
         });
         let colors = cx.theme().colors();
-        v_flex()
+        let popup = v_flex()
             .key_context(VALUES_KEY_CONTEXT)
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::finish))
@@ -226,7 +226,8 @@ impl Render for ValuesPopup {
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     ),
-            )
+            );
+        SurfaceMotion::MENU.present(("git-log-values-popup", cx.entity_id()), popup, cx)
     }
 }
 
@@ -640,5 +641,34 @@ impl Render for GoToPopup {
                             .children(suggestion_list),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    async fn a_values_popup_fades_in(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            ui::enable_surface_motion(true, cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            ValuesPopup::new(
+                String::new(),
+                Vec::new(),
+                ValuesCompletion::None,
+                &[','],
+                "".into(),
+                window,
+                cx,
+            )
+        });
+        ui::assert_fades_in(cx, |_| {});
+        ui::assert_stands_still(cx);
     }
 }

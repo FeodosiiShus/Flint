@@ -28,7 +28,7 @@ fn launch(
     cx: &TestAppContext,
 ) -> AgentTransport {
     cx.executor().allow_parking();
-    ProcessLauncher::new(processes)
+    ProcessLauncher::new(processes, None)
         .launch(command, directory, &cx.executor())
         .expect("sh starts")
 }
@@ -266,13 +266,28 @@ async fn a_missing_program_fails_to_start_with_its_name(cx: &mut TestAppContext)
         arguments: Vec::new(),
         environment: Vec::new(),
     };
-    let error = ProcessLauncher::new(AgentProcesses::default())
+    let error = ProcessLauncher::new(AgentProcesses::default(), None)
         .launch(&command, Path::new("/"), &cx.executor())
         .err()
         .expect("a missing program does not start");
     assert!(
         format!("{error:#}").starts_with("starting /nonexistent/flint-test-agent"),
         "{error:#}"
+    );
+}
+
+#[gpui::test]
+async fn a_deleted_folder_is_named_when_the_agent_cannot_run_there(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("a folder");
+    let deleted = folder.path().join("deleted");
+    let error = ProcessLauncher::new(AgentProcesses::default(), None)
+        .launch(&shell("true", &[]), &deleted, &cx.executor())
+        .err()
+        .expect("there is no folder to run in");
+    let error = format!("{error:#}");
+    assert!(
+        error.starts_with(&format!("{} is gone", deleted.display())),
+        "{error}"
     );
 }
 

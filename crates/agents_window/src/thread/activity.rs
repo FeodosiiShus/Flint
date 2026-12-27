@@ -7,21 +7,26 @@
 //! background tasks do, so none of them stands in for another.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use agent_client_protocol_schema::v1::{self as schema, AGENT_METHOD_NAMES, ContentBlock};
-use gpui::{Context, SharedString, Task};
+use base64::Engine as _;
+use gpui::{Context, Image, ImageFormat, SharedString, Task};
 use serde_json::Value;
 use util::ResultExt as _;
 
 use super::{
-    AgentThread, SessionChange, SessionCost, ThreadEntry, ThreadEvent, ThreadOption, ThreadStatus,
-    ToolCallStatus, TranscriptState, UNTITLED,
+    AgentThread, OptionCategory, SessionChange, SessionCost, ThreadEntry, ThreadEvent,
+    ThreadOption, ThreadStatus, TitleSource, ToolCallStatus, TranscriptState, UNTITLED,
     claude::{self, ReplayedText, WorkSign},
     elicitation::{Elicitation, ElicitationResponse},
+    keywords, live_token_rate,
     message_queue::{MessageQueue, UserMessage},
+    omp::{OmpChooser, parse_command},
     text_of,
 };
 use crate::{acp, harness::Harness};
@@ -34,7 +39,210 @@ const STOPPED: &str = "Stopped";
 const STOPPED_NOTICE: &str = "Stopped.";
 const COMPACTED_NOTICE: &str = "Compacted the conversation.";
 
+/// How long a Stop waits for Kiro to start the prompt it is meant for.
+const KIRO_CANCEL_HOLD: Duration = Duration::from_secs(2);
+
 const UNPROMPTED_QUIET: Duration = Duration::from_secs(3);
+
+const ASCII_CHARS_PER_TOKEN: f64 = 4.;
+const OTHER_CHARS_PER_TOKEN: f64 = 2.;
+const UTF8_LEADING_BYTE: u8 = 0xC0;
+
+pub(super) fn estimated_tokens(text: &str) -> f64 {
+    let (ascii, other) = text
+        .bytes()
+        .fold((0_usize, 0_usize), |(ascii, other), byte| {
+            if byte.is_ascii() {
+                (ascii + 1, other)
+            } else if byte >= UTF8_LEADING_BYTE {
+                (ascii, other + 1)
+            } else {
+                (ascii, other)
+            }
+        });
+    ascii as f64 / ASCII_CHARS_PER_TOKEN + other as f64 / OTHER_CHARS_PER_TOKEN
+}
+
+pub(super) fn estimated_argument_tokens(argument: &Value) -> f64 {
+    match argument {
+        Value::String(text) => estimated_tokens(text),
+        Value::Array(items) => items.iter().map(estimated_argument_tokens).sum(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(name, value)| estimated_tokens(name) + estimated_argument_tokens(value))
+            .sum(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => 0.,
+    }
+}
+
+struct ModelResponse {
+    began: Instant,
+    ended: Instant,
+    tokens: f64,
+    has_message: bool,
+}
+
+impl ModelResponse {
+    fn generating(&self) -> Duration {
+        self.ended.saturating_duration_since(self.began)
+    }
+}
+
+struct StepTool {
+    input_tokens: f64,
+    is_open: bool,
+    /// The agent wrote while it ran, so it is no part of the current response's step.
+    is_set_aside: bool,
+}
+
+impl StepTool {
+    fn holds_step(&self) -> bool {
+        self.is_open && !self.is_set_aside
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Generation {
+    began: Option<Instant>,
+    response: Option<ModelResponse>,
+    tools: HashMap<SharedString, StepTool>,
+    /// When the agent took the last steering message of the step.
+    steered: Option<Instant>,
+    tokens: f64,
+    time: Duration,
+    live_rate: Option<f64>,
+}
+
+pub(super) struct Generated {
+    pub time: Duration,
+    pub tokens: f64,
+}
+
+impl Generation {
+    pub(super) fn begin(&mut self, now: Instant) {
+        self.began = Some(now);
+    }
+
+    pub(super) fn live_rate(&self) -> Option<f64> {
+        self.live_rate
+    }
+
+    pub(super) fn add_output(&mut self, tokens: f64, now: Instant) {
+        let began = *self.began.get_or_insert(now);
+        let response = self.response.get_or_insert_with(|| ModelResponse {
+            began,
+            ended: now,
+            tokens: 0.,
+            has_message: false,
+        });
+        response.ended = now;
+        response.tokens += tokens;
+        if let Some(rate) = live_token_rate(response.generating(), response.tokens) {
+            self.live_rate = Some(rate);
+        }
+    }
+
+    pub(super) fn note_steered(&mut self, now: Instant) {
+        if self.tools.values().any(StepTool::holds_step) {
+            self.steered = Some(now);
+        }
+    }
+
+    pub(super) fn add_thought(&mut self, tokens: f64, now: Instant) {
+        self.leave_running_tools(now);
+        self.add_output(tokens, now);
+    }
+
+    /// What is written while a tool of the step still runs, such as an answer beside a command
+    /// that goes on, belongs to a new response: the tool's time is not writing time.
+    fn leave_running_tools(&mut self, now: Instant) {
+        if !self.tools.values().any(StepTool::holds_step) {
+            return;
+        }
+        self.close_response();
+        self.began = Some(self.steered.take().unwrap_or(now));
+        for tool in self.tools.values_mut() {
+            tool.is_set_aside |= tool.is_open;
+        }
+    }
+
+    pub(super) fn add_message(&mut self, tokens: f64, starts_message: bool, now: Instant) {
+        self.leave_running_tools(now);
+        if starts_message
+            && self
+                .response
+                .as_ref()
+                .is_some_and(|response| response.has_message)
+        {
+            self.end_step(now);
+        }
+        self.add_output(tokens, now);
+        if let Some(response) = &mut self.response {
+            response.has_message = true;
+        }
+    }
+
+    pub(super) fn note_tool(
+        &mut self,
+        id: &str,
+        input_tokens: f64,
+        status: Option<ToolCallStatus>,
+        is_new_call: bool,
+        now: Instant,
+    ) {
+        let known = self
+            .tools
+            .get(id)
+            .map(|tool| (tool.input_tokens, tool.is_open, tool.is_set_aside));
+        if known.is_none() && !is_new_call {
+            return;
+        }
+        let (counted, was_open, is_set_aside) = known.unwrap_or((0., true, false));
+        let added = (input_tokens - counted).max(0.);
+        let is_finished = matches!(
+            status,
+            Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+        );
+        let tool = StepTool {
+            input_tokens: counted + added,
+            is_open: was_open && !is_finished,
+            is_set_aside,
+        };
+        let has_ended = was_open && !tool.is_open;
+        match self.tools.get_mut(id) {
+            Some(known_tool) => *known_tool = tool,
+            None => {
+                self.tools.insert(id.to_string().into(), tool);
+            }
+        }
+        if known.is_none() || was_open && added > 0. {
+            self.add_output(added, now);
+        }
+        if has_ended && !is_set_aside && !self.tools.values().any(StepTool::holds_step) {
+            self.end_step(now);
+        }
+    }
+
+    fn close_response(&mut self) {
+        if let Some(response) = self.response.take() {
+            self.tokens += response.tokens;
+            self.time += response.generating();
+        }
+    }
+
+    fn end_step(&mut self, now: Instant) {
+        self.close_response();
+        self.began = Some(self.steered.take().unwrap_or(now));
+    }
+
+    pub(super) fn finish(mut self) -> Generated {
+        self.close_response();
+        Generated {
+            time: self.time,
+            tokens: self.tokens,
+        }
+    }
+}
 
 struct UnpromptedWork {
     tools: Vec<schema::ToolCallId>,
@@ -50,11 +258,22 @@ pub(super) struct RunningTurn {
     /// What messages sent during the turn do.
     pub messages: MidTurnMessages,
     pub message: Option<UserMessage>,
+    /// Its message goes to a session that was loaded again for it, which is tried once.
+    pub resent: bool,
     pub asked_before: Vec<Value>,
     pub waiting: Duration,
     pub waiting_since: Option<Instant>,
+    pub generation: Generation,
     stop: StopRequest,
     unprompted: Option<UnpromptedWork>,
+    /// Whether the agent showed that it works on the prompt.
+    has_started: bool,
+    /// Sends the `session/cancel` that waits for the agent to start.
+    held_cancel: Option<Task<()>>,
+    /// A command Flint sends for its own sake, whose reply is not the agent's answer.
+    pub(super) silent: bool,
+    /// Why the agent sends its request again, until it goes on.
+    pub(super) retry: Option<SharedString>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +293,26 @@ enum StopRequest {
     Overdue,
 }
 
+fn send_cancel(connection: &acp::AcpConnection, session_id: schema::SessionId) {
+    connection
+        .notify(
+            AGENT_METHOD_NAMES.session_cancel,
+            schema::CancelNotification::new(session_id),
+        )
+        .log_err();
+}
+
+fn user_image(content: &ContentBlock) -> Option<Arc<Image>> {
+    let ContentBlock::Image(image) = content else {
+        return None;
+    };
+    let format = ImageFormat::from_mime_type(&image.mime_type)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(image.data.as_bytes())
+        .log_err()?;
+    Some(Arc::new(Image::from_bytes(format, bytes)))
+}
+
 impl RunningTurn {
     pub(super) fn new(cost: Option<&SessionCost>, messages: MidTurnMessages) -> Self {
         Self {
@@ -81,11 +320,17 @@ impl RunningTurn {
             cost_before: cost.map(|cost| cost.amount),
             messages,
             message: None,
+            resent: false,
             asked_before: Vec::new(),
             waiting: Duration::ZERO,
             waiting_since: None,
+            generation: Generation::default(),
             stop: StopRequest::None,
             unprompted: None,
+            has_started: false,
+            held_cancel: None,
+            retry: None,
+            silent: false,
         }
     }
 
@@ -151,10 +396,12 @@ pub(super) enum LoadingEnd {
 pub(super) struct PreviousSession {
     pub id: Option<schema::SessionId>,
     pub title: SharedString,
-    pub has_agent_title: bool,
+    pub title_source: TitleSource,
     pub cost: Option<SessionCost>,
     pub credits: Option<f64>,
     pub options: Vec<ThreadOption>,
+    pub picked_model: Option<SharedString>,
+    pub cut_off_at: Option<usize>,
     pub transcript: TranscriptState,
     pub queue: MessageQueue,
     pub opening_prompt: Option<UserMessage>,
@@ -220,7 +467,11 @@ impl AgentThread {
                 .any(|request_id| !turn.asked_before.contains(request_id))
         });
         if let Some(turn) = self.turn.as_mut() {
+            let was_waiting = turn.waiting_since.is_some();
             turn.set_waiting(waiting, Instant::now());
+            if was_waiting && !waiting {
+                turn.generation.end_step(cx.background_executor().now());
+            }
         }
         let status = self.derived_status();
         if self.status != status {
@@ -232,7 +483,8 @@ impl AgentThread {
 
     /// Whether the running turn was told to stop, so that what it still asks
     /// is not worth a question.
-    pub(super) fn is_stopping(&self) -> bool {
+    /// Whether the user stopped the turn that still runs.
+    pub fn is_stopping(&self) -> bool {
         self.turn.as_ref().is_some_and(RunningTurn::is_stopping)
     }
 
@@ -277,14 +529,58 @@ impl AgentThread {
     }
 
     /// Whether `message` can join the running turn. Kiro takes only text then, and no agent
-    /// runs a command it gets that way.
+    /// runs a command or acts on a keyword that it gets that way.
     pub(super) fn turn_can_take(&self, message: &UserMessage) -> bool {
         self.turn_takes_messages()
             && !self.is_command(&message.text)
+            && !keywords::needs_own_turn(self.harness, &message.text)
             && (self.supports_steering || self.kiro.is_some() && message.images.is_empty())
     }
 
-    fn is_command(&self, text: &str) -> bool {
+    /// Whether `message` waits for the running turn to end when it is sent now, for which
+    /// [`Self::send`] decides the same way.
+    pub(crate) fn would_queue(&self, message: &UserMessage) -> bool {
+        self.status.is_running()
+            && !self.can_start_turn()
+            && !(self.queue.is_empty() && self.turn_can_take(message))
+            && !self.awaits_opening_prompt()
+            && !self.runs_command_itself(&message.text)
+    }
+
+    /// Whether `text` is a command that Flint runs, for which no turn has to end.
+    pub(crate) fn runs_command_itself(&self, text: &str) -> bool {
+        self.flint_command(text).is_some()
+            || self.runs_kiro_view_command(text)
+            || self.runs_kiro_command_now(text)
+            || self.runs_chooser_command(text)
+            || self.is_omp_local_command(text)
+    }
+
+    pub(crate) fn runs_kiro_view_command(&self, text: &str) -> bool {
+        self.harness == Harness::KiroCli && matches!(text.trim(), "/chat" | "/resume")
+    }
+
+    pub(crate) fn runs_chooser_command(&self, text: &str) -> bool {
+        if self.harness != Harness::Omp {
+            return parse_command(text) == Some(("model", ""))
+                && !self.agent_lists_command("model")
+                && self.offers_menu(OptionCategory::Model);
+        }
+        match self.omp_chooser(text) {
+            Some(OmpChooser::Models | OmpChooser::Agents | OmpChooser::Extensions) => true,
+            Some(OmpChooser::Effort) => self.offers_menu(OptionCategory::Thinking),
+            None => false,
+        }
+    }
+
+    fn offers_menu(&self, category: OptionCategory) -> bool {
+        self.stored_model().is_none()
+            && self
+                .option(category)
+                .is_some_and(|option| option.choices.len() > 1)
+    }
+
+    pub(super) fn is_command(&self, text: &str) -> bool {
         text.strip_prefix('/')
             .and_then(|text| text.split_whitespace().next())
             .is_some_and(|name| self.commands.iter().any(|command| command.name == name))
@@ -302,7 +598,7 @@ impl AgentThread {
     }
 
     fn name_after_first_message(&mut self, cx: &mut Context<Self>) {
-        if self.has_agent_title || self.title != UNTITLED {
+        if self.has_agent_title() || self.title != UNTITLED {
             return;
         }
         let first_message = self.entries.iter().find_map(|entry| match entry {
@@ -322,7 +618,7 @@ impl AgentThread {
 
     pub(super) fn show_user_message(&mut self, message: &UserMessage, cx: &mut Context<Self>) {
         self.push_user_message(message);
-        if !self.has_agent_title && self.title == UNTITLED {
+        if !self.has_agent_title() && self.title == UNTITLED {
             self.title = crate::harness::session_title(Some(message.text.as_ref()));
             cx.emit(ThreadEvent::TitleChanged);
         }
@@ -350,6 +646,10 @@ impl AgentThread {
     /// Notes a message handed to the agent, to know it again when the agent
     /// echoes it.
     pub(super) fn note_sent_message(&mut self, text: &str) {
+        self.sent_model_command = text
+            .trim()
+            .strip_prefix("/model ")
+            .map(|model| model.trim().to_string());
         let entry = self
             .entries
             .iter()
@@ -416,8 +716,62 @@ impl AgentThread {
         });
         self.turn = Some(turn);
         self.last_turn_failed = false;
-        self.streamed_output_chars = 0;
         self.settle_status(cx);
+    }
+
+    pub(super) fn measure_generation(
+        &mut self,
+        cx: &Context<Self>,
+        measure: impl FnOnce(&mut Generation, Instant),
+    ) {
+        if self.loading.is_some() {
+            return;
+        }
+        if let Some(turn) = &mut self.turn {
+            measure(&mut turn.generation, cx.background_executor().now());
+        }
+    }
+
+    pub(super) fn measure_message_output(
+        &mut self,
+        text: &str,
+        starts_message: bool,
+        cx: &Context<Self>,
+    ) {
+        let tokens = estimated_tokens(text);
+        self.measure_generation(cx, |generation, now| {
+            generation.add_message(tokens, starts_message, now);
+        });
+    }
+
+    pub(super) fn measure_tool_update(
+        &mut self,
+        update: &schema::ToolCallUpdate,
+        is_new_call: bool,
+        cx: &Context<Self>,
+    ) {
+        let input_tokens = update
+            .fields
+            .raw_input
+            .as_ref()
+            .map_or(0., estimated_argument_tokens);
+        self.measure_generation(cx, |generation, now| {
+            generation.note_tool(
+                &update.tool_call_id.0,
+                input_tokens,
+                update.fields.status,
+                is_new_call,
+                now,
+            );
+        });
+    }
+
+    pub(super) fn is_kiro_child_tool(&self, id: &str, meta: Option<&schema::Meta>) -> bool {
+        self.kiro.as_ref().is_some_and(|kiro| {
+            super::kiro::tool_subtask_id(meta).is_some()
+                && !super::kiro::tool_is_subtask_spawn(meta)
+                && !kiro.subtask_tools.contains_key(id)
+        })
     }
 
     fn end_quiet_work(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
@@ -453,14 +807,15 @@ impl AgentThread {
     }
 
     fn finish_unprompted_work(&mut self, cx: &mut Context<Self>) {
-        let Some(turn) = self.turn.take_if(|turn| turn.unprompted.is_some()) else {
+        let Some(mut turn) = self.turn.take_if(|turn| turn.unprompted.is_some()) else {
             return;
         };
         self.flush_streamed_text(cx);
         self.end_thoughts();
+        std::mem::take(&mut turn.generation).finish();
+        self.last_turn_stopped = turn.is_stopping();
         if turn.is_stopping() {
-            let children = self.children.cancel_running(cx.background_executor().now());
-            self.note_child_updates(children);
+            self.cancel_children_of_turn(cx.background_executor().now());
             self.push_notice(STOPPED_NOTICE, false);
         }
         self.settle_status(cx);
@@ -498,8 +853,31 @@ impl AgentThread {
                 || text_of(&chunk.content).is_some_and(|text| self.reports_omp_job(&text)));
         if is_background_report {
             if let Some(text) = text_of(&chunk.content) {
+                self.settle_reported_subagents(&text);
+                self.settle_reported_job(&text);
                 self.push_notice(text.trim().to_string(), false);
             }
+            return;
+        }
+        if let Some(image) = user_image(&chunk.content) {
+            if self.continues_reported_message(&id) {
+                if let Some(ThreadEntry::User { .. }) = self.entries.last() {
+                    let index = self.entries.len().saturating_sub(1);
+                    let mut images = self
+                        .entries
+                        .user_images(index)
+                        .map(<[_]>::to_vec)
+                        .unwrap_or_default();
+                    images.push(image);
+                    self.entries.set_user_images(index, images);
+                }
+            } else {
+                self.reported_message = Some((self.entries.len(), id));
+                self.push_user_entry("");
+                let index = self.entries.len().saturating_sub(1);
+                self.entries.set_user_images(index, vec![image]);
+            }
+            self.note_kiro_user_message(chunk.meta.as_ref(), None);
             return;
         }
         if let Some(text) = text_of(&chunk.content) {
@@ -560,6 +938,96 @@ impl AgentThread {
         self.changed_files_are_stale = true;
     }
 
+    /// Marks what still runs of this turn as cancelled, leaving background work alone.
+    pub(super) fn cancel_open_tools_of_turn(&mut self) {
+        self.stopped_on_restore.clear();
+        self.entries.update_each(|entry| match entry {
+            ThreadEntry::Tool(tool) if !tool.background => tool.cancel_if_open(),
+            _ => false,
+        });
+        self.changed_files_are_stale = true;
+    }
+
+    /// Whether Flint can stop the background work, which omp's `/jobs kill all` does.
+    pub fn can_stop_background_work(&self) -> bool {
+        self.harness == Harness::Omp
+            && self.has_background_work()
+            && !self.omp.in_terminal
+            && self.turn.is_none()
+            && self.loading.is_none()
+            && self.connection.is_some()
+            && self.session_id.is_some()
+    }
+
+    /// Stops the background work without ending the conversation.
+    pub fn stop_background_work(&mut self, cx: &mut Context<Self>) {
+        if !self.can_stop_background_work() {
+            return;
+        }
+        let (Some(connection), Some(session_id)) = (
+            self.connection.as_ref().map(Rc::downgrade),
+            self.session_id.clone(),
+        ) else {
+            return;
+        };
+        let mut turn = RunningTurn::new(self.cost.as_ref(), MidTurnMessages::Wait);
+        turn.silent = true;
+        self.turn = Some(turn);
+        self.sent_messages.push(SentMessage {
+            text: "/jobs kill all".into(),
+            entry: None,
+        });
+        self.settle_status(cx);
+        self._turn = cx.spawn(async move |this, cx| {
+            let result = match connection.upgrade() {
+                Some(connection) => {
+                    connection
+                        .request::<_, Value>(
+                            AGENT_METHOD_NAMES.session_prompt,
+                            serde_json::json!({
+                                "sessionId": session_id.0.as_ref(),
+                                "prompt": [{"type": "text", "text": "/jobs kill all"}],
+                            }),
+                        )
+                        .await
+                }
+                None => Err(anyhow::anyhow!("The agent stopped.")),
+            };
+            this.update(cx, |this, cx| {
+                let was_stopped = this.turn.take().is_some_and(|turn| turn.is_stopping());
+                this.sent_messages.clear();
+                if !was_stopped {
+                    match result {
+                        Ok(_) => {
+                            this.entries.update_each(|entry| match entry {
+                                ThreadEntry::Tool(tool) if tool.background => tool.cancel_if_open(),
+                                _ => false,
+                            });
+                            this.changed_files_are_stale = true;
+                        }
+                        Err(error) => {
+                            if this.is_agent_gone() {
+                                log::info!("the agent did not stop its background work: {error:#}");
+                            } else {
+                                this.push_notice(
+                                    format!("Could not stop the background work: {error:#}"),
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                }
+                // The user asked for this silent turn to stop work, so its end is no news.
+                this.last_turn_stopped = true;
+                this.publish(cx);
+                this.settle_status(cx);
+                this.run_waiting_work(cx);
+                cx.notify();
+            })
+            .log_err();
+        });
+    }
+
     fn stop_unfinished_tools(&mut self) {
         let mut stopped = HashSet::new();
         self.entries.update_each(|entry| {
@@ -570,6 +1038,11 @@ impl AgentThread {
                 .permissions
                 .iter()
                 .any(|permission| permission.tool_call_id == tool.id);
+            if tool.background && tool.status == ToolCallStatus::Completed {
+                // It runs no longer, but how it ended isn't part of the conversation.
+                tool.background = false;
+                return true;
+            }
             if is_asked_for || !tool.cancel_if_open() {
                 return false;
             }
@@ -577,6 +1050,7 @@ impl AgentThread {
             true
         });
         self.stopped_on_restore = stopped;
+        self.stop_unfinished_subagents();
         let children = self.children.cancel_open_tools();
         self.note_child_updates(children);
         self.changed_files_are_stale = true;
@@ -703,7 +1177,10 @@ impl AgentThread {
         if let Some(turn) = &self.turn {
             match turn.stop {
                 StopRequest::None => {}
-                StopRequest::Asked { .. } => return,
+                StopRequest::Asked { .. } => {
+                    self.send_held_cancel();
+                    return;
+                }
                 StopRequest::Overdue => {
                     self.end_agent(cx);
                     return;
@@ -717,15 +1194,19 @@ impl AgentThread {
         };
         self.flush_streamed_text(cx);
         self.turn_down_requests(|_, _| true);
-        connection
-            .notify(
-                AGENT_METHOD_NAMES.session_cancel,
-                schema::CancelNotification::new(session_id),
-            )
-            .log_err();
-        self.cancel_open_tools();
-        let children = self.children.cancel_open_tools();
-        self.note_child_updates(children);
+        if self.holds_cancel() {
+            let held_cancel = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(KIRO_CANCEL_HOLD).await;
+                this.update(cx, |this, _| this.send_held_cancel()).ok();
+            });
+            if let Some(turn) = &mut self.turn {
+                turn.held_cancel = Some(held_cancel);
+            }
+        } else {
+            send_cancel(&connection, session_id);
+        }
+        self.cancel_open_tools_of_turn();
+        self.cancel_child_tools_of_turn();
         if let Some(turn) = &mut self.turn {
             if let Some(work) = &mut turn.unprompted {
                 work.last_heard = cx.background_executor().now();
@@ -748,6 +1229,60 @@ impl AgentThread {
             };
         }
         self.settle_status(cx);
+        cx.notify();
+    }
+
+    /// Kiro can drop a cancel that comes right after the prompt, and then runs
+    /// the turn to its end.
+    fn holds_cancel(&self) -> bool {
+        self.kiro
+            .as_ref()
+            .is_some_and(super::kiro::KiroState::tells_turn_start)
+            && self
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.message.is_some() && !turn.has_started)
+    }
+
+    fn send_held_cancel(&mut self) {
+        let is_held = self
+            .turn
+            .as_mut()
+            .is_some_and(|turn| turn.held_cancel.take().is_some());
+        if is_held
+            && let (Some(connection), Some(session_id)) = (&self.connection, &self.session_id)
+        {
+            send_cancel(connection, session_id.clone());
+        }
+    }
+
+    /// Notes that Kiro works on the prompt, which it says itself or shows with
+    /// what only a running prompt makes.
+    pub(super) fn note_turn_start(&mut self, update: &schema::SessionUpdate) {
+        if self.kiro.is_none() {
+            return;
+        }
+        let is_sign = match update {
+            schema::SessionUpdate::AgentMessageChunk(_)
+            | schema::SessionUpdate::AgentThoughtChunk(_)
+            | schema::SessionUpdate::ToolCall(_)
+            | schema::SessionUpdate::ToolCallUpdate(_)
+            | schema::SessionUpdate::Plan(_) => true,
+            schema::SessionUpdate::SessionInfoUpdate(update) => {
+                update
+                    .meta
+                    .as_ref()
+                    .and_then(|meta| meta.get("kiro"))
+                    .and_then(|kiro| kiro.get("kind"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("turn_start")
+            }
+            _ => false,
+        };
+        if is_sign && let Some(turn) = &mut self.turn {
+            turn.has_started = true;
+            self.send_held_cancel();
+        }
     }
 
     /// Ends the agent's process, keeping the session to load again later.
@@ -757,23 +1292,42 @@ impl AgentThread {
         self._events = Task::ready(());
         self._quota_fetch = Task::ready(());
         self._quota_timer = Task::ready(());
+        self.hibernated = false;
         self.close(ThreadStatus::Closed(STOPPED.into()), cx);
+    }
+
+    /// Whether the user ended the agent.
+    pub fn was_stopped(&self) -> bool {
+        matches!(&self.status, ThreadStatus::Closed(reason) if reason.as_ref() == STOPPED)
     }
 
     /// Ends everything that waited on the agent.
     pub(super) fn close(&mut self, status: ThreadStatus, cx: &mut Context<Self>) {
+        let was_reattaching = std::mem::take(&mut self.reattaching);
+        self.hibernated = false;
         match self.loading.take() {
             Some(Loading::Switch(previous) | Loading::Reload(previous)) => {
                 self.return_to(*previous, cx);
             }
-            Some(Loading::Restored) => {
+            Some(Loading::Restored) if !was_reattaching => {
                 self.session_id = None;
                 drop(self.reset_transcript());
             }
-            Some(Loading::First | Loading::Fork) | None => {}
+            Some(Loading::Restored | Loading::First | Loading::Fork) | None => {}
         }
         self.loading_id += 1;
-        self.turn = None;
+        let was_working = self.turn.as_ref().is_some_and(|turn| !turn.is_stopping());
+        let had_lost_prompt = self.lost_prompt.take().is_some();
+        self.cut_off_at = if was_working {
+            self.sent_messages.first().and_then(|sent| sent.entry)
+        } else if had_lost_prompt || self.opening_prompt.is_some() {
+            self.last_user_entry()
+        } else {
+            self.cut_off_at
+        };
+        if let Some(turn) = self.turn.take() {
+            turn.generation.finish();
+        }
         self.show_held_kiro_text(cx);
         self.sent_messages.clear();
         self.effort_raise = None;
@@ -790,7 +1344,7 @@ impl AgentThread {
             self.note_elicitation_update(&elicitation);
         }
         self.opening_prompt = None;
-        self.queue.pause();
+        self.queue.pause_for_agent();
         self.pending_images.clear();
         self.omp.extension.deferred.clear();
         self.omp.extension.tree_loading = false;
@@ -824,6 +1378,7 @@ impl AgentThread {
         let Some(loading) = self.loading.take() else {
             return;
         };
+        let was_reattaching = std::mem::replace(&mut self.reattaching, false);
         self.loading_id += 1;
         // Asked again, as the other agent may have got work while this one loaded the session.
         let end = match (&loading, self.session_id.clone(), end) {
@@ -833,7 +1388,9 @@ impl AgentThread {
                 if self.features.close {
                     self.close_session(session_id, cx);
                 }
-                LoadingEnd::Failed("Another agent went on in that conversation.".into())
+                LoadingEnd::Failed(SharedString::new_static(
+                    "Another agent went on in that conversation.",
+                ))
             }
             (_, _, end) => end,
         };
@@ -873,11 +1430,17 @@ impl AgentThread {
                     {
                         self.close_session(id, cx);
                     }
+                    let mut waiting = previous.queue;
+                    if let Some(message) = previous.opening_prompt {
+                        waiting.push_front(message);
+                    }
                     // What waited goes along to a cleared conversation, but not into
                     // another one.
-                    if self.session_is_new && !previous.queue.is_empty() {
+                    if !self.session_is_new {
+                        self.left_messages = waiting.into_messages();
+                    } else if !waiting.is_empty() {
                         let user_goes_on = !self.queue.is_empty();
-                        self.queue.put_back(previous.queue);
+                        self.queue.put_back(waiting);
                         if !user_goes_on {
                             self.queue.pause();
                         }
@@ -886,6 +1449,9 @@ impl AgentThread {
                 None
             }
         };
+        if succeeded {
+            self.cut_off_at = None;
+        }
         if succeeded
             && let Some(change) = change
             && let Some(session_id) = &self.session_id
@@ -899,17 +1465,23 @@ impl AgentThread {
             self.show_held_kiro_text(cx);
         }
         self.flush_streamed_text(cx);
-        if succeeded && replayed {
-            self.name_after_first_message(cx);
-            let children = self.children.forget_times();
-            self.note_child_updates(children);
-            self.stop_unfinished_tools();
+        if !was_reattaching {
+            if succeeded && replayed {
+                self.name_after_first_message(cx);
+                let children = self.children.forget_times();
+                self.note_child_updates(children);
+                self.stop_unfinished_tools();
+            }
+            self.end_thoughts_for(replayed);
+            self.leave_stored_tail();
         }
-        self.end_thoughts_for(replayed);
-        self.leave_stored_tail();
         match &end {
             LoadingEnd::Opened => {}
-            LoadingEnd::Failed(reason) => self.push_notice(reason.clone(), true),
+            LoadingEnd::Failed(reason) => {
+                if self.lost_prompt.is_none() {
+                    self.push_notice(reason.clone(), true);
+                }
+            }
             LoadingEnd::Stopped => self.push_notice(STOPPED_NOTICE, false),
         }
         // Told only below: a thread that goes right on with a waiting message
@@ -922,9 +1494,15 @@ impl AgentThread {
         } else {
             self.finish_kiro_switch(succeeded, cx);
         }
+        if let Some(message) = self.lost_prompt.take() {
+            self.send_lost_prompt(message, &end, cx);
+        }
         self.run_waiting_work(cx);
         if self.status == settled {
             cx.emit(ThreadEvent::StatusChanged);
+        }
+        if was_reattaching {
+            self.publish(cx);
         }
         cx.notify();
     }
@@ -932,8 +1510,10 @@ impl AgentThread {
     fn return_to(&mut self, previous: PreviousSession, cx: &mut Context<Self>) {
         self.session_id = previous.id;
         self.title = previous.title;
-        self.has_agent_title = previous.has_agent_title;
+        self.title_source = previous.title_source;
         self.options = previous.options;
+        self.picked_model = previous.picked_model;
+        self.cut_off_at = previous.cut_off_at;
         self.options_have_changed = true;
         self.pending_choices.clear();
         self.restore_transcript(previous.transcript);

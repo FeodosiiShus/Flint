@@ -64,6 +64,8 @@ pub(crate) struct TestWindowState {
     start_external_drag_result: bool,
     composites_orbits: bool,
     composited_orbit_calls: Vec<(Vec<CompositedOrbit>, Duration)>,
+    window_moves: usize,
+    titlebar_double_clicks: usize,
 }
 
 #[derive(Clone)]
@@ -71,6 +73,17 @@ pub struct TestWindow(pub(crate) Rc<Mutex<TestWindowState>>);
 
 // Test windows are not backed by a real platform window, so there is no raw
 // handle to report; `NotSupported` is `raw_window_handle`'s variant for exactly this.
+#[cfg(any(test, feature = "test-support"))]
+impl crate::TestAppContext {
+    /// How often the window was asked to move with the mouse, and to take a double click on its
+    /// title bar.
+    pub fn window_drag_requests(&self, window_handle: crate::AnyWindowHandle) -> (usize, usize) {
+        let window = self.test_window(window_handle);
+        let state = window.0.lock();
+        (state.window_moves, state.titlebar_double_clicks)
+    }
+}
+
 impl HasWindowHandle for TestWindow {
     fn window_handle(
         &self,
@@ -144,6 +157,8 @@ impl TestWindow {
             start_external_drag_result: false,
             composites_orbits: false,
             composited_orbit_calls: Vec::new(),
+            window_moves: 0,
+            titlebar_double_clicks: 0,
         })))
     }
     /// Whether the platform lists the window in its window stack, which on macOS holds normal
@@ -445,17 +460,20 @@ impl PlatformWindow for TestWindow {
         )
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn activate(&self) {
         // Bound first so that the lock is released before the platform takes it again.
         let platform = self.0.lock().platform.upgrade().unwrap();
         platform.activate_window(self.clone());
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn take_place_of(&self, other: AnyWindowHandle, stays: bool) {
         let platform = self.0.lock().platform.upgrade().unwrap();
         platform.take_place(self.clone(), other, stays);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn wait_behind(&self, other: AnyWindowHandle) {
         let platform = self.0.lock().platform.upgrade().unwrap();
         platform.wait_behind(self, other);
@@ -521,6 +539,7 @@ impl PlatformWindow for TestWindow {
         unimplemented!()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn minimize(&self) {
         let platform = self.0.lock().platform.upgrade().unwrap();
         platform.minimize_window(self);
@@ -671,7 +690,11 @@ impl PlatformWindow for TestWindow {
     }
 
     fn start_window_move(&self) {
-        unimplemented!()
+        self.0.lock().window_moves += 1;
+    }
+
+    fn titlebar_double_click(&self, _is_resizable: bool, _is_minimizable: bool) {
+        self.0.lock().titlebar_double_clicks += 1;
     }
 
     fn can_start_external_drag(&self) -> bool {

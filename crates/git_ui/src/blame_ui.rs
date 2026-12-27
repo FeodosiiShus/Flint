@@ -217,6 +217,7 @@ impl BlameRenderer for GitBlameRenderer {
         )
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_blame_entry_popover(
         &self,
         blame: BlameEntry,

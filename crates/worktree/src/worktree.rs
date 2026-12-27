@@ -1,5 +1,19 @@
+#![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 8036 lines")
+)]
+pub mod git_dir_watches;
+use git_dir_watches::{is_in_watched_tree, watch_dir_tree, watch_git_dir_subdirectories};
+mod child_order;
+mod git_dir_spelling;
 mod ignore;
 mod worktree_settings;
+
+use child_order::swap_to_front;
+use git_dir_spelling::{
+    add_missing, discover_git_paths, git_dirs_as_known, through_root, watch_linked_git_dir,
+};
 
 use ::ignore::gitignore::{Gitignore, GitignoreBuilder};
 use anyhow::{Context as _, Result, anyhow};
@@ -463,6 +477,21 @@ struct LocalRepositoryEntry {
     /// `common_dir_abs_path`. For a submodule or worktree, this is some subdirectory of the
     /// commondir like `/project/.git/modules/foo`.
     repository_dir_abs_path: Arc<Path>,
+    /// The real path of the Git directory, if `.git` is a symlink.
+    linked_git_dir_abs_path: Option<Arc<Path>>,
+}
+
+impl LocalRepositoryEntry {
+    /// Every path that a change of this repository's state can be reported under.
+    fn git_dirs(&self) -> impl Iterator<Item = &Arc<Path>> {
+        [
+            &self.dot_git_abs_path,
+            &self.common_dir_abs_path,
+            &self.repository_dir_abs_path,
+        ]
+        .into_iter()
+        .chain(&self.linked_git_dir_abs_path)
+    }
 }
 
 impl sum_tree::Item for LocalRepositoryEntry {
@@ -546,6 +575,7 @@ pub enum Event {
 impl EventEmitter<Event> for Worktree {}
 
 impl Worktree {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn local(
         path: impl Into<Arc<Path>>,
         visible: bool,
@@ -679,6 +709,7 @@ impl Worktree {
         }))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn remote(
         project_id: u64,
         replica_id: ReplicaId,
@@ -820,6 +851,10 @@ impl Worktree {
                         while let Some((scan_id, _)) = this.snapshot_subscriptions.front() {
                             if this.observed_snapshot(*scan_id) {
                                 let (_, tx) = this.snapshot_subscriptions.pop_front().unwrap();
+                                #[expect(
+                                    clippy::let_underscore_must_use,
+                                    reason = "The error has to be handled"
+                                )]
                                 let _ = tx.send(());
                             } else {
                                 break;
@@ -1051,6 +1086,7 @@ impl Worktree {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn create_entry(
         &mut self,
         path: Arc<RelPath>,
@@ -1181,6 +1217,7 @@ impl Worktree {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn expand_entry(
         &mut self,
         entry_id: ProjectEntryId,
@@ -1207,6 +1244,7 @@ impl Worktree {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn expand_all_for_entry(
         &mut self,
         entry_id: ProjectEntryId,
@@ -1375,6 +1413,7 @@ impl Worktree {
 
     /// For visible worktrees, returns the path with the worktree name as the first component.
     /// Otherwise, returns an absolute path.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn full_path(&self, worktree_relative_path: &RelPath) -> PathBuf {
         if self.is_visible() {
             self.root_name()
@@ -1452,6 +1491,7 @@ impl LocalWorktree {
         self.refresh_entries_for_paths(always_included_entries);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn start_background_scanner(
         &mut self,
         scan_requests_rx: async_channel::Receiver<ScanRequest>,
@@ -1567,6 +1607,7 @@ impl LocalWorktree {
         *self.is_scanning.0.borrow_mut() = true;
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn set_snapshot(
         &mut self,
         mut new_snapshot: LocalSnapshot,
@@ -1915,6 +1956,7 @@ impl LocalWorktree {
         self.create_entry_with_policy(path, is_dir, content, ExistingPathPolicy::Preserve, cx)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn create_entry_with_policy(
         &self,
         path: Arc<RelPath>,
@@ -1986,6 +2028,7 @@ impl LocalWorktree {
     }
 
     /// Writes the file unless `expected` is given and the file on disk differs from it.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn write_file(
         &self,
         path: Arc<RelPath>,
@@ -2119,6 +2162,7 @@ impl LocalWorktree {
         }))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn trash_entry(&self, entry: Entry, cx: &Context<Worktree>) -> Task<Result<TrashId>> {
         let abs_path = self.absolutize(&entry.path);
         let fs = self.fs.clone();
@@ -2149,6 +2193,7 @@ impl LocalWorktree {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn delete_entry(&self, entry: Entry, cx: &Context<Worktree>) -> Task<Result<()>> {
         let abs_path = self.absolutize(&entry.path);
         let fs = self.fs.clone();
@@ -2179,6 +2224,7 @@ impl LocalWorktree {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn restore_entry(
         &mut self,
         trash_id: TrashId,
@@ -2308,6 +2354,7 @@ impl LocalWorktree {
         }))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn expand_all_for_entry(
         &self,
         entry_id: ProjectEntryId,
@@ -2425,6 +2472,10 @@ impl LocalWorktree {
                 };
 
                 for update in proto::split_worktree_update(update) {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = resume_updates_rx.try_recv();
                     loop {
                         let result = callback(update.clone());
@@ -2454,6 +2505,7 @@ impl LocalWorktree {
         self.restart_background_scanners(cx);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn update_abs_path_and_refresh(
         &mut self,
         new_path: Arc<SanitizedPath>,
@@ -2509,6 +2561,7 @@ impl RemoteWorktree {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn observe_updates<F, Fut>(&mut self, project_id: u64, cx: &Context<Worktree>, callback: F)
     where
         F: 'static + Send + Fn(proto::UpdateWorktree) -> Fut,
@@ -2556,6 +2609,10 @@ impl RemoteWorktree {
     ) -> impl Future<Output = Result<()>> + use<> {
         let (tx, rx) = oneshot::channel();
         if self.observed_snapshot(scan_id) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "The error has to be handled"
+            )]
             let _ = tx.send(());
         } else if self.disconnected {
             drop(tx);
@@ -2574,6 +2631,7 @@ impl RemoteWorktree {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn insert_entry(
         &mut self,
         entry: proto::Entry,
@@ -2593,6 +2651,7 @@ impl RemoteWorktree {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn trash_entry(
         &self,
         entry_id: ProjectEntryId,
@@ -2624,6 +2683,7 @@ impl RemoteWorktree {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn delete_entry(&self, entry_id: ProjectEntryId, cx: &Context<Worktree>) -> Task<Result<()>> {
         let response = self.client.request(proto::DeleteProjectEntry {
             project_id: self.project_id,
@@ -2652,6 +2712,7 @@ impl RemoteWorktree {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn restore_entry(&mut self, trash_id: TrashId, cx: &Context<Worktree>) -> Task<Result<Entry>> {
         let project_id = self.project_id();
         let worktree_id = self.id().to_proto();
@@ -3230,6 +3291,16 @@ impl Snapshot {
 }
 
 impl LocalSnapshot {
+    fn add_git_dirs_containing(&self, path: &RelPath, git_dirs: &mut Vec<PathBuf>) {
+        for repository in self.git_repositories.values() {
+            let git_dir = repository.common_dir_abs_path.as_ref();
+            if repository.directory_contains(path) && !git_dirs.iter().any(|added| added == git_dir)
+            {
+                git_dirs.push(git_dir.to_path_buf());
+            }
+        }
+    }
+
     /// Maps an absolute path inside a scanned external (symlinked) directory,
     /// given by its canonical form, to its path within this worktree.
     pub fn relative_path_for_external_abs_path(&self, abs_path: &Path) -> Option<RelPathBuf> {
@@ -3301,6 +3372,7 @@ impl LocalSnapshot {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn insert_entry(&mut self, mut entry: Entry, fs: &dyn Fs) -> Entry {
         log::trace!("insert entry {:?}", entry.path);
         if entry.is_file() && entry.path.file_name() == Some(&GITIGNORE) {
@@ -3472,6 +3544,7 @@ impl LocalSnapshot {
     }
 
     #[cfg(feature = "test-support")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn check_invariants(&self, git_state: bool) {
         use pretty_assertions::assert_eq;
 
@@ -3565,6 +3638,7 @@ impl LocalSnapshot {
 }
 
 impl BackgroundScannerState {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn enqueue_scan_dir(
         &self,
         abs_path: Arc<Path>,
@@ -3781,8 +3855,7 @@ impl BackgroundScannerState {
         let mut repository_watches_to_preserve = HashSet::<Arc<Path>>::default();
         if preserve_repository_watches {
             for repository in self.snapshot.git_repositories.values() {
-                repository_watches_to_preserve.insert(repository.common_dir_abs_path.clone());
-                repository_watches_to_preserve.insert(repository.repository_dir_abs_path.clone());
+                repository_watches_to_preserve.extend(repository.git_dirs().cloned());
             }
         }
 
@@ -3807,11 +3880,8 @@ impl BackgroundScannerState {
             });
     }
 
-    fn remove_path_from_snapshot(
-        &mut self,
-        path: &RelPath,
-        prune_repositories: bool,
-    ) -> Vec<PathBuf> {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
+    fn remove_path_from_snapshot(&mut self, path: &RelPath, is_gone: bool) -> Vec<PathBuf> {
         log::trace!("background scanner removing path {path:?}");
         let mut new_entries;
         let removed_entries;
@@ -3842,12 +3912,17 @@ impl BackgroundScannerState {
 
             if entry.path.file_name() == Some(GITIGNORE) {
                 let abs_parent_path = self.snapshot.absolutize(&entry.path.parent().unwrap());
-                if let Some((_, needs_update)) = self
+                if let Some((ignore, needs_update)) = self
                     .snapshot
                     .ignores_by_parent_abs_path
                     .get_mut(abs_parent_path.as_path())
                 {
                     *needs_update = true;
+                    // Folders that appeared together with this change are read before the
+                    // update, and must not follow rules that are gone.
+                    if is_gone {
+                        *ignore = Arc::new(Gitignore::empty());
+                    }
                 }
             }
 
@@ -3866,7 +3941,7 @@ impl BackgroundScannerState {
         // tear them down and re-create them with fresh `RepositoryId`s. Stale
         // repositories are instead reaped authoritatively (against the actual
         // filesystem) in `update_git_repositories`.
-        if prune_repositories {
+        if is_gone {
             self.snapshot
                 .git_repositories
                 .retain(|id, _| removed_ids.binary_search(id).is_err());
@@ -3960,6 +4035,7 @@ impl BackgroundScannerState {
             watch_git_dir_subdirectories(&repository_dir_abs_path, fs, watcher).await;
         }
 
+        let linked_git_dir_abs_path = watch_linked_git_dir(&dot_git_abs_path, fs, watcher).await;
         let work_directory_id = work_dir_entry.id;
 
         // A repository can be re-inserted when its `.git` entry is re-discovered, e.g.
@@ -3987,6 +4063,7 @@ impl BackgroundScannerState {
             dot_git_abs_path,
             common_dir_abs_path,
             repository_dir_abs_path,
+            linked_git_dir_abs_path,
         };
 
         self.snapshot
@@ -3995,55 +4072,6 @@ impl BackgroundScannerState {
 
         log::trace!("inserting new local git repository");
         Ok(local_repository)
-    }
-}
-
-/// Watches the directories inside a git directory that git writes ref updates to.
-///
-/// On Linux and FreeBSD the native file watcher is non-recursive, so a watch on the git
-/// directory itself does not report changes to files nested below it, such as the loose
-/// refs that git updates on commit, fetch, and branch operations. Watch the `refs` tree
-/// (its directories are watched individually because branch names may contain slashes)
-/// and, for repositories using the reftable backend, the `reftable` directory. On
-/// platforms with recursive watchers these calls are deduplicated against the existing
-/// recursive registration, making them effectively free.
-async fn watch_git_dir_subdirectories(git_dir_abs_path: &Path, fs: &dyn Fs, watcher: &dyn Watcher) {
-    let reftable_dir_abs_path = git_dir_abs_path.join(REFTABLE_DIR);
-    if fs.is_dir(&reftable_dir_abs_path).await {
-        watcher
-            .add(&reftable_dir_abs_path)
-            .context("failed to add reftable directory to watcher")
-            .log_err();
-    }
-
-    watch_dir_tree(git_dir_abs_path.join(REFS_DIR), fs, watcher).await;
-}
-
-/// Watches a directory and all of its descendant directories.
-///
-/// Each directory is watched before its children are enumerated, so that a child
-/// created concurrently is either seen by the enumeration or reported by the watch.
-async fn watch_dir_tree(root_abs_path: PathBuf, fs: &dyn Fs, watcher: &dyn Watcher) {
-    let mut dirs_to_watch = vec![root_abs_path];
-    while let Some(dir_abs_path) = dirs_to_watch.pop() {
-        if !fs.is_dir(&dir_abs_path).await {
-            continue;
-        }
-        watcher
-            .add(&dir_abs_path)
-            .with_context(|| format!("failed to watch directory {dir_abs_path:?}"))
-            .log_err();
-        let Some(mut children) = fs.read_dir(&dir_abs_path).await.log_err() else {
-            continue;
-        };
-        while let Some(child_abs_path) = children.next().await {
-            let Some(child_abs_path) = child_abs_path.log_err() else {
-                continue;
-            };
-            if fs.is_dir(&child_abs_path).await {
-                dirs_to_watch.push(child_abs_path);
-            }
-        }
     }
 }
 
@@ -4217,6 +4245,7 @@ impl language::LocalFile for File {
         self.worktree.read(cx).absolutize(&self.path)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn load(&self, cx: &App) -> Task<Result<String>> {
         let worktree = self.worktree.read(cx).as_local().unwrap();
         let abs_path = worktree.absolutize(&self.path);
@@ -4224,6 +4253,7 @@ impl language::LocalFile for File {
         cx.background_spawn(async move { fs.load(&abs_path).await })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn load_bytes(&self, cx: &App) -> Task<Result<Vec<u8>>> {
         let worktree = self.worktree.read(cx).as_local().unwrap();
         let abs_path = worktree.absolutize(&self.path);
@@ -4717,6 +4747,7 @@ enum BackgroundScannerPhase {
 }
 
 impl BackgroundScanner {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn run(&mut self, mut fs_events_rx: Pin<Box<dyn Send + Stream<Item = Vec<PathEvent>>>>) {
         let root_abs_path;
         let scanning_enabled;
@@ -4885,6 +4916,9 @@ impl BackgroundScanner {
                     .starts_with(root_abs_path.as_path())
                 {
                     self.watcher.add(&repo.repository_dir_abs_path).log_err();
+                }
+                if let Some(linked_git_dir) = &repo.linked_git_dir_abs_path {
+                    self.watcher.add(linked_git_dir).log_err();
                 }
             }
             drop(state);
@@ -5205,6 +5239,7 @@ impl BackgroundScanner {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn process_events(&self, mut events: Vec<PathEvent>) {
         let root_path = self.state.lock().await.snapshot.abs_path.clone();
         let root_canonical_path = match self.fs.canonicalize(root_path.as_path()).await {
@@ -5293,6 +5328,9 @@ impl BackgroundScanner {
 
             for (ix, event) in events.iter().enumerate() {
                 let abs_path = SanitizedPath::new(&event.path);
+                let as_opened = |path: &Path| {
+                    through_root(path, root_path.as_path(), root_canonical_path.as_path())
+                };
 
                 let mut dot_git_paths = None;
 
@@ -5320,6 +5358,9 @@ impl BackgroundScanner {
                 }
 
                 if let Some((dot_git_abs_path, path_in_git_dir)) = dot_git_paths {
+                    let spelled = as_opened(&dot_git_abs_path);
+                    let repositories = snapshot.git_repositories.values();
+                    let git_dirs = git_dirs_as_known(repositories, dot_git_abs_path, spelled);
                     let is_ignored = skipped_file_names_in_dot_git.iter().any(|skipped| {
                         path_in_git_dir
                             .file_name()
@@ -5338,14 +5379,12 @@ impl BackgroundScanner {
                                 .is_some_and(|ext| ext == "new" || ext == "tmp"));
                     let is_dot_git = path_in_git_dir == Path::new("")
                         && matches!(event.kind, Some(PathEventKind::Changed))
-                        && self.fs.is_dir(&dot_git_abs_path).await;
+                        && self.fs.is_dir(&git_dirs[0]).await;
                     if is_ignored {
                         log::debug!(
                             "ignoring event {abs_path:?} as it's in the .git directory among skipped files or directories"
                         );
-                        if !dot_git_dirs_with_ignored_events.contains(&dot_git_abs_path) {
-                            dot_git_dirs_with_ignored_events.push(dot_git_abs_path);
-                        }
+                        add_missing(&mut dot_git_dirs_with_ignored_events, &git_dirs);
                         skip_ix(&mut ranges_to_drop, ix);
                         continue;
                     }
@@ -5355,29 +5394,21 @@ impl BackgroundScanner {
                             "ignoring event {abs_path:?} for .git directory itself (kind: {:?})",
                             event.kind
                         );
-                        if !bare_dot_git_abs_paths.contains(&dot_git_abs_path) {
-                            bare_dot_git_abs_paths.push(dot_git_abs_path);
-                        }
+                        add_missing(&mut bare_dot_git_abs_paths, &git_dirs);
                         skip_ix(&mut ranges_to_drop, ix);
                         continue;
                     }
 
-                    if !dot_git_abs_paths.contains(&dot_git_abs_path) {
-                        log::debug!(
-                            "detected update within git repo at {dot_git_abs_path:?}: {abs_path:?}"
-                        );
-                        dot_git_abs_paths.push(dot_git_abs_path);
-                    }
+                    log::debug!("detected update within git repo at {git_dirs:?}: {abs_path:?}");
+                    add_missing(&mut dot_git_abs_paths, &git_dirs);
 
-                    // New directories can appear under the `refs` tree at any time, e.g. when a
+                    // New directories can appear under these trees at any time, e.g. when a
                     // remote is added or a branch name contains slashes. On platforms where the
                     // native watcher is non-recursive they need their own watches, or subsequent
                     // ref updates inside them would go unnoticed. The subtree is walked because
                     // nested directories may have been created before this watch took effect.
                     if matches!(event.kind, Some(PathEventKind::Created))
-                        && path_in_git_dir
-                            .components()
-                            .any(|component| component.as_os_str() == OsStr::new(REFS_DIR))
+                        && is_in_watched_tree(&path_in_git_dir)
                     {
                         watch_dir_tree(
                             abs_path.as_path().to_path_buf(),
@@ -5393,16 +5424,15 @@ impl BackgroundScanner {
                 // directories. Reload the git state of every repository with a git
                 // directory under the rescanned path, since changes there may have
                 // gone unseen.
+                let abs_path_as_opened = as_opened(abs_path.as_path());
+                let spellings = [Some(abs_path.as_path()), abs_path_as_opened.as_deref()];
                 if self.track_git_repositories && matches!(event.kind, Some(PathEventKind::Rescan))
                 {
                     for repository in snapshot.git_repositories.values() {
-                        let affected_by_rescan = [
-                            &repository.dot_git_abs_path,
-                            &repository.common_dir_abs_path,
-                            &repository.repository_dir_abs_path,
-                        ]
-                        .iter()
-                        .any(|git_dir_abs_path| git_dir_abs_path.starts_with(abs_path.as_path()));
+                        let affected_by_rescan = repository.git_dirs().any(|git_dir_abs_path| {
+                            let under = |path| git_dir_abs_path.starts_with(path);
+                            spellings.into_iter().flatten().any(under)
+                        });
                         let dot_git_abs_path = repository.dot_git_abs_path.to_path_buf();
                         if affected_by_rescan && !dot_git_abs_paths.contains(&dot_git_abs_path) {
                             log::debug!(
@@ -5419,7 +5449,8 @@ impl BackgroundScanner {
                         .ends_with(Path::new(DOT_GIT).join(REPO_EXCLUDE))
                 {
                     if let Some(repository) = snapshot.git_repositories.values().find(|repo| {
-                        repo.common_dir_abs_path.join(REPO_EXCLUDE) == abs_path.as_path()
+                        let exclude = repo.common_dir_abs_path.join(REPO_EXCLUDE);
+                        spellings.contains(&Some(exclude.as_path()))
                     }) {
                         work_dirs_needing_exclude_update
                             .push(repository.work_directory_abs_path.clone());
@@ -5493,20 +5524,8 @@ impl BackgroundScanner {
                     continue;
                 };
 
-                if self.track_git_repositories
-                    && abs_path.file_name() == Some(OsStr::new(GITIGNORE))
-                {
-                    for (_, repo) in snapshot
-                        .git_repositories
-                        .iter()
-                        .filter(|(_, repo)| repo.directory_contains(&relative_path))
-                    {
-                        if !dot_git_abs_paths.iter().any(|dot_git_abs_path| {
-                            dot_git_abs_path == repo.common_dir_abs_path.as_ref()
-                        }) {
-                            dot_git_abs_paths.push(repo.common_dir_abs_path.to_path_buf());
-                        }
-                    }
+                if abs_path.file_name() == Some(OsStr::new(GITIGNORE)) {
+                    snapshot.add_git_dirs_containing(&relative_path, &mut dot_git_abs_paths);
                 }
 
                 let parent_dir_is_loaded = relative_path.parent().is_none_or(|parent| {
@@ -5521,6 +5540,8 @@ impl BackgroundScanner {
                 }
 
                 if self.settings.is_path_excluded(&relative_path) {
+                    // Git still lists a file that the scan excludes, so read the status again.
+                    snapshot.add_git_dirs_containing(&relative_path, &mut dot_git_abs_paths);
                     skip_ix(&mut ranges_to_drop, ix);
                     continue;
                 }
@@ -5784,6 +5805,8 @@ impl BackgroundScanner {
             .is_ok()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn scan_dir(&self, job: &ScanJob) -> Result<()> {
         let root_abs_path;
         let root_char_bag;
@@ -6087,6 +6110,7 @@ impl BackgroundScanner {
     }
 
     /// All list arguments should be sorted before calling this function
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn reload_entries_for_paths(
         &self,
         root_abs_path: &SanitizedPath,
@@ -6149,6 +6173,10 @@ impl BackgroundScanner {
                 Vec::new()
             };
             paths_to_process.push((path, metadata, removed_descendant_paths));
+        }
+        if doing_recursive_update {
+            // The folders that are queued below keep the rules known at that moment.
+            paths_to_process.sort_by_key(|(path, ..)| path.file_name() != Some(GITIGNORE));
         }
 
         let mut is_repo_root_by_dir = HashMap::default();
@@ -6290,6 +6318,7 @@ impl BackgroundScanner {
         Some(())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn update_ignore_statuses_for_paths(
         &self,
         scan_job_tx: Sender<ScanJob>,
@@ -6339,6 +6368,7 @@ impl BackgroundScanner {
             .await;
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn ignores_needing_update(&self) -> Vec<Arc<Path>> {
         let mut ignores_to_update = Vec::new();
         let mut excludes_to_load: Vec<(Arc<Path>, PathBuf)> = Vec::new();
@@ -6432,6 +6462,7 @@ impl BackgroundScanner {
         ignores_to_update
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn order_ignores(&self, mut ignores: Vec<Arc<Path>>) -> Vec<(Arc<Path>, IgnoreStack)> {
         let fs = self.fs.clone();
         let snapshot = self.state.lock().await.snapshot.clone();
@@ -6455,6 +6486,7 @@ impl BackgroundScanner {
         result
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn update_ignore_status(&self, job: UpdateIgnoreStatusJob, snapshot: &LocalSnapshot) {
         log::trace!("update ignore status {:?}", job.abs_path);
 
@@ -6559,6 +6591,7 @@ impl BackgroundScanner {
         state.snapshot.entries_by_id.edit(entries_by_id_edits, ());
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn update_git_repositories(&self, dot_git_paths: Vec<PathBuf>) -> Vec<Arc<Path>> {
         log::trace!("reloading repositories: {dot_git_paths:?}");
         let mut state = self.state.lock().await;
@@ -6574,9 +6607,9 @@ impl BackgroundScanner {
                 .iter()
                 .filter_map(|(&work_directory_id, repo)| {
                     let dot_git_dir = SanitizedPath::new(&dot_git_dir);
-                    if SanitizedPath::new(repo.common_dir_abs_path.as_ref()) == dot_git_dir
-                        || SanitizedPath::new(repo.repository_dir_abs_path.as_ref()) == dot_git_dir
-                        || SanitizedPath::new(repo.dot_git_abs_path.as_ref()) == dot_git_dir
+                    if repo
+                        .git_dirs()
+                        .any(|git_dir| SanitizedPath::new(git_dir.as_ref()) == dot_git_dir)
                     {
                         Some(work_directory_id)
                     } else {
@@ -6723,6 +6756,7 @@ impl BackgroundScanner {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn discover_ancestor_git_repo(
     fs: Arc<dyn Fs>,
     root_abs_path: &SanitizedPath,
@@ -6971,16 +7005,6 @@ fn is_inside_excluded_directory(
     false
 }
 
-fn swap_to_front(child_paths: &mut Vec<PathBuf>, file: &str) {
-    let position = child_paths
-        .iter()
-        .position(|path| path.file_name().unwrap() == file);
-    if let Some(position) = position {
-        let temp = child_paths.remove(position);
-        child_paths.insert(0, temp);
-    }
-}
-
 fn char_bag_for_path(root_char_bag: CharBag, path: &RelPath) -> CharBag {
     let mut result = root_char_bag;
     result.extend(path.as_unix_str().chars().map(|c| c.to_ascii_lowercase()));
@@ -7026,6 +7050,7 @@ impl WorktreeModelHandle for Entity<Worktree> {
     // This function mutates the worktree's directory and waits for those mutations to be picked up,
     // to ensure that all redundant FS events have already been processed.
     #[cfg(feature = "test-support")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn flush_fs_events<'a>(
         &self,
         cx: &'a mut gpui::TestAppContext,
@@ -7108,6 +7133,7 @@ impl WorktreeModelHandle for Entity<Worktree> {
     // In order to flush those, we need to create artificial events in the .git folder and wait
     // for the repository to be reloaded.
     #[cfg(feature = "test-support")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn flush_fs_events_in_root_git_repository<'a>(
         &self,
         cx: &'a mut gpui::TestAppContext,
@@ -7203,6 +7229,7 @@ const SENTINEL_RETRY_TICKS: usize = 10;
 // event would park the test forever, so touch the sentinel again to emit a fresh
 // event on the current stream.
 #[cfg(feature = "test-support")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn retouch_sentinel(fs: &dyn Fs, abs_path: &std::path::Path) {
     fs.create_file(
         abs_path,
@@ -7216,6 +7243,7 @@ async fn retouch_sentinel(fs: &dyn Fs, abs_path: &std::path::Path) {
 }
 
 #[cfg(feature = "test-support")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn retouch_and_remove_sentinel(fs: &dyn Fs, abs_path: &std::path::Path) {
     retouch_sentinel(fs, abs_path).await;
     fs.remove_file(
@@ -7639,35 +7667,6 @@ async fn discover_root_repo_metadata(
     Some((common_dir, is_linked_worktree))
 }
 
-async fn discover_git_paths(dot_git_abs_path: &Arc<Path>, fs: &dyn Fs) -> (Arc<Path>, Arc<Path>) {
-    let mut repository_dir_abs_path = dot_git_abs_path.clone();
-    let mut common_dir_abs_path = dot_git_abs_path.clone();
-
-    if let Some(path) = fs
-        .load(dot_git_abs_path)
-        .await
-        .ok()
-        .as_ref()
-        .and_then(|contents| parse_gitfile(contents).log_err())
-    {
-        let path = resolve_gitfile_path(dot_git_abs_path, path);
-        if let Some(path) = fs.canonicalize(&path).await.log_err() {
-            repository_dir_abs_path = Path::new(&path).into();
-            common_dir_abs_path = repository_dir_abs_path.clone();
-
-            if let Some(commondir_contents) = fs.load(&path.join("commondir")).await.ok()
-                && let Some(commondir_path) = fs
-                    .canonicalize(&resolve_commondir_path(&path, &commondir_contents))
-                    .await
-                    .log_err()
-            {
-                common_dir_abs_path = commondir_path.as_path().into();
-            }
-        }
-    };
-    (repository_dir_abs_path, common_dir_abs_path)
-}
-
 struct NullWatcher;
 
 impl fs::Watcher for NullWatcher {
@@ -7688,7 +7687,7 @@ async fn can_overwrite(
     abs_path: &Path,
     expected: Option<ExpectedFile>,
 ) -> Result<bool> {
-    let Some(expected) = expected.filter(|_| false) else {
+    let Some(expected) = expected else {
         return Ok(true);
     };
     loop {
