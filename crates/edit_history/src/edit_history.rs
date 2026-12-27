@@ -12,6 +12,7 @@ use std::{
     fs,
     io::Write as _,
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -73,6 +74,8 @@ impl Version {
 pub struct History {
     directory: PathBuf,
     size_limit: u64,
+    /// Pruning goes through the folders of all files, so one thread at a time.
+    changing: Mutex<()>,
 }
 
 impl History {
@@ -80,11 +83,13 @@ impl History {
         Self {
             directory,
             size_limit,
+            changing: Mutex::new(()),
         }
     }
 
     /// Records a save of the file at `path`. The newest save is always there afterwards.
     pub fn record(&self, path: &Path, texts: &Texts, now: SystemTime) -> Result<()> {
+        let _changing = self.lock();
         let directory = self.directory_of(path);
         create_private_directory(&directory)?;
         // The directory is named by a digest, so the path is kept inside.
@@ -108,13 +113,14 @@ impl History {
         };
         let bytes = zstd::encode_all(serde_json::to_vec(texts)?.as_slice(), 0)?;
         write_private_file(&location, &bytes)?;
-        self.prune(now)
+        self.prune_except(now, Some(&location))
     }
 
     /// The files that have versions.
     pub fn paths(&self) -> Result<Vec<PathBuf>> {
         let mut paths = Vec::new();
-        for directory in read_directory(&self.directory)? {
+        let entries = read_directory(&self.directory)?;
+        for directory in entries.into_iter().filter(|entry| entry.is_dir()) {
             if !versions_in(&directory)?.is_empty() {
                 let file = directory.join(PATH_FILE);
                 // One broken entry must not hide the others.
@@ -132,26 +138,64 @@ impl History {
         versions_in(&self.directory_of(path))
     }
 
-    /// Removes what is too old, then the oldest until the limit holds. A version that another
-    /// program wrote over stays until the user has dealt with it.
-    pub fn prune(&self, now: SystemTime) -> Result<()> {
-        let mut versions = Vec::new();
-        for entry in read_directory(&self.directory)? {
-            versions.extend(versions_in(&entry)?);
+    /// Marks the newest version of `path` if `is_lost` says so of its texts.
+    pub fn mark_newest_overwritten(
+        &self,
+        path: &Path,
+        is_lost: impl FnOnce(&Texts) -> bool,
+    ) -> Result<()> {
+        let _changing = self.lock();
+        let Some(mut newest) = self.versions(path)?.pop() else {
+            return Ok(());
+        };
+        if newest.is_overwritten || !is_lost(&newest.texts()?) {
+            return Ok(());
         }
-        versions.sort_by_key(|version| version.saved_at);
+        newest.mark_overwritten()
+    }
+
+    /// Removes what is too old, then what does not fit: the oldest first, and what another
+    /// program wrote over only when nothing else is left to remove.
+    pub fn prune(&self, now: SystemTime) -> Result<()> {
+        let _changing = self.lock();
+        self.prune_except(now, None)
+    }
+
+    fn prune_except(&self, now: SystemTime, just_saved: Option<&Path>) -> Result<()> {
+        let directories = read_directory(&self.directory)?;
+        let mut versions = Vec::new();
+        for directory in directories.iter().filter(|entry| entry.is_dir()) {
+            versions.extend(versions_in(directory)?);
+        }
+        versions.sort_by_key(|version| (version.is_overwritten, version.saved_at));
         let mut total: u64 = versions.iter().map(|version| version.size).sum();
-        for version in versions {
-            let is_expired = now
-                .duration_since(version.saved_at)
-                .is_ok_and(|age| age > RETENTION);
-            if version.is_overwritten || !(is_expired || total > self.size_limit) {
-                continue;
+        let (expired, mut fitting): (Vec<_>, Vec<_>) = versions.into_iter().partition(|version| {
+            now.duration_since(version.saved_at)
+                .is_ok_and(|age| age > RETENTION)
+        });
+        for version in expired {
+            total = total.saturating_sub(version.size);
+            version.remove()?;
+        }
+        fitting.retain(|version| Some(version.location.as_path()) != just_saved);
+        for version in fitting {
+            if total <= self.size_limit {
+                break;
             }
             total = total.saturating_sub(version.size);
             version.remove()?;
         }
+        for directory in directories.iter().filter(|entry| entry.is_dir()) {
+            // The path of a file is as private as its text.
+            if versions_in(directory)?.is_empty() {
+                fs::remove_dir_all(directory).with_context(|| format!("removing {directory:?}"))?;
+            }
+        }
         Ok(())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, ()> {
+        self.changing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn directory_of(&self, path: &Path) -> PathBuf {
@@ -188,12 +232,15 @@ fn versions_in(directory: &Path) -> Result<Vec<Version>> {
         if !is_overwritten && location.extension().is_none_or(|kind| kind != KEPT) {
             continue;
         }
-        let millis = location
+        // Such as what a file manager leaves behind.
+        let Some(millis) = location
             .file_stem()
             .and_then(|name| name.to_str())
             .and_then(|name| name.split('-').next())
             .and_then(|millis| millis.parse().ok())
-            .with_context(|| format!("the name of the version {location:?}"))?;
+        else {
+            continue;
+        };
         versions.push(Version {
             saved_at: UNIX_EPOCH + Duration::from_millis(millis),
             is_overwritten,

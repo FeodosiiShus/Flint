@@ -831,9 +831,13 @@ async fn a_save_that_takes_an_edit_back_is_in_the_history(cx: &mut gpui::TestApp
     fs.unpause_events_and_flush();
     type_and_save(&fs, cx).await;
 
-    cx.dispatch_action(crate::actions::Undo);
+    // As often as it takes to take all of the typing back.
+    for _ in 0.."mine ".len() {
+        cx.dispatch_action(crate::actions::Undo);
+    }
     cx.executor().advance_clock(Duration::from_millis(500));
     cx.run_until_parked();
+    assert_eq!(fs.load(PATH.as_ref()).await.unwrap(), "original\n");
 
     let newest = kept(&directory).pop().expect("a version");
     assert_eq!(newest.0.saved, "original\n");

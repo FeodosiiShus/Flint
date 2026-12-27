@@ -31,7 +31,7 @@ When another program, such as a coding agent, writes a file and removes somethin
 
 Flint says nothing after its own git commands, after a checkpoint restore in the Agents window, and for edits that are already committed. The limits: files over 1 MB, edits of whitespace only, and a file written while its tab is closed, or one reopened after a restart are not covered, and a git command in a terminal can't be told apart from an agent. A git command from Flint that writes files ends this for all open files until you save again.
 
-Flint also keeps what you save for 5 days, up to 200 MB, in its own data folder, readable only by you. Files that match `private_files` are not written there. There is no way yet to browse or restore these versions from Flint.
+Flint also keeps what you save for 5 days, up to 200 MB, in its own data folder, readable only by you. When the room runs out, the oldest goes first, and versions that another program wrote over go last. Files that match `private_files` are not written there. There is no way yet to browse or restore these versions from Flint.
 
 Change `milliseconds` for a shorter or longer pause. `autosave` can also be:
 

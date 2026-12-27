@@ -3,7 +3,7 @@
 
 use super::*;
 use edit_history::History;
-use gpui::{AsyncApp, WeakEntity};
+use gpui::{AsyncApp, TaskExt as _, WeakEntity};
 use std::{path::Path, sync::Arc, time::SystemTime};
 
 /// Edits older than this count as settled: a later write of the file may change them freely.
@@ -156,7 +156,10 @@ impl gpui::Global for Recorded {}
 
 /// Keeps what is saved on disk from now on, so that it is still there after a restart.
 pub fn set_edit_history(history: Arc<History>, cx: &mut App) {
-    cx.set_global(Recorded(history));
+    cx.set_global(Recorded(history.clone()));
+    // What grew too old while Flint was closed goes now, not at the next save.
+    cx.background_spawn(async move { history.prune(SystemTime::now()) })
+        .detach_and_log_err(cx);
 }
 
 fn edit_history(cx: &App) -> Option<Arc<History>> {
@@ -217,14 +220,9 @@ impl Buffer {
         }
         let now = self.as_rope().clone();
         self.write_history(cx, move |history, path| {
-            let Some(mut newest) = history.versions(path)?.pop() else {
-                return Ok(());
-            };
-            let texts = newest.texts()?;
-            if newest.is_overwritten || !has_edits(&now.to_string(), &texts.before, &texts.saved) {
-                return Ok(());
-            }
-            newest.mark_overwritten()
+            history.mark_newest_overwritten(path, |texts| {
+                has_edits(&now.to_string(), &texts.before, &texts.saved)
+            })
         });
     }
 
