@@ -45,6 +45,7 @@ mod permission_prompts;
 mod pictures;
 mod prompt_history;
 mod pulse;
+mod review_panel;
 mod row_menu;
 mod session_controls;
 mod steps;
