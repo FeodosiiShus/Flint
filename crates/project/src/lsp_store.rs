@@ -22,6 +22,7 @@ pub mod emmet_ext;
 mod folding_ranges;
 mod inlay_hints;
 pub mod json_language_server_ext;
+mod language_detection;
 pub mod log_store;
 pub mod lsp_ext_command;
 mod pause;
@@ -84,9 +85,8 @@ use language::{
     CodeLabelExt, Diagnostic, DiagnosticEntry, DiagnosticMessage, DiagnosticSet,
     DiagnosticSourceKind, Diff, File as _, Language, LanguageAwareStyling, LanguageName,
     LanguageRegistry, LocalFile, LspAdapter, LspAdapterDelegate, LspInstaller, ManifestDelegate,
-    ManifestName, ModelineSettings, OffsetUtf16, Patch, PointUtf16, RelatedInformation,
-    RelatedLocation, TextBufferSnapshot, ToOffset, ToOffsetUtf16, ToPointUtf16, Toolchain,
-    Transaction, Unclipped,
+    ManifestName, OffsetUtf16, Patch, PointUtf16, RelatedInformation, RelatedLocation,
+    TextBufferSnapshot, ToOffset, ToOffsetUtf16, ToPointUtf16, Toolchain, Transaction, Unclipped,
     language_settings::{
         AllLanguageSettings, FormatOnSave, Formatter, LanguageSettings, LineEndingSetting,
         all_language_settings,
@@ -5682,7 +5682,16 @@ impl LspStore {
     }
 
     fn on_buffer_reloaded(&mut self, buffer: Entity<Buffer>, cx: &mut Context<Self>) {
-        if self.parse_modeline(&buffer, cx) {
+        let modeline_changed = self.parse_modeline(&buffer, cx);
+        let (has_language, is_chosen_by_user) = buffer.read_with(cx, |buffer, _| {
+            (
+                buffer
+                    .language()
+                    .is_some_and(|language| *language != *language::PLAIN_TEXT),
+                buffer.is_language_chosen_by_user(),
+            )
+        });
+        if !is_chosen_by_user && (modeline_changed || !has_language) {
             self.detect_language_for_buffer(&buffer, cx);
         }
 
@@ -5884,7 +5893,8 @@ impl LspStore {
                         for handle in this.buffer_store.read(cx).buffers() {
                             let buffer = handle.read(cx);
                             if buffer.language().is_none()
-                                || buffer.language() == Some(&*language::PLAIN_TEXT)
+                                || (buffer.language() == Some(&*language::PLAIN_TEXT)
+                                    && !buffer.is_language_chosen_by_user())
                                 || (buffer.file().is_some()
                                     && buffer.content_language_detection_enabled())
                             {
@@ -5998,47 +6008,6 @@ impl LspStore {
         log::debug!("Parsed modeline settings: {:?}", modeline_settings);
 
         buffer_handle.update(cx, |buffer, cx| buffer.set_modeline(modeline_settings, cx))
-    }
-
-    fn detect_language_for_buffer(
-        &mut self,
-        buffer_handle: &Entity<Buffer>,
-        cx: &mut Context<Self>,
-    ) {
-        // If the buffer has a language, set it and start the language server if we haven't already.
-        let buffer = buffer_handle.read(cx);
-        let Some(file) = buffer.file() else {
-            return;
-        };
-        let content = buffer.as_rope();
-        let modeline_settings = buffer.modeline().map(Arc::as_ref);
-
-        let available_language = if let Some(ModelineSettings {
-            mode: Some(mode_name),
-            ..
-        }) = modeline_settings
-        {
-            self.languages
-                .available_language_for_modeline_name(mode_name)
-                .map(|language| language.id())
-        } else {
-            self.languages.language_for_file(file, Some(content), cx)
-        };
-        if let Some(language_id) = available_language {
-            if let Some(Ok(Ok(new_language))) =
-                self.languages.load_language(language_id).now_or_never()
-            {
-                buffer_handle.update(cx, |buffer, _| {
-                    buffer.set_content_language_detection_enabled(false);
-                });
-                self.set_language_for_buffer(buffer_handle, new_language, cx);
-            }
-        } else {
-            cx.emit(LspStoreEvent::LanguageDetected {
-                buffer: buffer_handle.clone(),
-                new_language: None,
-            });
-        }
     }
 
     pub(crate) fn set_language_for_buffer(

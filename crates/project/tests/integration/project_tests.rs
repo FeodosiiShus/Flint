@@ -13,6 +13,7 @@ mod git_operations;
 mod git_status_removal;
 mod git_store;
 mod image_store;
+mod language_detection;
 mod lsp_command;
 mod lsp_store;
 mod manifest_tree;
