@@ -50,6 +50,7 @@ use uuid::Uuid;
 
 pub use askpass::{AskPassDelegate, AskPassResult, AskPassSession};
 
+mod stash_diff;
 mod worktree_merge;
 use worktree_merge::merge_in_worktree;
 
