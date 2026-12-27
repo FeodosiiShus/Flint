@@ -1344,11 +1344,11 @@ max_lines = 20903
 
 [[rules]]
 path = "crates/worktree/src/worktree.rs"
-max_lines = 8019
+max_lines = 7978
 
 [[rules]]
 path = "crates/worktree/tests/integration/worktree_tests.rs"
-max_lines = 9240
+max_lines = 9226
 
 [[rules]]
 path = "crates/zed/src/main.rs"
