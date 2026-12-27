@@ -1,5 +1,5 @@
 use super::AnyIcon;
-use crate::prelude::*;
+use crate::{INDICATOR_DOT_SIZE, prelude::*};
 
 #[derive(Default)]
 enum IndicatorKind {
@@ -71,8 +71,7 @@ impl RenderOnce for Indicator {
             IndicatorKind::Icon(icon) => container
                 .child(icon.map(|icon| icon.custom_size(rems_from_px(8_f32)).color(self.color))),
             IndicatorKind::Dot => container
-                .w_1p5()
-                .h_1p5()
+                .size(INDICATOR_DOT_SIZE)
                 .rounded_full()
                 .bg(self.color.color(cx)),
             IndicatorKind::Bar => container

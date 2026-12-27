@@ -102,11 +102,11 @@ The picture is `RowTitle.webp`. From the left: the room for the window buttons o
 | Content isn't there yet | `LoadingGate` | nothing for a moment, then `Spinner` | done |
 | Nothing to show | `EmptyState` | icon of 24 px, a sentence, a second one in muted text, one action, centred | 5 |
 | Failed to load | `EmptyState` with `error()` | the same with the warning icon and "Try again" | 5 |
-| Note on top of content | `Banner` | radius 8, fill of 10 % in the colour of its severity, icon, text, actions at the right | 5 |
-| Small fact beside a name | `Chip` | 18 px, radius 4, 12 px text, light fill | 5 |
+| Note on top of content | `Banner` | radius 8, fill of 10 % in the colour of its severity, icon, text, actions at the right | done |
+| Small fact beside a name | `Chip` | 18 px, radius 4, 12 px text, light fill, no outline; only a branch in the Git graph has one, in its colour | done |
 | Number beside a name | `Label` of 12 px, for errors in red | no fill; `SideTab` and `SidebarButton` draw it themselves | done |
-| Added and removed lines | `DiffStat` | `+12 −3`, 12 px, green and red | 5 |
-| Dot | `Indicator` | 6 px | 5 |
+| Added and removed lines | `DiffStat` | `+12 −3`, 12 px, green and red | done |
+| Dot | `Indicator` | 6 px | done |
 | Keys | `KeyBinding`, with words `KeybindingHint` | 12 px, placeholder colour, no boxes | 5 |
 
 ## Going away

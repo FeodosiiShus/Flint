@@ -1,4 +1,4 @@
-use crate::{GLASS_RADIUS_XSMALL, prelude::*};
+use crate::{CHIP_HEIGHT, GLASS_RADIUS_XSMALL, OPEN_FILL_OPACITY, light_fill, prelude::*};
 use gpui::{AnyElement, AnyView, Hsla, IntoElement, ParentElement, Styled};
 
 /// Chips provide a container for an informative label.
@@ -19,7 +19,6 @@ pub struct Chip {
     icon_color: Color,
     bg_color: Option<Hsla>,
     border_color: Option<Hsla>,
-    height: Option<Pixels>,
     truncate: bool,
     tooltip: Option<Box<dyn Fn(&mut Window, &mut App) -> AnyView + 'static>>,
 }
@@ -30,12 +29,11 @@ impl Chip {
         Self {
             label: label.into(),
             label_color: Color::Default,
-            label_size: LabelSize::XSmall,
+            label_size: LabelSize::Small,
             icon: None,
             icon_color: Color::Default,
             bg_color: None,
             border_color: None,
-            height: None,
             truncate: false,
             tooltip: None,
         }
@@ -65,7 +63,7 @@ impl Chip {
         self
     }
 
-    /// Sets a custom background color for the callout content.
+    /// Sets a custom background color for the chip.
     pub fn bg_color(mut self, color: Hsla) -> Self {
         self.bg_color = Some(color);
         self
@@ -74,12 +72,6 @@ impl Chip {
     /// Sets a custom border color for the chip.
     pub fn border_color(mut self, color: Hsla) -> Self {
         self.border_color = Some(color);
-        self
-    }
-
-    /// Sets a custom height for the chip.
-    pub fn height(mut self, height: Pixels) -> Self {
-        self.height = Some(height);
         self
     }
 
@@ -99,19 +91,18 @@ impl RenderOnce for Chip {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let bg_color = self
             .bg_color
-            .unwrap_or(cx.theme().colors().element_background);
-
-        let border_color = self.border_color.unwrap_or(cx.theme().colors().border);
+            .unwrap_or_else(|| light_fill(OPEN_FILL_OPACITY, cx));
 
         h_flex()
-            .when_some(self.height, |this, h| this.h(h))
+            .h(CHIP_HEIGHT)
             .when(self.truncate, |this| this.min_w_0())
             .when(!self.truncate, |this| this.flex_none())
             .gap_0p5()
             .px_1()
-            .border_1()
             .rounded(GLASS_RADIUS_XSMALL)
-            .border_color(border_color)
+            .when_some(self.border_color, |this, color| {
+                this.border_1().border_color(color)
+            })
             .bg(bg_color)
             .overflow_hidden()
             .when_some(self.icon, |this, icon| {
@@ -139,35 +130,54 @@ impl Component for Chip {
     }
 
     fn description() -> &'static str {
-        "A small, compact label container used to display tags, statuses, \
-        or other short informative pieces of metadata, optionally with an icon."
+        "A small fact beside a name, such as a version, a tag or a branch."
     }
 
     fn preview(_window: &mut Window, cx: &mut App) -> AnyElement {
-        let chip_examples = vec![
-            single_example("Default", Chip::new("Chip Example").into_any_element()),
-            single_example(
-                "Customized Label Color",
-                Chip::new("Chip Example")
-                    .label_color(Color::Accent)
-                    .into_any_element(),
-            ),
-            single_example(
-                "Customized Label Size",
-                Chip::new("Chip Example")
-                    .label_size(LabelSize::Large)
-                    .label_color(Color::Accent)
-                    .into_any_element(),
-            ),
-            single_example(
-                "Customized Background Color",
-                Chip::new("Chip Example")
-                    .bg_color(cx.theme().colors().text_accent.opacity(0.1))
-                    .into_any_element(),
-            ),
-        ];
-
-        example_group(chip_examples).vertical().into_any_element()
+        v_flex()
+            .child(example_group_with_title(
+                "On its own",
+                vec![
+                    single_example("Text", Chip::new("v1.2.0").into_any_element()),
+                    single_example(
+                        "With an icon",
+                        Chip::new("main").icon(IconName::Check).into_any_element(),
+                    ),
+                    single_example(
+                        "Muted",
+                        Chip::new("Theme")
+                            .label_color(Color::Muted)
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "Too long",
+                        h_flex()
+                            .w(px(120.))
+                            .child(Chip::new("feature/a-very-long-name").truncate())
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "In the colour of a branch",
+                        Chip::new("feature/login")
+                            .bg_color(cx.theme().colors().text_accent.opacity(0.08))
+                            .border_color(cx.theme().colors().text_accent.opacity(0.25))
+                            .into_any_element(),
+                    ),
+                ],
+            ))
+            .child(example_group_with_title(
+                "Beside a name",
+                vec![single_example(
+                    "Two facts",
+                    h_flex()
+                        .gap_1p5()
+                        .child(Label::new("Sunset"))
+                        .child(Chip::new("Theme"))
+                        .child(Chip::new("Icons"))
+                        .into_any_element(),
+                )],
+            ))
+            .into_any_element()
     }
 }
 

@@ -1,4 +1,7 @@
-use crate::{component_corner_radii, prelude::*};
+use crate::{
+    BANNER_ACTION_GAP, BANNER_FILL_OPACITY, BANNER_PADDING_X, BANNER_PADDING_Y,
+    GLASS_RADIUS_MEDIUM, danger_color, prelude::*,
+};
 use gpui::{AnyElement, IntoElement, ParentElement, Styled};
 
 /// Banners provide informative and brief messages without interrupting the user.
@@ -70,68 +73,42 @@ impl ParentElement for Banner {
 
 impl RenderOnce for Banner {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let banner = h_flex()
-            .min_w_0()
-            .py_0p5()
-            .gap_1p5()
-            .when(self.wrap_content, |this| this.flex_wrap())
-            .justify_between()
-            .rounded(component_corner_radii(cx).banner)
-            .border_1();
-
-        let (icon, icon_color, bg_color, border_color) = match self.severity {
-            Severity::Info => (
-                IconName::Info,
-                Color::Muted,
-                cx.theme().status().info_background.opacity(0.5),
-                cx.theme().colors().border.opacity(0.5),
-            ),
-            Severity::Success => (
-                IconName::Check,
-                Color::Success,
-                cx.theme().status().success.opacity(0.1),
-                cx.theme().status().success.opacity(0.2),
-            ),
-            Severity::Warning => (
-                IconName::Warning,
-                Color::Warning,
-                cx.theme().status().warning_background.opacity(0.5),
-                cx.theme().status().warning_border.opacity(0.4),
-            ),
-            Severity::Error => (
-                IconName::XCircle,
-                Color::Error,
-                cx.theme().status().error.opacity(0.1),
-                cx.theme().status().error.opacity(0.2),
-            ),
+        let (icon, color) = match self.severity {
+            Severity::Info => (IconName::Info, cx.theme().colors().text_accent),
+            Severity::Success => (IconName::Check, cx.theme().status().success),
+            Severity::Warning => (IconName::Warning, cx.theme().status().warning),
+            Severity::Error => (IconName::XCircle, danger_color(cx)),
         };
 
-        let mut banner = banner.bg(bg_color).border_color(border_color);
-
-        let icon_and_child = h_flex()
-            .items_start()
+        h_flex()
             .min_w_0()
-            .flex_1()
-            .gap_1p5()
+            .pl(BANNER_PADDING_X)
+            .pr(if self.action_slot.is_some() {
+                BANNER_PADDING_Y
+            } else {
+                BANNER_PADDING_X
+            })
+            .py(BANNER_PADDING_Y)
+            .gap(BANNER_ACTION_GAP)
+            .when(self.wrap_content, |this| this.flex_wrap())
+            .justify_between()
+            .rounded(GLASS_RADIUS_MEDIUM)
+            .bg(color.opacity(BANNER_FILL_OPACITY))
             .child(
                 h_flex()
-                    .h(window.line_height())
-                    .flex_shrink_0()
-                    .child(Icon::new(icon).size(IconSize::XSmall).color(icon_color)),
+                    .items_start()
+                    .min_w_0()
+                    .flex_1()
+                    .gap_1p5()
+                    .child(
+                        h_flex()
+                            .h(window.line_height())
+                            .flex_shrink_0()
+                            .child(Icon::new(icon).color(Color::Custom(color))),
+                    )
+                    .child(div().min_w_0().flex_1().children(self.children)),
             )
-            .child(div().min_w_0().flex_1().children(self.children));
-
-        if let Some(action_slot) = self.action_slot {
-            banner = banner
-                .pl_2()
-                .pr_1()
-                .child(icon_and_child)
-                .child(action_slot);
-        } else {
-            banner = banner.px_2().child(icon_and_child);
-        }
-
-        banner
+            .children(self.action_slot)
     }
 }
 
@@ -141,57 +118,77 @@ impl Component for Banner {
     }
 
     fn description() -> &'static str {
-        "A non-blocking, severity-aware message strip used to surface informative, \
-        success, warning, or error messages without interrupting the user."
+        "A note on top of the content it is about. Its colour says how serious it is, its words \
+        what happened and what to do."
     }
 
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
-        let severity_examples = vec![
+        let example = |name: &'static str, severity, text: &'static str| {
             single_example(
-                "Default",
+                name,
                 Banner::new()
-                    .child(Label::new("This is a default banner with no customization"))
+                    .severity(severity)
+                    .child(Label::new(text))
                     .into_any_element(),
-            ),
-            single_example(
-                "Info",
-                Banner::new()
-                    .severity(Severity::Info)
-                    .child(Label::new("This is an informational message"))
-                    .action_slot(
-                        Button::new("learn-more", "Learn More")
-                            .end_icon(Icon::new(IconName::ArrowUpRight).size(IconSize::Small)),
-                    )
-                    .into_any_element(),
-            ),
-            single_example(
-                "Success",
-                Banner::new()
-                    .severity(Severity::Success)
-                    .child(Label::new("Operation completed successfully"))
-                    .action_slot(Button::new("dismiss", "Dismiss"))
-                    .into_any_element(),
-            ),
-            single_example(
-                "Warning",
-                Banner::new()
-                    .severity(Severity::Warning)
-                    .child(Label::new("Your settings file uses deprecated settings"))
-                    .action_slot(Button::new("update", "Update Settings"))
-                    .into_any_element(),
-            ),
-            single_example(
-                "Error",
-                Banner::new()
-                    .severity(Severity::Error)
-                    .child(Label::new("Connection error: unable to connect to server"))
-                    .action_slot(Button::new("reconnect", "Retry"))
-                    .into_any_element(),
-            ),
-        ];
-
-        example_group(severity_examples)
-            .vertical()
+            )
+        };
+        v_flex()
+            .child(
+                example_group_with_title(
+                    "Severities",
+                    vec![
+                        example(
+                            "Info",
+                            Severity::Info,
+                            "This project has settings of its own",
+                        ),
+                        example("Success", Severity::Success, "All conflicts are resolved"),
+                        example(
+                            "Warning",
+                            Severity::Warning,
+                            "Some branches could not be loaded",
+                        ),
+                        example(
+                            "Error",
+                            Severity::Error,
+                            "These keys already belong to another action",
+                        ),
+                    ],
+                )
+                .vertical(),
+            )
+            .child(
+                example_group_with_title(
+                    "With an action",
+                    vec![
+                        single_example(
+                            "One line",
+                            Banner::new()
+                                .severity(Severity::Warning)
+                                .child(Label::new("Your settings are out of date"))
+                                .action_slot(Button::new("update", "Update"))
+                                .into_any_element(),
+                        ),
+                        single_example(
+                            "With an explanation",
+                            Banner::new()
+                                .severity(Severity::Error)
+                                .child(Label::new("Failed to load your settings"))
+                                .child(
+                                    Label::new("Line 12: expected a comma")
+                                        .size(LabelSize::Small)
+                                        .color(Color::Muted),
+                                )
+                                .action_slot(
+                                    Button::new("open", "Open settings.json")
+                                        .style(ButtonStyle::Secondary),
+                                )
+                                .into_any_element(),
+                        ),
+                    ],
+                )
+                .vertical(),
+            )
             .into_any_element()
     }
 }

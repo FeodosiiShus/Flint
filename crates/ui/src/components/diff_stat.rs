@@ -57,11 +57,11 @@ impl RenderOnce for DiffStat {
 }
 
 fn added_text(count: usize) -> String {
-    format!("+\u{2009}{}", count.to_formatted_string(&Locale::en))
+    format!("+{}", count.to_formatted_string(&Locale::en))
 }
 
 fn removed_text(count: usize) -> String {
-    format!("\u{2012}\u{2009}{}", count.to_formatted_string(&Locale::en))
+    format!("\u{2212}{}", count.to_formatted_string(&Locale::en))
 }
 
 impl Component for DiffStat {
@@ -74,26 +74,30 @@ impl Component for DiffStat {
         displayed as colored insertion and deletion counts."
     }
 
-    fn preview(_window: &mut Window, cx: &mut App) -> AnyElement {
-        let container = || {
-            h_flex()
-                .py_4()
-                .w_72()
-                .justify_center()
-                .border_1()
-                .border_color(cx.theme().colors().border_variant)
-                .bg(cx.theme().colors().panel_background)
+    fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
+        let example = |name: &'static str, added, removed| {
+            single_example(name, DiffStat::new(name, added, removed).into_any_element())
         };
-
-        let diff_stat_example = vec![single_example(
-            "Default",
-            container()
-                .child(DiffStat::new("id", 1_234, 5_678))
-                .into_any_element(),
-        )];
-
-        example_group(diff_stat_example)
-            .vertical()
+        v_flex()
+            .child(example_group_with_title(
+                "Lines",
+                vec![
+                    example("Added and removed", 12, 3),
+                    example("Only added", 12, 0),
+                    example("Many", 1_234, 5_678),
+                ],
+            ))
+            .child(example_group_with_title(
+                "Beside a name",
+                vec![single_example(
+                    "A changed file",
+                    h_flex()
+                        .gap_1p5()
+                        .child(Label::new("Cargo.toml"))
+                        .child(DiffStat::new("file", 3, 3))
+                        .into_any_element(),
+                )],
+            ))
             .into_any_element()
     }
 }
