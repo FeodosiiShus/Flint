@@ -807,14 +807,6 @@ path = "crates/gpui_wgpu/src/wgpu_renderer.rs"
 max_lines = 3057
 
 [[rules]]
-path = "crates/keymap_editor/src/keymap_editor.rs"
-max_lines = 4574
-
-[[rules]]
-path = "crates/keymap_editor/src/ui_components/keystroke_input.rs"
-max_lines = 1621
-
-[[rules]]
 path = "crates/language/src/available_languages.rs"
 max_lines = 1186
 

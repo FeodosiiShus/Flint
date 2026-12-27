@@ -10,14 +10,14 @@ pub(crate) enum SearchMode {
 }
 
 impl SearchMode {
-    fn invert(&self) -> Self {
+    pub(crate) fn invert(&self) -> Self {
         match self {
             SearchMode::Normal => SearchMode::KeyStroke { exact_match: true },
             SearchMode::KeyStroke { .. } => SearchMode::Normal,
         }
     }
 
-    fn exact_match(&self) -> bool {
+    pub(crate) fn exact_match(&self) -> bool {
         match self {
             SearchMode::Normal => false,
             SearchMode::KeyStroke { exact_match } => *exact_match,
@@ -33,7 +33,7 @@ pub(crate) enum FilterState {
 }
 
 impl FilterState {
-    fn invert(&self) -> Self {
+    pub(crate) fn invert(&self) -> Self {
         match self {
             FilterState::All => FilterState::Conflicts,
             FilterState::Conflicts => FilterState::All,
@@ -43,12 +43,12 @@ impl FilterState {
 
 #[derive(Default, PartialEq, Eq, Copy, Clone)]
 pub(crate) struct SourceFilters {
-    user: bool,
-    zed_defaults: bool,
+    pub(crate) user: bool,
+    pub(crate) zed_defaults: bool,
 }
 
 impl SourceFilters {
-    fn allows(&self, source: Option<KeybindSource>) -> bool {
+    pub(crate) fn allows(&self, source: Option<KeybindSource>) -> bool {
         match source {
             Some(KeybindSource::User) => self.user,
             Some(KeybindSource::Base | KeybindSource::Default | KeybindSource::Unknown) | None => {
@@ -60,21 +60,21 @@ impl SourceFilters {
 
 #[derive(Debug, Default, PartialEq, Eq, Clone, Hash)]
 pub(crate) struct ActionMapping {
-    keystrokes: Rc<[KeybindingKeystroke]>,
-    context: Option<SharedString>,
+    pub(crate) keystrokes: Rc<[KeybindingKeystroke]>,
+    pub(crate) context: Option<SharedString>,
 }
 
 #[derive(Debug)]
 pub(crate) struct KeybindConflict {
-    first_conflict_index: usize,
-    remaining_conflict_amount: usize,
+    pub(crate) first_conflict_index: usize,
+    pub(crate) remaining_conflict_amount: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct ConflictOrigin {
-    override_source: KeybindSource,
-    overridden_source: Option<KeybindSource>,
-    index: usize,
+    pub(crate) override_source: KeybindSource,
+    pub(crate) overridden_source: Option<KeybindSource>,
+    pub(crate) index: usize,
 }
 
 impl ConflictOrigin {
@@ -108,7 +108,7 @@ impl ConflictOrigin {
         }
     }
 
-    fn is_user_keybind_conflict(&self) -> bool {
+    pub(crate) fn is_user_keybind_conflict(&self) -> bool {
         self.override_source == KeybindSource::User
             && self.overridden_source == Some(KeybindSource::User)
     }
@@ -116,9 +116,9 @@ impl ConflictOrigin {
 
 #[derive(Default)]
 pub(crate) struct ConflictState {
-    conflicts: Vec<Option<ConflictOrigin>>,
-    keybind_mapping: ConflictKeybindMapping,
-    has_user_conflicts: bool,
+    pub(crate) conflicts: Vec<Option<ConflictOrigin>>,
+    pub(crate) keybind_mapping: ConflictKeybindMapping,
+    pub(crate) has_user_conflicts: bool,
 }
 
 pub(crate) type ConflictKeybindMapping = HashMap<
@@ -130,7 +130,7 @@ pub(crate) type ConflictKeybindMapping = HashMap<
 >;
 
 impl ConflictState {
-    fn new(key_bindings: &[ProcessedBinding]) -> Self {
+    pub(crate) fn new(key_bindings: &[ProcessedBinding]) -> Self {
         let mut action_keybind_mapping = ConflictKeybindMapping::default();
 
         let mut largest_index = 0;
@@ -190,7 +190,7 @@ impl ConflictState {
         }
     }
 
-    fn conflicting_indices_for_mapping(
+    pub(crate) fn conflicting_indices_for_mapping(
         &self,
         action_mapping: &ActionMapping,
         keybind_idx: Option<usize>,
@@ -225,20 +225,21 @@ impl ConflictState {
         })
     }
 
-    fn conflict_for_idx(&self, idx: usize) -> Option<ConflictOrigin> {
+    pub(crate) fn conflict_for_idx(&self, idx: usize) -> Option<ConflictOrigin> {
         self.conflicts.get(idx).copied().flatten()
     }
 
-    fn has_user_conflict(&self, candidate_idx: usize) -> bool {
+    pub(crate) fn has_user_conflict(&self, candidate_idx: usize) -> bool {
         self.conflict_for_idx(candidate_idx)
             .is_some_and(|conflict| conflict.is_user_keybind_conflict())
     }
 
-    fn any_user_binding_conflicts(&self) -> bool {
+    pub(crate) fn any_user_binding_conflicts(&self) -> bool {
         self.has_user_conflicts
     }
 }
 
+/// Helper function to check if two keystroke sequences match exactly
 pub(crate) fn keystrokes_match_exactly(
     keystrokes1: &[KeybindingKeystroke],
     keystrokes2: &[KeybindingKeystroke],

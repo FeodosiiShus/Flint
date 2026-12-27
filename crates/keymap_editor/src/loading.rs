@@ -1,7 +1,11 @@
 use super::*;
 
 impl KeymapEditor {
-    fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let _keymap_subscription =
             cx.observe_global_in::<KeymapEventChannel>(window, Self::on_keymap_changed);
         let table_interaction_state = cx.new(|cx| {
@@ -116,19 +120,19 @@ impl KeymapEditor {
         self.filter_editor.read(cx).text(cx)
     }
 
-    fn current_keystroke_query(&self, cx: &App) -> Vec<KeybindingKeystroke> {
+    pub(crate) fn current_keystroke_query(&self, cx: &App) -> Vec<KeybindingKeystroke> {
         match self.search_mode {
             SearchMode::KeyStroke { .. } => self.keystroke_editor.read(cx).keystrokes().to_vec(),
             SearchMode::Normal => Default::default(),
         }
     }
 
-    fn clear_action_query(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn clear_action_query(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.filter_editor
             .update(cx, |editor, cx| editor.clear(window, cx))
     }
 
-    fn on_query_changed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn on_query_changed(&mut self, cx: &mut Context<Self>) {
         let action_query = self.current_action_query(cx);
         let keystroke_query = self.current_keystroke_query(cx);
 
@@ -236,7 +240,7 @@ impl KeymapEditor {
         })
     }
 
-    fn get_conflict(&self, row_index: usize) -> Option<ConflictOrigin> {
+    pub(crate) fn get_conflict(&self, row_index: usize) -> Option<ConflictOrigin> {
         self.matches.get(row_index).and_then(|candidate| {
             self.keybinding_conflict_state
                 .conflict_for_idx(candidate.candidate_id)
@@ -430,5 +434,4 @@ impl KeymapEditor {
         })
         .detach_and_log_err(cx);
     }
-
 }

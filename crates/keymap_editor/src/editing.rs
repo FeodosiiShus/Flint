@@ -1,7 +1,7 @@
 use super::*;
 
 impl KeymapEditor {
-    fn key_context(&self) -> KeyContext {
+    pub(crate) fn key_context(&self) -> KeyContext {
         let mut dispatch_context = KeyContext::new_with_defaults();
         dispatch_context.add("KeymapEditor");
         dispatch_context.add("menu");
@@ -9,14 +9,14 @@ impl KeymapEditor {
         dispatch_context
     }
 
-    fn scroll_to_item(&self, index: usize, strategy: ScrollStrategy, cx: &mut App) {
+    pub(crate) fn scroll_to_item(&self, index: usize, strategy: ScrollStrategy, cx: &mut App) {
         let index = usize::min(index, self.matches.len().saturating_sub(1));
         self.table_interaction_state.update(cx, |this, _cx| {
             this.scroll_handle.scroll_to_item(index, strategy);
         });
     }
 
-    fn focus_search(
+    pub(crate) fn focus_search(
         &mut self,
         _: &search::FocusSearch,
         window: &mut Window,
@@ -52,7 +52,7 @@ impl KeymapEditor {
             .and_then(|keybind_index| self.keybindings.get(keybind_index))
     }
 
-    fn select_index(
+    pub(crate) fn select_index(
         &mut self,
         index: usize,
         scroll: Option<ScrollStrategy>,
@@ -69,7 +69,7 @@ impl KeymapEditor {
         }
     }
 
-    fn create_context_menu(
+    pub(crate) fn create_context_menu(
         &mut self,
         position: Point<Pixels>,
         window: &mut Window,
@@ -137,11 +137,11 @@ impl KeymapEditor {
         cx.notify();
     }
 
-    fn context_menu_deployed(&self) -> bool {
+    pub(crate) fn context_menu_deployed(&self) -> bool {
         self.context_menu.is_some()
     }
 
-    fn create_row_button(
+    pub(crate) fn create_row_button(
         &self,
         index: usize,
         conflict: Option<ConflictOrigin>,
@@ -236,7 +236,7 @@ impl KeymapEditor {
         }
     }
 
-    fn render_no_matches_hint(&self, _window: &mut Window, _cx: &App) -> AnyElement {
+    pub(crate) fn render_no_matches_hint(&self, _window: &mut Window, _cx: &App) -> AnyElement {
         let hint = match (self.filter_state, &self.search_mode) {
             (FilterState::Conflicts, _) => {
                 if self.keybinding_conflict_state.any_user_binding_conflicts() {
@@ -254,7 +254,12 @@ impl KeymapEditor {
         Label::new(hint).color(Color::Muted).into_any_element()
     }
 
-    fn select_next(&mut self, _: &menu::SelectNext, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn select_next(
+        &mut self,
+        _: &menu::SelectNext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.show_hover_menus = false;
         if let Some(selected) = self.selected_index {
             let selected = selected + 1;
@@ -268,7 +273,7 @@ impl KeymapEditor {
         }
     }
 
-    fn select_previous(
+    pub(crate) fn select_previous(
         &mut self,
         _: &menu::SelectPrevious,
         window: &mut Window,
@@ -292,14 +297,24 @@ impl KeymapEditor {
         }
     }
 
-    fn select_first(&mut self, _: &menu::SelectFirst, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn select_first(
+        &mut self,
+        _: &menu::SelectFirst,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.show_hover_menus = false;
         if self.matches.get(0).is_some() {
             self.select_index(0, Some(ScrollStrategy::Center), window, cx);
         }
     }
 
-    fn select_last(&mut self, _: &menu::SelectLast, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn select_last(
+        &mut self,
+        _: &menu::SelectLast,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.show_hover_menus = false;
         if self.matches.last().is_some() {
             let index = self.matches.len() - 1;
@@ -307,7 +322,7 @@ impl KeymapEditor {
         }
     }
 
-    fn open_edit_keybinding_modal(
+    pub(crate) fn open_edit_keybinding_modal(
         &mut self,
         create: bool,
         window: &mut Window,
@@ -348,15 +363,25 @@ impl KeymapEditor {
             .log_err();
     }
 
-    fn edit_binding(&mut self, _: &EditBinding, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn edit_binding(
+        &mut self,
+        _: &EditBinding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_edit_keybinding_modal(false, window, cx);
     }
 
-    fn create_binding(&mut self, _: &CreateBinding, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn create_binding(
+        &mut self,
+        _: &CreateBinding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_edit_keybinding_modal(true, window, cx);
     }
 
-    fn open_create_keybinding_modal(
+    pub(crate) fn open_create_keybinding_modal(
         &mut self,
         _: &OpenCreateKeybindingModal,
         window: &mut Window,
@@ -401,7 +426,12 @@ impl KeymapEditor {
             .log_err();
     }
 
-    fn delete_binding(&mut self, _: &DeleteBinding, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn delete_binding(
+        &mut self,
+        _: &DeleteBinding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(to_remove) = self.selected_binding().cloned() else {
             return;
         };
@@ -432,7 +462,7 @@ impl KeymapEditor {
         .detach_and_notify_err(self.workspace.clone(), window, cx);
     }
 
-    fn copy_context_to_clipboard(
+    pub(crate) fn copy_context_to_clipboard(
         &mut self,
         _: &CopyContext,
         _window: &mut Window,
@@ -450,7 +480,7 @@ impl KeymapEditor {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(context));
     }
 
-    fn copy_action_to_clipboard(
+    pub(crate) fn copy_action_to_clipboard(
         &mut self,
         _: &CopyAction,
         _window: &mut Window,
@@ -466,7 +496,7 @@ impl KeymapEditor {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(action));
     }
 
-    fn toggle_conflict_filter(
+    pub(crate) fn toggle_conflict_filter(
         &mut self,
         _: &ToggleConflictFilter,
         _: &mut Window,
@@ -475,7 +505,7 @@ impl KeymapEditor {
         self.set_filter_state(self.filter_state.invert(), cx);
     }
 
-    fn toggle_no_action_bindings(
+    pub(crate) fn toggle_no_action_bindings(
         &mut self,
         _: &ToggleNoActionBindings,
         _: &mut Window,
@@ -502,7 +532,7 @@ impl KeymapEditor {
         }
     }
 
-    fn toggle_keystroke_search(
+    pub(crate) fn toggle_keystroke_search(
         &mut self,
         _: &ToggleKeystrokeSearch,
         window: &mut Window,
@@ -527,7 +557,7 @@ impl KeymapEditor {
         }
     }
 
-    fn toggle_exact_keystroke_matching(
+    pub(crate) fn toggle_exact_keystroke_matching(
         &mut self,
         _: &ToggleExactKeystrokeMatching,
         _: &mut Window,
@@ -541,7 +571,7 @@ impl KeymapEditor {
         self.on_query_changed(cx);
     }
 
-    fn show_matching_keystrokes(
+    pub(crate) fn show_matching_keystrokes(
         &mut self,
         _: &ShowMatchingKeybinds,
         _: &mut Window,
@@ -564,14 +594,14 @@ impl KeymapEditor {
         });
     }
 
-    fn has_binding_for(&self, action_name: &str) -> bool {
+    pub(crate) fn has_binding_for(&self, action_name: &str) -> bool {
         self.keybindings
             .iter()
             .filter(|kb| kb.keystrokes().is_some())
             .any(|kb| kb.action().name == action_name)
     }
 
-    fn render_filter_dropdown(
+    pub(crate) fn render_filter_dropdown(
         &self,
         focus_handle: &FocusHandle,
         cx: &mut Context<KeymapEditor>,

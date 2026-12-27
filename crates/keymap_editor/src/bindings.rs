@@ -1,11 +1,11 @@
 use super::*;
 
 pub(crate) struct HumanizedActionNameCache {
-    cache: HashMap<&'static str, SharedString>,
+    pub(crate) cache: HashMap<&'static str, SharedString>,
 }
 
 impl HumanizedActionNameCache {
-    fn new(cx: &App) -> Self {
+    pub(crate) fn new(cx: &App) -> Self {
         let cache = HashMap::from_iter(cx.all_action_names().iter().map(|&action_name| {
             (
                 action_name,
@@ -25,11 +25,11 @@ impl HumanizedActionNameCache {
 
 #[derive(Clone)]
 pub(crate) struct KeyBinding {
-    keystrokes: Rc<[KeybindingKeystroke]>,
+    pub(crate) keystrokes: Rc<[KeybindingKeystroke]>,
 }
 
 impl KeyBinding {
-    fn new(binding: &gpui::KeyBinding) -> Self {
+    pub(crate) fn new(binding: &gpui::KeyBinding) -> Self {
         Self {
             keystrokes: Rc::from(binding.keystrokes()),
         }
@@ -38,16 +38,16 @@ impl KeyBinding {
 
 #[derive(Clone)]
 pub(crate) struct KeybindInformation {
-    keystroke_text: SharedString,
-    binding: KeyBinding,
-    context: KeybindContextString,
-    source: KeybindSource,
-    is_no_action: bool,
-    is_unbound_by_unbind: bool,
+    pub(crate) keystroke_text: SharedString,
+    pub(crate) binding: KeyBinding,
+    pub(crate) context: KeybindContextString,
+    pub(crate) source: KeybindSource,
+    pub(crate) is_no_action: bool,
+    pub(crate) is_unbound_by_unbind: bool,
 }
 
 impl KeybindInformation {
-    fn get_action_mapping(&self) -> ActionMapping {
+    pub(crate) fn get_action_mapping(&self) -> ActionMapping {
         ActionMapping {
             keystrokes: self.binding.keystrokes.clone(),
             context: self.context.local().cloned(),
@@ -57,15 +57,15 @@ impl KeybindInformation {
 
 #[derive(Clone)]
 pub(crate) struct ActionInformation {
-    name: &'static str,
-    humanized_name: SharedString,
-    arguments: Option<SyntaxHighlightedText>,
-    documentation: Option<&'static str>,
-    has_schema: bool,
+    pub(crate) name: &'static str,
+    pub(crate) humanized_name: SharedString,
+    pub(crate) arguments: Option<SyntaxHighlightedText>,
+    pub(crate) documentation: Option<&'static str>,
+    pub(crate) has_schema: bool,
 }
 
 impl ActionInformation {
-    fn new(
+    pub(crate) fn new(
         action_name: &'static str,
         action_arguments: Option<SyntaxHighlightedText>,
         actions_with_schemas: &HashSet<&'static str>,
@@ -89,7 +89,7 @@ pub(crate) enum ProcessedBinding {
 }
 
 impl ProcessedBinding {
-    fn new_mapped(
+    pub(crate) fn new_mapped(
         keystroke_text: impl Into<SharedString>,
         binding: KeyBinding,
         context: KeybindContextString,
@@ -111,61 +111,61 @@ impl ProcessedBinding {
         )
     }
 
-    fn is_unbound(&self) -> bool {
+    pub(crate) fn is_unbound(&self) -> bool {
         matches!(self, Self::Unmapped(_))
     }
 
-    fn get_action_mapping(&self) -> Option<ActionMapping> {
+    pub(crate) fn get_action_mapping(&self) -> Option<ActionMapping> {
         self.keybind_information()
             .map(|keybind| keybind.get_action_mapping())
     }
 
-    fn keystrokes(&self) -> Option<&[KeybindingKeystroke]> {
+    pub(crate) fn keystrokes(&self) -> Option<&[KeybindingKeystroke]> {
         self.key_binding()
             .map(|binding| binding.keystrokes.as_ref())
     }
 
-    fn keybind_information(&self) -> Option<&KeybindInformation> {
+    pub(crate) fn keybind_information(&self) -> Option<&KeybindInformation> {
         match self {
             Self::Mapped(keybind_information, _) => Some(keybind_information),
             Self::Unmapped(_) => None,
         }
     }
 
-    fn keybind_source(&self) -> Option<KeybindSource> {
+    pub(crate) fn keybind_source(&self) -> Option<KeybindSource> {
         self.keybind_information().map(|keybind| keybind.source)
     }
 
-    fn context(&self) -> Option<&KeybindContextString> {
+    pub(crate) fn context(&self) -> Option<&KeybindContextString> {
         self.keybind_information().map(|keybind| &keybind.context)
     }
 
-    fn key_binding(&self) -> Option<&KeyBinding> {
+    pub(crate) fn key_binding(&self) -> Option<&KeyBinding> {
         self.keybind_information().map(|keybind| &keybind.binding)
     }
 
-    fn is_no_action(&self) -> bool {
+    pub(crate) fn is_no_action(&self) -> bool {
         self.keybind_information()
             .is_some_and(|keybind| keybind.is_no_action)
     }
 
-    fn is_unbound_by_unbind(&self) -> bool {
+    pub(crate) fn is_unbound_by_unbind(&self) -> bool {
         self.keybind_information()
             .is_some_and(|keybind| keybind.is_unbound_by_unbind)
     }
 
-    fn keystroke_text(&self) -> Option<&SharedString> {
+    pub(crate) fn keystroke_text(&self) -> Option<&SharedString> {
         self.keybind_information()
             .map(|binding| &binding.keystroke_text)
     }
 
-    fn action(&self) -> &ActionInformation {
+    pub(crate) fn action(&self) -> &ActionInformation {
         match self {
             Self::Mapped(_, action) | Self::Unmapped(action) => action,
         }
     }
 
-    fn cmp(&self, other: &Self) -> cmp::Ordering {
+    pub(crate) fn cmp(&self, other: &Self) -> cmp::Ordering {
         match (self, other) {
             (Self::Mapped(keybind1, action1), Self::Mapped(keybind2, action2)) => {
                 match keybind1.source.cmp(&keybind2.source) {

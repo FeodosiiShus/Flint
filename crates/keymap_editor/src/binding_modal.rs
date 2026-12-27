@@ -1,8 +1,9 @@
 use super::*;
 
+#[derive(PartialEq)]
 pub(crate) struct InputError {
-    severity: Severity,
-    content: SharedString,
+    pub(crate) severity: Severity,
+    pub(crate) content: SharedString,
 }
 
 impl InputError {
@@ -22,20 +23,20 @@ impl InputError {
 }
 
 pub(crate) struct KeybindingEditorModal {
-    creating: bool,
-    editing_keybind: ProcessedBinding,
-    editing_keybind_idx: usize,
-    keybind_editor: Entity<KeystrokeInput>,
-    context_editor: Entity<InputField>,
-    action_editor: Option<Entity<InputField>>,
-    action_arguments_editor: Option<Entity<ActionArgumentsEditor>>,
-    action_name_to_static: HashMap<String, &'static str>,
-    selected_action_name: Option<&'static str>,
-    fs: Arc<dyn Fs>,
-    error: Option<InputError>,
-    keymap_editor: Entity<KeymapEditor>,
-    workspace: WeakEntity<Workspace>,
-    focus_state: KeybindingEditorModalFocusState,
+    pub(crate) creating: bool,
+    pub(crate) editing_keybind: ProcessedBinding,
+    pub(crate) editing_keybind_idx: usize,
+    pub(crate) keybind_editor: Entity<KeystrokeInput>,
+    pub(crate) context_editor: Entity<InputField>,
+    pub(crate) action_editor: Option<Entity<InputField>>,
+    pub(crate) action_arguments_editor: Option<Entity<ActionArgumentsEditor>>,
+    pub(crate) action_name_to_static: HashMap<String, &'static str>,
+    pub(crate) selected_action_name: Option<&'static str>,
+    pub(crate) fs: Arc<dyn Fs>,
+    pub(crate) error: Option<InputError>,
+    pub(crate) keymap_editor: Entity<KeymapEditor>,
+    pub(crate) workspace: WeakEntity<Workspace>,
+    pub(crate) focus_state: KeybindingEditorModalFocusState,
 }
 
 impl ModalView for KeybindingEditorModal {}
@@ -747,7 +748,7 @@ impl Render for KeybindingEditorModal {
 }
 
 pub(crate) struct KeybindingEditorModalFocusState {
-    handles: Vec<FocusHandle>,
+    pub(crate) handles: Vec<FocusHandle>,
 }
 
 impl KeybindingEditorModalFocusState {

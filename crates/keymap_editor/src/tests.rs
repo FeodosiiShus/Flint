@@ -111,8 +111,8 @@ async fn setup_keymap_editor(
         .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
         .unwrap();
     let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
-    let keymap_editor = cx
-        .update(|window, cx| cx.new(|cx| KeymapEditor::new(workspace.downgrade(), window, cx)));
+    let keymap_editor =
+        cx.update(|window, cx| cx.new(|cx| KeymapEditor::new(workspace.downgrade(), window, cx)));
     cx.run_until_parked();
     (fs, keymap_editor, cx)
 }
@@ -602,8 +602,7 @@ async fn test_delete_binding_from_a_keymap_in_an_old_format(cx: &mut TestAppCont
 #[test]
 fn binding_is_unbound_by_unbind_respects_precedence() {
     let binding = gpui::KeyBinding::new("tab", zed_actions::OpenKeymap, None);
-    let unbind =
-        gpui::KeyBinding::new("tab", gpui::Unbind(binding.action().name().into()), None);
+    let unbind = gpui::KeyBinding::new("tab", gpui::Unbind(binding.action().name().into()), None);
 
     let unbind_then_binding = vec![&unbind, &binding];
     assert!(!binding_is_unbound_by_unbind(

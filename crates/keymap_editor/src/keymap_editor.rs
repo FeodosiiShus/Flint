@@ -17,8 +17,8 @@ mod filtering;
 mod keymap_file;
 mod loading;
 mod persistence;
-mod view;
 mod ui_components;
+mod view;
 
 use anyhow::{Context as _, anyhow};
 use collections::{HashMap, HashSet};
@@ -58,8 +58,8 @@ use binding_modal::*;
 use bindings::*;
 use filtering::*;
 use keymap_file::*;
-use view::*;
 pub use ui_components::*;
+use view::*;
 use zed_actions::{ChangeKeybinding, OpenKeymap};
 
 use crate::{
@@ -266,7 +266,6 @@ impl Focusable for KeymapEditor {
         }
     }
 }
-/// Helper function to check if two keystroke sequences match exactly
 
 #[cfg(test)]
 mod keymap_editor_extra_tests;

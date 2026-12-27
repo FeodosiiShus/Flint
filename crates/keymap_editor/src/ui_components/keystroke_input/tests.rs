@@ -149,8 +149,7 @@ impl KeystrokeInputTestHelper {
             actual.iter().map(|k| k.unparse()).collect::<Vec<_>>()
         );
 
-        for (i, (actual, expected)) in actual.iter().zip(expected_keystrokes.iter()).enumerate()
-        {
+        for (i, (actual, expected)) in actual.iter().zip(expected_keystrokes.iter()).enumerate() {
             assert_eq!(
                 actual.unparse(),
                 expected.unparse(),
@@ -425,8 +424,8 @@ impl KeystrokeUpdateTracker {
     }
     #[track_caller]
     fn finish(this: Entity<Self>, cx: &VisualTestContext) {
-        let (received_keystrokes_updated, initial_keystrokes_str, updated_keystrokes_str) =
-            this.read_with(cx, |this, cx| {
+        let (received_keystrokes_updated, initial_keystrokes_str, updated_keystrokes_str) = this
+            .read_with(cx, |this, cx| {
                 let updated_keystrokes = this
                     .input
                     .read_with(cx, |input, _| input.keystrokes.clone());
@@ -518,9 +517,7 @@ fn simulate_shift_f1(cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-fn test_dispatch_records_standalone_shift_without_running_bound_action(
-    cx: &mut TestAppContext,
-) {
+fn test_dispatch_records_standalone_shift_without_running_bound_action(cx: &mut TestAppContext) {
     let mut helper = init_dispatch_test(cx, "shift");
 
     helper.cx.simulate_modifiers_change(Modifiers::shift());

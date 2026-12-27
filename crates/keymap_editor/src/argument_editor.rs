@@ -1,16 +1,16 @@
 use super::*;
 
 pub(crate) struct ActionArgumentsEditor {
-    editor: Entity<Editor>,
-    focus_handle: FocusHandle,
-    is_loading: bool,
+    pub(crate) editor: Entity<Editor>,
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) is_loading: bool,
     /// See documentation in `KeymapEditor` for why a temp dir is needed.
     /// This field exists because the keymap editor temp dir creation may fail,
     /// and rather than implement a complicated retry mechanism, we simply
     /// fallback to trying to create a temporary directory in this editor on
     /// demand. Of note is that the TempDir struct will remove the directory
     /// when dropped.
-    backup_temp_dir: Option<tempfile::TempDir>,
+    pub(crate) backup_temp_dir: Option<tempfile::TempDir>,
 }
 
 impl Focusable for ActionArgumentsEditor {
@@ -20,7 +20,7 @@ impl Focusable for ActionArgumentsEditor {
 }
 
 impl ActionArgumentsEditor {
-    fn new(
+    pub(crate) fn new(
         action_name: &'static str,
         arguments: Option<SharedString>,
         temp_dir: Option<&std::path::Path>,
@@ -229,7 +229,7 @@ impl Render for ActionArgumentsEditor {
 }
 
 pub(crate) struct KeyContextCompletionProvider {
-    contexts: Vec<SharedString>,
+    pub(crate) contexts: Vec<SharedString>,
 }
 
 impl CompletionProvider for KeyContextCompletionProvider {

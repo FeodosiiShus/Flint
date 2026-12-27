@@ -444,8 +444,8 @@ pub(crate) fn base_button_style(row_index: usize, icon: IconName) -> IconButton 
 
 #[derive(Debug, Clone, IntoElement)]
 pub(crate) struct SyntaxHighlightedText {
-    text: SharedString,
-    language: Arc<Language>,
+    pub(crate) text: SharedString,
+    pub(crate) language: Arc<Language>,
 }
 
 impl SyntaxHighlightedText {
@@ -494,5 +494,3 @@ impl RenderOnce for SyntaxHighlightedText {
         StyledText::new(text).with_runs(runs)
     }
 }
-
-#[derive(PartialEq)]
