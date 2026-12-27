@@ -132,8 +132,8 @@ impl ComposerArea {
             .iter()
             .find(|card| card.read(cx).request_id() == request_id)?
             .clone();
-        // Files that wait in the card go with an answer from the message field too.
-        if !has_pictures && !card.read(cx).has_files() {
+        // What waits in the card goes with an answer from the message field too.
+        if !has_pictures && !card.read(cx).holds_attachments(cx) {
             return None;
         }
         let images = self.pasted_images.clone();

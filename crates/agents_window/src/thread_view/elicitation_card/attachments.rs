@@ -142,8 +142,25 @@ impl ElicitationCard {
             .is_some_and(|files| !files.is_empty())
     }
 
-    pub(in crate::thread_view) fn has_files(&self) -> bool {
-        self.attached.files.iter().any(|files| !files.is_empty())
+    /// Whether anything waits in the card, or is being read into it.
+    pub(in crate::thread_view) fn holds_attachments(&self, cx: &App) -> bool {
+        self.attached.reading > 0
+            || self.attached.files.iter().any(|files| !files.is_empty())
+            || (0..self.attached.images.len())
+                .any(|field_index| !self.marked_pictures(field_index, cx).is_empty())
+    }
+
+    /// The pictures of a field whose marker is still in its box.
+    fn marked_pictures(&self, field_index: usize, cx: &App) -> Vec<PastedImage> {
+        let Some(editor) = self.answer_editor(field_index) else {
+            return Vec::new();
+        };
+        let text = editor.read(cx).text(cx);
+        let images = self.attached.images.get(field_index).into_iter().flatten();
+        images
+            .filter(|pasted| text.contains(&image_marker(pasted.number)))
+            .cloned()
+            .collect()
     }
 
     /// Takes the files of a field away, as a picked option takes the place of an own answer.
@@ -345,7 +362,6 @@ impl ElicitationCard {
         if self.is_attaching(cx) {
             return Some(false);
         }
-        *self.attached.images.first_mut()? = images.clone();
         self.attached.from_message = Some((text.to_string(), images));
         Some(self.send_answer(vec![value], vec![other], cx))
     }
@@ -367,6 +383,7 @@ impl ElicitationCard {
         let content = match self.elicitation.content(&values, &others) {
             Ok(content) => content,
             Err(error) => {
+                self.attached.from_message = None;
                 self.error = Some(error.into());
                 cx.notify();
                 return false;
@@ -419,13 +436,7 @@ impl ElicitationCard {
             return pictures;
         };
         let folder = answer_pictures_folder(thread.read(cx).session_id().unwrap_or_default());
-        for (field_index, (images, files)) in self
-            .attached
-            .images
-            .iter()
-            .zip(&self.attached.files)
-            .enumerate()
-        {
+        for (field_index, files) in self.attached.files.iter().enumerate() {
             let text = match values.get_mut(field_index) {
                 Some(FieldValue::Text(text)) => Some(text),
                 _ => others.get_mut(field_index),
@@ -433,11 +444,19 @@ impl ElicitationCard {
             let Some(text) = text else {
                 continue;
             };
-            let mut paths = files.clone();
-            let marked = images
+            // A message answers the only field, with its own pictures beside the card's.
+            let message_images = self
+                .attached
+                .from_message
+                .as_ref()
+                .map(|(_, images)| images.as_slice());
+            let card_images = self.marked_pictures(field_index, cx);
+            let marked = message_images
+                .unwrap_or_default()
                 .iter()
                 .filter(|pasted| text.contains(&image_marker(pasted.number)));
-            for pasted in marked {
+            let mut paths = files.clone();
+            for pasted in card_images.iter().chain(marked) {
                 let path = picture_path(&folder, &pasted.image);
                 paths.push(path.clone());
                 pictures.push(PictureFile {
@@ -445,7 +464,7 @@ impl ElicitationCard {
                     image: pasted.image.clone(),
                 });
             }
-            let typed = without_markers(text, images);
+            let typed = without_markers(text, message_images.unwrap_or(&card_images));
             *text = with_paths(&typed, &paths);
         }
         pictures
