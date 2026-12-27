@@ -131,7 +131,11 @@ fn said(thread: &AgentThread) -> Vec<String> {
         .filter_map(|entry| match entry {
             ThreadEntry::User { text } => Some(format!("user: {text}")),
             ThreadEntry::Notice { text, .. } => Some(format!("notice: {text}")),
-            _ => None,
+            ThreadEntry::Assistant { .. }
+            | ThreadEntry::Thought { .. }
+            | ThreadEntry::Tool(_)
+            | ThreadEntry::TurnEnd(_)
+            | ThreadEntry::Subagent(_) => None,
         })
         .collect()
 }
