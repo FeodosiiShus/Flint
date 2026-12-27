@@ -28,11 +28,11 @@ max_lines = 1868
 
 [[rules]]
 path = "crates/agents_window/src/inspector.rs"
-max_lines = 2137
+max_lines = 2084
 
 [[rules]]
 path = "crates/agents_window/src/inspector/tests.rs"
-max_lines = 2564
+max_lines = 2439
 
 [[rules]]
 path = "crates/agents_window/src/saved_sessions_tests.rs"
