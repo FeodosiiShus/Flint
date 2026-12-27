@@ -97,7 +97,7 @@ fn a_spinner_is_a_faint_ring_with_a_bright_quarter() {
     for clock in [4., 5., 6., 7., 8., 9., 10., 11.] {
         let light = light_at(clock, &picture);
         assert!(
-            (0.15..0.45).contains(&light),
+            (0.2..0.35).contains(&light),
             "faint at {clock} o'clock, got {light}"
         );
     }

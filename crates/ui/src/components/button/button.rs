@@ -2,11 +2,10 @@ use crate::component_prelude::*;
 use gpui::{AnyElement, AnyView, DefiniteLength};
 use ui_macros::RegisterComponent;
 
-use crate::traits::animation_ext::CommonAnimationExt;
 use crate::{ButtonCommon, ButtonLike, ButtonSize, ButtonStyle, Icon, Label};
 use crate::{
     ButtonMetrics, Color, DynamicSpacing, ElevationIndex, KeyBinding, KeybindingPosition,
-    prelude::*, ui_density,
+    SPINNER_SIZE, Spinner, prelude::*, ui_density,
 };
 
 /// An element that creates a button with a label and optional icons.
@@ -239,7 +238,7 @@ impl Button {
         self
     }
 
-    /// Displays a rotating loading spinner in place of the `start_icon`.
+    /// Displays a [`Spinner`] in place of the `start_icon`, whose width it keeps.
     ///
     /// When `loading` is `true`, any `start_icon` is ignored. and a rotating
     /// loading spinner is shown instead.
@@ -499,13 +498,15 @@ impl RenderOnce for Button {
         let loading_icon_id = (self.base.id().clone(), "loading");
         let chrome_region = self.base.chrome_region;
         let loading_icon_size = match chrome_region {
-            Some(region) => crate::chrome_icon_size(region, IconSize::Small, cx),
-            None => IconSize::Small,
+            Some(region) => crate::chrome_icon_size(region, SPINNER_SIZE, cx),
+            None => SPINNER_SIZE,
         };
         if let Some(region) = chrome_region {
             self.start_icon = scale_icon(self.start_icon, region, cx);
             self.end_icon = scale_icon(self.end_icon, region, cx);
         }
+
+        let replaced_icon_width = self.start_icon.as_ref().map(Icon::size_rems);
 
         let metrics = ButtonMetrics::for_size(self.base.size, ui_density(cx));
         let icon_gap = match metrics.icon_gap {
@@ -525,10 +526,15 @@ impl RenderOnce for Button {
                     self.loading,
                     |this| {
                         this.child(
-                            Icon::new(IconName::LoadCircle)
-                                .size(loading_icon_size)
-                                .color(label_color)
-                                .with_keyed_rotate_animation(loading_icon_id, 2),
+                            h_flex()
+                                .flex_none()
+                                .justify_center()
+                                .when_some(replaced_icon_width, |this, width| this.w(width))
+                                .child(
+                                    Spinner::new(loading_icon_id)
+                                        .size(loading_icon_size)
+                                        .color(label_color),
+                                ),
                         )
                     },
                     |this| {

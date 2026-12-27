@@ -222,6 +222,8 @@ pub enum IconName {
     Sourcehut,
     Space,
     Sparkle,
+    Spinner,
+    SpinnerTrack,
     Split,
     SquareDot,
     SquareMinus,

@@ -95,10 +95,11 @@ The picture is `RowTitle.webp`. From the left: the room for the window buttons o
 
 | What | Use | Look | Group |
 | --- | --- | --- | --- |
-| Works, no end in sight | `Spinner` | ring of 14 px, one turn per second | 5 |
+| Works, no end in sight | `Spinner` | ring of 14 px, one turn per second | done |
 | An agent works in a folder | `ActivityIndicator` | the snake | done |
-| Works, end known | `ProgressBar`, in a row `CircularProgress` | 4 px, blue | 5 |
-| Content isn't there yet | `LoadingGate` | nothing for a moment, then `Spinner` | 5 |
+| Works, end known | `ProgressBar`, in a row `CircularProgress` | 4 px, blue; the ring has a line of 2 px | done |
+| Works, in place of a bar | `ProgressBar::indeterminate` | the same bar, a blue piece runs through it from left to right | done |
+| Content isn't there yet | `LoadingGate` | nothing for a moment, then `Spinner` | done |
 | Nothing to show | `EmptyState` | icon of 24 px, a sentence, a second one in muted text, one action, centred | 5 |
 | Failed to load | `EmptyState` with `error()` | the same with the warning icon and "Try again" | 5 |
 | Note on top of content | `Banner` | radius 8, fill of 10 % in the colour of its severity, icon, text, actions at the right | 5 |

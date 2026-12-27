@@ -1,4 +1,6 @@
-use crate::{CommonAnimationExt as _, prelude::*};
+use crate::{
+    CommonAnimationExt as _, SPINNER_SIZE, SPINNER_TRACK_OPACITY, SPINNER_TURN_SECONDS, prelude::*,
+};
 
 /// Says that something works and nobody knows how long it takes.
 #[derive(IntoElement, RegisterComponent)]
@@ -13,7 +15,7 @@ impl Spinner {
         Self {
             id: id.into(),
             color: Color::Muted,
-            size: IconSize::Small,
+            size: SPINNER_SIZE,
         }
     }
 
@@ -30,11 +32,26 @@ impl Spinner {
 }
 
 impl RenderOnce for Spinner {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        Icon::new(IconName::LoadCircle)
-            .size(self.size)
-            .color(self.color)
-            .with_keyed_rotate_animation(self.id, 2)
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        // The renderer brightens half transparent pixels of an icon, so the faint ring is an icon
+        // of its own in a faint colour.
+        let track = Color::Custom(self.color.color(cx).opacity(SPINNER_TRACK_OPACITY));
+        div()
+            .relative()
+            .flex_none()
+            .child(
+                Icon::new(IconName::SpinnerTrack)
+                    .size(self.size)
+                    .color(track),
+            )
+            .child(
+                div().absolute().inset_0().child(
+                    Icon::new(IconName::Spinner)
+                        .size(self.size)
+                        .color(self.color)
+                        .with_keyed_rotate_animation(self.id, SPINNER_TURN_SECONDS),
+                ),
+            )
     }
 }
 
