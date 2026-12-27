@@ -620,7 +620,7 @@ max_lines = 1103
 
 [[rules]]
 path = "crates/git_ui_core/src/worktree_dialog.rs"
-max_lines = 6719
+max_lines = 6701
 
 [[rules]]
 path = "crates/git_ui_core/src/worktree_dialog_target_tests.rs"
@@ -1344,7 +1344,7 @@ max_lines = 20903
 
 [[rules]]
 path = "crates/worktree/src/worktree.rs"
-max_lines = 7978
+max_lines = 7976
 
 [[rules]]
 path = "crates/worktree/tests/integration/worktree_tests.rs"
