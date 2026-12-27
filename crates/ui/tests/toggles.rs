@@ -10,8 +10,9 @@
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 
 use gpui::{
-    AnyElement, Bounds, Context, Entity, Hsla, IntoElement, Modifiers, MouseButton, ParentElement,
-    Pixels, Quad, Render, Styled, TestAppContext, VisualTestContext, Window, div, point, px, size,
+    AnyElement, Bounds, Context, Entity, Hsla, IntoElement, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, ParentElement, Pixels, Quad, Render, Styled, TestAppContext, VisualTestContext,
+    Window, div, point, px, size,
 };
 use settings::SettingsStore;
 use theme::ActiveTheme as _;
@@ -263,6 +264,9 @@ fn the_keyboard_shows_a_ring_inside_the_control_and_a_click_shows_none(cx: &mut 
         focus_by_keyboard(cx);
         assert_eq!(focus_rings(cx), [control.bounds]);
         cx.simulate_keystrokes("space");
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse("space").expect("a key"),
+        });
         assert!(
             probe.read_with(cx, |probe, _| probe.on),
             "space turns it on"
