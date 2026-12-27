@@ -3,7 +3,7 @@
     expect(file_too_long, reason = "at most 1193 lines")
 )]
 mod placement;
-use placement::{panel_placement};
+use placement::panel_placement;
 use std::{cell::Cell, rc::Rc};
 
 use agent_client_protocol_schema::v1::PermissionOptionKind;
