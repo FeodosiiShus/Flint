@@ -46,6 +46,7 @@ use util::rel_path::RelPath;
 use util::{ResultExt, paths};
 use uuid::Uuid;
 
+mod fast_forward;
 mod forced_checkout;
 mod line_stats;
 pub use askpass::{AskPassDelegate, AskPassResult, AskPassSession};
@@ -5400,17 +5401,12 @@ impl GitRepository for RealGitRepository {
     ) -> BoxFuture<'_, Result<RemoteCommandOutput>> {
         let executor = cx.background_executor().clone();
         let git = self.network_git_binary("fast-forward a branch", executor.clone());
-        let args = vec![
-            "fetch".to_string(),
+        let branch = fast_forward::Branch {
             remote,
-            format!("refs/heads/{remote_branch}:refs/heads/{local_branch}"),
-        ];
-        async move {
-            run_network_git_checked(git, args, ask_pass, env, executor)
-                .await
-                .map_err(into_git_failure)
-        }
-        .boxed()
+            remote_branch,
+            local_branch,
+        };
+        fast_forward::fast_forward(git, branch, ask_pass, env, executor).boxed()
     }
 
     fn delete_tag(&self, name: String) -> BoxFuture<'_, Result<()>> {
@@ -7832,6 +7828,10 @@ impl GitBinary {
     fn envs(mut self, envs: HashMap<String, String>) -> Self {
         self.envs = envs;
         self
+    }
+
+    fn set_working_directory(&mut self, working_directory: PathBuf) {
+        self.working_directory = working_directory;
     }
 
     fn with_console(mut self, console: Option<GitConsoleSink>) -> Self {
