@@ -2,7 +2,7 @@ use std::{cmp::Reverse, ops::Range};
 
 use collections::{HashMap, HashSet};
 use futures::{StreamExt as _, channel::mpsc};
-use gpui::{AppContext as _, Entity, EventEmitter, Subscription, Task};
+use gpui::{AppContext as _, Entity, EntityId, EventEmitter, Subscription, Task};
 use language::Buffer;
 use multi_buffer::{
     Anchor, Event as MultiBufferEvent, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot,
@@ -19,7 +19,7 @@ use ui::{Context, Window};
 use util::ResultExt as _;
 use workspace::{Workspace, searchable::Direction};
 
-use crate::display_map::DisplayRow;
+use crate::display_map::{CustomBlockId, DisplayRow};
 use crate::{
     EditBookmark, Editor, GoToNextBookmark, GoToPreviousBookmark, RowHighlightOptions,
     SelectionEffects, ToggleBookmark, ToggleBookmarkWithLabel, ViewBookmarks,
@@ -489,6 +489,7 @@ impl Editor {
                 cx,
             );
         }
+        self.show_bookmark_labels(ranges, cx);
         cx.notify();
     }
 
@@ -528,6 +529,8 @@ impl Editor {
 }
 
 pub(crate) struct BookmarksTabState {
+    /// The label blocks of each editor that shows this view.
+    label_blocks: HashMap<EntityId, Vec<CustomBlockId>>,
     multibuffer: Entity<MultiBuffer>,
     populated_ranges: Vec<Range<Anchor>>,
     populated_emit_scheduled: bool,
@@ -552,8 +555,8 @@ impl BookmarksTabState {
     ) -> Self {
         let store_subscription = cx.subscribe(
             &bookmark_store,
-            |this, _bookmark_store, event: &BookmarkStoreEvent, _cx| {
-                if *event == BookmarkStoreEvent::BookmarksChanged {
+            |this, _bookmark_store, event: &BookmarkStoreEvent, _cx| match event {
+                BookmarkStoreEvent::BookmarksChanged | BookmarkStoreEvent::LabelChanged => {
                     this.schedule_refresh();
                 }
             },
@@ -596,6 +599,7 @@ impl BookmarksTabState {
             }
         });
         Self {
+            label_blocks: HashMap::default(),
             multibuffer,
             populated_ranges,
             populated_emit_scheduled: false,

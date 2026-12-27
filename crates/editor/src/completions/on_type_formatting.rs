@@ -51,14 +51,22 @@ impl Editor {
             .collect::<HashMap<_, _>>();
 
         Some(cx.spawn_in(window, async move |editor, cx| {
+            // The edit that asked for formatting, so that one undo reverts both.
+            let trigger = buffer.update(cx, |buffer, _| {
+                buffer.peek_undo_stack().map(|entry| entry.transaction_id())
+            });
             if let Some(transaction) = on_type_formatting.await? {
                 let (formatted_buffer_id, formatted_ranges) = buffer.update(cx, |buffer, _| {
                     let formatted_ranges = buffer
                         .edited_ranges_for_transaction::<usize>(&transaction)
                         .collect::<Vec<_>>();
+                    let formatting = transaction.id;
                     if push_to_client_history {
                         buffer.push_transaction(transaction, Instant::now());
                         buffer.finalize_last_transaction();
+                    }
+                    if let Some(trigger) = trigger.filter(|trigger| *trigger != formatting) {
+                        buffer.merge_transactions(formatting, trigger);
                     }
                     (buffer.remote_id(), formatted_ranges)
                 });

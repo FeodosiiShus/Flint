@@ -3,15 +3,53 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use gpui::{Context, Entity, Task, Window};
+use gpui::{App, Context, Entity, IntoElement, Task, Window, relative};
 use picker::Picker;
 use project::{Project, search::SearchResult};
-use search::{SearchOptions, text_finder::process_search_result};
-use util::{ResultExt, paths::PathMatcher};
+use search::{
+    SearchOptions,
+    text_finder::{SearchMatch, process_search_result},
+};
+use ui::prelude::*;
+use util::{ResultExt, paths::PathMatcher, rel_path::RelPath};
 
 use crate::delegate::{SearchEverywhereDelegate, Source};
 
 const MAX_TEXT_MATCHES: usize = 100;
+
+/// The path of the match in the project and its line. With several folders open it starts
+/// with the name of its own.
+pub(crate) fn location(project: &Project, search_match: &SearchMatch, cx: &App) -> String {
+    let root_name = (project.visible_worktrees(cx).count() > 1)
+        .then(|| project.worktree_for_id(search_match.path.worktree_id, cx))
+        .flatten()
+        .map(|worktree| worktree.read(cx).root_name().to_owned());
+    let path: &RelPath = &search_match.path.path;
+    let full_path = match root_name {
+        Some(root_name) => root_name.join(path),
+        None => path.into(),
+    };
+    format!(
+        "{}:{}",
+        full_path.display(project.path_style(cx)),
+        search_match.line_number
+    )
+}
+
+pub(crate) fn render_location(location: String) -> impl IntoElement {
+    let selector = location.clone();
+    div()
+        .min_w_0()
+        .max_w(relative(0.6))
+        .debug_selector(move || format!("text-location:{selector}"))
+        .child(
+            Label::new(location)
+                .size(LabelSize::Small)
+                .color(Color::Placeholder)
+                .single_line()
+                .truncate_start(),
+        )
+}
 
 pub(crate) fn search(
     project: Entity<Project>,
