@@ -256,7 +256,7 @@ max_lines = 2094
 
 [[rules]]
 path = "crates/editor/src/code_context_menus.rs"
-max_lines = 2157
+max_lines = 2155
 
 [[rules]]
 path = "crates/editor/src/code_lens.rs"

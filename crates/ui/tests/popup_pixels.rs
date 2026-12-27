@@ -233,14 +233,16 @@ fn pixels_context_menu_rows_and_separators_follow_the_popup_metrics() {
         let glass: [f32; 3] = std::array::from_fn(|index| {
             surface[index] * GLASS_TINT + backdrop[index] * (1. - GLASS_TINT)
         });
-        let separator = ui::separator_color(cx);
-        let line = rgb_channels(separator);
+        let over_glass = |color: Hsla| {
+            let channels = rgb_channels(color);
+            to_pixel(std::array::from_fn(|index| {
+                channels[index] * color.a + glass[index] * (1. - color.a)
+            }))
+        };
         (
             to_pixel(glass),
-            opaque_pixel(colors.ghost_element_selected),
-            to_pixel(std::array::from_fn(|index| {
-                line[index] * separator.a + glass[index] * (1. - separator.a)
-            })),
+            over_glass(ui::window_fills(cx).open),
+            over_glass(ui::separator_color(cx)),
         )
     });
     let window = cx

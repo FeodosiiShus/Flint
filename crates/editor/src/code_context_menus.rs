@@ -1161,8 +1161,7 @@ impl CompletionsMenu {
                             .min_w(COMPLETION_MENU_MIN_WIDTH)
                             .max_w(COMPLETION_MENU_MAX_WIDTH)
                             .child(
-                                ListItem::new(mat.candidate_id)
-                                    .inset(true)
+                                ListItem::dense(mat.candidate_id)
                                     .toggle_state(item_ix == selected_item)
                                     .on_click(cx.listener(move |editor, _event, window, cx| {
                                         cx.stop_propagation();
@@ -2013,8 +2012,7 @@ impl CodeActionsMenu {
                         let selected = item_ix == selected_item;
                         let colors = cx.theme().colors();
 
-                        ListItem::new(item_ix)
-                            .inset(true)
+                        ListItem::dense(item_ix)
                             .toggle_state(selected)
                             .overflow_x()
                             .child(

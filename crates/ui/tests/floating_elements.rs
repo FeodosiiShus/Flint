@@ -11,11 +11,12 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, IntoElement, Modifiers, ParentElement, Pixels, Quad,
-    Render, Styled, TestAppContext, VisualTestContext, Window, div, px, size,
+    AnyElement, App, Bounds, Context, Entity, Focusable as _, IntoElement, Modifiers,
+    ParentElement, Pixels, Quad, Render, Styled, TestAppContext, VisualTestContext, Window, div,
+    px, size,
 };
 use settings::SettingsStore;
-use ui::{ContextMenu, Popover, SurfaceKind, prelude::*};
+use ui::{ContextMenu, ContextMenuEntry, DocumentationSide, Popover, SurfaceKind, prelude::*};
 
 const ROW_HEIGHT: Pixels = px(28.);
 const ROW_RADIUS: Pixels = px(6.);
@@ -33,15 +34,19 @@ impl<F: Fn(&mut Window, &mut App) -> AnyElement + 'static> Render for Probe<F> {
     }
 }
 
-fn open(
-    cx: &mut TestAppContext,
-    build: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
-) -> &mut VisualTestContext {
+fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let settings = SettingsStore::test(cx);
         cx.set_global(settings);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
     });
+}
+
+fn open(
+    cx: &mut TestAppContext,
+    build: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+) -> &mut VisualTestContext {
+    init(cx);
     let (_, cx) = cx.add_window_view(|_, _| Probe(build));
     cx.run_until_parked();
     cx
@@ -180,4 +185,77 @@ fn a_popover_for_a_list_adds_room_only_above_and_below_it(cx: &mut TestAppContex
     assert_eq!(popover.right() - list.right(), BORDER);
     assert_eq!(list.top() - popover.top(), BORDER + LIST_PADDING);
     assert_eq!(popover.bottom() - list.bottom(), BORDER + LIST_PADDING);
+}
+
+fn tooltip_over(cx: &mut VisualTestContext, selector: &'static str) -> bool {
+    let label = bounds_of(cx, selector);
+    let on_the_text = label.origin + gpui::point(px(10.), label.size.height / 2.);
+    cx.simulate_mouse_move(on_the_text, None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    cx.debug_bounds(SurfaceKind::Tooltip.debug_selector())
+        .is_some()
+}
+
+#[gpui::test]
+fn only_a_cut_off_entry_of_a_menu_shows_its_whole_text_in_a_tooltip(cx: &mut TestAppContext) {
+    let cx = open_menu(cx, |menu, _, _| {
+        menu.fixed_width(px(200.).into())
+            .entry("Compare with the branch of last week", None, |_, _| {})
+            .entry("Copy path", None, |_, _| {})
+            .item(
+                ContextMenuEntry::new("Explained beside the menu when chosen")
+                    .documentation_aside(DocumentationSide::Right, |_| div().into_any_element()),
+            )
+    });
+    assert!(!tooltip_over(cx, "MENU_ITEM-Copy path"));
+    assert!(tooltip_over(
+        cx,
+        "MENU_ITEM-Compare with the branch of last week"
+    ));
+    assert!(!tooltip_over(
+        cx,
+        "MENU_ITEM-Explained beside the menu when chosen"
+    ));
+}
+
+#[gpui::test]
+fn a_note_in_a_menu_reacts_neither_to_the_mouse_nor_to_the_keyboard(cx: &mut TestAppContext) {
+    cx.disable_accessibility();
+    init(cx);
+    let (menu, cx) = cx.add_window_view(|window, cx| {
+        ContextMenu::new(window, cx, |menu, _, _| {
+            menu.entry("First", None, |_, _| {})
+                .label("3 files are selected")
+                .entry("Last", None, |_, _| {})
+        })
+    });
+    cx.update(|window, cx| window.focus(&menu.focus_handle(cx), cx));
+    cx.run_until_parked();
+    cx.dispatch_action(menu::SelectNext);
+    cx.dispatch_action(menu::SelectNext);
+    assert_eq!(menu.read_with(cx, |menu, _| menu.selected_index()), Some(2));
+
+    let first = bounds_of(cx, "MENU_ITEM-First");
+    let last = bounds_of(cx, "MENU_ITEM-Last");
+    let on_the_note = gpui::point(first.center().x, (first.center().y + last.center().y) / 2.);
+    cx.simulate_mouse_move(on_the_note, None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let menu_height = bounds_of(cx, SurfaceKind::Popup.debug_selector())
+        .size
+        .height;
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        assert!(
+            !window.painted_quads().iter().any(|quad| {
+                quad.bounds.contains(&on_the_note.scale(scale))
+                    && quad.bounds.size.height < menu_height.scale(scale)
+                    && !quad.background.is_transparent()
+            }),
+            "the note has no fill under the mouse"
+        );
+    });
 }
