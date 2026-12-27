@@ -28,11 +28,11 @@ max_lines = 1868
 
 [[rules]]
 path = "crates/agents_window/src/inspector.rs"
-max_lines = 2137
+max_lines = 2084
 
 [[rules]]
 path = "crates/agents_window/src/inspector/tests.rs"
-max_lines = 2564
+max_lines = 2439
 
 [[rules]]
 path = "crates/agents_window/src/saved_sessions_tests.rs"
@@ -144,7 +144,7 @@ max_lines = 1087
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/activity_bar.rs"
-max_lines = 1119
+max_lines = 1100
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/attachments.rs"
@@ -172,7 +172,7 @@ max_lines = 2277
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/elicitation_card.rs"
-max_lines = 1199
+max_lines = 1197
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/kiro_panel.rs"
@@ -308,7 +308,7 @@ max_lines = 1516
 
 [[rules]]
 path = "crates/editor/src/editor.rs"
-max_lines = 12695
+max_lines = 12686
 
 [[rules]]
 path = "crates/editor/src/editor_tests.rs"
@@ -580,7 +580,7 @@ max_lines = 2113
 
 [[rules]]
 path = "crates/git_ui/src/git_ui.rs"
-max_lines = 1565
+max_lines = 1558
 
 [[rules]]
 path = "crates/git_ui/src/merge_tool/conflict_resolution/tests.rs"
@@ -892,7 +892,7 @@ max_lines = 1014
 
 [[rules]]
 path = "crates/markdown/src/markdown.rs"
-max_lines = 8327
+max_lines = 8325
 
 [[rules]]
 path = "crates/markdown/src/parser.rs"
@@ -1100,7 +1100,7 @@ max_lines = 1645
 
 [[rules]]
 path = "crates/search_everywhere/src/delegate.rs"
-max_lines = 1514
+max_lines = 1502
 
 [[rules]]
 path = "crates/settings/src/keymap_file.rs"
@@ -1244,7 +1244,7 @@ max_lines = 1185
 
 [[rules]]
 path = "crates/title_bar/src/title_bar.rs"
-max_lines = 4037
+max_lines = 4033
 
 [[rules]]
 path = "crates/ui/src/components/ai/thread_item.rs"
@@ -1252,7 +1252,7 @@ max_lines = 1454
 
 [[rules]]
 path = "crates/ui/src/components/context_menu.rs"
-max_lines = 3009
+max_lines = 3004
 
 [[rules]]
 path = "crates/ui/src/components/data_table.rs"
@@ -1344,7 +1344,7 @@ max_lines = 1527
 
 [[rules]]
 path = "crates/zed/src/zed.rs"
-max_lines = 8942
+max_lines = 8922
 
 [[rules]]
 path = "crates/zed/src/zed/design_tests.rs"
