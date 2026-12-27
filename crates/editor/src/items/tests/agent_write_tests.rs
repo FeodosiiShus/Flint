@@ -426,3 +426,24 @@ async fn a_restore_that_the_user_asked_for_says_nothing(cx: &mut gpui::TestAppCo
 
     assert_eq!(cx.debug_bounds("BALLOON_ACTION_0"), None);
 }
+
+#[gpui::test]
+async fn changes_of_different_words_of_one_line_are_not_glued(cx: &mut gpui::TestAppContext) {
+    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+    fs.unpause_events_and_flush();
+    type_and_save(&fs, cx).await;
+
+    agent_writes(&fs, "original agent\n").await;
+    cx.run_until_parked();
+    restore_edits(cx);
+
+    assert_eq!(fs.load(PATH.as_ref()).await.unwrap(), "original agent\n");
+    let workspace = editor
+        .read_with(cx, |editor, _| editor.workspace())
+        .expect("the editor is in a workspace");
+    let draft = workspace
+        .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx))
+        .expect("a tab with the user's version");
+    draft.read_with(cx, |draft, cx| assert_eq!(draft.text(cx), "mine original\n"));
+    editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), "original agent\n"));
+}
