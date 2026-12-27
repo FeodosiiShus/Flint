@@ -633,3 +633,22 @@ async fn an_edit_that_one_write_kept_is_still_protected_after_the_next_save(
         assert_eq!(editor.text(cx), "mine original\n\nend\nmiddle\ntail\n");
     });
 }
+
+/// The same without an overlap: the blank lines come back into the file itself.
+#[gpui::test]
+async fn a_clean_restore_keeps_blank_lines_at_the_start_and_the_end(cx: &mut gpui::TestAppContext) {
+    let (fs, editor, cx) = open_file_saved_after_a_delay(cx).await;
+    fs.unpause_events_and_flush();
+    cx.simulate_input("\n\nmine ");
+    cx.dispatch_action(crate::actions::MoveToEnd);
+    cx.simulate_input("\n\n");
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    let saved = fs.load(PATH.as_ref()).await.unwrap();
+
+    agent_writes(&fs, "original\n").await;
+    cx.run_until_parked();
+    restore_edits(cx);
+
+    editor.read_with(cx, |editor, cx| assert_eq!(editor.text(cx), saved));
+}
