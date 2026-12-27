@@ -1,13 +1,17 @@
 use gpui::{Pixels, px};
 
-const MENU_VERTICAL_PADDING: f32 = 7.;
-// IntelliJ menu rows are `List.rowHeight` plus the 1 px `PopupMenu.Selection.outerInsets` above
-// and below the pill, inside the 6 px `PopupMenu.borderInsets`, so the first pill still starts
-// 7 px below the border.
-const MENU_ROW_INSET_Y: f32 = 1.;
+use crate::GLASS_RADIUS_SMALL;
 
-pub const POPOVER_Y_PADDING: Pixels = px(MENU_VERTICAL_PADDING * 2.);
-pub const POPOVER_VERTICAL_PADDING: Pixels = px(MENU_VERTICAL_PADDING);
+const LIST_POPOVER_VERTICAL_PADDING: f32 = 7.;
+
+/// What a popover made with `Popover::for_list` adds to the height of its list.
+pub const POPOVER_Y_PADDING: Pixels = px(LIST_POPOVER_VERTICAL_PADDING * 2.);
+pub const POPOVER_VERTICAL_PADDING: Pixels = px(LIST_POPOVER_VERTICAL_PADDING);
+/// With the border of 1 px, the content of a popover starts 12 px from its edges.
+pub const POPOVER_CONTENT_PADDING: Pixels = px(11.);
+
+/// The gap between the rows of a menu and its border.
+const MENU_INSET: Pixels = px(6.);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PopupSurfaceMetrics {
@@ -47,11 +51,11 @@ impl PopupRowMetrics {
                 content_padding_x: px(8.),
             },
             PopupRowStyle::Menu => Self {
-                pill_height: px(24.),
-                pill_inset_x: px(7.),
-                pill_inset_y: px(MENU_ROW_INSET_Y),
+                pill_height: px(28.),
+                pill_inset_x: MENU_INSET,
+                pill_inset_y: px(0.),
                 // Concentric with the 12 px popup, like macOS 26's menu selection.
-                pill_radius: px(5.),
+                pill_radius: GLASS_RADIUS_SMALL,
                 content_padding_x: px(6.),
             },
         }
@@ -74,7 +78,7 @@ pub struct PopupMenuMetrics {
 }
 
 pub const POPUP_MENU_METRICS: PopupMenuMetrics = PopupMenuMetrics {
-    vertical_padding: px(MENU_VERTICAL_PADDING - MENU_ROW_INSET_Y),
+    vertical_padding: MENU_INSET,
     icon_column_width: px(18.),
     icon_column_gap: px(4.),
     separator_height: px(9.),

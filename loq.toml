@@ -1252,7 +1252,7 @@ max_lines = 1454
 
 [[rules]]
 path = "crates/ui/src/components/context_menu.rs"
-max_lines = 3011
+max_lines = 2979
 
 [[rules]]
 path = "crates/ui/src/components/data_table.rs"

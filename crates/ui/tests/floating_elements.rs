@@ -21,6 +21,8 @@ const ROW_HEIGHT: Pixels = px(28.);
 const ROW_RADIUS: Pixels = px(6.);
 const ROW_TO_EDGE: Pixels = px(6.);
 const POPOVER_PADDING: Pixels = px(12.);
+/// The editor subtracts it, twice, from the height of its lists.
+const LIST_PADDING: Pixels = px(7.);
 const BORDER: Pixels = px(1.);
 
 struct Probe<F>(F);
@@ -112,6 +114,23 @@ fn rows_of_a_menu_are_28_px_high_and_6_px_from_its_edges(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_long_entry_of_a_menu_ends_before_the_edge(cx: &mut TestAppContext) {
+    let cx = open_menu(cx, |menu, _, _| {
+        menu.fixed_width(px(200.).into())
+            .entry("Compare with the branch of last week", None, |_, _| {})
+            .submenu("Everything about the branch of last week", |menu, _, _| {
+                menu
+            })
+    });
+    let menu = bounds_of(cx, SurfaceKind::Popup.debug_selector());
+    let label = bounds_of(cx, "MENU_ITEM-Compare with the branch of last week");
+    assert!(
+        label.right() <= menu.right() - ROW_TO_EDGE - BORDER,
+        "{label:?} in {menu:?}"
+    );
+}
+
+#[gpui::test]
 fn a_menu_without_entries_says_so_in_a_row_of_the_same_size(cx: &mut TestAppContext) {
     let cx = open_menu(cx, |menu, _, _| menu);
     let menu = bounds_of(cx, SurfaceKind::Popup.debug_selector());
@@ -136,4 +155,24 @@ fn content_of_a_popover_is_12_px_from_its_edges(cx: &mut TestAppContext) {
     assert_eq!(content.top() - popover.top(), POPOVER_PADDING);
     assert_eq!(popover.right() - content.right(), POPOVER_PADDING);
     assert_eq!(popover.bottom() - content.bottom(), POPOVER_PADDING);
+}
+
+#[gpui::test]
+fn a_popover_for_a_list_adds_room_only_above_and_below_it(cx: &mut TestAppContext) {
+    let cx = open(cx, |_, _| {
+        Popover::for_list()
+            .child(
+                div()
+                    .debug_selector(|| "LIST".into())
+                    .w(px(100.))
+                    .h(px(48.)),
+            )
+            .into_any_element()
+    });
+    let popover = bounds_of(cx, SurfaceKind::Popup.debug_selector());
+    let list = bounds_of(cx, "LIST");
+    assert_eq!(list.left() - popover.left(), BORDER);
+    assert_eq!(popover.right() - list.right(), BORDER);
+    assert_eq!(list.top() - popover.top(), BORDER + LIST_PADDING);
+    assert_eq!(popover.bottom() - list.bottom(), BORDER + LIST_PADDING);
 }

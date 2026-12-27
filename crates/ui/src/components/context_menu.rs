@@ -1,11 +1,11 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 3011 lines")
+    expect(file_too_long, reason = "at most 2979 lines")
 )]
 use crate::{
     ButtonCommon, ButtonStyle, IconButtonShape, KeyBinding, ListItem, ListItemSpacing,
     POPUP_MENU_METRICS, PopupRowMetrics, PopupRowStyle, SurfaceMotion, Tooltip, prelude::*,
-    utils::WithRemSize,
+    separator_color, utils::WithRemSize,
 };
 use gpui::{
     Action, Anchor, AnyElement, App, Bounds, DismissEvent, Entity, EventEmitter, FocusHandle,
@@ -21,6 +21,8 @@ use std::{
 };
 use theme::BufferLineHeight;
 use web_time::Instant;
+
+mod preview;
 
 const MENU_WINDOW_MARGIN: Pixels = px(8.);
 
@@ -217,6 +219,7 @@ impl From<ContextMenuEntry> for ContextMenuItem {
     }
 }
 
+#[derive(RegisterComponent)]
 pub struct ContextMenu {
     builder: Option<Rc<dyn Fn(Self, &mut Window, &mut Context<Self>) -> Self>>,
     items: Vec<ContextMenuItem>,
@@ -1712,9 +1715,10 @@ impl ContextMenu {
                         .child(
                             h_flex()
                                 .flex_1()
+                                .min_w_0()
                                 .gap_2()
                                 .justify_between()
-                                .child(Label::new(label).color(Color::Default))
+                                .child(Label::new(label).color(Color::Default).truncate())
                                 .child(
                                     Icon::new(IconName::ChevronRight)
                                         .size(IconSize::Small)
@@ -1836,7 +1840,7 @@ impl ContextMenu {
         let menu = cx.entity().downgrade();
 
         let icon_color = if *disabled {
-            Color::Muted
+            Color::Disabled
         } else if toggle.is_some() {
             icon_color.unwrap_or(Color::Muted)
         } else {
@@ -1887,6 +1891,7 @@ impl ContextMenu {
         let label_text = Label::new(label.clone()).color(label_color).truncate();
         let label_element = match end_icon {
             Some(end_icon) => h_flex()
+                .min_w_0()
                 .gap_1p5()
                 .child(label_text)
                 .child(end_icon)
@@ -2038,6 +2043,7 @@ impl ContextMenu {
                         menu_row_content(reserve_icon_column, start_column_icon).child(
                             h_flex()
                                 .flex_1()
+                                .min_w_0()
                                 .justify_between()
                                 .child(label_element)
                                 .debug_selector(|| format!("MENU_ITEM-{}", label))
@@ -2051,6 +2057,7 @@ impl ContextMenu {
                                         .unwrap_or_else(|| KeyBinding::for_action(&**action, cx));
 
                                     div()
+                                        .flex_none()
                                         .ml_4()
                                         .child(
                                             binding.color(Color::Placeholder).disabled(*disabled),
@@ -2277,6 +2284,14 @@ fn menu_row_content(reserve_icon_column: bool, icon: Option<AnyElement>) -> Div 
         })
 }
 
+fn empty_menu_row() -> ListItem {
+    ListItem::new("no-items")
+        .inset(true)
+        .popup_row_style(PopupRowStyle::Menu)
+        .disabled(true)
+        .child(Label::new("No items").color(Color::Muted))
+}
+
 fn menu_separator(cx: &App) -> AnyElement {
     div()
         .w_full()
@@ -2288,7 +2303,7 @@ fn menu_separator(cx: &App) -> AnyElement {
             div()
                 .w_full()
                 .h(POPUP_MENU_METRICS.separator_line_thickness)
-                .bg(cx.theme().colors().border_variant),
+                .bg(separator_color(cx)),
         )
         .into_any_element()
 }
@@ -2505,13 +2520,7 @@ impl Render for ContextMenu {
                                 .children(self.items.iter().enumerate().map(|(ix, item)| {
                                     self.render_menu_item(ix, item, reserve_icon_column, window, cx)
                                 }))
-                                .when(self.items.is_empty(), |this| {
-                                    this.child(
-                                        div()
-                                            .px_2()
-                                            .child(Label::new("No items").color(Color::Muted)),
-                                    )
-                                })
+                                .when(self.items.is_empty(), |this| this.child(empty_menu_row()))
                         }),
                 )
         };
@@ -2842,47 +2851,6 @@ mod tests {
                 "Should wrap around to first selectable entry"
             );
         });
-    }
-
-    #[gpui::test]
-    fn menu_rows_have_intellij_popup_menu_pitch(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            let settings_store = settings::SettingsStore::test(cx);
-            cx.set_global(settings_store);
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
-        });
-        let (_menu, cx) = cx.add_window_view(|window, cx| {
-            ContextMenu::new(window, cx, |menu, _, _| {
-                menu.entry("First", None, |_, _| {})
-                    .entry("Second", None, |_, _| {})
-            })
-        });
-        cx.run_until_parked();
-
-        let first = cx
-            .debug_bounds("MENU_ITEM-First")
-            .expect("the first entry is painted");
-        let second = cx
-            .debug_bounds("MENU_ITEM-Second")
-            .expect("the second entry is painted");
-        assert_eq!(
-            second.top() - first.top(),
-            px(26.),
-            "rows are List.rowHeight 24 plus the 1 px PopupMenu.Selection.outerInsets above and below"
-        );
-
-        let row = PopupRowMetrics::for_style(PopupRowStyle::Menu);
-        assert_eq!(row.pill_height, px(24.));
-        assert_eq!(
-            POPUP_MENU_METRICS.vertical_padding,
-            px(6.),
-            "PopupMenu.borderInsets top and bottom"
-        );
-        assert_eq!(
-            POPUP_MENU_METRICS.vertical_padding + row.pill_inset_y,
-            px(7.),
-            "the first pill still starts 7 px below the border"
-        );
     }
 
     #[test]

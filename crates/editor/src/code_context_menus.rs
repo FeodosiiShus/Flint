@@ -1221,7 +1221,7 @@ impl CompletionsMenu {
             }
         });
 
-        Popover::new()
+        Popover::for_list()
             .child(
                 div().child(list).custom_scrollbars(
                     Scrollbars::for_settings::<CompletionMenuScrollBarSetting>()
@@ -1293,7 +1293,7 @@ impl CompletionsMenu {
         };
 
         Some(
-            Popover::new()
+            Popover::for_list()
                 .child(
                     multiline_docs
                         .id("multiline_docs")
@@ -2055,7 +2055,7 @@ impl CodeActionsMenu {
         )
         .with_sizing_behavior(ListSizingBehavior::Infer);
 
-        Popover::new().child(list).into_any_element()
+        Popover::for_list().child(list).into_any_element()
     }
 
     fn render_aside(
@@ -2086,7 +2086,7 @@ impl CodeActionsMenu {
         }
 
         Some(
-            Popover::new()
+            Popover::for_list()
                 .child(
                     div()
                         .child(label)

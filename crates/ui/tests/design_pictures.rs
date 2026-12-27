@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use gpui::{AssetSource as _, BorrowAppContext as _, TestAppContext, TestDispatcher};
+use gpui::{AssetSource as _, BorrowAppContext as _, KeyBinding, TestAppContext, TestDispatcher};
 use settings::{SettingsStore, ThemeName, ThemeSelection};
 use theme::LoadThemes;
 use ui::utils::design_pictures::assert_design_pictures;
@@ -46,6 +46,12 @@ fn compare(theme: &str, folder: &str) {
             });
         });
         theme_settings::reload_theme(cx);
+        // The keys that menus show are looked up by the action of a row.
+        cx.bind_keys([
+            KeyBinding::new("enter", menu::Confirm, None),
+            KeyBinding::new("ctrl-w", menu::Cancel, None),
+            KeyBinding::new("ctrl-shift-t", menu::Restart, None),
+        ]);
         component::init();
     });
     let elements = component::components().sorted_components();
