@@ -10,8 +10,8 @@ const LARGEST_FILE: usize = 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct OwnEdits {
-    /// The version that was last read from the disk. What came after it was typed here.
-    loaded: clock::Global,
+    /// The text of the last reload. Until the first one it is the text the buffer began with.
+    loaded: Option<Rope>,
     saved_at: Option<Instant>,
     replaced: Option<ReplacedEdits>,
 }
@@ -26,15 +26,70 @@ impl ReplacedEdits {
     /// `current` with the edits that it lost. It is an `Err` where both changed the same lines,
     /// with both versions between conflict markers.
     pub fn restored_into(&self, current: &str) -> Result<String, String> {
-        diffy::merge(&self.base, &self.ours, current)
+        // Changes of neighbouring lines conflict line by line, and often not word by word.
+        diffy::merge(&self.base, &self.ours, current).or_else(|conflicted| {
+            diffy::merge(
+                &one_token_a_line(&self.base),
+                &one_token_a_line(&self.ours),
+                &one_token_a_line(current),
+            )
+            .map(|merged| from_token_lines(&merged))
+            .map_err(|_| conflicted)
+        })
     }
 
-    /// Whether `text` has the user's edits, apart from how it is laid out.
+    /// Whether `text` has the user's edits, apart from how it is laid out: every line that they
+    /// added is there, and none that they removed came back. A merge would call a line that
+    /// another program added next to theirs a conflict.
     pub fn are_kept_by(&self, text: &str) -> bool {
-        let without_whitespace = |text: &str| text.split_whitespace().collect::<String>();
-        self.restored_into(text)
-            .is_ok_and(|restored| without_whitespace(&restored) == without_whitespace(text))
+        let base = line_counts(&self.base);
+        let ours = line_counts(&self.ours);
+        let now = line_counts(text);
+        let count = |lines: &HashMap<String, usize>, line| lines.get(line).copied().unwrap_or(0);
+        ours.iter()
+            .all(|(line, &added)| added <= count(&base, line) || count(&now, line) >= added)
+            && base.iter().all(|(line, &before)| {
+                let kept = count(&ours, line);
+                kept >= before || count(&now, line) <= kept
+            })
     }
+}
+
+/// Words and single other characters, each on a line of its own. A line break is written as an
+/// empty line, which keeps it apart from the end of a line.
+fn one_token_a_line(text: &str) -> String {
+    let mut lines = String::new();
+    let mut in_word = false;
+    for character in text.chars() {
+        let is_word = character.is_alphanumeric() || character == '_';
+        if !(in_word && is_word) && !lines.is_empty() {
+            lines.push('\n');
+        }
+        if character != '\n' {
+            lines.push(character);
+        }
+        in_word = is_word;
+    }
+    lines.push('\n');
+    lines
+}
+
+fn from_token_lines(lines: &str) -> String {
+    lines
+        .split_terminator('\n')
+        .map(|token| if token.is_empty() { "\n" } else { token })
+        .collect()
+}
+
+fn line_counts(text: &str) -> HashMap<String, usize> {
+    let mut counts = HashMap::default();
+    for line in text.lines() {
+        let line = line.split_whitespace().collect::<String>();
+        if !line.is_empty() {
+            *counts.entry(line).or_insert(0) += 1;
+        }
+    }
+    counts
 }
 
 impl Buffer {
@@ -57,7 +112,11 @@ impl Buffer {
         if !is_recent || self.len() > LARGEST_FILE {
             return None;
         }
-        let base = self.text.rope_for_version(&self.own_edits.loaded);
+        let base = self
+            .own_edits
+            .loaded
+            .as_ref()
+            .unwrap_or_else(|| self.text.base_text());
         let ours = self.as_rope();
         (base.len() <= LARGEST_FILE).then(|| ReplacedEdits {
             base: base.to_string(),
@@ -67,7 +126,7 @@ impl Buffer {
 
     /// Called once a reload has put the text of the disk into the buffer.
     pub(super) fn finish_reload(&mut self, at_risk: Option<ReplacedEdits>) {
-        self.own_edits.loaded = self.version();
+        self.own_edits.loaded = Some(self.as_rope().clone());
         if let Some(edits) = at_risk
             && edits.ours != edits.base
             && !edits.are_kept_by(&self.text())
