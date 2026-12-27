@@ -1,5 +1,3 @@
-use std::{fs, path::Path};
-
 use anyhow::Context as _;
 use gpui::{App, AppContext as _, Context, Entity, TaskExt, Window};
 use language::{Capability, Language, proto::serialize_anchor};
@@ -300,20 +298,20 @@ pub fn open_docs(editor: &mut Editor, _: &OpenDocs, window: &mut Window, cx: &mu
             return Ok(());
         }
 
-        workspace.update(cx, |_workspace, cx| {
+        workspace.update_in(cx, |_workspace, window, cx| {
             // Check if the local document exists, otherwise fallback to the online document.
             // Open with the default browser.
-            if let Some(local_url) = docs_urls.local
-                && fs::metadata(Path::new(&local_url[8..])).is_ok()
-            {
-                cx.open_url(&local_url);
-                return;
+            let local = docs_urls.local.as_deref().and_then(|local| {
+                let address = url::Url::parse(local).ok()?;
+                let is_there = address.to_file_path().ok()?.exists();
+                is_there.then_some(address)
+            });
+            if let Some(local) = local {
+                workspace::system_open::open_local_page(&local, cx);
+            } else if let Some(web_url) = docs_urls.web {
+                workspace::open_link(&web_url, window, cx);
             }
-
-            if let Some(web_url) = docs_urls.web {
-                cx.open_url(&web_url);
-            }
-        });
+        })?;
         anyhow::Ok(())
     })
     .detach_and_log_err(cx);

@@ -292,6 +292,24 @@ pub(crate) fn open_unshown(url_or_path: &str, path: &Path, cx: &mut App) {
 /// Opens the file or folder at `path` with the system's default application. A program, a script
 /// or an installer is shown in its folder instead, and the user is told what it is.
 pub fn open_with_system(path: &Path, cx: &mut App) {
+    open_looked_at(path, |real, cx| cx.open_with_system(real), cx);
+}
+
+/// Opens a page on this machine at the part its address names, unless it is something that
+/// would run.
+pub fn open_local_page(address: &Url, cx: &mut App) {
+    let fragment = address.fragment().map(str::to_string);
+    let open = move |real: &Path, cx: &mut App| match Url::from_file_path(real) {
+        Ok(mut page) => {
+            page.set_fragment(fragment.as_deref());
+            cx.open_url(page.as_str());
+        }
+        Err(()) => tell(format!("Could not open {}", real.display()), cx),
+    };
+    open_looked_at(&path_of_file_url(address), open, cx);
+}
+
+fn open_looked_at(path: &Path, open: impl FnOnce(&Path, &mut App) + 'static, cx: &mut App) {
     let path = path.to_path_buf();
     let looked_at = cx.background_spawn({
         let path = path.clone();
@@ -300,7 +318,7 @@ pub fn open_with_system(path: &Path, cx: &mut App) {
     cx.spawn(async move |cx| {
         let looked_at = looked_at.await;
         cx.update(|cx| match looked_at {
-            Ok((real, None)) => cx.open_with_system(&real),
+            Ok((real, None)) => open(&real, cx),
             Ok((real, Some(runs))) => {
                 cx.reveal_path(&real);
                 tell(refusal(&path, &real, runs), cx);
