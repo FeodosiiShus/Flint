@@ -24,6 +24,7 @@ pub mod path_list {
 pub mod focus_follows_mouse;
 pub mod path_link;
 mod persistence;
+mod restored_window;
 pub mod searchable;
 pub mod security_modal;
 mod tab_context_menu;
@@ -118,6 +119,7 @@ use project::{
     trusted_worktrees::{RemoteHostLocation, TrustedWorktrees, TrustedWorktreesEvent},
 };
 use release_channel::ReleaseChannel;
+use restored_window::show_restored_window;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use session::AppSession;
@@ -9412,10 +9414,8 @@ pub async fn restore_multiworkspace(
         Ok(handle) => {
             restore_native_window_state(handle, active_workspace.workspace_id, cx);
             handle
-                .update(cx, |_, window, _cx| {
-                    window.activate_window();
-                })
-                .ok();
+                .update(cx, |_, window, cx| show_restored_window(window, cx))
+                .log_err();
             handle
         }
         Err(err) => {
@@ -9457,12 +9457,7 @@ pub async fn restore_multiworkspace(
     apply_restored_multiworkspace_state(window_handle, &state, app_state.fs.clone(), cx).await;
     persistence::forget_unopened_window(&multi_workspace, cx).await;
 
-    window_handle
-        .update(cx, |_, window, _cx| {
-            window.activate_window();
-        })
-        .ok();
-
+    // The window isn't raised again: the user may have moved on to another one meanwhile.
     Ok(window_handle)
 }
 

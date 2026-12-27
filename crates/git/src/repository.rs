@@ -2,7 +2,7 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 16450 lines")
 )]
-use crate::commit::{CommitDiffObject, CommitDiffObjectKind, parse_git_diff_raw};
+use crate::commit::{CommitDiffObject, CommitDiffObjectKind};
 use crate::console::{GitConsoleRecorder, GitConsoleSink};
 use crate::remote_progress;
 use crate::stash::GitStash;
@@ -51,6 +51,8 @@ mod line_stats;
 pub use askpass::{AskPassDelegate, AskPassResult, AskPassSession};
 pub use forced_checkout::{DiscardedChanges, ForcedCheckout};
 
+mod staged_changes;
+mod stash_diff;
 mod worktree_merge;
 use worktree_merge::merge_in_worktree;
 
@@ -3970,33 +3972,8 @@ impl GitRepository for RealGitRepository {
                 });
             }
 
-            let show_output = git
-                .build_command(&[
-                    "show",
-                    "--format=",
-                    "-z",
-                    "--no-renames",
-                    "--raw",
-                    "--no-abbrev",
-                    "--first-parent",
-                    "--root",
-                ])
-                .arg(&commit)
-                .arg("--")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output()
-                .await
-                .context("starting git show process")?;
-            anyhow::ensure!(
-                show_output.status.success(),
-                "git show failed: {}",
-                String::from_utf8_lossy(&show_output.stderr)
-            );
-
-            let show_stdout = String::from_utf8_lossy(&show_output.stdout);
-            let changes = parse_git_diff_raw(&show_stdout);
+            let (tracked, untracked) = stash_diff::raw_changes(&git, &commit).await?;
+            let changes = stash_diff::merge_changes(&tracked, &untracked)?;
 
             let mut cat_file_process = git
                 .build_command(&["cat-file", "--batch=%(objectsize)"])
@@ -4020,7 +3997,6 @@ impl GitRepository for RealGitRepository {
             let mut info_line = String::new();
             let mut newline = [b'\0'];
             for change in changes {
-                let change = change?;
                 let path = change.path;
                 // git-show outputs `/`-delimited paths even on Windows.
                 let Some(rel_path) = RelPath::from_unix_str(path).log_err() else {
@@ -6187,7 +6163,7 @@ impl GitRepository for RealGitRepository {
                 cmd.arg("--no-verify");
             }
 
-            if options.include_tracked_changes {
+            if options.include_tracked_changes && !staged_changes::exist(&git, &env).await? {
                 cmd.arg("--all");
             }
 
