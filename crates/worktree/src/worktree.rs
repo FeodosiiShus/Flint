@@ -3,8 +3,8 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 8036 lines")
 )]
-mod git_dir_watches;
-use git_dir_watches::{watch_dir_tree, watch_git_dir_subdirectories};
+pub mod git_dir_watches;
+use git_dir_watches::{is_in_watched_tree, watch_dir_tree, watch_git_dir_subdirectories};
 mod child_order;
 mod git_dir_spelling;
 mod ignore;
@@ -5402,15 +5402,13 @@ impl BackgroundScanner {
                     log::debug!("detected update within git repo at {git_dirs:?}: {abs_path:?}");
                     add_missing(&mut dot_git_abs_paths, &git_dirs);
 
-                    // New directories can appear under the `refs` tree at any time, e.g. when a
+                    // New directories can appear under these trees at any time, e.g. when a
                     // remote is added or a branch name contains slashes. On platforms where the
                     // native watcher is non-recursive they need their own watches, or subsequent
                     // ref updates inside them would go unnoticed. The subtree is walked because
                     // nested directories may have been created before this watch took effect.
                     if matches!(event.kind, Some(PathEventKind::Created))
-                        && path_in_git_dir
-                            .components()
-                            .any(|component| component.as_os_str() == OsStr::new(REFS_DIR))
+                        && is_in_watched_tree(&path_in_git_dir)
                     {
                         watch_dir_tree(
                             abs_path.as_path().to_path_buf(),

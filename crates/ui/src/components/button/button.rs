@@ -89,12 +89,21 @@ pub struct Button {
     key_binding_position: KeybindingPosition,
     alpha: Option<f32>,
     truncate: bool,
+    natural_width: bool,
     loading: bool,
     spread_content: bool,
     leading: Option<AnyElement>,
+    icon_gap: Option<Pixels>,
 }
 
 impl Button {
+    /// Between the label and the icons beside it, where the design leaves more room than the
+    /// size of the button gives.
+    pub fn icon_gap(mut self, gap: Pixels) -> Self {
+        self.icon_gap = Some(gap);
+        self
+    }
+
     /// Creates a new [`Button`] with a specified identifier and label.
     ///
     /// This is the primary constructor for a [`Button`] component. It initializes
@@ -115,9 +124,11 @@ impl Button {
             key_binding_position: KeybindingPosition::default(),
             alpha: None,
             truncate: false,
+            natural_width: false,
             loading: false,
             spread_content: false,
             leading: None,
+            icon_gap: None,
         }
     }
 
@@ -235,6 +246,13 @@ impl Button {
     /// this is only used when the label is dynamic and may overflow.
     pub fn truncate(mut self, truncate: bool) -> Self {
         self.truncate = truncate;
+        self
+    }
+
+    /// As wide as its text and padding, without the least width of a form button: for a plain
+    /// word beside other buttons, which that width would set apart from them.
+    pub fn natural_width(mut self) -> Self {
+        self.natural_width = true;
         self
     }
 
@@ -507,11 +525,11 @@ impl RenderOnce for Button {
         let replaced_icon_width = self.start_icon.as_ref().map(Icon::size_rems);
 
         let metrics = ButtonMetrics::for_size(self.base.size, ui_density(cx));
-        let icon_gap = match metrics.icon_gap {
+        let icon_gap = match self.icon_gap.or(metrics.icon_gap) {
             Some(gap) => DefiniteLength::from(gap),
             None => DefiniteLength::from(DynamicSpacing::Base04.rems(cx)),
         };
-        if let Some(minimum_width) = metrics.minimum_width {
+        if let Some(minimum_width) = metrics.minimum_width.filter(|_| !self.natural_width) {
             self.base.base = self.base.base.min_w(minimum_width).justify_center();
         }
 

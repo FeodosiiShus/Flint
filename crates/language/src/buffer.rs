@@ -6,12 +6,8 @@ mod bracket_ranges;
 mod decode;
 mod language_choice;
 mod replaced_edits;
-#[cfg(any(test, feature = "test-support"))]
-pub use replaced_edits::noted_user_restores;
-pub use replaced_edits::{ReplacedEdits, note_user_restore};
+pub use replaced_edits::*;
 pub mod row_chunk;
-
-pub use bracket_ranges::BracketMatch;
 
 pub use crate::{
     CaptureId, Grammar, HighlightId, HighlightMap, Language, LanguageRegistry,
@@ -32,6 +28,7 @@ use crate::{
     text_diff::text_diff_keeping_rows,
     unified_diff_with_offsets,
 };
+pub use bracket_ranges::BracketMatch;
 
 use anyhow::{Context as _, Result};
 use clock::Lamport;
@@ -1786,6 +1783,7 @@ impl Buffer {
         let mut can_wait = !self.is_dirty();
 
         self.reload_task = Some(cx.spawn(async move |this, cx| {
+            Self::save_written(&this, cx).await;
             let (new_mtime, decoded, digest) = loop {
                 let Some((new_mtime, load_bytes_task, current_text)) =
                     this.update(cx, |this, cx| {
@@ -1847,7 +1845,7 @@ impl Buffer {
                     let old_has_bom = this.has_bom;
                     let at_risk = this.edits_at_risk(cx);
                     this.apply_diff(diff, cx);
-                    this.finish_reload(at_risk, typed_since.is_some());
+                    this.finish_reload(at_risk, typed_since.is_some(), cx);
                     this.encoding = encoding_used;
                     this.has_bom = has_bom;
                     let transaction = this.finalize_last_transaction().cloned();
