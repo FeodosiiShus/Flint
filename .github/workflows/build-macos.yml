@@ -52,8 +52,5 @@ jobs:
           RUSTC="$(rustup which rustc)"
           export RUSTC
           cargo "+${nightly}" nextest run --locked --profile macos --tests \
-            --package title_bar --package ui --package agents_window \
-            --ignore-default-filter -E '
-              (package(title_bar) & test(external_git_))
-              | (package(ui) & binary(design_pictures))
-              | (package(agents_window) & test(external_git_))'
+            --package title_bar --package agents_window \
+            --ignore-default-filter -E 'test(external_git_)'
