@@ -1,11 +1,11 @@
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2979 lines")
+    expect(file_too_long, reason = "at most 2966 lines")
 )]
 use crate::{
     ButtonCommon, ButtonStyle, IconButtonShape, KeyBinding, ListItem, ListItemSpacing,
     POPUP_MENU_METRICS, PopupRowMetrics, PopupRowStyle, SurfaceMotion, Tooltip, prelude::*,
-    separator_color, utils::WithRemSize,
+    utils::WithRemSize,
 };
 use gpui::{
     Action, Anchor, AnyElement, App, Bounds, DismissEvent, Entity, EventEmitter, FocusHandle,
@@ -22,7 +22,10 @@ use std::{
 use theme::BufferLineHeight;
 use web_time::Instant;
 
+mod parts;
 mod preview;
+
+use parts::{empty_menu_row, entry_label, menu_separator};
 
 const MENU_WINDOW_MARGIN: Pixels = px(8.);
 
@@ -1462,7 +1465,10 @@ impl ContextMenu {
                 .popup_row_style(PopupRowStyle::Menu)
                 .spacing(self.spacing)
                 .disabled(true)
-                .child(menu_row_content(reserve_icon_column, None).child(Label::new(label.clone())))
+                .child(
+                    menu_row_content(reserve_icon_column, None)
+                        .child(Label::new(label.clone()).color(Color::Muted)),
+                )
                 .into_any_element(),
             ContextMenuItem::Entry(entry) => self
                 .render_menu_entry(
@@ -1718,7 +1724,7 @@ impl ContextMenu {
                                 .min_w_0()
                                 .gap_2()
                                 .justify_between()
-                                .child(Label::new(label).color(Color::Default).truncate())
+                                .child(entry_label(ix, label, Color::Default, true))
                                 .child(
                                     Icon::new(IconName::ChevronRight)
                                         .size(IconSize::Small)
@@ -1888,7 +1894,12 @@ impl ContextMenu {
             None
         };
 
-        let label_text = Label::new(label.clone()).color(label_color).truncate();
+        let label_text = entry_label(
+            ix,
+            label.clone(),
+            label_color,
+            documentation_aside.is_none(),
+        );
         let label_element = match end_icon {
             Some(end_icon) => h_flex()
                 .min_w_0()
@@ -1896,7 +1907,7 @@ impl ContextMenu {
                 .child(label_text)
                 .child(end_icon)
                 .into_any_element(),
-            None => label_text.into_any_element(),
+            None => label_text,
         };
 
         let aside_trigger_bounds = self.aside_trigger_bounds.clone();
@@ -2282,30 +2293,6 @@ fn menu_row_content(reserve_icon_column: bool, icon: Option<AnyElement>) -> Div 
         .when(reserve_icon_column, |this| {
             this.child(menu_icon_column(icon))
         })
-}
-
-fn empty_menu_row() -> ListItem {
-    ListItem::new("no-items")
-        .inset(true)
-        .popup_row_style(PopupRowStyle::Menu)
-        .disabled(true)
-        .child(Label::new("No items").color(Color::Muted))
-}
-
-fn menu_separator(cx: &App) -> AnyElement {
-    div()
-        .w_full()
-        .flex_none()
-        .h(POPUP_MENU_METRICS.separator_height)
-        .pt(POPUP_MENU_METRICS.separator_line_offset)
-        .px(POPUP_MENU_METRICS.separator_inset)
-        .child(
-            div()
-                .w_full()
-                .h(POPUP_MENU_METRICS.separator_line_thickness)
-                .bg(separator_color(cx)),
-        )
-        .into_any_element()
 }
 
 fn menu_header(
