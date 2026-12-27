@@ -21,7 +21,7 @@ defaults:
 jobs:
   test:
     name: Random tests with new seeds
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
       - name: Check out repository
