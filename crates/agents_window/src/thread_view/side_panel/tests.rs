@@ -121,7 +121,7 @@ async fn browse_files_closes_a_wide_panel_that_review_changes_opened(cx: &mut Te
 #[gpui::test]
 async fn a_closed_panel_forgets_that_the_tree_was_asked_for(cx: &mut TestAppContext) {
     let mut window = open_session(DEFAULT, folder(), cx).await;
-    for close in ["inspector-close-tab-0", REVIEW, "cmd-shift-r", BROWSE] {
+    for close in ["inspector-close-changes", REVIEW, "cmd-shift-r", BROWSE] {
         window.click(BROWSE);
         assert_panel(&mut window, true, true);
         if close == "cmd-shift-r" {
