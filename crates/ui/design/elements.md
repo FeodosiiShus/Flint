@@ -56,8 +56,8 @@ A button that waits for its own action shows `Spinner` in place of its icon and 
 | What | Use | Look | Group |
 | --- | --- | --- | --- |
 | Tab of a project, a file or a terminal | `PillTab` | 28 px, radius 8, light fill when open. The close cross always has its room, so a long name ends before it | done |
-| What a window shows, in its title row | `RowTitle` | 32 px, 15 px semibold in the strong text colour, icon 18 px; gets as narrow as its icon | done |
-| The actions of a window or a panel, in its title row | `ActionGroup` with `ActionGroupButton` | one light fill with a hairline and the light of glass along its upper edge, 32 px, radius 8; each action 32 × 28 px with an icon of 18 px; what is open has a fill; a line before the action that closes | done |
+| What a window shows, in its title row | `RowTitle` | 32 px, 13 px in the strong text colour, icon 16 px (light themes: 15 px semibold, icon 18 px); gets as narrow as its icon | done |
+| The actions of a window or a panel, in its title row | `ActionGroup` with `ActionGroupButton` | plain icons 4 px apart, without a frame; each action 28 × 28 px with an icon of 16 px; what is open has a fill (light themes keep one framed group) | done |
 | Row that holds the tabs of a pane | `TabBar` | 40 px, no line under it | 3 |
 | Tab of a side or a dialog | `SideTab` | bare word, 14 px apart, strong when open | done |
 | Row of a list | `ListItem` | 28 px, or dense, 24 px; radius 6, 8 px to the edges; with `tab_index` the keyboard reaches it | done |
@@ -80,7 +80,7 @@ Both have the same fills: 6 % under the mouse, 9 % selected, 14 % pressed. The r
 
 ### The title row of a session
 
-The picture is `RowTitle.webp`. From the left: the room for the window buttons of macOS (`TRAFFIC_LIGHT_PADDING`, on Ubuntu 8 px), the sidebar and plus buttons, `RowTitle` from the left edge of the content, at least `TITLE_ROW_MIN_GAP` of free room, and `ActionGroup` 8 px before the right edge.
+The picture is `RowTitle.webp`. From the left: the room for the window buttons of macOS (`TRAFFIC_LIGHT_PADDING`, on Ubuntu 8 px), the sidebar and plus buttons, `RowTitle` from the left edge of the content, at least `TITLE_ROW_MIN_GAP` of free room, and `ActionGroup` 12 px before the right edge.
 
 - The row stays 40 px high (`title_bar_extent`), so that nothing jumps when `⌘I` changes the window. The parts are 32 px (`TITLE_ROW_ITEM_HEIGHT`).
 - In a narrow window the free room shrinks first, to 24 px, then the title, with an ellipsis, down to its icon. The actions never shrink and never disappear.

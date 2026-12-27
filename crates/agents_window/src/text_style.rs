@@ -16,6 +16,7 @@ const MESSAGE_LINE_HEIGHT: f32 = 1.53;
 const BODY_LINE_HEIGHT: f32 = 1.5;
 /// The line height of short notes and single-line fields.
 const NOTE_LINE_HEIGHT: f32 = 1.4;
+const INLINE_CODE_OUTSET: Pixels = px(2.5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AgentText {
@@ -121,6 +122,7 @@ pub(crate) fn text_field(editor: &Entity<Editor>, text: AgentText, cx: &App) -> 
             background: gpui::transparent_black(),
             local_player: cx.theme().players().local(),
             text: text.text_style(cx.theme().colors().text, cx),
+            placeholder_inset: crate::design::placeholder_inset(cx),
             ..Default::default()
         },
     )
@@ -133,7 +135,12 @@ pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> Mark
     let body_size = body.size(cx);
     style.soft_break_as_hard_break = true;
     style.link.color = Some(crate::design::link_color(cx));
-    style.base_text_style = body.text_style(cx.theme().colors().text, cx);
+    let text_color = if body == AgentText::Message {
+        crate::design::message_color(cx)
+    } else {
+        cx.theme().colors().text
+    };
+    style.base_text_style = body.text_style(text_color, cx);
     style.container_style.text.font_size = Some(body_size.into());
     style.paragraph_line_height = body.line_height(cx);
     style.code_block.text = AgentText::Code.refinement(cx);
@@ -151,6 +158,7 @@ pub(crate) fn markdown_style(body: AgentText, window: &Window, cx: &App) -> Mark
     style.inline_code.font_fallbacks = inline_code.font_fallbacks;
     style.inline_code.font_weight = inline_code.font_weight;
     style.inline_code.font_size = inline_code.font_size;
+    style.inline_code_outset = INLINE_CODE_OUTSET;
     if let Some(levels) = &mut style.heading_level_styles {
         for level in [
             &mut levels.h1,

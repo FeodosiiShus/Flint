@@ -6185,50 +6185,6 @@ impl AgentsWindow {
         )
     }
 
-    fn render_toggle_sidebar_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (name, icon, tooltip) = if self.sidebar_hidden {
-            (
-                "show-agents-sidebar",
-                IconName::ThreadsSidebarLeftClosed,
-                "Show Sidebar",
-            )
-        } else {
-            (
-                "hide-agents-sidebar",
-                IconName::ThreadsSidebarLeftOpen,
-                "Hide Sidebar",
-            )
-        };
-        let wants_attention = self.sidebar_hidden && self.hidden_sidebar_wants_attention;
-        div().debug_selector(move || name.into()).flex_none().child(
-            IconButton::new(name, icon)
-                .icon_color(Color::Muted)
-                .when(wants_attention, |this| {
-                    this.indicator(Indicator::dot().color(Color::Accent))
-                })
-                .tooltip(Tooltip::for_action_title(tooltip, &ToggleSidebar))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_sidebar(&ToggleSidebar, window, cx)
-                })),
-        )
-    }
-
-    fn render_new_session_button(cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .debug_selector(|| "new-agent-session".into())
-            .flex_none()
-            .child(
-                IconButton::new("new-agent-session", IconName::Plus)
-                    .icon_color(Color::Muted)
-                    .tooltip(Tooltip::for_action_title("New Session", &NewSession))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| {
-                            this.new_session(&NewSession, window, cx)
-                        }),
-                    ),
-            )
-    }
-
     fn render_harness_button(&self, harness: Harness, cx: &mut Context<Self>) -> AnyElement {
         let selected = harness == self.selected_harness;
         let missing = self.harnesses_detected && !self.is_installed(harness);
@@ -6369,6 +6325,7 @@ impl AgentsWindow {
                                 .color(Color::Muted)
                                 .truncate(true)
                                 .tab_index(4isize)
+                                .icon_gap(design::CHEVRON_GAP)
                                 .end_icon(
                                     Icon::new(IconName::ChevronDown)
                                         .size(IconSize::XSmall)
@@ -6416,9 +6373,10 @@ impl AgentsWindow {
                 .tab_index(5isize)
                 .label_size(LabelSize::Small)
                 .color(Color::Placeholder)
+                .icon_gap(design::LOCATION_ICON_GAP)
                 .start_icon(
                     Icon::new(IconName::Folder)
-                        .size(IconSize::XSmall)
+                        .size(IconSize::Small)
                         .color(Color::Placeholder),
                 )
                 .end_icon(folder_arrow),
@@ -6500,9 +6458,10 @@ impl AgentsWindow {
                     .tab_index(6isize)
                     .label_size(LabelSize::Small)
                     .color(Color::Placeholder)
+                    .icon_gap(design::LOCATION_ICON_GAP)
                     .start_icon(
                         Icon::new(IconName::GitBranch)
-                            .size(IconSize::XSmall)
+                            .size(IconSize::Small)
                             .color(Color::Placeholder),
                     )
                     .end_icon(
@@ -6643,7 +6602,7 @@ impl AgentsWindow {
                     .track_focus(&prompt_focus_handle)
                     .px(px(15.))
                     .pt(px(12.))
-                    .pb(px(6.))
+                    .pb(px(2.))
                     .child(text_field(&self.prompt_editor, AgentText::Message, cx)),
             )
             .child(
@@ -6664,7 +6623,7 @@ impl AgentsWindow {
                                     this.attach_to_prompt(Incoming::Files(paths), window, cx)
                                 })
                             })))
-                            .child(mode_picker),
+                            .child(div().min_w_0().ml(design::PLUS_GAP).child(mode_picker)),
                     )
                     .child(
                         h_flex()
@@ -6679,7 +6638,7 @@ impl AgentsWindow {
                             .child(
                                 div()
                                     .debug_selector(|| "start-agent-session".into())
-                                    .ml(px(6.))
+                                    .ml(px(10.))
                                     .child(
                                         div()
                                             .flex()
@@ -6757,7 +6716,7 @@ impl AgentsWindow {
                     .child(
                         div()
                             .px(design::COLUMN_INSET)
-                            .pb(px(16.))
+                            .pb(px(20.))
                             .child(Headline::new("New session").size(HeadlineSize::XLarge)),
                     )
                     .child(

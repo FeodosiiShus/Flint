@@ -340,3 +340,25 @@ async fn a_waiting_message_is_one_row_that_is_sent_at_once_from_its_menu(cx: &mu
     assert_eq!(requests(&launcher, "session/cancel").len(), 1);
     assert_eq!(queued_messages(&view, cx), ["second"]);
 }
+
+#[gpui::test]
+async fn the_message_field_and_the_line_under_it_stay_inside_the_window(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = working_agent();
+    let (_, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    cx.simulate_input("go");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    for height in [px(900.), px(440.)] {
+        cx.simulate_resize(gpui::size(px(1200.), height));
+        draw(cx);
+        draw(cx);
+        for selector in ["thread-composer", "session-footer"] {
+            let bounds = assert_bounds(cx, selector);
+            assert!(
+                bounds.bottom() <= height,
+                "{selector} at {bounds:?} leaves a window {height} high"
+            );
+        }
+    }
+}
