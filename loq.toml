@@ -820,7 +820,7 @@ max_lines = 1186
 
 [[rules]]
 path = "crates/language/src/buffer.rs"
-max_lines = 6699
+max_lines = 6697
 
 [[rules]]
 path = "crates/language/src/buffer_tests.rs"
@@ -1152,7 +1152,7 @@ max_lines = 2928
 
 [[rules]]
 path = "crates/settings_ui/src/page_data.rs"
-max_lines = 9558
+max_lines = 9415
 
 [[rules]]
 path = "crates/settings_ui/src/settings_ui.rs"

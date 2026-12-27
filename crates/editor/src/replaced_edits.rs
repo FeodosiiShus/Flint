@@ -5,15 +5,74 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
+use edit_history::History;
+
 use gpui::{App, AppContext as _, Context, Entity, TaskExt as _, WeakEntity, Window};
 use language::{Buffer, Language};
+use settings::Settings as _;
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
-use crate::Editor;
+use crate::{Editor, EditorSettings};
 
 struct ReplacedEditsToast;
 struct OverlapToast;
 static OFFERS: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn init(cx: &mut App) {
+    // Tests choose their own directory.
+    if cfg!(not(any(test, feature = "test-support"))) {
+        let directory = paths::data_dir().join("edit-history");
+        let history = History::new(directory, edit_history::SIZE_LIMIT);
+        language::set_edit_history(Arc::new(history), cx);
+    }
+    cx.observe_global::<settings::SettingsStore>(follow_settings)
+        .detach();
+    cx.observe_global::<language::HistoryStarted>(follow_settings)
+        .detach();
+    follow_settings(cx);
+    cx.on_app_quit(|cx| language::edit_history_written(cx))
+        .detach();
+    cx.observe_new(|_: &mut Workspace, _, cx| {
+        cx.observe_global::<language::EditHistoryFailure>(report_failure)
+            .detach();
+    })
+    .detach();
+}
+
+fn follow_settings(cx: &mut App) {
+    let private_files = project::WorktreeSettings::get_global(cx)
+        .private_files
+        .clone();
+    language::never_record_in_history(private_files, cx);
+    let is_kept = EditorSettings::get_global(cx).keep_file_history;
+    let Some(history) = language::edit_history(cx) else {
+        return;
+    };
+    history.keep(is_kept);
+    if !is_kept {
+        let removed = cx.background_spawn(async move { history.remove_unless_kept() });
+        cx.spawn(async move |cx| {
+            if let Err(error) = removed.await {
+                log::error!("removing the edit history: {error:#}");
+                let message =
+                    format!("File history is off, but the copies could not be removed: {error:#}");
+                cx.update(|cx| cx.set_global(language::EditHistoryFailure(message)));
+            }
+        })
+        .detach();
+    }
+}
+
+struct HistoryFailureToast;
+
+fn report_failure(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    let Some(failure) = cx.try_global::<language::EditHistoryFailure>() else {
+        return;
+    };
+    let id = NotificationId::unique::<HistoryFailureToast>();
+    let toast = Toast::new(id, failure.0.clone());
+    workspace.show_toast(toast, cx);
+}
 
 pub(crate) fn offer(editor: &Editor, event: &multi_buffer::Event, cx: &mut Context<Editor>) {
     if !matches!(event, multi_buffer::Event::Reloaded) {
