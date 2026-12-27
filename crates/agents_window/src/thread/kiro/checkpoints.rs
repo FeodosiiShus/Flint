@@ -15,15 +15,14 @@ use std::{
     },
 };
 
+use super::commands::{FollowUp, KiroCli, quote, split_arguments};
+use crate::thread::{AgentThread, ThreadEntry};
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use anyhow::{Result, anyhow};
 use futures::lock::Mutex;
 use gpui::{App, AppContext as _, Context, SharedString, TaskExt as _};
 use serde_json::{Map, Value};
 use util::ResultExt as _;
-
-use super::commands::{FollowUp, KiroCli, quote, split_arguments};
-use crate::thread::{AgentThread, ThreadEntry};
 
 const TAG_PREFIX: &str = "refs/tags/flint-checkpoint/";
 /// How many paths one `git rm` is given, to stay under the argument limit.
@@ -1046,6 +1045,7 @@ impl AgentThread {
             self.push_notice(format!("No checkpoint [{tag}]."), true);
             return;
         }
+        language::note_user_restore(self.directory.clone(), cx);
         cx.spawn(async move |this, cx| {
             let restored = checkpoints
                 .repository
