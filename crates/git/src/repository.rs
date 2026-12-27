@@ -5742,9 +5742,8 @@ impl GitRepository for RealGitRepository {
                     );
                 }
                 let mut command = git_binary.build_stable_command(&args);
-                if !path_prefixes.is_empty() {
-                    command.env(LITERAL_PATHSPECS_ENV, "1");
-                }
+                command.env(LITERAL_PATHSPECS_ENV, "1");
+                command.envs(crate::DIFF_WITHOUT_INDEX_LOCK);
                 let output = ensure_git_success(command.output().await?)?;
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 Ok(crate::status::parse_numstat(&stdout))
