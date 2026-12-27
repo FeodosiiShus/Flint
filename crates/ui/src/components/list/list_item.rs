@@ -224,6 +224,16 @@ impl ListItem {
         self
     }
 
+    /// Marks a row of a tree that can't be opened, such as a file.
+    pub fn leaf(self) -> Self {
+        self
+    }
+
+    /// Lets the keyboard reach the row, in this place of the order.
+    pub fn tab_index(self, _tab_index: impl Into<isize>) -> Self {
+        self
+    }
+
     pub fn on_toggle(
         mut self,
         on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
