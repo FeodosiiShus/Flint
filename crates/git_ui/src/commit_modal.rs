@@ -191,6 +191,11 @@ impl CommitModal {
     }
 
     fn new(git_panel: Entity<GitPanel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // The button names what the index holds now, even if a change to it went unreported.
+        if let Some(repository) = git_panel.read(cx).active_repository.clone() {
+            repository.update(cx, |repository, cx| repository.rescan(cx));
+        }
+
         let panel = git_panel.read(cx);
         let suggested_commit_message = panel.suggest_commit_message(cx);
 

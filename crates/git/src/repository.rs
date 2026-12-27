@@ -50,6 +50,7 @@ use uuid::Uuid;
 
 pub use askpass::{AskPassDelegate, AskPassResult, AskPassSession};
 
+mod staged_changes;
 mod worktree_merge;
 use worktree_merge::merge_in_worktree;
 
@@ -6229,7 +6230,7 @@ impl GitRepository for RealGitRepository {
                 cmd.arg("--no-verify");
             }
 
-            if options.include_tracked_changes {
+            if options.include_tracked_changes && !staged_changes::exist(&git, &env).await? {
                 cmd.arg("--all");
             }
 
