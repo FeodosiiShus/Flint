@@ -238,3 +238,36 @@ async fn a_picture_pasted_into_the_message_field_answers_the_question_as_a_file(
     let saved = app_state.fs.load_bytes(&saved_path(path)).await;
     assert_eq!(saved.expect("the picture was written"), png());
 }
+
+#[gpui::test]
+async fn an_answer_stays_in_the_message_field_when_its_picture_cannot_be_saved(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init(cx);
+    // A file in the place of the folder, so that nothing can be written into it.
+    write(
+        &app_state,
+        &paths::data_dir().join("agent-answer-pictures"),
+        b"",
+    )
+    .await;
+    let (launcher, cx) = asked(json!({"note": {"type": "string"}}), &app_state, cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(
+        gpui::ImageFormat::Png,
+        png(),
+    )));
+    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_input("see");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+
+    assert!(answers(&launcher).is_empty());
+    assert_bounds(cx, "elicitation-error");
+    assert_bounds(cx, "attached-image-1");
+    // The same Enter sends it again, so nothing was lost.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "attached-image-1");
+}
