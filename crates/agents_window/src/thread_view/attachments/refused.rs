@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::thread_view::elicitation_card::ElicitationCard;
+use gpui::PromptLevel;
 
 fn holds_marked(images: &[PastedImage], editor: &Entity<Editor>, cx: &App) -> bool {
     let text = editor.read(cx).text(cx);
@@ -64,6 +65,30 @@ impl ComposerArea {
                 .pt(px(12.))
                 .px(px(15.))
         })
+    }
+
+    /// Keeps the text of an open box in its message, as the box goes with this view. A picture
+    /// that the agent does not take can't wait with it, and the user is told.
+    pub(crate) fn suspend_queued_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let refused = self.holds_refused_queued_pictures(cx);
+        let Some(mut changed) = self.changed_message(cx) else {
+            return;
+        };
+        if refused {
+            changed.text = without_markers(&changed.text, &self.queued_edit_images).into();
+            changed.images.clear();
+            // Nothing to wait for: the one button only closes it.
+            drop(window.prompt(
+                PromptLevel::Warning,
+                "The waiting message was kept without its picture",
+                Some("This agent takes no pictures."),
+                &["OK"],
+                cx,
+            ));
+        }
+        self.queued_edit = None;
+        self.thread
+            .update(cx, |thread, cx| thread.suspend_queued_edit(changed, cx));
     }
 
     /// Puts an answer whose pictures could not be saved back into the message field.

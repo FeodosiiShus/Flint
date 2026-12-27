@@ -16,7 +16,7 @@ use gpui::{
 use ui::{ContextMenu, prelude::*};
 use url::Url;
 use util::{ResultExt as _, paths::PathWithPosition};
-use workspace::AppState;
+use workspace::{AppState, system_open};
 
 use super::timeline::Timeline;
 use crate::open_in_editor;
@@ -275,7 +275,15 @@ pub(super) fn open_file(file: PathWithPosition, window: &mut Window, cx: &mut Ap
                 return anyhow::Ok(());
             }
             if opens_in_system_app(&file.path) {
-                cx.update(|_, cx| cx.open_with_system(&file.path))?;
+                // A link can carry the name of a document and lead to something else.
+                let real = app_state.fs.canonicalize(&file.path).await?;
+                cx.update(|_, cx| {
+                    if opens_in_system_app(&real) {
+                        system_open::open_with_system(&real, cx);
+                    } else {
+                        cx.reveal_path(&real);
+                    }
+                })?;
                 return Ok(());
             }
             let opened = cx
