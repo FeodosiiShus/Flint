@@ -2,6 +2,7 @@
 //! the message waits until it is removed.
 
 use super::*;
+use crate::thread_view::elicitation_card::ElicitationCard;
 
 fn holds_marked(images: &[PastedImage], editor: &Entity<Editor>, cx: &App) -> bool {
     let text = editor.read(cx).text(cx);
@@ -63,6 +64,30 @@ impl ComposerArea {
                 .pt(px(12.))
                 .px(px(15.))
         })
+    }
+
+    /// Puts an answer whose pictures could not be saved back into the message field.
+    pub(in crate::thread_view) fn take_back_answer(
+        &mut self,
+        card: &Entity<ElicitationCard>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((text, images)) = card.update(cx, |card, _| card.take_unsaved_message()) else {
+            return;
+        };
+        let written_since = self.composer.read(cx).text(cx);
+        let text = if written_since.is_empty() {
+            text
+        } else {
+            format!("{text}\n{written_since}")
+        };
+        self.pasted_images.extend(images);
+        self.composer.update(cx, |editor, cx| {
+            editor.set_text(text, window, cx);
+            editor.move_to_end(&editor::actions::MoveToEnd, window, cx);
+        });
+        hide_image_markers(&self.composer, &self.pasted_images, window, cx);
     }
 
     /// Answers a question with the message and its pictures. `None` for a message without

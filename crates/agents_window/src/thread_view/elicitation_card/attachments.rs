@@ -23,6 +23,10 @@ pub(super) struct Attached {
     /// How many files are still being read.
     reading: usize,
     saving: Option<Task<()>>,
+    /// The answer that came from the message field, until its pictures are saved.
+    from_message: Option<(String, Vec<PastedImage>)>,
+    /// That answer again, if they could not be saved.
+    unsaved: Option<(String, Vec<PastedImage>)>,
 }
 
 impl Attached {
@@ -31,6 +35,8 @@ impl Attached {
             images: vec![Vec::new(); fields],
             reading: 0,
             saving: None,
+            from_message: None,
+            unsaved: None,
         }
     }
 }
@@ -229,8 +235,15 @@ impl ElicitationCard {
         if self.is_attaching(cx) {
             return Some(false);
         }
-        *self.attached.images.first_mut()? = images;
+        *self.attached.images.first_mut()? = images.clone();
+        self.attached.from_message = Some((text.to_string(), images));
         Some(self.send_answer(vec![value], vec![other], cx))
+    }
+
+    pub(in crate::thread_view) fn take_unsaved_message(
+        &mut self,
+    ) -> Option<(String, Vec<PastedImage>)> {
+        self.attached.unsaved.take()
     }
 
     /// Accepts the form, after its pictures are written where its answers say they are.
@@ -268,10 +281,12 @@ impl ElicitationCard {
             let written = written.await;
             this.update(cx, |this, cx| {
                 this.attached.saving = None;
+                let from_message = this.attached.from_message.take();
                 match written {
                     Ok(()) => this.respond(ElicitationResponse::Accept(content), cx),
                     Err(error) => {
                         this.error = Some(format!("Could not save the picture: {error}").into());
+                        this.attached.unsaved = from_message;
                         cx.notify();
                     }
                 }
