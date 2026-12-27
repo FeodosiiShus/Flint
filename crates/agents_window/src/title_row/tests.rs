@@ -59,9 +59,10 @@ fn is_filled(window: &mut TestWindow, selector: &str) -> bool {
     window.cx.update(|window, cx| {
         let fill = Some(ui::light_fill(ui::PRESSED_FILL_OPACITY, cx));
         let scale = window.scale_factor();
-        window.painted_quads().into_iter().any(|quad| {
-            quad.background.as_solid() == fill && quad.bounds == bounds.scale(scale)
-        })
+        window
+            .painted_quads()
+            .into_iter()
+            .any(|quad| quad.background.as_solid() == fill && quad.bounds == bounds.scale(scale))
     })
 }
 
@@ -348,39 +349,4 @@ async fn the_content_below_the_title_row_has_an_outline(cx: &mut TestAppContext)
     window.add("/code/app", "first");
     window.draw();
     assert!(is_outlined(&mut window, "thread-island"));
-}
-
-#[gpui::test]
-async fn zz_probe(cx: &mut TestAppContext) {
-    let mut window = active_window(cx);
-    window.cx.update(|_, cx| cx.set_reduce_motion(true));
-    window.add("/code/app", "first");
-    window.draw();
-    let state = |window: &mut TestWindow, label: &str| {
-        let view = window.view.clone();
-        window.cx.update(|window, cx| {
-            let focused = window.focused(cx).is_some();
-            let active = window.is_window_active();
-            let this = view.read(cx);
-            eprintln!(
-                "PROBE {label}: active {active} focused {focused} session {:?} content {} switcher {} review {}",
-                this.active_session,
-                this.content_session().is_some(),
-                this.session_switcher.is_some(),
-                this.active_session().is_some_and(|s| s.view.read(cx).review_open),
-            );
-        });
-    };
-    state(&mut window, "start");
-    window.click("browse-session-files");
-    state(&mut window, "after browse");
-    window.click("browse-session-files");
-    state(&mut window, "after browse 2");
-    window.click("agents-session-header");
-    state(&mut window, "after title");
-    window.cx.update(|window, cx| {
-        window.dispatch_action(Box::new(zed_actions::agents_window::ToggleSessionSwitcher::default()), cx)
-    });
-    window.draw();
-    state(&mut window, "after dispatch");
 }
