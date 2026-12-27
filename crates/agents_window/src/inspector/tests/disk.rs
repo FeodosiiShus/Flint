@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::sidebar::tests::TestWindow;
-use fs::{Fs as _, RemoveOptions, RenameOptions};
+use fs::{RemoveOptions, RenameOptions};
 
 async fn window_with_a_reviewed_file(
     cx: &mut TestAppContext,

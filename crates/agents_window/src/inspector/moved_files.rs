@@ -119,7 +119,7 @@ async fn find_moved_files(
     session_folder: PathBuf,
     missing: Vec<(PathBuf, FileIdentity)>,
 ) -> HashMap<PathBuf, PathBuf> {
-    let mut found = HashMap::default();
+    let mut found = HashMap::new();
     let mut pending = VecDeque::new();
     for (path, _) in &missing {
         if let Some(folder) = path.parent()
@@ -129,7 +129,7 @@ async fn find_moved_files(
         }
     }
     pending.push_back(session_folder);
-    let mut visited_folders = HashSet::default();
+    let mut visited_folders = HashSet::new();
     let mut entries = 0;
     while found.len() < missing.len()
         && entries < MAX_WALK_ENTRIES
