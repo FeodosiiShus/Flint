@@ -2,7 +2,7 @@ use gpui::{Bounds, Corners, Pixels, Point, point, px, size};
 use settings::GitGutterWidth;
 use theme::UiDensity;
 
-const VCS_MARKER_DEFAULT_WIDTH: Pixels = px(4.);
+const VCS_MARKER_DEFAULT_WIDTH: Pixels = px(3.);
 const VCS_MARKER_VERTICAL_INSET: Pixels = px(1.);
 const DELETED_VCS_MARKER_HEIGHT: Pixels = px(8.);
 const GUTTER_SEPARATOR_WIDTH: Pixels = px(1.);

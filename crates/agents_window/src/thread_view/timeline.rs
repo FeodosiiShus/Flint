@@ -1423,7 +1423,7 @@ impl Timeline {
         location: Option<&PathWithPosition>,
         cx: &App,
     ) -> AnyElement {
-        let error = design::failure_color(cx);
+        let error = ui::danger_color(cx);
         let words = |text: SharedString, failed: Option<Range<usize>>| {
             div()
                 .min_w_0()

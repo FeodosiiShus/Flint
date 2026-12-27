@@ -16,6 +16,14 @@ pub(crate) const ROUND_BUTTON_SIDE: Pixels = px(28.);
 /// How far the effort button moves over the empty end of the model button beside it.
 pub(crate) const EFFORT_PULL: Pixels = px(-4.);
 pub(crate) const HARNESS_ICON_GAP: Pixels = px(8.);
+/// Between the plus button and the choice beside it.
+pub(crate) const PLUS_GAP: Pixels = px(6.);
+/// Between the text of a choice and its chevron.
+pub(crate) const CHEVRON_GAP: Pixels = px(8.);
+/// Between the context ring and the round button.
+pub(crate) const RING_GAP: Pixels = px(4.);
+/// Between an icon and its name in the line under the message field.
+pub(crate) const LOCATION_ICON_GAP: Pixels = px(7.);
 
 const DARK_LINK_LIGHTENING: f32 = 0.25;
 const DARK_COMPOSER_BORDER: f32 = 0.12;
@@ -56,12 +64,22 @@ fn amber() -> Hsla {
     gpui::rgb(0xd99a3d).into()
 }
 
-/// The colour of "failed", softer than the theme's pure error red.
-pub(crate) fn failure_color(cx: &App) -> Hsla {
+/// The text of the choices in the message field's controls, such as the mode: quiet in dark
+/// themes, where the model alone stands out.
+pub(crate) fn option_color(light: Color, cx: &App) -> Color {
     if cx.theme().appearance().is_light() {
-        gpui::rgb(0xc0453a).into()
+        light
     } else {
-        gpui::rgb(0xe5756a).into()
+        Color::Muted
+    }
+}
+
+/// The line under what the turn does, which the theme's border colors are too dark for.
+pub(crate) fn strip_border(cx: &App) -> Hsla {
+    if cx.theme().appearance().is_light() {
+        cx.theme().colors().border_variant
+    } else {
+        composer_border(cx)
     }
 }
 
@@ -74,6 +92,8 @@ pub(crate) fn window_controls_inset(window: &Window) -> Pixels {
     let hides_controls = window.is_fullscreen() || window.is_simple_fullscreen();
     match PlatformStyle::platform() {
         PlatformStyle::Mac if !hides_controls => px(TRAFFIC_LIGHT_PADDING),
-        PlatformStyle::Mac | PlatformStyle::Linux | PlatformStyle::Windows => px(8.),
+        PlatformStyle::Mac | PlatformStyle::Linux | PlatformStyle::Windows => {
+            ui::TITLE_ROW_EDGE_PADDING
+        }
     }
 }

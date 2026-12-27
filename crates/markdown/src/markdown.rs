@@ -109,6 +109,9 @@ pub struct MarkdownStyle {
     pub code_block: StyleRefinement,
     pub code_block_overflow_x_scroll: bool,
     pub inline_code: TextStyleRefinement,
+    /// How far the plate behind inline code reaches beyond its text on each side. The layout
+    /// reserves no room for it, so it has to stay narrower than the space between words.
+    pub inline_code_outset: Pixels,
     pub block_quote: TextStyleRefinement,
     pub link: TextStyleRefinement,
     pub link_callback: Option<LinkStyleCallback>,
@@ -140,6 +143,7 @@ impl Default for MarkdownStyle {
             code_block: Default::default(),
             code_block_overflow_x_scroll: false,
             inline_code: Default::default(),
+            inline_code_outset: px(1.),
             block_quote: Default::default(),
             link: Default::default(),
             link_callback: None,
@@ -2395,6 +2399,7 @@ impl Element for MarkdownElement {
             parsed_markdown.code_block_highlights.clone(),
             self.text_highlights.clone(),
         );
+        builder.code_chip_outset = self.style.inline_code_outset;
         let markdown_end = if let Some(last) = parsed_markdown.events.last() {
             last.0.end
         } else {
@@ -3440,6 +3445,7 @@ struct MarkdownElementBuilder {
     table: TableState,
     syntax_theme: Arc<SyntaxTheme>,
     highlights: MarkdownHighlights,
+    code_chip_outset: Pixels,
 }
 
 struct MarkdownHighlights {
@@ -3563,6 +3569,7 @@ impl MarkdownElementBuilder {
             table: TableState::default(),
             syntax_theme,
             highlights,
+            code_chip_outset: px(1.),
         }
     }
 
@@ -3953,6 +3960,7 @@ impl MarkdownElementBuilder {
             text_align,
             highlights,
             code_chips: line.code_chips.into_iter().collect(),
+            code_chip_outset: self.code_chip_outset,
         });
         self.rendered_lines.push(rendered_line.clone());
         self.append_child(
@@ -4062,6 +4070,7 @@ struct RenderedLine {
     highlights: SmallVec<[(Range<usize>, Hsla); 1]>,
     /// Inline code chip ranges intersecting this line, in rendered indices
     code_chips: SmallVec<[(Range<usize>, Hsla); 1]>,
+    code_chip_outset: Pixels,
 }
 
 impl RenderedLine {
@@ -4082,9 +4091,7 @@ impl RenderedLine {
                 &wrapped_line_segments,
                 rendered_range.clone(),
                 |bounds| {
-                    // Kept to a hair since the layout reserves no padding and
-                    // anything wider eats the gap to neighboring words
-                    let horizontal_outset = px(1.);
+                    let horizontal_outset = self.code_chip_outset;
                     // Inset vertically so the chip hugs the glyphs like a badge
                     // instead of filling the whole line box
                     let vertical_inset = bounds.size.height * 0.1;

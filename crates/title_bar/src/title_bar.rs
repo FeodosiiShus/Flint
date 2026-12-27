@@ -69,12 +69,6 @@ const PROJECT_TAB_MAX_WIDTH: Pixels = px(220.);
 const PROJECT_TAB_GROUP: &str = "title_bar_project_tab";
 const VERSION_CONTROL_SLOT_MIN_WIDTH: Pixels = px(180.);
 const VERSION_CONTROL_SLOT_SHRINK: f32 = 1000.;
-/// Puts the last glyph of the branch widget where the design has it.
-const TITLE_ROW_END_PADDING: Pixels = px(12.);
-/// From the window's edge to the sidebar button, when the window has no buttons there.
-const TITLE_ROW_START: Pixels = px(12.);
-const TITLE_ROW_BUTTON_SIDE: Pixels = px(28.);
-const TITLE_ROW_BUTTON_GAP: Pixels = px(4.);
 /// Between the last button and the project tabs; with the sidebar shown, the tabs start this far
 /// right of its edge, which is where the editor begins.
 const PROJECT_TABS_START_GAP: Pixels = px(8.);
@@ -434,8 +428,8 @@ impl Render for TitleBar {
         let start_group = h_flex()
             .flex_none()
             .h_full()
-            .gap(TITLE_ROW_BUTTON_GAP)
-            .pl((TITLE_ROW_START - start_padding).max(Pixels::ZERO))
+            .gap(ui::TITLE_ROW_BUTTON_GAP)
+            .pl((ui::TITLE_ROW_EDGE_PADDING - start_padding).max(Pixels::ZERO))
             .pr(PROJECT_TABS_START_GAP)
             .when_some(start_group_width, |group, width| group.min_w(width))
             .children(application_menu)
@@ -464,7 +458,7 @@ impl Render for TitleBar {
                         .justify_end()
                         .gap_1()
                         .pl(PROJECT_TABS_START_GAP)
-                        .pr(TITLE_ROW_END_PADDING)
+                        .pr(ui::TITLE_ROW_EDGE_PADDING)
                         .children(self.render_restricted_mode(cx))
                         .when_some(repository.filter(|_| is_git_enabled), |end, repository| {
                             end.children(self.render_worktree_and_branch(
@@ -877,7 +871,12 @@ impl TitleBar {
             let pill = PillTab::new(("project_tab", workspace_id.as_u64()))
                 .shrinkable()
                 .toggle_state(is_active)
-                .close_slot(TabCloseSlot::new(icon_scale).content(close_button))
+                .backdrop(cx.theme().colors().title_bar_background)
+                .close_slot(
+                    TabCloseSlot::new(icon_scale)
+                        .only_under_mouse(true)
+                        .content(close_button),
+                )
                 .debug_selector(move || format!("PROJECT_TAB-{debug_title}"))
                 .tooltip(Tooltip::text(tooltip))
                 .on_click({
@@ -1069,7 +1068,7 @@ impl TitleBar {
                     .icon_size(IconSize::Medium)
                     .icon_color(Color::Muted)
                     .size(ButtonSize::Medium)
-                    .width(TITLE_ROW_BUTTON_SIDE)
+                    .width(ui::TITLE_ROW_BUTTON_SIDE)
                     .corner_radius(ui::GLASS_RADIUS_MEDIUM)
                     .chrome_region(ChromeRegion::TitleBar)
                     .toggle_state(toggled)
@@ -2267,9 +2266,9 @@ mod tests {
         let search = project_tab_bounds(cx, SEARCH_BUTTON_DEBUG_SELECTOR);
         let tool_windows = project_tab_bounds(cx, TOOL_WINDOWS_BUTTON_DEBUG_SELECTOR);
         let tab = project_tab_bounds(cx, "PROJECT_TAB-flint");
-        assert_eq!(button.size.width, TITLE_ROW_BUTTON_SIDE);
-        assert_eq!(search.left() - button.right(), TITLE_ROW_BUTTON_GAP);
-        assert_eq!(tool_windows.left() - search.right(), TITLE_ROW_BUTTON_GAP);
+        assert_eq!(button.size.width, ui::TITLE_ROW_BUTTON_SIDE);
+        assert_eq!(search.left() - button.right(), ui::TITLE_ROW_BUTTON_GAP);
+        assert_eq!(tool_windows.left() - search.right(), ui::TITLE_ROW_BUTTON_GAP);
         assert_eq!(tab.left() - tool_windows.right(), PROJECT_TABS_START_GAP);
 
         cx.simulate_click(button.center(), Modifiers::none());
@@ -2302,7 +2301,7 @@ mod tests {
             "showing the close button moves and resizes nothing"
         );
         assert!(
-            close_button.right() <= zed_tab.right() && close_button.left() >= zed_tab.center().x,
+            close_button.right() <= zed_tab.right() && close_button.center().x > zed_tab.center().x,
             "the close button stands at the end of its tab: {close_button:?}, {zed_tab:?}"
         );
 
@@ -2559,7 +2558,7 @@ mod tests {
             "the title bar reads the sidebar button, the project tabs, then the branch: {sidebar_button:?}, {project_tabs:?}, {branch_widget:?}"
         );
         assert!(
-            (viewport_width - TITLE_ROW_END_PADDING - branch_widget.right()).abs() <= px(0.5),
+            (viewport_width - ui::TITLE_ROW_EDGE_PADDING - branch_widget.right()).abs() <= px(0.5),
             "the branch widget ends the title row: {branch_widget:?}"
         );
     }
@@ -2592,7 +2591,7 @@ mod tests {
             let branch_widget = project_tab_bounds(cx, LONG_BRANCH_WIDGET);
             let [_, flint_tab, zed_tab] = with_long_branch;
             assert!(
-                (px(window_width) - TITLE_ROW_END_PADDING - branch_widget.right()).abs() <= px(0.5),
+                (px(window_width) - ui::TITLE_ROW_EDGE_PADDING - branch_widget.right()).abs() <= px(0.5),
                 "the long branch ends the title row at {window_width} px: {branch_widget:?}"
             );
             assert!(

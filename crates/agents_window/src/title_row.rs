@@ -1,5 +1,7 @@
 use super::*;
-use ui::{ActionGroup, ActionGroupButton, RowTitle, SIDEBAR_INSET, TITLE_ROW_MIN_GAP};
+use ui::{
+    ActionGroup, ActionGroupButton, RowTitle, TITLE_ROW_EDGE_PADDING, TITLE_ROW_MIN_GAP,
+};
 
 /// What the panel beside the conversation of `view` shows: whether it is open, and whether the
 /// folder's files are in it.
@@ -14,6 +16,16 @@ fn keeps_the_window_still(part: gpui::Div) -> gpui::Div {
         window.prevent_default();
         cx.stop_propagation();
     })
+}
+
+/// A button before the title, as large as those of the code window.
+pub(super) fn sidebar_button(id: &'static str, icon: IconName) -> IconButton {
+    IconButton::new(id, icon)
+        .icon_size(IconSize::Medium)
+        .icon_color(Color::Muted)
+        .size(ButtonSize::Medium)
+        .width(ui::TITLE_ROW_BUTTON_SIDE)
+        .corner_radius(ui::GLASS_RADIUS_MEDIUM)
 }
 
 fn named(name: &'static str, button: ActionGroupButton) -> gpui::Div {
@@ -35,7 +47,7 @@ impl AgentsWindow {
             .flex_none()
             .w_full()
             .h(platform_title_bar::title_bar_extent(window, cx))
-            .pr(SIDEBAR_INSET)
+            .pr(TITLE_ROW_EDGE_PADDING)
             .opacity(ui::frame_content_opacity(window.is_window_active()))
             .child(
                 h_flex()
@@ -43,73 +55,68 @@ impl AgentsWindow {
                     .h_full()
                     .items_center()
                     .pl(design::window_controls_inset(window))
-                    .gap_1()
+                    .gap(ui::TITLE_ROW_BUTTON_GAP)
                     .when_some(sidebar_width, |this, width| this.w(width))
                     .child(self.render_toggle_sidebar_button(cx))
                     .child(Self::render_new_session_button(cx)),
             )
-            .child(
+            .children(title.map(|title| {
                 div()
                     .flex_initial()
                     .min_w_0()
                     // As far in as the conversation below: the window's padding and the gap beside
                     // the sidebar.
                     .pl(IslandMetrics::current(cx).column_gap * 2.)
-                    .child(title),
-            )
+                    .child(title)
+            }))
             .child(div().flex_1().min_w(TITLE_ROW_MIN_GAP))
-            .child(actions)
+            .children(actions)
     }
 
-    fn render_session_title(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let session = match self.active_session() {
+    /// Nothing on the start page, where no session is chosen.
+    fn render_session_title(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let (icon, title, project, branch) = match self.active_session() {
             Some(session) => {
                 let (folder, branch) = session.shown_checkout();
-                Some((session.harness.icon(), session.title(cx), folder, branch))
+                (session.harness.icon(), session.title(cx), folder, branch)
             }
-            None => self
-                .active_session
-                .and_then(|id| self.store.read(cx).entry(id))
-                .map(|stored| {
-                    (
-                        stored.harness.icon(),
-                        stored.display_title(),
-                        stored.project.as_ref(),
-                        stored.branch.clone(),
-                    )
-                }),
-        };
-        let title = match session {
-            Some((icon, title, project, branch)) => {
-                let full_title = title.clone();
-                let location = SharedString::from(folder_and_branch(project, branch.as_ref()));
-                RowTitle::new("agents-session-title", icon, title)
-                    .toggle_state(self.session_switcher.is_some())
-                    .tooltip(move |_, cx| {
-                        Tooltip::with_meta(full_title.clone(), None, location.clone(), cx)
-                    })
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(ToggleSessionSwitcher::default()), cx)
-                    })
+            None => {
+                let stored = self.store.read(cx).entry(self.active_session?)?;
+                (
+                    stored.harness.icon(),
+                    stored.display_title(),
+                    stored.project.as_ref(),
+                    stored.branch.clone(),
+                )
             }
-            None => RowTitle::new("agents-session-title", IconName::Terminal, "No session")
-                .disabled(true),
         };
-        keeps_the_window_still(h_flex())
-            .debug_selector(|| "agents-session-header".into())
-            .min_w_0()
-            .child(title)
+        let full_title = title.clone();
+        let location = SharedString::from(folder_and_branch(project, branch.as_ref()));
+        let title = RowTitle::new("agents-session-title", icon, title)
+            .toggle_state(self.session_switcher.is_some())
+            .tooltip(move |_, cx| {
+                Tooltip::with_meta(full_title.clone(), None, location.clone(), cx)
+            })
+            .on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(ToggleSessionSwitcher::default()), cx)
+            });
+        Some(
+            keeps_the_window_still(h_flex())
+                .debug_selector(|| "agents-session-header".into())
+                .min_w_0()
+                .child(title),
+        )
     }
 
     fn render_session_actions(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let disabled = self.active_session.is_none();
+    ) -> Option<gpui::Div> {
+        self.active_session?;
         // While a session is read, the buttons look as they did, but do nothing: what is on screen
         // is another session.
-        let session = self.content_session().filter(|_| !disabled);
+        let session = self.content_session();
         let view = self
             .active_session()
             .map(|session| session.view.downgrade());
@@ -119,7 +126,7 @@ impl AgentsWindow {
         let room = self.content_width(window, cx);
         let files_shown = session.is_some_and(|it| it.view.read(cx).shows_files(room, window, cx));
         let button = |name: &'static str, icon, label: &'static str| {
-            ActionGroupButton::new(name, icon, label).disabled(disabled)
+            ActionGroupButton::new(name, icon, label)
         };
         let review = button("toggle-review", IconName::FileDiff, "Review Changes")
             .count(changed_files)
@@ -161,17 +168,17 @@ impl AgentsWindow {
             .on_click(
                 cx.listener(|this, _, window, cx| this.close_session(&CloseSession, window, cx)),
             );
-        keeps_the_window_still(div())
-            .debug_selector(|| "agents-session-actions".into())
-            .flex_none()
-            .child(
-                ActionGroup::new()
-                    .child(named("toggle-review", review))
-                    .child(named("browse-session-files", browse))
-                    .child(named("open-session-folder", open))
-                    .line()
-                    .child(named("close-session", close)),
-            )
+        let actions = ActionGroup::new()
+            .child(named("toggle-review", review))
+            .child(named("browse-session-files", browse))
+            .child(named("open-session-folder", open))
+            .child(named("close-session", close));
+        Some(
+            keeps_the_window_still(div())
+                .debug_selector(|| "agents-session-actions".into())
+                .flex_none()
+                .child(actions),
+        )
     }
 }
 

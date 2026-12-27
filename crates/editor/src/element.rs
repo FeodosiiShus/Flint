@@ -9,7 +9,9 @@ pub(crate) mod inlay_hint_pill;
 mod inspection_widget;
 mod mouse;
 mod redactions;
+mod vcs_marker_colors;
 
+use vcs_marker_colors::{gutter_marker_color, mute_scrollbar_markers};
 use gutter_geometry::{
     VcsMarkerPlacement, crease_toggle_x, gutter_button_x, left_edge_strip_width,
     line_number_button_x, line_number_font_size,
@@ -5102,7 +5104,7 @@ impl EditorElement {
                         );
                         Some((
                             hunk_bounds,
-                            cx.theme().colors().version_control_modified,
+                            gutter_marker_color(DiffHunkStatusKind::Modified, cx.theme()),
                             vcs_marker_placement.marker_corner_radii(),
                             DiffHunkStatus::modified_none(),
                         ))
@@ -5115,17 +5117,7 @@ impl EditorElement {
                         let color = match split_side {
                             Some(SplitSide::Left) => cx.theme().colors().version_control_deleted,
                             Some(SplitSide::Right) => cx.theme().colors().version_control_added,
-                            None => match status.kind {
-                                DiffHunkStatusKind::Added => {
-                                    cx.theme().colors().version_control_added
-                                }
-                                DiffHunkStatusKind::Modified => {
-                                    cx.theme().colors().version_control_modified
-                                }
-                                DiffHunkStatusKind::Deleted => {
-                                    cx.theme().colors().version_control_deleted
-                                }
-                            },
+                            None => gutter_marker_color(status.kind, cx.theme()),
                         };
                         match status.kind {
                             DiffHunkStatusKind::Deleted if display_row_range.is_empty() => {
@@ -6203,6 +6195,7 @@ impl EditorElement {
                                 ));
                             }
 
+                            mute_scrollbar_markers(&mut marker_quads, &theme);
                             Arc::from(marker_quads)
                         }))
                         .await;

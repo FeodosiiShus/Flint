@@ -6201,8 +6201,7 @@ impl AgentsWindow {
         };
         let wants_attention = self.sidebar_hidden && self.hidden_sidebar_wants_attention;
         div().debug_selector(move || name.into()).flex_none().child(
-            IconButton::new(name, icon)
-                .icon_color(Color::Muted)
+            title_row::sidebar_button(name, icon)
                 .when(wants_attention, |this| {
                     this.indicator(Indicator::dot().color(Color::Accent))
                 })
@@ -6218,8 +6217,7 @@ impl AgentsWindow {
             .debug_selector(|| "new-agent-session".into())
             .flex_none()
             .child(
-                IconButton::new("new-agent-session", IconName::Plus)
-                    .icon_color(Color::Muted)
+                title_row::sidebar_button("new-agent-session", IconName::Plus)
                     .tooltip(Tooltip::for_action_title("New Session", &NewSession))
                     .on_click(
                         cx.listener(|this, _, window, cx| {
@@ -6416,9 +6414,10 @@ impl AgentsWindow {
                 .tab_index(5isize)
                 .label_size(LabelSize::Small)
                 .color(Color::Placeholder)
+                .icon_gap(design::LOCATION_ICON_GAP)
                 .start_icon(
                     Icon::new(IconName::Folder)
-                        .size(IconSize::XSmall)
+                        .size(IconSize::Small)
                         .color(Color::Placeholder),
                 )
                 .end_icon(folder_arrow),
@@ -6500,9 +6499,10 @@ impl AgentsWindow {
                     .tab_index(6isize)
                     .label_size(LabelSize::Small)
                     .color(Color::Placeholder)
+                    .icon_gap(design::LOCATION_ICON_GAP)
                     .start_icon(
                         Icon::new(IconName::GitBranch)
-                            .size(IconSize::XSmall)
+                            .size(IconSize::Small)
                             .color(Color::Placeholder),
                     )
                     .end_icon(
@@ -6664,7 +6664,7 @@ impl AgentsWindow {
                                     this.attach_to_prompt(Incoming::Files(paths), window, cx)
                                 })
                             })))
-                            .child(mode_picker),
+                            .child(div().min_w_0().ml(design::PLUS_GAP).child(mode_picker)),
                     )
                     .child(
                         h_flex()
@@ -6679,7 +6679,7 @@ impl AgentsWindow {
                             .child(
                                 div()
                                     .debug_selector(|| "start-agent-session".into())
-                                    .ml(px(6.))
+                                    .ml(px(10.))
                                     .child(
                                         div()
                                             .flex()

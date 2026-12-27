@@ -1,21 +1,15 @@
-use gpui::{AnyElement, AnyView, BoxShadow, ClickEvent};
+use gpui::{AnyElement, AnyView, ClickEvent};
 use smallvec::SmallVec;
 
 use crate::{
-    ACTION_GROUP_INSET, ButtonLike, HOVER_FILL_OPACITY, OPEN_FILL_OPACITY, PRESSED_FILL_OPACITY,
-    TITLE_ROW_ICON_SIDE, TITLE_ROW_ITEM_HEIGHT, TITLE_ROW_ITEM_RADIUS, ToolbarWidgetColors,
-    concentric_radius, exact_icon_size, glass_highlight, light_fill, prelude::*,
+    ButtonLike, TITLE_ROW_BUTTON_GAP, TITLE_ROW_BUTTON_SIDE, TITLE_ROW_ICON_SIDE,
+    TITLE_ROW_ITEM_HEIGHT, TITLE_ROW_ITEM_RADIUS, exact_icon_size, prelude::*, window_fills,
 };
 
-const BUTTON_PADDING: Pixels = px(7.);
-const BUTTON_GAP: Pixels = px(2.);
+const BUTTON_PADDING: Pixels = px(6.);
 const COUNT_GAP: Pixels = px(5.);
-const LINE_HEIGHT: Pixels = px(16.);
-const LINE_MARGIN: Pixels = px(2.);
 
-/// The actions of a window or a panel as one piece of glass on the frame. The frame behind it is
-/// blurred already, so the group needs a fill, a hairline and the light along its upper edge,
-/// but no blur of its own.
+/// The actions of a window or a panel: plain icons in a row on the frame.
 #[derive(IntoElement, RegisterComponent)]
 pub struct ActionGroup {
     children: SmallVec<[AnyElement; 4]>,
@@ -27,32 +21,11 @@ impl ActionGroup {
             children: SmallVec::new(),
         }
     }
-
-    /// A line before the action that ends what the others work on, such as closing it.
-    pub fn line(self) -> Self {
-        self.child(
-            div()
-                .flex_none()
-                .w_px()
-                .h(LINE_HEIGHT)
-                .mx(LINE_MARGIN)
-                .child(GroupLine),
-        )
-    }
 }
 
 impl Default for ActionGroup {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-#[derive(IntoElement)]
-struct GroupLine;
-
-impl RenderOnce for GroupLine {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        div().size_full().bg(light_fill(PRESSED_FILL_OPACITY, cx))
     }
 }
 
@@ -63,24 +36,16 @@ impl ParentElement for ActionGroup {
 }
 
 impl RenderOnce for ActionGroup {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let light = BoxShadow::new(px(0.), px(1.), glass_highlight()).inset();
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         h_flex()
             .flex_none()
             .h(TITLE_ROW_ITEM_HEIGHT)
-            // The border lies inside the inset.
-            .px(ACTION_GROUP_INSET - px(1.))
-            .gap(BUTTON_GAP)
-            .rounded(TITLE_ROW_ITEM_RADIUS)
-            .border_1()
-            .border_color(ToolbarWidgetColors::on_frame(cx).hairline)
-            .bg(light_fill(HOVER_FILL_OPACITY, cx))
-            .shadow(vec![light])
+            .gap(TITLE_ROW_BUTTON_GAP)
             .children(self.children)
     }
 }
 
-/// An action in an [`ActionGroup`]: an icon of 18 px in a box of 32 × 28 px, with a number beside
+/// An action in an [`ActionGroup`]: an icon of 16 px in a box of 28 px, wider with a number beside
 /// it if there is something to count.
 #[derive(IntoElement)]
 pub struct ActionGroupButton {
@@ -93,11 +58,10 @@ pub struct ActionGroupButton {
 
 impl ActionGroupButton {
     pub fn new(id: impl Into<ElementId>, icon: IconName, label: impl Into<SharedString>) -> Self {
-        let height = TITLE_ROW_ITEM_HEIGHT - ACTION_GROUP_INSET * 2.;
         Self {
             base: ButtonLike::new(id)
-                .height(height.into())
-                .corner_radius(concentric_radius(TITLE_ROW_ITEM_RADIUS, ACTION_GROUP_INSET))
+                .height(TITLE_ROW_BUTTON_SIDE.into())
+                .corner_radius(TITLE_ROW_ITEM_RADIUS)
                 .horizontal_padding(BUTTON_PADDING, BUTTON_PADDING)
                 .tab_index(0isize)
                 .aria_label(label),
@@ -158,10 +122,10 @@ impl RenderOnce for ActionGroupButton {
         } else {
             Color::Muted
         };
-        // One step stronger than elsewhere, because the group has a fill already.
+        let fills = window_fills(cx);
         self.base
-            .hover_background(light_fill(OPEN_FILL_OPACITY, cx))
-            .open_background(light_fill(PRESSED_FILL_OPACITY, cx))
+            .hover_background(fills.hover)
+            .open_background(fills.open)
             .child(
                 h_flex()
                     .gap(COUNT_GAP)
@@ -183,7 +147,7 @@ impl Component for ActionGroup {
     }
 
     fn description() -> &'static str {
-        "The actions of a window or a panel, as one piece of glass at the right of its title."
+        "The actions of a window or a panel, as plain icons at the right of its title."
     }
 
     fn preview(_: &mut Window, _: &mut App) -> AnyElement {
@@ -223,7 +187,7 @@ impl Component for ActionGroup {
                             .state(ExampleState::Focused),
                     ],
                 )
-                .description("Icon 18 px, box 32 × 28 px."),
+                .description("Icon 16 px, box 28 px."),
             )
             .child(example_group_with_title(
                 "With a number",

@@ -3146,6 +3146,7 @@ impl Pane {
             ShowCloseButton::Always | ShowCloseButton::Hover => {
                 let close_button = CloseButton::new("close tab", CloseButtonSize::Inline)
                     .scale(close_scale.unwrap_or(1.))
+                    .icon_color(file_tab_cross_color(cx))
                     .on_click(cx.listener(move |pane, _, window, cx| {
                         pane.close_item_by_id(item_id, SaveIntent::Close, window, cx)
                             .detach_and_log_err(cx);
@@ -5110,7 +5111,8 @@ pub fn item_indicator_color(item: &dyn ItemHandle, cx: &App) -> Option<Color> {
 const TEST_FILE_NAME_MARKERS: [&str; 2] = ["spec", "test"];
 const TEST_DIRECTORY_NAME: &str = "__tests__";
 
-fn is_test_file_path(path: &RelPath) -> bool {
+/// Whether the file belongs to the tests, which its tab shows in green.
+pub fn is_test_file_path(path: &RelPath) -> bool {
     let mut components = path.components();
     let Some(file_name) = components.next_back() else {
         return false;
@@ -5121,6 +5123,15 @@ fn is_test_file_path(path: &RelPath) -> bool {
             .any(|segment| TEST_FILE_NAME_MARKERS.contains(&segment))
     });
     marked_file_name || components.any(|directory| directory == TEST_DIRECTORY_NAME)
+}
+
+/// Dimmer than a muted icon in dark themes, so that the cross doesn't compete with the name.
+fn file_tab_cross_color(cx: &App) -> Color {
+    if cx.theme().appearance().is_light() {
+        Color::Muted
+    } else {
+        Color::Placeholder
+    }
 }
 
 fn island_tab_file_color(item: &dyn ItemHandle, cx: &App) -> Option<Hsla> {

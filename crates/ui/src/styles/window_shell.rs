@@ -34,10 +34,13 @@ pub const PILL_TAB_GAP: Pixels = px(2.);
 /// The title and the group of actions in the title row, 4 px from its edges.
 pub const TITLE_ROW_ITEM_HEIGHT: Pixels = px(32.);
 pub const TITLE_ROW_ITEM_RADIUS: Pixels = GLASS_RADIUS_MEDIUM;
-/// The icons of the title and of its actions, larger than the 16 px of a toolbar.
-pub const TITLE_ROW_ICON_SIDE: Pixels = px(18.);
-/// From the edge of an [`crate::ActionGroup`] to its buttons.
-pub const ACTION_GROUP_INSET: Pixels = px(2.);
+/// The icons of the title and of its actions.
+pub const TITLE_ROW_ICON_SIDE: Pixels = px(16.);
+/// The icon buttons at both ends of the title row, of both windows.
+pub const TITLE_ROW_BUTTON_SIDE: Pixels = px(28.);
+pub const TITLE_ROW_BUTTON_GAP: Pixels = px(4.);
+/// From the edge of the window to the first and the last of these buttons.
+pub const TITLE_ROW_EDGE_PADDING: Pixels = px(12.);
 /// The least room between the title and the actions, which also moves the window.
 pub const TITLE_ROW_MIN_GAP: Pixels = px(24.);
 /// Between the text tabs of a side, drawn by [`crate::SideTab`].
@@ -131,7 +134,7 @@ pub fn danger_color(cx: &App) -> Hsla {
     if cx.theme().appearance().is_light() {
         gpui::rgb(0xc0453a).into()
     } else {
-        gpui::rgb(0xe5756a).into()
+        gpui::rgb(0xf1655c).into()
     }
 }
 

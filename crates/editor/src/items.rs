@@ -774,7 +774,7 @@ impl Item for Editor {
                     .and_then(|path| FileIcons::get_icon(Path::new(&*path), cx))
             })
             .flatten()
-            .map(Icon::from_path)
+            .map(|icon| Icon::from_path(test_file_icon(icon, &self.buffer, cx)))
     }
 
     fn tab_content(&self, params: TabContentParams, _: &Window, cx: &App) -> AnyElement {
@@ -2371,6 +2371,21 @@ pub fn entry_git_aware_label_color(git_status: GitSummary, ignored: bool, select
         Color::Ignored
     } else {
         entry_label_color(selected)
+    }
+}
+
+/// The mark of a test's TypeScript file is green on its tab, as the design has it.
+fn test_file_icon(icon: SharedString, buffer: &Entity<MultiBuffer>, cx: &App) -> SharedString {
+    const TYPESCRIPT: &str = "images/file_icons/typescript.svg";
+    let is_test = buffer
+        .read(cx)
+        .as_singleton()
+        .and_then(|buffer| buffer.read(cx).file().cloned())
+        .is_some_and(|file| workspace::pane::is_test_file_path(file.path()));
+    if icon == TYPESCRIPT && is_test && ItemSettings::get_global(cx).file_colors {
+        "images/file_icons/typescript_test.svg".into()
+    } else {
+        icon
     }
 }
 

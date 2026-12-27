@@ -1,19 +1,17 @@
-use gpui::{AnyView, ClickEvent, FontWeight};
+use gpui::{AnyView, ClickEvent};
 
 use crate::{
     ActionGroup, ActionGroupButton, ButtonLike, IslandMetrics, SIDEBAR_INSET, TITLE_ROW_ICON_SIDE,
-    TITLE_ROW_ITEM_HEIGHT, TITLE_ROW_ITEM_RADIUS, TITLE_ROW_MIN_GAP, exact_icon_size, prelude::*,
-    strong_text,
+    TITLE_ROW_EDGE_PADDING, TITLE_ROW_ITEM_HEIGHT, TITLE_ROW_ITEM_RADIUS, TITLE_ROW_MIN_GAP,
+    exact_icon_size, prelude::*, strong_text,
 };
 
-/// What a window or a panel shows, at the left of its title row: larger and stronger than the
-/// text around it. It gets as narrow as its icon, so that the actions beside it always stay.
+/// What a window or a panel shows, at the left of its title row, in the strong text colour. It gets as narrow as its icon, so that the actions beside it always stay.
 #[derive(IntoElement, RegisterComponent)]
 pub struct RowTitle {
     base: ButtonLike,
     icon: IconName,
     title: SharedString,
-    disabled: bool,
 }
 
 impl RowTitle {
@@ -29,7 +27,6 @@ impl RowTitle {
                 .aria_label(title.clone()),
             icon,
             title,
-            disabled: false,
         }
     }
 
@@ -43,15 +40,6 @@ impl Toggleable for RowTitle {
     /// Whether the list that the title opens is open.
     fn toggle_state(mut self, open: bool) -> Self {
         self.base = self.base.toggle_state(open);
-        self
-    }
-}
-
-impl Disableable for RowTitle {
-    /// Nothing is chosen that could have a title.
-    fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self.base = self.base.disabled(disabled);
         self
     }
 }
@@ -70,11 +58,6 @@ impl Clickable for RowTitle {
 
 impl RenderOnce for RowTitle {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (icon_color, title_color) = if self.disabled {
-            (Color::Disabled, Color::Disabled)
-        } else {
-            (Color::Default, Color::Custom(strong_text(cx)))
-        };
         self.base.child(
             h_flex()
                 .min_w_0()
@@ -83,15 +66,13 @@ impl RenderOnce for RowTitle {
                     div().flex_none().child(
                         Icon::new(self.icon)
                             .size(exact_icon_size(TITLE_ROW_ICON_SIDE, window.rem_size()))
-                            .color(icon_color),
+                            .color(Color::Muted),
                     ),
                 )
                 .child(
                     div().min_w_0().child(
                         Label::new(self.title)
-                            .size(LabelSize::Custom(rems(1.)))
-                            .weight(FontWeight::SEMIBOLD)
-                            .color(title_color)
+                            .color(Color::Custom(strong_text(cx)))
                             .truncate(),
                     ),
                 ),
@@ -109,18 +90,17 @@ struct Sample {
     sidebar: bool,
     panel_open: bool,
     files_open: bool,
-    session: bool,
 }
 
 impl Sample {
     fn draw(self, cx: &App) -> AnyElement {
         let button = |id: &'static str, icon, label: &'static str| {
-            ActionGroupButton::new(example_id(id, self.name), icon, label).disabled(!self.session)
+            ActionGroupButton::new(example_id(id, self.name), icon, label)
         };
         let actions = ActionGroup::new()
             .child(
                 button("review", IconName::FileDiff, "Review Changes")
-                    .count(if self.session { 5 } else { 0 })
+                    .count(5)
                     .toggle_state(self.panel_open),
             )
             .child(
@@ -128,7 +108,6 @@ impl Sample {
                     .toggle_state(self.files_open),
             )
             .child(button("open", IconName::ArrowUpRight, "Open in Editor"))
-            .line()
             .child(button("close", IconName::Close, "Close Session"));
         let window_buttons = h_flex().gap(px(9.)).pl(px(6.)).pr(px(10.)).children(
             [0xff5f57, 0xfebc2e, 0x28c840]
@@ -154,21 +133,18 @@ impl Sample {
             );
         let row = h_flex()
             .h(px(40.))
-            .pr(SIDEBAR_INSET)
+            .pr(TITLE_ROW_EDGE_PADDING)
             .child(start)
             .child(
                 div()
                     .flex_initial()
                     .min_w_0()
                     .pl(IslandMetrics::current(cx).gap)
-                    .child(
-                        RowTitle::new(
-                            example_id("title", self.name),
-                            IconName::Terminal,
-                            self.title,
-                        )
-                        .disabled(!self.session),
-                    ),
+                    .child(RowTitle::new(
+                        example_id("title", self.name),
+                        IconName::Terminal,
+                        self.title,
+                    )),
             )
             .child(div().flex_1().min_w(TITLE_ROW_MIN_GAP))
             .child(actions);
@@ -213,7 +189,7 @@ impl Component for RowTitle {
     }
 
     fn description() -> &'static str {
-        "The title row of a session: its title at the left, its actions in a group at the right."
+        "The title row of a session: its title at the left, its actions as icons at the right."
     }
 
     fn preview(_: &mut Window, cx: &mut App) -> AnyElement {
@@ -225,7 +201,6 @@ impl Component for RowTitle {
             sidebar: true,
             panel_open: false,
             files_open: false,
-            session: true,
         };
         let samples = [
             wide,
@@ -241,12 +216,6 @@ impl Component for RowTitle {
                 width: px(460.),
                 title: "Compare the forecast of the two weather services for next week",
                 sidebar: false,
-                ..wide
-            },
-            Sample {
-                name: "No session is chosen",
-                title: "No session",
-                session: false,
                 ..wide
             },
         ];
@@ -281,7 +250,7 @@ impl Component for RowTitle {
                             .state(ExampleState::Focused),
                     ],
                 )
-                .description("32 px high, 15 px semibold, icon 18 px."),
+                .description("32 px high, 13 px, icon 16 px."),
             )
             .child(
                 example_group_with_title(

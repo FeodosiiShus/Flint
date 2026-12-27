@@ -95,7 +95,7 @@ const FOOTER_SIDE_PADDING: Pixels = px(9.);
 const FOOTER_ITEM_PADDING: Pixels = px(7.);
 const FOOTER_ITEM_GAP: Pixels = px(2.);
 const FOOTER_ICON_SIDE: Pixels = px(14.);
-const FOOTER_ICON_GAP: Pixels = px(5.);
+const FOOTER_ICON_GAP: Pixels = design::LOCATION_ICON_GAP;
 const FOOTER_BRANCH_WIDTH: Pixels = px(90.);
 /// From here on the agent soon has to forget something.
 const NEARLY_FULL_CONTEXT_PERCENT: f32 = 85.;
@@ -1011,7 +1011,7 @@ impl ComposerArea {
             match option.category {
                 OptionCategory::Model => models.push(option),
                 OptionCategory::Mode | OptionCategory::Other => {
-                    left.push(self.render_option_menu(option, false))
+                    left.push(self.render_option_menu(option, false, cx))
                 }
                 OptionCategory::Thinking => efforts.push(option),
             }
@@ -1022,7 +1022,7 @@ impl ComposerArea {
             right.push(self.render_model_picker(model, has_effort));
         }
         for effort in efforts {
-            let menu = self.render_option_menu(effort, true);
+            let menu = self.render_option_menu(effort, true, cx);
             // The two buttons read as one label, "Opus 5.6 Max".
             right.push(
                 div()
@@ -1036,7 +1036,7 @@ impl ComposerArea {
     }
 
     /// An option's menu is built when it is opened, from what the option offers then.
-    fn render_option_menu(&self, option: &ThreadOption, on_right: bool) -> AnyElement {
+    fn render_option_menu(&self, option: &ThreadOption, on_right: bool, cx: &App) -> AnyElement {
         let id = SharedString::from(format!("thread-option-{}", option.id));
         let selector = id.clone();
         let thread = self.thread.downgrade();
@@ -1067,7 +1067,11 @@ impl ComposerArea {
                         option_menu(&thread, &option_id, window, cx)
                     })
                     .trigger_with_tooltip(
-                        option_trigger_colored("option-menu-trigger", option.current_name(), color),
+                        option_trigger_colored(
+                            "option-menu-trigger",
+                            option.current_name(),
+                            design::option_color(color, cx),
+                        ),
                         Tooltip::text(option.name.clone()),
                     )
                     .anchor(anchor),
@@ -1254,6 +1258,7 @@ impl ComposerArea {
         let wraps_options = room.is_some_and(|room| options_width > room);
         let left_options = h_flex()
             .min_w_0()
+            .ml(design::PLUS_GAP)
             .items_center()
             .gap(px(2.))
             .children(left_options);
@@ -1287,7 +1292,7 @@ impl ComposerArea {
                         .child(plus)
                         .child(div().flex_1())
                         .children(context_usage)
-                        .child(actions),
+                        .child(div().ml(design::RING_GAP).child(actions)),
                 )
         } else {
             h_flex()
@@ -1299,7 +1304,7 @@ impl ComposerArea {
                 .child(div().flex_1())
                 .child(right_options)
                 .children(context_usage)
-                .child(actions)
+                .child(div().ml(design::RING_GAP).child(actions))
         };
         let queued = self.render_queue(cx);
         let strip = self.render_strip(cx);
@@ -2213,6 +2218,7 @@ pub(crate) fn option_trigger_colored(
         .size(ButtonSize::Compact)
         .truncate(true)
         .color(color)
+        .icon_gap(design::CHEVRON_GAP)
         .end_icon(
             Icon::new(IconName::ChevronDown)
                 .size(IconSize::XSmall)
@@ -2225,7 +2231,8 @@ fn model_trigger(id: &'static str, label: SharedString, with_chevron: bool) -> B
         .style(ButtonStyle::Transparent)
         .size(ButtonSize::Compact)
         .truncate(true)
-        .color(Color::Default);
+        .color(Color::Default)
+        .icon_gap(design::CHEVRON_GAP);
     if with_chevron {
         button.end_icon(
             Icon::new(IconName::ChevronDown)
