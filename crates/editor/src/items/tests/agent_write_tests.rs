@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod disk_banner_tests;
+
 const PATH: &str = path!("/dir/file.txt");
 
 async fn agent_writes(fs: &FakeFs, content: &str) {
