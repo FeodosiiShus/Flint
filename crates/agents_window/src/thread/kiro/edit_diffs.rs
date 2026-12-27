@@ -71,7 +71,10 @@ fn kiro_edit_content(
             None => Vec::new(),
         }
     };
-    if restored.is_empty() && !has_placeholder {
+    // Kiro says that a file it creates was empty before, which Review would list as modified.
+    let writes_from_nothing =
+        title == Some(WRITE_FILE_TITLE) && given.iter().any(starts_from_empty_text);
+    if restored.is_empty() && !has_placeholder && !writes_from_nothing {
         return None;
     }
     Some(
@@ -80,7 +83,24 @@ fn kiro_edit_content(
             .filter(|content| !is_placeholder_diff(content))
             .cloned()
             .chain(restored.into_iter().map(schema::ToolCallContent::Diff))
+            .map(|mut content| {
+                if writes_from_nothing
+                    && starts_from_empty_text(&content)
+                    && let schema::ToolCallContent::Diff(diff) = &mut content
+                {
+                    diff.old_text = None;
+                }
+                content
+            })
             .collect(),
+    )
+}
+
+fn starts_from_empty_text(content: &schema::ToolCallContent) -> bool {
+    matches!(
+        content,
+        schema::ToolCallContent::Diff(diff)
+            if diff.old_text.as_deref() == Some("") && !diff.new_text.is_empty()
     )
 }
 
