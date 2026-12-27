@@ -10,7 +10,7 @@
 //! key when the marker is absent, and gives its options a preview there.
 #![cfg_attr(
     dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2849 lines")
+    expect(file_too_long, reason = "at most 2826 lines")
 )]
 
 use agent_client_protocol_schema::v1::PermissionOptionKind;
@@ -719,29 +719,6 @@ impl AgentThread {
             }
         }
         cx.notify();
-    }
-
-    pub fn answer_elicitation(
-        &mut self,
-        request_id: &Value,
-        response: ElicitationResponse,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(index) = self
-            .elicitations
-            .iter()
-            .position(|elicitation| &elicitation.request_id == request_id)
-        else {
-            return;
-        };
-        let elicitation = self.elicitations.remove(index);
-        self.note_elicitation_update(&elicitation);
-        if let Some(connection) = &self.connection {
-            connection
-                .respond(elicitation.request_id, response.to_json())
-                .log_err();
-        }
-        self.settle_status(cx);
     }
 
     /// `elicitation/complete`: the page a url elicitation opened is done, so
