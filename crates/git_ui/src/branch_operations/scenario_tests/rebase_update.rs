@@ -7,11 +7,18 @@ const CONFLICTS_STILL_OPEN: &str = "Then you may continue rebase.\nYou also may 
 
 /// `main` has an uncommitted change in `notes.txt` and a commit that conflicts with its remote.
 async fn conflicting_update_with_local_changes(cx: &mut TestAppContext) -> (GitFixture, PathBuf) {
+    conflicting_update_of(&[FIRST_LINE_OTHER], cx).await
+}
+
+/// Every version in `ours` is a commit of its own that conflicts with the remote.
+async fn conflicting_update_of(ours: &[&str], cx: &mut TestAppContext) -> (GitFixture, PathBuf) {
     let sandbox = remote_sandbox(cx).await;
     commit_content(&sandbox.other, "notes.txt", "notes\n", "notes").await;
     git(&sandbox.other, &["push", "-q", "origin", "main"]).await;
     git(&sandbox.root, &["pull", "-q"]).await;
-    commit_content(&sandbox.root, "file.txt", FIRST_LINE_OTHER, "ours").await;
+    for content in ours {
+        commit_content(&sandbox.root, "file.txt", content, "ours").await;
+    }
     commit_content(&sandbox.other, "file.txt", FIRST_LINE_CHANGED, "theirs").await;
     git(&sandbox.other, &["push", "-q", "origin", "main"]).await;
     let RemoteSandbox {
@@ -84,6 +91,42 @@ async fn resolving_an_update_at_the_second_attempt_restores_the_local_changes(
     reported(&mut fixture, "Updated main from origin/main").await;
 
     assert_updated_with_local_changes(&root).await;
+}
+
+#[gpui::test]
+async fn an_update_that_conflicts_again_keeps_the_local_changes_until_it_is_finished(
+    cx: &mut TestAppContext,
+) {
+    let second_version = FIRST_LINE_OTHER.replace("uno", "eins");
+    let (mut fixture, root) = conflicting_update_of(&[FIRST_LINE_OTHER, &second_version], cx).await;
+
+    fixture.click_action(CONFLICTS_LEFT_OPEN, "Resolve…");
+    accept_every_conflict(&mut fixture, Side::Right).await;
+    let first_dialog = open_conflicts(&mut fixture)
+        .expect("the dialog is open")
+        .window;
+    open_conflicts(&mut fixture)
+        .expect("the dialog is open")
+        .accept_and_finish();
+    fixture
+        .wait_for("the conflicts of the second commit", |fixture| {
+            open_conflicts(fixture).is_some_and(|dialog| dialog.window != first_dialog)
+        })
+        .await;
+    close_conflicts(&mut fixture).await;
+    git_jobs_finished(&mut fixture).await;
+    assert!(root.join(".git/rebase-merge").exists());
+    assert_ne!(stashes(&root).await, "");
+
+    reported(&mut fixture, CONFLICTS_LEFT_OPEN).await;
+    fixture.click_action(CONFLICTS_LEFT_OPEN, "Resolve…");
+    finish_resolving(&mut fixture).await;
+    reported(&mut fixture, "Updated main from origin/main").await;
+
+    assert!(!root.join(".git/rebase-merge").exists());
+    assert_eq!(read_file(root.join("file.txt")), second_version);
+    assert_eq!(read_file(root.join("notes.txt")), WORK_IN_PROGRESS);
+    assert_eq!(stashes(&root).await, "");
 }
 
 #[gpui::test]
