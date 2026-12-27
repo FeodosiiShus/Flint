@@ -244,7 +244,8 @@ impl BranchesPane {
                 if matches!(
                     event,
                     RepositoryEvent::BranchListChanged | RepositoryEvent::HeadChanged
-                ) {
+                ) && cfg!(any())
+                {
                     this.reload(window, cx);
                 }
             },
