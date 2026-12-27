@@ -1,3 +1,11 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 use gpui::{
     AppContext as _, Context, Entity, HeadlessAppContext, Hsla, IntoElement, NoopTextSystem,
     ParentElement, Pixels, Render, Rgba, Size, Styled, UpdateGlobal as _, Window, div, px, size,

@@ -30,6 +30,14 @@
 //! | Pending wait or cancellation | Updates a shared waiter tree under a lock | Updates a per-receiver atomic waker |
 //! | Create or drop a receiver | Constant-time bookkeeping, excluding final destruction | Copies the receiver registry; retries under contention |
 //! | Retain a value | Delays writers | Keeps that version alive without delaying writers |
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 
 mod error;
 pub mod snapshot;

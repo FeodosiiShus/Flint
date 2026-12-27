@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 16492 lines")
+)]
 use crate::commit::{CommitDiffObject, CommitDiffObjectKind, parse_git_diff_raw};
 use crate::console::{GitConsoleRecorder, GitConsoleSink};
 use crate::remote_progress;
@@ -45,6 +49,9 @@ use util::{ResultExt, paths};
 use uuid::Uuid;
 
 pub use askpass::{AskPassDelegate, AskPassResult, AskPassSession};
+
+mod worktree_merge;
+use worktree_merge::merge_in_worktree;
 
 pub const REMOTE_CANCELLED_BY_USER: &str = "Operation cancelled by user";
 
@@ -2054,48 +2061,6 @@ async fn qualify_ambiguous_reference(
         [first, _, ..] => Ok((*first).clone()),
         _ => Ok(reference),
     }
-}
-
-async fn merge_in_worktree(
-    git: Result<GitBinary>,
-    git_dir: PathBuf,
-    reference: String,
-    env: Arc<HashMap<String, String>>,
-) -> Result<MergeOutcome> {
-    let git = git?;
-    let reference = qualify_ambiguous_reference(&git, reference, &env).await?;
-    let merge_was_in_progress = git_dir.join(MERGE_HEAD_FILE).exists();
-    let unmerged_before_merge = has_unmerged_files(&git, &env).await?;
-    let could_have_started = !merge_was_in_progress && !unmerged_before_merge;
-    if could_have_started {
-        ensure_merge_keeps_local_files(&git, "merge", &reference, &env).await?;
-    }
-    let output = git
-        .build_stable_command_with_env(&["merge", "--no-edit", &reference], &env)
-        .output()
-        .await?;
-    if output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if mentions_any(&stdout, &ALREADY_UP_TO_DATE_MARKERS) {
-            return Ok(MergeOutcome::AlreadyUpToDate);
-        }
-        return Ok(MergeOutcome::Merged {
-            output: joined_output(&output),
-        });
-    }
-    if could_have_started {
-        if has_unmerged_files(&git, &env).await? {
-            return Ok(MergeOutcome::Conflicted {
-                output: joined_output(&output),
-            });
-        }
-        if git_dir.join(MERGE_HEAD_FILE).exists() {
-            return Ok(MergeOutcome::Uncommitted {
-                output: joined_output(&output),
-            });
-        }
-    }
-    Err(git_failure_from_output(&output))
 }
 
 async fn rebase_in_worktree(
@@ -4487,6 +4452,7 @@ impl GitRepository for RealGitRepository {
             .boxed()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn diff_tree(&self, request: DiffTreeType) -> BoxFuture<'_, Result<TreeDiff>> {
         let git = self.git_binary_in_worktree();
         let working_directory = self.working_directory.clone();
@@ -5776,9 +5742,8 @@ impl GitRepository for RealGitRepository {
                     );
                 }
                 let mut command = git_binary.build_stable_command(&args);
-                if !path_prefixes.is_empty() {
-                    command.env(LITERAL_PATHSPECS_ENV, "1");
-                }
+                command.env(LITERAL_PATHSPECS_ENV, "1");
+                command.envs(crate::DIFF_WITHOUT_INDEX_LOCK);
                 let output = ensure_git_success(command.output().await?)?;
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 Ok(crate::status::parse_numstat(&stdout))
@@ -8835,6 +8800,7 @@ impl RepoPath {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn repo_path<S: AsRef<str> + ?Sized>(s: &S) -> RepoPath {
     RepoPath(RelPath::from_unix_str(s.as_ref()).unwrap().into())
 }
@@ -15311,7 +15277,7 @@ exit 2
         use std::os::unix::fs::PermissionsExt as _;
 
         const FAKE_GIT_PUSH: &str = r#"#!/bin/sh
-printf 'Writing objects:  50%% (1/2)\r' >&2
+case " $* " in *" push "*) printf 'Writing objects:  50%% (1/2)\r' >&2 ;; *) exit 1 ;; esac
 attempts=0
 while [ ! -e "$RELEASE_FILE" ]; do
     attempts=$((attempts + 1))

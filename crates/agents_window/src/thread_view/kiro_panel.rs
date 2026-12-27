@@ -128,8 +128,12 @@ impl ComposerArea {
     /// What else Kiro does with the conversation: compaction.
     pub(super) fn render_kiro_status(&self, cx: &App) -> Option<AnyElement> {
         let kiro = self.thread.read(cx).kiro()?;
-        kiro.compacting
-            .then(|| status_row(IconName::ArrowCircle, "Compacting the conversation…".into()))
+        kiro.compacting.then(|| {
+            status_row(
+                IconName::ArrowCircle,
+                SharedString::new_static("Compacting the conversation…"),
+            )
+        })
     }
 
     pub(super) fn render_kiro_panel(&self, tab: KiroTab, cx: &Context<Self>) -> Option<AnyElement> {
@@ -195,6 +199,7 @@ impl ComposerArea {
         )
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_kiro_context(&self, cx: &Context<Self>) -> AnyElement {
         let thread = self.thread.read(cx);
         let Some(kiro) = thread.kiro() else {
@@ -1007,7 +1012,7 @@ mod tests {
             let option = option(value, &[value, "off"]);
             assert_eq!(
                 kiro::toggled(&option),
-                Some((true, "off".to_string().into())),
+                Some((true, "off".into())),
                 "{value}"
             );
         }
@@ -1019,7 +1024,7 @@ mod tests {
             let option = option(value, &["on", value]);
             assert_eq!(
                 kiro::toggled(&option),
-                Some((false, "on".to_string().into())),
+                Some((false, "on".into())),
                 "{value}"
             );
         }

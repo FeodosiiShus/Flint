@@ -1,3 +1,12 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 9311 lines")
+)]
 mod worktree_settings_tests;
 
 use anyhow::Result;
@@ -399,6 +408,7 @@ async fn test_circular_symlinks(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_symlinks_pointing_outside(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.background_executor.clone());
@@ -1806,6 +1816,7 @@ async fn test_gitignore_applies_when_a_line_cannot_be_read(cx: &mut TestAppConte
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn scanned_worktree(
     path: impl AsRef<Path>,
     fs: Arc<FakeFs>,
@@ -3001,6 +3012,7 @@ async fn test_file_scan_inclusions(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_file_scan_inclusions_from_project_settings(cx: &mut TestAppContext) {
     init_test(cx);
     stop_excluding_node_modules(cx);
@@ -5212,6 +5224,7 @@ async fn test_random_git_updates_with_watcher_overflows(cx: &mut TestAppContext,
 
 // The worktree's `UpdatedEntries` event can be used to follow along with
 // all changes to the worktree's snapshot.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn check_worktree_change_events(tree: &mut Worktree, cx: &mut Context<Worktree>) {
     let mut entries = tree.entries(true, 0).cloned().collect::<Vec<_>>();
     cx.subscribe(&cx.entity(), move |tree, _, event, _| {
@@ -5248,6 +5261,7 @@ fn check_worktree_change_events(tree: &mut Worktree, cx: &mut Context<Worktree>)
     .detach();
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn randomly_mutate_worktree(
     worktree: &mut Worktree,
     rng: &mut impl Rng,
@@ -5306,6 +5320,7 @@ fn randomly_mutate_worktree(
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn randomly_mutate_fs(
     fs: &Arc<dyn Fs>,
     root_path: &Path,
@@ -8905,6 +8920,7 @@ async fn test_file_scan_depth_git_init_above_deferred_dirs(cx: &mut TestAppConte
     });
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn build_worktree(fs: Arc<FakeFs>, root: &str, cx: &mut TestAppContext) -> Entity<Worktree> {
     let tree = Worktree::local(
         Path::new(root),
@@ -8932,6 +8948,7 @@ fn set_file_scan_depth(cx: &mut TestAppContext, depth: Option<u32>) {
     });
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn extra_gitignore(root: &str, lines: &[&str]) -> Arc<ignore::gitignore::Gitignore> {
     let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
     for line in lines {

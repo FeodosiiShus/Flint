@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1214 lines")
+)]
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -494,6 +498,7 @@ impl EditorElement {
         });
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn mouse_left_down(
         editor: &mut Editor,
         event: &MouseDownEvent,

@@ -1,8 +1,15 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 15777 lines")
+)]
 mod conflict_set;
 pub mod diff_buffer_list;
 pub mod git_traversal;
 pub mod job_debug_queue;
 pub mod pending_op;
+mod remote_reset;
+
+use remote_reset::{ensure_head_is_still_confirmed, send_remote_reset};
 
 use crate::{
     Project, ProjectEnvironment, ProjectItem, ProjectPath,
@@ -1217,6 +1224,7 @@ impl GitStore {
         client.add_entity_request_handler(Self::handle_commit);
         client.add_entity_request_handler(Self::handle_run_hook);
         client.add_entity_request_handler(Self::handle_reset);
+        client.add_entity_request_handler(Self::handle_reset_confirmed);
         client.add_entity_request_handler(Self::handle_show);
         client.add_entity_request_handler(Self::handle_create_checkpoint);
         client.add_entity_request_handler(Self::handle_create_archive_checkpoint);
@@ -2351,6 +2359,7 @@ impl GitStore {
     }
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn open_diff_internal(
         this: WeakEntity<Self>,
         kind: DiffKind,
@@ -5184,29 +5193,6 @@ impl GitStore {
         })
     }
 
-    async fn handle_reset(
-        this: Entity<Self>,
-        envelope: TypedEnvelope<proto::GitReset>,
-        mut cx: AsyncApp,
-    ) -> Result<proto::Ack> {
-        let repository_id = RepositoryId::from_proto(envelope.payload.repository_id);
-        let repository_handle = Self::repository_for_request(&this, repository_id, &mut cx)?;
-
-        let mode = match envelope.payload.mode() {
-            git_reset::ResetMode::Soft => ResetMode::Soft,
-            git_reset::ResetMode::Mixed => ResetMode::Mixed,
-            git_reset::ResetMode::Hard => ResetMode::Hard,
-            git_reset::ResetMode::Keep => ResetMode::Keep,
-        };
-
-        repository_handle
-            .update(&mut cx, |repository_handle, cx| {
-                repository_handle.reset(envelope.payload.commit, mode, cx)
-            })
-            .await??;
-        Ok(proto::Ack {})
-    }
-
     async fn handle_checkout_files(
         this: Entity<Self>,
         envelope: TypedEnvelope<proto::GitCheckoutFiles>,
@@ -6364,6 +6350,7 @@ impl BufferGitState {
     }
 
     #[ztracing::instrument(skip_all)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn recalculate_diffs(&mut self, buffer: text::BufferSnapshot, cx: &mut Context<Self>) {
         *self.recalculating_tx.borrow_mut() = true;
 
@@ -7098,6 +7085,7 @@ impl RepositorySnapshot {
         Self::abs_path_to_repo_path_inner(&self.work_directory_abs_path, abs_path, self.path_style)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn repo_path_to_abs_path(&self, repo_path: &RepoPath) -> PathBuf {
         let repo_path = repo_path.display(self.path_style);
         PathBuf::from(
@@ -7467,6 +7455,7 @@ impl Repository {
         self.git_store.upgrade()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn reload_buffer_diff_bases(&mut self, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let git_store = self.git_store.clone();
@@ -7981,21 +7970,8 @@ impl Repository {
                     backend.reset(commit, reset_mode, environment).await
                 }
                 RepositoryState::Remote(RemoteRepositoryState { project_id, client }) => {
-                    client
-                        .request(proto::GitReset {
-                            project_id: project_id.0,
-                            repository_id: id.to_proto(),
-                            commit,
-                            mode: match reset_mode {
-                                ResetMode::Soft => git_reset::ResetMode::Soft.into(),
-                                ResetMode::Mixed => git_reset::ResetMode::Mixed.into(),
-                                ResetMode::Hard => git_reset::ResetMode::Hard.into(),
-                                ResetMode::Keep => git_reset::ResetMode::Keep.into(),
-                            },
-                        })
-                        .await?;
-
-                    Ok(())
+                    send_remote_reset(client, project_id, id, commit, reset_mode, confirmed_head)
+                        .await
                 }
             }
         });
@@ -9281,6 +9257,7 @@ impl Repository {
         cx.background_spawn(async move { receiver.await? })
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn stage_or_unstage_entries(
         &mut self,
         stage: bool,
@@ -12900,16 +12877,6 @@ impl Repository {
     }
 }
 
-fn ensure_head_is_still_confirmed(confirmed: Option<&str>, current: Option<&str>) -> Result<()> {
-    anyhow::ensure!(
-        current == confirmed,
-        "Nothing was reset: HEAD moved from {} to {} after you confirmed the reset.",
-        confirmed.unwrap_or("a detached HEAD"),
-        current.unwrap_or("a detached HEAD"),
-    );
-    Ok(())
-}
-
 fn format_job_key(key: &GitJobKey) -> SharedString {
     match key {
         GitJobKey::WriteIndex(paths) => {
@@ -13193,6 +13160,7 @@ pub fn linked_worktree_short_name(
     Some(name.into())
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn get_permalink_in_rust_registry_src(
     provider_registry: Arc<GitHostingProviderRegistry>,
     path: PathBuf,
@@ -15406,6 +15374,8 @@ async fn load_revisions_of_files(
 /// running the git commands on the background thread. We update branch, head,
 /// remotes, and worktrees first so the UI can react sooner, then compute file
 /// state and emit those events immediately after.
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 async fn compute_snapshot(
     this: Entity<Repository>,
     backend: Arc<dyn GitRepository>,

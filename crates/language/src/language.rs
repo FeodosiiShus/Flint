@@ -6,6 +6,11 @@
 //! - Exposes [`LanguageConfig`] that describes how constructs (like brackets or line comments) should be handled by the editor for a source file of a particular language.
 //!
 //! Notably we do *not* assign a single language to a single file; in real world a single file can consist of multiple programming languages - HTML is a good example of that - and `language` crate tends to reflect that status quo in its API.
+#![forbid(clippy::mod_module_files)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2324 lines")
+)]
 mod available_languages;
 mod buffer;
 mod diagnostic;
@@ -130,6 +135,7 @@ static QUERY_CURSORS: Mutex<Vec<QueryCursor>> = Mutex::new(vec![]);
 static PARSERS: Mutex<Vec<Parser>> = Mutex::new(vec![]);
 
 #[ztracing::instrument(skip_all)]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn with_parser<F, R>(func: F) -> R
 where
     F: FnOnce(&mut Parser) -> R,
@@ -535,6 +541,7 @@ pub trait LspAdapter: 'static + Send + Sync + DynLspInstaller {
         None
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn labels_for_completions(
         self: Arc<Self>,
         completions: &[lsp::CompletionItem],
@@ -559,6 +566,7 @@ pub trait LspAdapter: 'static + Send + Sync + DynLspInstaller {
         None
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn labels_for_symbols(
         self: Arc<Self>,
         symbols: &[Symbol],
@@ -1503,6 +1511,7 @@ impl Debug for Language {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub(crate) fn parse_text(grammar: &Grammar, text: &Rope, old_tree: Option<Tree>) -> Tree {
     with_parser(|parser| {
         parser

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1949 lines")
+)]
 pub(super) mod blame;
 
 use super::*;
@@ -1701,6 +1705,7 @@ pub fn set_blame_renderer(renderer: impl BlameRenderer + 'static, cx: &mut App) 
     cx.set_global(GlobalBlameRenderer(Arc::new(renderer)));
 }
 
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 pub fn render_diff_hunk_controls(
     row: u32,
     status: &DiffHunkStatus,

@@ -829,6 +829,7 @@ fn attached_markdown_preview(editor: &Entity<Editor>, cx: &App) -> Option<Entity
         .ok()
 }
 
+#[cfg_attr(dylint_lib = "lints", expect(blocking_io_on_foreground))]
 fn resolve_preview_image(
     dest_url: &str,
     base_directory: Option<&Path>,

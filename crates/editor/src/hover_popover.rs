@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3747 lines")
+)]
 use crate::{
     Anchor, AnchorRangeExt, DisplayPoint, DisplayRow, Editor, EditorSettings, EditorSnapshot,
     GlobalDiagnosticRenderer, HighlightKey, Hover,
@@ -265,6 +269,7 @@ pub fn hide_hover(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
 /// Queries the LSP and shows type info and documentation
 /// about the symbol the mouse is currently hovering over.
 /// Triggered by the `Hover` action when the cursor may be over a symbol.
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 fn show_hover(
     editor: &mut Editor,
     anchor: Anchor,
@@ -1764,6 +1769,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_lsp_hover_reveals_once_markdown_is_parsed(cx: &mut gpui::TestAppContext) {
         init_test(cx, |_| {});
         update_test_editor_settings(cx, &|settings| {
@@ -1801,6 +1807,10 @@ mod tests {
                     let config = config.clone();
                     async move {
                         if let Some(release_rx) = release_rx {
+                            #[expect(
+                                clippy::let_underscore_must_use,
+                                reason = "The error has to be handled"
+                            )]
                             let _ = release_rx.await;
                         }
                         Ok(language::LoadedLanguage {
@@ -2855,6 +2865,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_hover_inlay_label_parts(cx: &mut gpui::TestAppContext) {
         init_test(cx, |settings| {
             settings.defaults.inlay_hints = Some(InlayHintSettingsContent {

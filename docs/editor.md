@@ -142,7 +142,7 @@ The line at the bottom of the editor shows which class and function the caret is
 
 ## Tabs
 
-- A tab shows its close button when it is open or the mouse is over it. A dot marks unsaved changes, and a pin a pinned tab. The name of a preview tab is in italics.
+- A tab shows its close button when it is open or the mouse is over it, in a place of its own beside the name. A dot marks unsaved changes, and a pin a pinned tab. The name of a preview tab is in italics.
 - When tabs don't fit, a ˅ button lists the hidden ones.
 - The ⋮ button and the right-click menu of a tab have the actions for closing, splitting and pinning.
 - Test files, such as `a.spec.ts` or anything in `__tests__`, have a green tab. `"tabs": { "file_colors": false }` turns that off.

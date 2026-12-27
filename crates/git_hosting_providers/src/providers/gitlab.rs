@@ -16,6 +16,7 @@ use git::{
     PullRequest, RemoteUrl,
 };
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn merge_request_number_regex() -> &'static Regex {
     static MERGE_REQUEST_NUMBER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
         // Matches GitLab MR references:
@@ -52,6 +53,7 @@ impl Gitlab {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn public_instance() -> Self {
         Self::new("GitLab", Url::parse("https://gitlab.com").unwrap())
     }
@@ -189,6 +191,7 @@ impl GitHostingProvider for Gitlab {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_commit_permalink(
         &self,
         remote: &ParsedGitRemote,
@@ -202,6 +205,7 @@ impl GitHostingProvider for Gitlab {
             .unwrap()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_permalink(&self, remote: ParsedGitRemote, params: BuildPermalinkParams) -> Url {
         let ParsedGitRemote { owner, repo } = remote;
         let BuildPermalinkParams {

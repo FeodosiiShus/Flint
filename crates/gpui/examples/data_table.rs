@@ -447,6 +447,7 @@ impl Render for DataTable {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_example() {
     application().run(|cx: &mut App| {
         cx.open_window(

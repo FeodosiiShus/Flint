@@ -30,6 +30,7 @@ mod integration {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn open_buffer(
         project: &Entity<Project>,
         path: &str,

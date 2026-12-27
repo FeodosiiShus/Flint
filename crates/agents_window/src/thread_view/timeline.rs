@@ -1,9 +1,13 @@
 //! The transcript of a session: one row per entry, of which only those on screen are drawn. It is
 //! a view of its own, drawn again only when the transcript or how it is shown changed.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2433 lines")
+)]
 
 use std::{
-    cell::Cell,
-    collections::{HashMap, HashSet},
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet, hash_map::Entry},
     ops::Range,
     rc::Rc,
     time::{Duration, Instant},
@@ -28,6 +32,7 @@ use super::{
     attachments::{sent_images, shown_text},
     child_session_view::{OpenedSubagent, SubagentClocks},
     code_blocks::{MAX_SHOWN_LINES, PreparedOutput, copy_button, copyable, render_output},
+    file_cards,
     format::{format_duration, line_counts, thought_preview},
     links::{self, NamedFiles},
     named,
@@ -43,10 +48,13 @@ use crate::{
     harness::Harness,
     text_style::{AgentText, StyledAgentText as _, markdown_style},
     thread::{
-        AgentThread, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus, ToolEntry, ToolOutput,
+        AgentFile, AgentThread, SubagentStatus, ThreadEntry, ThreadEvent, ThreadStatus, ToolEntry,
+        ToolOutput,
         keywords::{self, KeywordLetter},
     },
 };
+
+mod attached;
 
 /// How far past the screen the timeline lays out rows, so scrolling a little
 /// shows rows that are ready.
@@ -124,6 +132,8 @@ fn message_is_long(text: &str) -> bool {
 pub(crate) enum TimelineEvent {
     OpenedSubagent(Option<EntryKey>),
     TextsChanged,
+    /// A picture or a video to show beside the conversation.
+    OpenFile(std::path::PathBuf),
 }
 
 impl EventEmitter<TimelineEvent> for Timeline {}
@@ -138,6 +148,10 @@ pub(crate) struct Timeline {
     runs: Vec<steps::Run>,
     waited_tools: HashSet<SharedString>,
     pub(super) messages: Vec<Option<UserMessageText>>,
+    /// The files of each answer.
+    text_files: RefCell<HashMap<EntityId, file_cards::AnswerFiles>>,
+    /// The file card under the right click that is being handled, and whether its file is gone.
+    pub(super) pressed_file: Option<(AgentFile, bool)>,
     /// What the rows show of a stored conversation until all of it is there.
     stored_tail: Option<Rc<[ThreadEntry]>>,
     /// How many thoughts started at each instant.
@@ -233,6 +247,8 @@ impl Timeline {
             runs: Vec::new(),
             waited_tools: existing_waited_tools,
             messages: Vec::new(),
+            text_files: RefCell::default(),
+            pressed_file: None,
             stored_tail,
             thoughts_started: HashMap::default(),
             messages_sent: HashMap::default(),
@@ -636,12 +652,12 @@ impl Timeline {
                 let Some(key) = self.row_key(row).filter(|key| self.is_expanded(key, false)) else {
                     return;
                 };
-                match self.thoughts.get(&key) {
-                    Some(markdown) => markdown.clone(),
-                    None => {
+                match self.thoughts.entry(key) {
+                    Entry::Occupied(entry) => entry.get().clone(),
+                    Entry::Vacant(entry) => {
                         let text = SharedString::from(text.clone());
                         let markdown = cx.new(|cx| Markdown::new(text, None, None, cx));
-                        self.thoughts.insert(key, markdown.clone());
+                        entry.insert(markdown.clone());
                         markdown
                     }
                 }
@@ -764,17 +780,17 @@ impl Timeline {
             return;
         };
         let key = (EntryKey::Tool(tool.id.clone()), CardPart::Plan);
-        let markdown = match self.card_texts.get(&key) {
-            Some(markdown) => {
-                let markdown = markdown.clone();
+        let markdown = match self.card_texts.entry(key) {
+            Entry::Occupied(entry) => {
+                let markdown = entry.get().clone();
                 if markdown.read(cx).source() != &plan {
                     markdown.update(cx, |markdown, cx| markdown.replace(plan, cx));
                 }
                 markdown
             }
-            None => {
+            Entry::Vacant(entry) => {
                 let markdown = cx.new(|cx| Markdown::new(plan, None, None, cx));
-                self.card_texts.insert(key, markdown.clone());
+                entry.insert(markdown.clone());
                 markdown
             }
         };
@@ -1721,6 +1737,7 @@ impl Timeline {
             .into_any_element()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_entry(
         &self,
         index: usize,
@@ -1876,36 +1893,10 @@ impl Timeline {
                     .into_any_element()
             }
             ThreadEntry::Assistant { text, markdown } => {
-                let images = self.thread.read(cx).answer_images(index);
-                let pictures = (!images.is_empty())
-                    .then(|| render_pictures(&format!("answer-{index}"), images));
-                if text.is_empty() && !images.is_empty() {
-                    return div().w_full().children(pictures).into_any_element();
-                }
-                let answer = self.agent_markdown(markdown, &self.markdown_style, cx);
-                let copied = markdown.downgrade();
-                let message = copyable(
-                    format!("answer-{}", markdown.entity_id()),
-                    div().w_full().min_w_0().overflow_hidden().child(answer),
-                    move |cx| {
-                        copied
-                            .read_with(cx, |markdown, _| markdown.source().to_string())
-                            .unwrap_or_default()
-                    },
-                    cx,
-                );
-                if pictures.is_none() {
-                    return message.into_any_element();
-                }
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .child(message)
-                    .children(pictures)
-                    .into_any_element()
+                self.render_answer(index, text, markdown, cx)
             }
             ThreadEntry::Thought { text, .. } => self.render_thought_single(index, text, cx),
-            ThreadEntry::Tool(tool) => self.render_tool(index, tool, window, cx),
+            ThreadEntry::Tool(tool) => self.render_tool_and_files(index, tool, window, cx),
             ThreadEntry::Subagent(session_id) => self.render_child_session(index, session_id, cx),
             ThreadEntry::TurnEnd(stats) => self
                 .render_turn_footer(index, Some(stats), cx)

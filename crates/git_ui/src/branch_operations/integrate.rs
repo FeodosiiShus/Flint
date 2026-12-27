@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2355 lines")
+)]
 use anyhow::Result;
 use collections::HashSet;
 use db::kvp::KeyValueStore;

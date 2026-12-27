@@ -496,6 +496,7 @@ fn apply_html_highlight_style(refinement: &mut TextStyleRefinement, style: &Html
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn html_list_item_prefix(order: usize, ordered: bool, depth: usize) -> String {
     let index = order.saturating_sub(1);
     const NUMBERED_PREFIXES_1: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3287 lines")
+)]
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -1594,6 +1598,7 @@ fn subtask_read_call(subtask_id: &str, tool_call_id: &str, path: &str) -> Value 
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn kiro_subagent_spawn_routes_child_tools_and_completes_the_answer(cx: &mut TestAppContext) {
     const SUBTASK: &str = "6569a746-fa31-4f7f-a294-4103143018b1";
     const SPAWN_TOOL: &str = "invoke_subagent_tooluse_40xblf7HwBCpOuRiMpAGcQ";

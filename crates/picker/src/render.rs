@@ -166,6 +166,7 @@ impl<D: PickerDelegate> Picker<D> {
             }))
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(crate) fn render_results(
         &self,
         window: &mut Window,

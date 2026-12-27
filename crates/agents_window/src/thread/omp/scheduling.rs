@@ -1,6 +1,10 @@
 //! omp's `/loop`, `/queue` and `/schedule`, which its terminal runs itself
 //! (`interactive-mode.ts`, `loop-limit.ts`, `loop-condition.ts` and
 //! `scheduled-prompts.ts`): Flint runs them over ACP the same way.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3031 lines")
+)]
 
 use std::{
     path::{Path, PathBuf},

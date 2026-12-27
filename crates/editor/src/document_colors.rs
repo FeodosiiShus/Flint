@@ -139,6 +139,7 @@ impl LspColorData {
 }
 
 impl Editor {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(super) fn refresh_document_colors(
         &mut self,
         buffer_id: Option<BufferId>,
@@ -417,6 +418,7 @@ mod tests {
     }
 
     #[gpui::test(iterations = 10)]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_document_colors(cx: &mut TestAppContext) {
         let expected_color = Rgba {
             r: 0.33,

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1409 lines")
+)]
 use super::{
     Connection,
     message_stream::{Message, MessageStream},
@@ -157,6 +161,10 @@ impl Peer {
                 response_channels.lock().take();
                 if let Some(channels) = stream_response_channels.lock().take() {
                     for channel in channels.values() {
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "The error has to be handled"
+                        )]
                         let _ = channel.unbounded_send((
                             Err(anyhow!("connection closed")),
                             oneshot::channel().0,
@@ -655,6 +663,10 @@ impl Peer {
                             responding_to,
                             "incoming response: waiting to resume requester"
                         );
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "The error has to be handled"
+                        )]
                         let _ = requester_resumed.1.await;
                         tracing::trace!(
                             %connection_id,
@@ -679,6 +691,10 @@ impl Peer {
                                 channels.remove(&responding_to);
                             }
                         } else {
+                            #[expect(
+                                clippy::let_underscore_must_use,
+                                reason = "The error has to be handled"
+                            )]
                             let _ = requester_resumed.1.await;
                         }
                     } else {
@@ -1350,7 +1366,15 @@ mod tests {
 
         client.disconnect(connection_id);
 
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = io_ended_rx.await;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "The error has to be handled"
+        )]
         let _ = messages_ended_rx.await;
         assert!(
             server_conn

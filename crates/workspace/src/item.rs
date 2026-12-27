@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1951 lines")
+)]
 use crate::{
     CollaboratorId, DelayedDebouncedEditAction, FollowableViewRegistry, ItemNavHistory,
     SerializableItemRegistry, ToolbarItemLocation, ViewId, Workspace, WorkspaceId,
@@ -71,6 +75,7 @@ pub struct PreviewTabsSettings {
 }
 
 impl Settings for ItemSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let tabs = content.tabs.as_ref().unwrap();
         Self {
@@ -93,6 +98,7 @@ impl Settings for ItemSettings {
 }
 
 impl Settings for PreviewTabsSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let preview_tabs = content.preview_tabs.as_ref().unwrap();
         Self {
@@ -801,6 +807,7 @@ impl<T: Item> ItemHandle for Entity<T> {
         })
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn added_to_pane(
         &self,
         workspace: &mut Workspace,

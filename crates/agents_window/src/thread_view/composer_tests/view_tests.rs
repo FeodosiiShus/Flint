@@ -1,4 +1,8 @@
 //! The conversation's parts are drawn only for their own changes, and the bugs the parts had.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2277 lines")
+)]
 
 use editor::Editor;
 use gpui::{Modifiers, MouseButton};

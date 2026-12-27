@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2850 lines")
+)]
 use futures::{Stream, StreamExt as _};
 use gpui::{BackgroundExecutor, Task};
 use notify::{Event, EventKind};
@@ -86,6 +90,10 @@ pub(crate) async fn watch(
         Box::pin(rx.filter_map({
             let watcher = watcher.clone();
             move |_| {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "The error has to be handled"
+                )]
                 let _ = watcher.clone();
                 let pending_paths = pending_paths.clone();
                 let executor = executor.clone();

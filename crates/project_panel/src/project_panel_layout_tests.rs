@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1614 lines")
+)]
 use super::*;
 use crate::project_panel_tests::init_test;
 use git::status::TrackedSummary;

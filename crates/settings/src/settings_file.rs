@@ -179,6 +179,7 @@ pub const EMPTY_THEME_NAME: &str = "empty-theme";
 /// Uses Helvetica Neue for UI (sans-serif) and Menlo for code (monospace),
 /// which are available on all macOS systems.
 #[cfg(any(test, feature = "test-support"))]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn visual_test_settings() -> String {
     let mut value =
         crate::parse_json_with_comments::<serde_json::Value>(crate::default_settings().as_ref())
@@ -202,6 +203,7 @@ pub fn visual_test_settings() -> String {
 }
 
 #[cfg(any(test, feature = "test-support"))]
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn test_settings() -> &'static str {
     static CACHED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         let mut value = crate::parse_json_with_comments::<serde_json::Value>(

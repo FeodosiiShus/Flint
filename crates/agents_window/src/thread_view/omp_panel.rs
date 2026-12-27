@@ -207,7 +207,7 @@ impl ComposerArea {
         let (message, name, button) =
             if thread.omp.in_terminal {
                 (
-                    SharedString::from("This session goes on in omp's terminal."),
+                    SharedString::new_static("This session goes on in omp's terminal."),
                     "omp-pick-up",
                     Button::new("omp-pick-up", "Pick it up here").on_click(cx.listener(
                         |this, _, _, cx| {
@@ -356,6 +356,7 @@ impl ComposerArea {
         )
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_roles(
         &self,
         model_option: Option<ThreadOption>,

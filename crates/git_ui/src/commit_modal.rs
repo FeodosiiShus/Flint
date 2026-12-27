@@ -358,6 +358,7 @@ impl CommitModal {
             .anchor(Anchor::TopRight)
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn render_footer(&self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let batch_commit = self.completion.is_some();
         let (can_commit, tooltip, commit_label, active_repo, commit_options, workspace) =

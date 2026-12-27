@@ -29,6 +29,7 @@ impl<'a, 'b, T: 'static> DivRegistrar<'a, 'b, T> {
             search_getter,
         }
     }
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn into_div(self) -> Div {
         // This option is always Some; it's an option in the first place because we want to call methods
         // on div that require ownership.
@@ -71,6 +72,7 @@ impl PaneDivRegistrar {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn into_div(self) -> Div {
         self.div.unwrap()
     }

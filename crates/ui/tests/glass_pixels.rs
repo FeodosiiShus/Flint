@@ -2,6 +2,14 @@
 //! editor background with bright syntax-coloured runs — to check the Liquid Glass material:
 //! popup text stays readable over bright code while the backdrop shows through muted. The
 //! window frame's own glass and islands are rendered over a background picture.
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines,
+    clippy::unwrap_used
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Corners, Div, HeadlessAppContext,

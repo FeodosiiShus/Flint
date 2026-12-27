@@ -343,6 +343,7 @@ impl<E: Element> Drawable<E> {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn prepaint(&mut self, window: &mut Window, cx: &mut App) {
         match mem::take(&mut self.phase) {
             ElementDrawPhase::RequestLayout {
@@ -450,6 +451,7 @@ impl<E: Element> Drawable<E> {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn paint(
         &mut self,
         window: &mut Window,

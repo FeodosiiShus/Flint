@@ -47,13 +47,13 @@ When the volume is full, builds stop with "No space left on device". `cargo clea
 
 ## Test
 
-The tests run in GitHub Actions for every pull request, so there is no need to run them on your own machine. After pushing, wait for the result with:
+The tests run in GitHub Actions for every pull request, so there is no need to run them on your own machine. Open a pull request as a draft while you work on it: a draft gets only [quick checks](#continuous-integration). After pushing, wait for the result with:
 
 ```sh
 script/ci-watch checks
 ```
 
-It stops at the first failed job and prints the reason. The last lines name the commit, the run and what to do next. `replaced` means that the branch has a newer commit, so the result doesn't count.
+It stops at the first failed job and prints the reason. The last lines name the commit, the run and what to do next. `replaced` means that the branch has a newer commit, so the result doesn't count. `passed (draft checks only)` means that the full checks are still missing: mark the pull request as ready to start them. `script/ci-watch merge <number>` merges only after the full checks passed for the latest commit, merged with the current `main`. If `main` has moved since, it compares what each check reads, and merges at once when nothing of it is different. Otherwise it names the checks to repeat: merge `main` into your branch and push, and only those run again. It needs the repository with its history, because it makes the merge on your machine to compare it.
 
 `script/ci-watch status` shows the newest checks and macOS build of the current branch without waiting, and whether they belong to its latest commit. Add `--ref <branch>` for another branch.
 
@@ -78,6 +78,27 @@ To debug a test by hand:
 exec bash script/check-static
 ```
 
+### Limits for code
+
+| Rule                                                        | Limit                            | Checked by                              |
+| ----------------------------------------------------------- | -------------------------------- | --------------------------------------- |
+| Lines of a file                                             | 1000, or 1500 for a file of tests | [loq](https://github.com/jakekaplan/loq), [`loq.toml`](../loq.toml) |
+| Lines of code in a function                                 | 150                              | Clippy, `too_many_lines`                |
+| Blocks inside each other                                    | 10                               | Clippy, `excessive_nesting`             |
+| `.unwrap()` outside tests                                   | None. `.expect("why")` is allowed | Clippy, `unwrap_used`                   |
+| `let _ =` on a result or another value that has to be used  | None                             | Clippy, `let_underscore_must_use`       |
+| Modules named `mod.rs`                                      | None                             | Clippy, `mod_module_files`              |
+
+Code that is older than these rules has an `#[expect]` for what it breaks. The linter doesn't see new cases of the same rule in the code that the attribute covers. The linter reports the attribute once it isn't needed any more; then remove it.
+
+A file that was longer before the limit has a rule of its own in [`loq.toml`](../loq.toml) with the most lines it may have. Never add such a rule or raise a number; a reviewer looks for that. After a file got shorter, `pipx run loq==0.2.0 tighten` lowers the number. `pipx run loq==0.2.0 check` checks every Rust file without compiling anything, also the code for macOS. Remove an `expect(file_too_long)` that you come across: nothing reads it, and Dylint warns that it is unfulfilled.
+
+Crates that keep a rule everywhere forbid breaking it at the top of their main file, so no attribute can switch it off there. In the other crates a new `#[expect]` still works. It isn't allowed, and a reviewer has to look for it.
+
+Claude Code, Codex and omp run [`script/lint-changed`](../script/lint-changed) by themselves, on the crates that the branch changes: Clippy at the end of a turn, Clippy and the check for long files (which needs `pipx`) before `git push`. A linter that isn't installed or needs more than two minutes, because nothing is built yet, is left to the pull request, and a note says so. Codex asks once whether you trust the hooks of the project: open `/hooks` and allow them.
+
+Pull requests check every file on Ubuntu, also the code that is only compiled on macOS: the job "Clippy for macOS" runs [`script/clippy-for-macos`](../script/clippy-for-macos), which compiles the C libraries for a Mac with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild). It links nothing and doesn't compile the Metal shaders. Dylint only sees the code that is compiled on Linux. On a Mac, `bash script/clippy` runs Clippy.
+
 `bash script/clippy` runs Clippy and, if `cargo-dylint` and `dylint-link` are installed, the project's [own lints](../tooling/lints/README.md).
 
 ## Compare the windows with the design
@@ -88,20 +109,37 @@ exec bash script/check-static
 
 | Workflow                                                  | When it runs                                                       | What it does                                                                                                            |
 | --------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
-| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, a compile check, Clippy, custom lints, a security audit, performance and memory checks, and the tests of the affected crates, all on Ubuntu |
-| [`mutants.yml`](../.github/workflows/mutants.yml)         | On pull requests that change Rust code                             | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
+| [`checks.yml`](../.github/workflows/checks.yml)           | On every pull request, or by hand                                  | Formatting, unused dependencies, a security audit when the locked versions changed, a compile check of the app, Clippy for Linux and macOS, custom lints, and the tests of the affected crates, all on Ubuntu. For a draft only the formatting, the dependencies and the tests of the crates it edits |
+| [`performance.yml`](../.github/workflows/performance.yml) | On every pull request outside a draft, or by hand                  | Measures the speed, memory and redraws of the app, separately from the checks |
+| [`mutants.yml`](../.github/workflows/mutants.yml)         | After the checks of a pull request that changes Rust code passed   | Reports [which changed lines the tests don't check](#find-weak-tests)                                                   |
+| [`audit.yml`](../.github/workflows/audit.yml)             | Every day on `main`, or by hand                                    | Looks for new security advisories about the dependencies that are already in use |
+| [`coverage.yml`](../.github/workflows/coverage.yml)       | Every Sunday on `main`, or by hand                                 | Reports [where tests are missing the most](#find-code-without-tests)                                                    |
 | [`build-macos.yml`](../.github/workflows/build-macos.yml) | By hand                                                            | The macOS tests, the app, and a test of that app, on one Mac runner                                                     |
 | [`measure-main.yml`](../.github/workflows/measure-main.yml) | On every push to `main` | Measures the speed of `main`, for pull requests to compare with |
-| [`warm-cache.yml`](../.github/workflows/warm-cache.yml)   | Twice a week, and when dependencies or toolchains change on `main` | Fills the build caches that pull requests use                                                                           |
+| [`warm-cache.yml`](../.github/workflows/warm-cache.yml)   | After every merge that changes code, and twice a week from scratch | Builds `main` and keeps the result, so that pull requests only compile what they change |
 
 Pushes to `main` and to branches without a pull request are not checked.
 
-[`script/ci-plan`](../script/ci-plan) decides what a pull request has to run and splits the tests into at most 5 parallel jobs. A check is skipped when nothing it depends on differs from `main`, or when it already passed for the same code earlier in the same pull request:
+[`script/ci-plan`](../script/ci-plan) decides what a pull request has to run and splits the tests into at most 9 parallel jobs, or 5 while another full run works or waits. A check is skipped when nothing it depends on differs from `main`, or when it already passed for the same code earlier in the same pull request:
 
 - A change to a crate runs its tests and those of the crates built on it. A change that is only in tests runs just that crate.
+- A draft leaves out the crates that are only built on the edited ones, and every check except formatting and dependencies. They run once the pull request is marked as ready, even without a new commit. Turning it back into a draft cancels them.
 - After a failure, the next push repeats what failed and what the push changed.
 - A new version number, or one updated dependency, only affects the crates that use it.
 - Changes to the checks themselves, to the toolchain or to build profiles run everything. So does starting the workflow by hand.
+
+At most three full runs work at the same time. Others wait for their turn in the order they came, without taking a runner. A new push goes to the end of the queue. Drafts, and pull requests that change nothing the larger checks depend on, don't wait. Closing a pull request, or turning it back into a draft, cancels its run. The number of runs and of parallel test jobs is in one line of `script/ci-plan`, at `FULL_RUN_SLOTS`. The jobs themselves are in [`run-checks.yml`](../.github/workflows/run-checks.yml).
+
+### Why a pull request compiles only what it changes
+
+Every job starts on an empty machine. Without help, each of them would compile all crates of Flint again: the tests once for every machine, Clippy, our own lints and the performance checks. Instead, `warm-cache.yml` builds `main` after every merge and saves the `target` folder. A job of a pull request restores the newest one.
+
+Cargo compiles a crate again when one of its files is newer than the last build, and in a fresh checkout every file is new. So [`script/ci-source-times`](../script/ci-source-times) remembers the time of every file and folder together with the build, and gives it back to those that have the same content in the pull request. Everything else counts as changed. `cargo-hold` and `timelord`, which do the same, leave out folders. Then `proto`, whose build script watches a folder, and every crate built on it were compiled again each time.
+
+- The programs of the tests aren't saved, because they take several gigabytes. Each job links those it runs.
+- The build settings for these jobs are in [`cargo-config.toml`](../.github/actions/setup-rust/cargo-config.toml).
+- After a change of the toolchain or of these settings nothing can be reused until `warm-cache.yml` has finished once on `main`. Until then the jobs take about half an hour.
+- To build from scratch by hand: Actions → Build main for pull requests → Run workflow, with "start-fresh".
 
 Tests that need macOS are listed in the `macos` profile of [`.config/nextest.toml`](../.config/nextest.toml). They run with the macOS build, not on pull requests.
 
@@ -115,7 +153,11 @@ Pull requests open, edit and scroll large files and large diffs, and stream, edi
 - one of them draws the window more or less often than the numbers in [`tests/frames.rs`](../crates/performance_checks/tests/frames.rs) say;
 - opening and closing an editor or an agent session again and again keeps more and more memory.
 
-These checks are steps of the job "Memory and performance". The numbers of the base branch usually come from the pull request that was merged last, or else from the run of `measure-main.yml` after the merge. They are measured again when there are none for the same code, scenarios, build settings, libraries and processor features. Both versions run the scenarios of the pull request, unless those don't compile on the base branch; then a warning says so.
+The `Performance` workflow builds its programs once in the job "Build the programs". The jobs "Performance (editor)" and "Performance (agents_and_window)" run the two groups of scenarios and compare them with the base branch. "Memory and redraws" runs the memory check and the frame check. Each measuring job downloads the programs. A measuring job sets up Rust only when it has to build the missing base branch.
+
+The numbers of the base branch usually come from the pull request that was merged last, or else from the run of `measure-main.yml` after the merge. When several pull requests are merged in a row, `main` is measured for the one being measured and then for the newest only. A pull request looks for numbers of its base in the background while it measures the branch. It waits for numbers that are being measured right now, for a limited time. It builds the base branch itself only when there are none. Both versions run the scenarios of the pull request, unless those don't compile on the base branch; then a warning says so.
+
+A measurement that passed in the same pull request for the same inputs is skipped, per job. A changed base repeats the comparison. Starting the workflow by hand measures everything. Merging does not wait for the performance workflow. A red "Performance result" blocks the merge. If a merge makes the result red, fix it in the next pull request.
 
 Instructions are counted with [Gungraun](https://gungraun.github.io/gungraun/) and Valgrind instead of measuring time, because the speed of the CI machines varies. Work on other threads, waiting and the graphics card are not counted. The numbers of each scenario are in the summary of the job, and every scenario that got slower has its own error. When a change is slower on purpose, say why in the pull request.
 
@@ -143,7 +185,9 @@ GPUI_LEAK_DETECTION=1 LEAK_BACKTRACE=1 bash script/local-ci-tests -p <crate> <te
 
 "Mutants" breaks the lines that a pull request changes in small ways, one at a time: it turns `<` into `<=`, removes a `!`, or lets a function return an empty value. Then it runs the tests. If they still pass, nothing checks that line, and the change "survived". The work is done by [cargo-mutants](https://mutants.rs).
 
-It is a report, not a requirement. A survivor doesn't fail the pull request, and merging doesn't have to wait for it. A red job means that the tool itself didn't work or that the tests fail without any change.
+It is a report, not a requirement. A survivor doesn't fail the pull request, and merging doesn't have to wait for it. A red job means that the tool itself didn't work or that the tests fail without any change; the annotation of the job says which of the two. The tests have the same time limits as in the checks.
+
+It starts when the checks of the latest commit of a pull request have passed, and its runs are listed under Actions → Mutants for the branch of the pull request, not among the checks of the pull request. A commit that was replaced in the meantime is skipped. Pull requests from forks are not tested.
 
 The report is in the summary of the run, under "Mutants report":
 
@@ -165,6 +209,25 @@ script/ci-mutants local <crate> --file 'crates/<crate>/src/<file>.rs' --limit 20
 ```
 
 The first form takes the lines that differ from `origin/main`, the second a whole file. Both work in a temporary copy, so you can go on editing. A small crate needs some seconds for each change, a large one a minute or more.
+
+### Find code without tests
+
+"Coverage" runs all tests once a week with [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) and records which lines they run. The summary of the run has:
+
+- the functions that are the most dangerous to change. [cargo-crap](https://github.com/minikin/cargo-crap) scores them: the more branches a function has and the fewer of its lines run, the higher it is. The last column has the lines that never run;
+- the files that change the most, from [hotspots](https://github.com/Stephen-Collins-tech/hotspots). A function on the first list in one of these files is the best place to start;
+- how many functions of each crate the tests on Linux don't compile, almost always because they are only for macOS. Nothing is known about their tests.
+
+To get the list for one crate from the newest report of `main`:
+
+```sh
+cargo install --locked cargo-crap
+script/weak-spots <crate>
+```
+
+Code for tests and for other systems is left out in [`.cargo-crap.toml`](../.cargo-crap.toml).
+
+A line that runs isn't always checked, which is what [mutants](#find-weak-tests) are for. To measure again, start the workflow under Actions → Coverage → Run workflow.
 
 ### Check the tests of a crate
 

@@ -1,9 +1,13 @@
 import contextlib
 import io
 import json
+import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from script_loader import load_script
 
@@ -202,9 +206,20 @@ class ResultTest(unittest.TestCase):
 
     def test_what_was_not_tested_is_said(self):
         survived = self.mutants[0].name
-        text = self.report({"outcomes": {survived: "missed"}, "problems": ["it broke"]})
+        problem = {"kind": "tool", "message": "it broke"}
+        text = self.report({"outcomes": {survived: "missed"}, "problems": [problem]})
         self.assertIn("it broke", text)
         self.assertIn("**1** were planned but not reached", text)
+
+    def test_a_failing_baseline_is_told_apart_from_a_broken_tool(self):
+        failing = {"kind": "baseline", "message": "tests of engine fail"}
+        text = self.report({"outcomes": {}, "problems": [failing]})
+        self.assertIn("fail without any mutation", text)
+        self.assertNotIn("tool failed", text)
+        broken = {"kind": "tool", "message": "cargo-mutants ended with 1"}
+        text = self.report({"outcomes": {}, "problems": [broken]})
+        self.assertIn("tool failed", text)
+        self.assertNotIn("fail without any mutation", text)
 
     def test_the_only_result_can_be_without_a_folder(self):
         result = {"outcomes": {self.mutants[0].name: "caught"}, "problems": []}
@@ -254,6 +269,259 @@ class ResultTest(unittest.TestCase):
             ci_mutants.diff_of_lines({"a.rs": text}, {"a.rs": {5, 2, 3}}),
             "--- a/a.rs\n+++ b/a.rs\n@@ -1,0 +2,2 @@\n+two\n+three\n@@ -2,0 +5,1 @@\n+five\n",
         )
+
+
+class BaselineTest(unittest.TestCase):
+    def test_tests_get_the_time_limits_of_the_checks(self):
+        script = "import os, sys; sys.exit(os.environ.get('NEXTEST_PROFILE') != 'ci')"
+        self.assertEqual(ci_mutants.run_until([sys.executable, "-c", script], Path.cwd(), None), 0)
+
+    def test_failing_tests_and_builds_are_the_baseline(self):
+        for exit_code in (100, 101):
+            with self.subTest(exit_code):
+                self.assertEqual(ci_mutants.baseline_problem(["engine"], exit_code).kind, "baseline")
+
+    def test_any_other_end_is_the_tool(self):
+        for exit_code in (1, 96, -9):
+            with self.subTest(exit_code):
+                self.assertEqual(ci_mutants.baseline_problem(["engine"], exit_code).kind, "tool")
+
+
+class GateTest(unittest.TestCase):
+    """Only a green full run of the current commit starts mutation testing."""
+
+    def run_of_checks(self, **changes):
+        run = {
+            "id": 7,
+            "run_attempt": 1,
+            "conclusion": "success",
+            "event": "pull_request",
+            "head_sha": "abc",
+            "head_branch": "feature",
+            "head_repository": {"full_name": "owner/name"},
+            "repository": {"full_name": "owner/name", "default_branch": "main"},
+        }
+        return {**run, **changes}
+
+    def reason(self, run=None, head="abc", files=("crates/engine/src/engine.rs",), **changes):
+        run = run or self.run_of_checks()
+        state = {
+            "jobs": [{"name": "Checks result", "conclusion": "success"}],
+            "newest": {"id": 7, "run_attempt": 1},
+            "pull": {"state": "open", "draft": False, "merged_at": None},
+            **changes,
+        }
+        return ci_mutants.skip_reason(
+            run, head, list(files), state["jobs"], state["newest"], state["pull"]
+        )
+
+    def test_a_green_run_of_the_latest_commit_starts(self):
+        self.assertIsNone(self.reason())
+
+    def test_a_run_that_did_not_pass_does_not_start(self):
+        for conclusion in ("failure", "cancelled", "timed_out", "skipped", None):
+            with self.subTest(conclusion):
+                self.assertIsNotNone(self.reason(self.run_of_checks(conclusion=conclusion)))
+
+    def test_only_runs_of_pull_requests_start(self):
+        self.assertIsNotNone(self.reason(self.run_of_checks(event="workflow_dispatch")))
+
+    def test_only_a_full_run_starts(self):
+        for jobs in (
+            [{"name": "Draft checks result", "conclusion": "success"}],
+            [{"name": "Checks result", "conclusion": "skipped"}],
+            [{"name": "Plan", "conclusion": "success"}],
+            [],
+        ):
+            with self.subTest(jobs):
+                self.assertIsNotNone(self.reason(jobs=jobs))
+
+    def test_a_run_that_a_newer_one_or_attempt_replaced_does_not_start(self):
+        self.assertIsNotNone(self.reason(newest={"id": 8, "run_attempt": 1}))
+        self.assertIsNotNone(self.reason(newest={"id": 7, "run_attempt": 2}))
+        self.assertIsNotNone(self.reason(newest=None))
+
+    def test_a_draft_or_abandoned_pull_request_does_not_start(self):
+        for pull in (
+            {"state": "open", "draft": True, "merged_at": None},
+            {"state": "closed", "draft": False, "merged_at": None},
+            None,
+        ):
+            with self.subTest(pull):
+                self.assertIsNotNone(self.reason(pull=pull))
+        merged = {"state": "closed", "draft": False, "merged_at": "2026-01-01T00:00:00Z"}
+        self.assertIsNone(self.reason(pull=merged))
+
+    def test_a_replaced_or_deleted_commit_does_not_start(self):
+        self.assertIsNotNone(self.reason(head="def"))
+        self.assertIsNotNone(self.reason(head=None))
+
+    def test_code_from_a_fork_is_never_run(self):
+        fork = {"full_name": "someone/name"}
+        self.assertIsNotNone(self.reason(self.run_of_checks(head_repository=fork)))
+        self.assertIsNotNone(self.reason(self.run_of_checks(head_repository=None)))
+
+    def test_the_default_branch_is_never_tested(self):
+        self.assertIsNotNone(self.reason(self.run_of_checks(head_branch="main")))
+
+    def test_a_change_without_rust_code_does_not_start(self):
+        self.assertIsNotNone(self.reason(files=("docs/development.md",)))
+        self.assertIsNone(self.reason(files=("script/ci-mutants",)))
+
+
+def checks_run(sha="abc", branch="feature", run_id=7, **changes):
+    short = {"full_name": "owner/name"}
+    run = {
+        "id": run_id,
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "success",
+        "event": "pull_request",
+        "head_sha": sha,
+        "head_branch": branch,
+        "head_repository": short,
+        "repository": short,
+    }
+    return {**run, **changes}
+
+
+def pull_request(sha="abc", branch="feature"):
+    return {
+        "state": "open",
+        "draft": False,
+        "merged_at": None,
+        "head": {"sha": sha, "ref": branch, "repo": {"full_name": "owner/name"}},
+        "base": {"sha": "base", "ref": "main"},
+    }
+
+
+class SweepTest(unittest.TestCase):
+    """What the job that follows a run of the checks starts and cancels."""
+
+    def setUp(self):
+        self.heads = {"feature": "abc"}
+        self.pulls = [pull_request()]
+        self.checks = [checks_run()]
+        self.mutants = []
+        self.dispatched = []
+        # Branches whose workflow file is from before "workflow_dispatch".
+        self.outdated = set()
+
+    def dispatch(self, repository, branch, commit, base):
+        if branch in self.outdated:
+            return False
+        self.dispatched.append(f"inputs[commit]={commit}")
+        return True
+
+    def answer(self, path):
+        query = dict(re.findall(r"[?&](\w+)=([^&]+)", path))
+        if "matching-refs" in path:
+            branch = path.split("heads/")[1]
+            head = self.heads.get(branch)
+            return [{"ref": f"refs/heads/{branch}", "object": {"sha": head}}] if head else []
+        if "/commits/" in path:
+            return [pull for pull in self.pulls if pull["head"]["sha"] == path.split("/")[-2]]
+        if "/compare/" in path:
+            return {"files": [{"filename": "a.rs"}], "merge_base_commit": {"sha": "base"}}
+        if "/jobs" in path:
+            return {"jobs": [{"name": "Checks result", "conclusion": "success"}]}
+        if "/pulls?" in path:
+            return self.pulls
+        runs = self.mutants if "mutants.yml" in path else self.checks
+        for key in ("status", "head_sha"):
+            if key in query:
+                runs = [run for run in runs if run[key] == query[key]]
+        return {"workflow_runs": runs}
+
+    def sweep(self, run):
+        """What was posted to GitHub after `run`, as the event sends it."""
+        event = {
+            "workflow_run": run,
+            # "workflow_run.repository" is a short form, which doesn't name the default branch.
+            "repository": {"full_name": "owner/name", "default_branch": "main"},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "event.json"
+            path.write_text(json.dumps(event))
+            with mock.patch.object(ci_mutants, "github", self.answer):
+                with mock.patch.object(ci_mutants.ci_plan, "command_output") as command:
+                    with mock.patch.object(ci_mutants, "cancel") as cancel:
+                        with mock.patch.object(ci_mutants, "dispatch", self.dispatch):
+                            with contextlib.redirect_stderr(io.StringIO()):
+                                ci_mutants.gate(path)
+        command.assert_not_called()
+        cancelled = [f"cancel {call.args[1]}" for call in cancel.call_args_list]
+        return cancelled + self.dispatched
+
+    def failed_elsewhere(self):
+        return checks_run("zzz", "other", 9, conclusion="failure")
+
+    def test_the_commit_of_the_event_is_started_once(self):
+        posted = self.sweep(self.checks[0])
+        self.assertEqual(len(posted), 1)
+        self.assertIn("inputs[commit]=abc", posted[0])
+
+    def test_a_commit_that_waited_starts_after_another_run_ends(self):
+        self.assertIn("inputs[commit]=abc", self.sweep(self.failed_elsewhere())[0])
+
+    def test_a_branch_that_cannot_be_started_does_not_stop_the_others(self):
+        self.heads["old"] = "o"
+        self.pulls.insert(0, pull_request("o", "old"))
+        self.checks.insert(0, checks_run("o", "old", 8))
+        self.outdated = {"old"}
+        self.assertEqual(self.sweep(self.failed_elsewhere()), ["inputs[commit]=abc"])
+
+    def test_nothing_starts_while_two_pull_requests_are_checked(self):
+        self.checks += [
+            checks_run("d", "d", 10, status="queued", conclusion=None),
+            checks_run("e", "e", 11, status="in_progress", conclusion=None),
+        ]
+        self.assertEqual(self.sweep(self.checks[0]), [])
+
+    def test_a_commit_is_not_started_again(self):
+        self.mutants = [checks_run(event="workflow_dispatch", conclusion="failure")]
+        self.assertEqual(self.sweep(self.checks[0]), [])
+
+    def test_the_run_of_a_replaced_commit_is_cancelled(self):
+        self.mutants = [
+            checks_run("old", run_id=20, status="in_progress", conclusion=None),
+            checks_run("abc", run_id=21, status="queued", conclusion=None),
+        ]
+        posted = self.sweep(checks_run(status="requested", conclusion=None))
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0], "cancel 20")
+
+
+class CancelTest(unittest.TestCase):
+    def cancel(self, exit_code, error):
+        completed = subprocess.CompletedProcess([], exit_code, b"", error)
+        with mock.patch.object(ci_mutants.subprocess, "run", return_value=completed):
+            with contextlib.redirect_stderr(io.StringIO()):
+                ci_mutants.cancel("owner/name", 20)
+
+    def test_a_run_that_has_just_finished_needs_no_cancelling(self):
+        self.cancel(1, b"gh: Cannot cancel a workflow run that is completed. (HTTP 409)")
+
+    def test_any_other_refusal_fails_the_job(self):
+        with self.assertRaises(SystemExit):
+            self.cancel(1, b"gh: Resource not accessible by integration (HTTP 403)")
+
+
+class DispatchTest(unittest.TestCase):
+    def dispatch(self, exit_code, error):
+        completed = subprocess.CompletedProcess([], exit_code, b"", error)
+        with mock.patch.object(ci_mutants.subprocess, "run", return_value=completed):
+            with contextlib.redirect_stderr(io.StringIO()):
+                return ci_mutants.dispatch("owner/name", "old", "abc", "base")
+
+    def test_an_outdated_workflow_file_is_passed_over(self):
+        error = b"gh: Workflow does not have 'workflow_dispatch' trigger (HTTP 422)"
+        self.assertFalse(self.dispatch(1, error))
+        self.assertTrue(self.dispatch(0, b""))
+
+    def test_any_other_refusal_fails_the_job(self):
+        with self.assertRaises(SystemExit):
+            self.dispatch(1, b"gh: Unexpected inputs provided (HTTP 422)")
 
 
 if __name__ == "__main__":

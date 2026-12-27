@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1160 lines")
+)]
 use agent_client_protocol_schema::v1::ToolKind;
 use serde_json::Value;
 

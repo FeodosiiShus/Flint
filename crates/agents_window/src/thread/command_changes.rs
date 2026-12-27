@@ -4,6 +4,10 @@
 //! reports then, and those it reported at the start, which a command may have taken back. What
 //! the user changes in the meantime can't be told apart, so it counts too. Submodules and
 //! repositories inside a checkout are checkouts of their own.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1014 lines")
+)]
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},

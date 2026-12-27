@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2157 lines")
+)]
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use collections::HashSet;

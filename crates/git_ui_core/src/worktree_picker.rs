@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3395 lines")
+)]
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1259,6 +1263,7 @@ impl PickerDelegate for WorktreePickerDelegate {
 
     fn dismissed(&mut self, _window: &mut Window, _cx: &mut Context<Picker<Self>>) {}
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_match(
         &self,
         ix: usize,

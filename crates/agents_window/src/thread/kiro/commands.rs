@@ -5,6 +5,10 @@
 //! policies, powers, memories, workflows and background jobs.
 //! Each follows what Kiro's own terminal client (`tui.js`) does over the V3
 //! engine; where the terminal runs `kiro-cli` itself, so does Flint.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2980 lines")
+)]
 
 use std::{
     path::{Path, PathBuf},
@@ -2389,6 +2393,7 @@ impl AgentThread {
 
     /// `/memories [list | show <id> | add <title>: <content> | edit <id>
     /// <content> | delete <id> | import <file> | export <file>]`.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(super) fn run_kiro_memories(&mut self, args: &str, cx: &mut Context<Self>) {
         let (subcommand, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
         let rest = rest.trim().to_string();

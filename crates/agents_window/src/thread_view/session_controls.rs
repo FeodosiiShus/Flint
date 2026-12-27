@@ -2,6 +2,10 @@
 //! prompt: `/resume` and `/clear` as a list of the sessions the agent stored
 //! for this folder with a fresh conversation on top, Shift+Tab through the
 //! modes, and signing in.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1021 lines")
+)]
 
 use std::sync::Arc;
 

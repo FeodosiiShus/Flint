@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2096 lines")
+)]
 use crate::Workspace;
 use crate::focus_follows_mouse::FocusFollowsMouse as _;
 use crate::persistence::model::DockData;
@@ -759,6 +763,7 @@ impl Dock {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(crate) fn add_panel<T: Panel>(
         &mut self,
         panel: Entity<T>,
@@ -1509,6 +1514,7 @@ impl Dock {
 }
 
 impl Render for Dock {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dispatch_context = Self::dispatch_context();
         self.resize_dragged &= cx.has_active_drag();

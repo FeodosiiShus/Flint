@@ -136,6 +136,7 @@ impl<T> UniformListDecoration for StickyItems<T>
 where
     T: StickyCandidate + Clone + 'static,
 {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn compute(
         &self,
         visible_range: Range<usize>,

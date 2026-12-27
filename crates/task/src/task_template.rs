@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1141 lines")
+)]
 use anyhow::{Context as _, bail};
 use collections::{HashMap, HashSet};
 use schemars::JsonSchema;
@@ -597,6 +601,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn test_template_variables_resolution() {
         let custom_variable_1 = VariableName::Custom(Cow::Borrowed("custom_variable_1"));
         let custom_variable_2 = VariableName::Custom(Cow::Borrowed("custom_variable_2"));

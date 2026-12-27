@@ -1,6 +1,12 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
 // Flint ships for macOS only; this renderer serves the Linux build used in
 // development containers.
 #![cfg(target_os = "linux")]
+mod app_fonts;
 mod backdrop_blur;
 mod cosmic_text_system;
 mod wgpu_atlas;

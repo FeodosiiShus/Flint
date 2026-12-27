@@ -1,3 +1,9 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
 pub mod adapters;
 pub mod client;
 pub mod debugger_settings;

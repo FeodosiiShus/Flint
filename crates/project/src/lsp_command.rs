@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 5904 lines")
+)]
 pub mod signature_help;
 
 use crate::{
@@ -4847,6 +4851,7 @@ impl GetDocumentDiagnostics {
             .collect()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn deserialize_lsp_diagnostic(diagnostic: proto::LspDiagnostic) -> Result<lsp::Diagnostic> {
         let start = diagnostic.start.context("invalid start range")?;
         let end = diagnostic.end.context("invalid end range")?;

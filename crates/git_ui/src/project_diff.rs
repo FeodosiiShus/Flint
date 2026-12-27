@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2485 lines")
+)]
 use crate::{
     branch_diff::BranchDiff, diff_multibuffer::DiffMultibuffer, git_panel::GitPanelAddon,
     staged_diff::StagedDiff, unstaged_diff::UnstagedDiff,
@@ -1287,6 +1291,7 @@ mod tests {
     }
 
     #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     async fn test_project_diff_actions_filter_mixed_staged_and_unstaged_hunks(
         cx: &mut TestAppContext,
     ) {

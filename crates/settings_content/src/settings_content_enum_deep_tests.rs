@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2552 lines")
+)]
 use crate::*;
 use serde_json::json;
 

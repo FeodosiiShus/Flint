@@ -1,6 +1,6 @@
 use super::Button;
 use crate::prelude::*;
-use crate::{KeybindingPosition, LabelSize, ToolbarWidgetColors};
+use crate::{HOVER_FILL_OPACITY, KeybindingPosition, LabelSize, OPEN_FILL_OPACITY, light_fill};
 use gpui::{
     Context, ElementId, Hsla, Modifiers, Render, SharedString, TestAppContext, VisualTestContext,
 };
@@ -219,19 +219,105 @@ fn hover_fill(cx: &mut VisualTestContext, selector: &'static str) -> Option<Hsla
     })
 }
 
-#[gpui::test]
-fn ghost_button_hovers_with_the_glass_fill_only_on_glass(cx: &mut TestAppContext) {
+fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let settings_store = settings::SettingsStore::test(cx);
         cx.set_global(settings_store);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
     });
+}
+
+#[gpui::test]
+fn a_button_has_the_same_light_fill_under_the_mouse_on_glass_and_off_it(cx: &mut TestAppContext) {
+    init(cx);
     let (_, cx) = cx.add_window_view(|_, _| GhostButtons);
-    let glass_hover = cx.update(|_, cx| ToolbarWidgetColors::on_frame(cx).hover);
-    let theme_hover = cx.update(|_, cx| cx.theme().colors().ghost_element_hover);
-    assert_ne!(glass_hover, theme_hover);
-    assert_eq!(hover_fill(cx, "ghost-on-glass"), Some(glass_hover));
-    assert_eq!(hover_fill(cx, "ghost-on-theme"), Some(theme_hover));
+    let fill = cx.update(|_, cx| light_fill(HOVER_FILL_OPACITY, cx));
+    assert_eq!(hover_fill(cx, "ghost-on-glass"), Some(fill));
+    assert_eq!(hover_fill(cx, "ghost-on-theme"), Some(fill));
+}
+
+struct EveryStyle;
+
+const STYLES: [ButtonStyle; 4] = [
+    ButtonStyle::Primary,
+    ButtonStyle::Secondary,
+    ButtonStyle::Danger,
+    ButtonStyle::Ghost,
+];
+
+impl Render for EveryStyle {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        h_flex().children(STYLES.map(|style| {
+            div()
+                .debug_selector(move || format!("BUTTON-{style:?}"))
+                .child(
+                    Button::new(SharedString::from(format!("{style:?}")), "Save")
+                        .style(style)
+                        .size(ButtonSize::Medium)
+                        .tab_index(0isize)
+                        .on_click(|_, _, _| {}),
+                )
+        }))
+    }
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui::test]
+fn no_state_of_a_button_changes_its_size_or_moves_its_neighbours(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| EveryStyle);
+    let at_rest = cx.debug_bounds_with_prefix("BUTTON-");
+    assert_eq!(at_rest.len(), STYLES.len());
+    for (name, bounds) in &at_rest {
+        cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+        draw(cx);
+        assert_eq!(
+            cx.debug_bounds_with_prefix("BUTTON-"),
+            at_rest,
+            "{name}, mouse"
+        );
+        cx.simulate_mouse_down(bounds.center(), gpui::MouseButton::Left, Modifiers::none());
+        draw(cx);
+        assert_eq!(
+            cx.debug_bounds_with_prefix("BUTTON-"),
+            at_rest,
+            "{name}, pressed"
+        );
+        cx.simulate_mouse_up(bounds.center(), gpui::MouseButton::Left, Modifiers::none());
+        cx.simulate_keystrokes("f12");
+        cx.update(|window, cx| window.focus_next(cx));
+        draw(cx);
+        assert_eq!(
+            cx.debug_bounds_with_prefix("BUTTON-"),
+            at_rest,
+            "{name}, focus"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_focus_ring_shows_for_the_keyboard_and_not_for_a_click(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, cx) = cx.add_window_view(|_, _| EveryStyle);
+    let rings = |cx: &mut VisualTestContext| {
+        draw(cx);
+        cx.update(|window, _| window.painted_shadows().len())
+    };
+    assert_eq!(rings(cx), 0, "at rest");
+    let first = cx
+        .debug_bounds("BUTTON-Primary")
+        .expect("the button is painted");
+    cx.simulate_click(first.center(), Modifiers::none());
+    assert_eq!(rings(cx), 0, "after a click");
+    cx.simulate_keystrokes("f12");
+    for style in STYLES {
+        cx.update(|window, cx| window.focus_next(cx));
+        assert_eq!(rings(cx), 1, "{style:?} with the keyboard");
+    }
 }
 
 struct FilledButtons;
@@ -239,7 +325,7 @@ struct FilledButtons;
 impl Render for FilledButtons {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .glass_fills([cx.theme().colors().element_background])
+            .glass_fills([light_fill(OPEN_FILL_OPACITY, cx)])
             .debug_selector(|| "filled-on-glass".to_string())
             .child(
                 Button::new("filled", "Filled")
@@ -257,13 +343,9 @@ impl Render for FilledButtons {
 
 #[gpui::test]
 fn filled_button_keeps_its_fill_on_glass_of_the_same_colour(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        let settings_store = settings::SettingsStore::test(cx);
-        cx.set_global(settings_store);
-        theme_settings::init(theme::LoadThemes::JustBase, cx);
-    });
+    init(cx);
     let (_, cx) = cx.add_window_view(|_, _| FilledButtons);
-    let fill = cx.update(|_, cx| cx.theme().colors().element_background);
+    let fill = cx.update(|_, cx| light_fill(OPEN_FILL_OPACITY, cx));
     let bounds = cx
         .debug_bounds("filled-on-glass")
         .expect("the button is painted");

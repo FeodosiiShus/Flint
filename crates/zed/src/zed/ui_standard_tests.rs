@@ -275,6 +275,7 @@ pub(super) fn bounds_of(
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn every_surface_of_the_app_follows_the_ui_standard(cx: &mut TestAppContext) {
     let mut project = open_project(cx).await;
     for (ui_font_size, scale, density) in CONFIGURATIONS {

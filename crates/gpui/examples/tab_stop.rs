@@ -28,7 +28,7 @@ impl Example {
         Self {
             focus_handle,
             items,
-            message: SharedString::from("Press `Tab`, `Shift-Tab` to switch focus."),
+            message: SharedString::new_static("Press `Tab`, `Shift-Tab` to switch focus."),
         }
     }
 
@@ -39,7 +39,7 @@ impl Example {
 
     fn on_tab_prev(&mut self, _: &TabPrev, window: &mut Window, cx: &mut Context<Self>) {
         window.focus_prev(cx);
-        self.message = SharedString::from("You have pressed `Shift-Tab`.");
+        self.message = SharedString::new_static("You have pressed `Shift-Tab`.");
     }
 }
 
@@ -117,7 +117,8 @@ impl Render for Example {
                             .tab_index(4)
                             .child("Button 1")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.message = "You have clicked Button 1.".into();
+                                this.message =
+                                    SharedString::new_static("You have clicked Button 1.");
                                 cx.notify();
                             })),
                     )
@@ -126,7 +127,8 @@ impl Render for Example {
                             .tab_index(5)
                             .child("Button 2")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.message = "You have clicked Button 2.".into();
+                                this.message =
+                                    SharedString::new_static("You have clicked Button 2.");
                                 cx.notify();
                             })),
                     ),
@@ -178,6 +180,7 @@ impl Render for Example {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_example() {
     application().run(|cx: &mut App| {
         cx.bind_keys([

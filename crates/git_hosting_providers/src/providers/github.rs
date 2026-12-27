@@ -18,6 +18,7 @@ use git::{
 
 use crate::{get_host_from_git_remote_url, self_hosted_base_url};
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn pull_request_number_regex() -> &'static Regex {
     static PULL_REQUEST_NUMBER_REGEX: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\(#(\d+)\)$").unwrap());
@@ -98,6 +99,7 @@ impl Github {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn public_instance() -> Self {
         Self::new("GitHub", Url::parse("https://github.com").unwrap())
     }
@@ -207,6 +209,7 @@ impl GitHostingProvider for Github {
         })
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_commit_permalink(
         &self,
         remote: &ParsedGitRemote,
@@ -220,6 +223,7 @@ impl GitHostingProvider for Github {
             .unwrap()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn build_permalink(&self, remote: ParsedGitRemote, params: BuildPermalinkParams) -> Url {
         let ParsedGitRemote { owner, repo } = remote;
         let BuildPermalinkParams {

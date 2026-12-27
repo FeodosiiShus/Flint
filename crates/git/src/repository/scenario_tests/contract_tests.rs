@@ -1210,6 +1210,33 @@ async fn a_file_name_in_decomposed_unicode_is_staged_like_any_other(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn counting_changed_lines_never_locks_the_index(cx: &mut TestAppContext) {
+    let sandbox = Sandbox::new(cx);
+    let main = sandbox.repository();
+    commit_file(&main, "changed.txt", "one\n", "second file");
+    write(&main, "changed.txt", "one\ntwo\n");
+    fs::File::options()
+        .write(true)
+        .open(main.join("file.txt"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+        .unwrap();
+    let index = main.join(".git/index");
+    let before = fs::read(&index).unwrap();
+    let repository = open(&main, cx);
+
+    for kind in [DiffStatType::HeadToWorktree, DiffStatType::IndexToWorktree] {
+        let stat = repository.diff_stat(kind, &[]).await.unwrap();
+        let paths: Vec<_> = stat.entries.iter().map(|(path, _)| path.clone()).collect();
+        assert_eq!(paths, [repo_path("changed.txt")]);
+        assert!(
+            fs::read(&index).unwrap() == before,
+            "the index is rewritten"
+        );
+    }
+}
+
+#[gpui::test]
 async fn every_way_to_stash_ends_where_git_ends(cx: &mut TestAppContext) {
     let sandbox = Sandbox::new(cx);
     let prepare_changes = |name: &str| {

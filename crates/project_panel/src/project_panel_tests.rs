@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 14644 lines")
+)]
 use super::*;
 // use crate::undo::tests::{build_create_operation, build_rename_operation};
 use collections::HashSet;
@@ -616,6 +620,7 @@ async fn test_exclusions_in_visible_list(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_auto_collapse_dir_paths(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -808,6 +813,7 @@ async fn test_auto_collapse_dir_paths(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test(iterations = 30)]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_editing_files(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -2014,6 +2020,7 @@ async fn test_copy_paste_between_different_worktrees(cx: &mut gpui::TestAppConte
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_copy_paste_directory(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -3015,6 +3022,7 @@ async fn test_drop_never_replaces_an_unconfirmed_destination(cx: &mut gpui::Test
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_create_duplicate_items(cx: &mut gpui::TestAppContext) {
     init_test_with_editor(cx);
 
@@ -3220,6 +3228,7 @@ async fn test_create_duplicate_items(cx: &mut gpui::TestAppContext) {
 // when it triggers the lsp store it converts `/src/test/first copy.txt` into an uri
 // but it fails with message `"/src\\test\\first copy.txt" is not parseable as an URI`
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_create_duplicate_items_and_check_history(cx: &mut gpui::TestAppContext) {
     init_test_with_editor(cx);
 
@@ -3613,6 +3622,7 @@ async fn test_rename_item_and_check_history(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_select_git_entry(cx: &mut gpui::TestAppContext) {
     init_test_with_editor(cx);
 
@@ -4126,61 +4136,6 @@ async fn test_select_first_last(cx: &mut gpui::TestAppContext) {
         ],
         "With hide_root=true, first entry should be dir_1, not the hidden root"
     );
-}
-
-#[gpui::test]
-async fn test_screen_readers_can_read_the_rows(cx: &mut gpui::TestAppContext) {
-    init_test_with_editor(cx);
-
-    let fs = FakeFs::new(cx.executor());
-    fs.insert_tree(
-        "/project_root",
-        json!({ "folder": { "inside.rs": "" }, "closed": { "hidden.rs": "" }, "notes.txt": "" }),
-    )
-    .await;
-    let project = Project::test(fs.clone(), ["/project_root".as_ref()], cx).await;
-    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-    let workspace = window
-        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
-        .unwrap();
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    let panel = workspace.update_in(cx, |workspace, window, cx| {
-        let panel = ProjectPanel::new(workspace, window, cx);
-        workspace.add_panel(panel.clone(), window, cx);
-        workspace.open_panel::<ProjectPanel>(window, cx);
-        panel
-    });
-    cx.run_until_parked();
-    toggle_expand_dir(&panel, "project_root/folder", cx);
-    select_path(&panel, "project_root/notes.txt", cx);
-    cx.run_until_parked();
-
-    let rows = cx.update(|window, cx| {
-        window
-            .read_accessibility_tree(cx)
-            .iter()
-            .filter(|node| node.role() == gpui::Role::TreeItem)
-            .map(|node| {
-                (
-                    node.label().unwrap_or_default().to_string(),
-                    node.is_expanded(),
-                    node.is_selected() == Some(true),
-                )
-            })
-            .collect::<Vec<_>>()
-    });
-    for row in [
-        ("closed", Some(false), false),
-        ("folder", Some(true), false),
-        ("inside.rs", None, false),
-        ("notes.txt", None, true),
-    ] {
-        let (name, is_expanded, is_selected) = row;
-        assert!(
-            rows.contains(&(name.to_string(), is_expanded, is_selected)),
-            "{row:?} is not in {rows:?}"
-        );
-    }
 }
 
 #[gpui::test]
@@ -5554,6 +5509,7 @@ async fn test_external_paths_for_dragged_selection_skips_remote_worktrees(
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_multiple_marked_entries(cx: &mut gpui::TestAppContext) {
     init_test_with_editor(cx);
     let fs = FakeFs::new(cx.executor());
@@ -6279,6 +6235,7 @@ async fn test_drag_multiple_entries(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_autoreveal_and_gitignored_files(cx: &mut gpui::TestAppContext) {
     init_test_with_editor(cx);
     cx.update(|cx| {
@@ -6708,6 +6665,7 @@ async fn test_gitignored_and_always_included(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_explicit_reveal(cx: &mut gpui::TestAppContext) {
     init_test_with_editor(cx);
     cx.update(|cx| {
@@ -6987,6 +6945,7 @@ mod multibuffer_wrapper {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_autoreveal_follows_multibuffer_selection(cx: &mut gpui::TestAppContext) {
     use editor::{
         Editor, EditorEvent, EditorMode, MultiBuffer, PathKey, SelectionEffects, ToOffset,
@@ -7567,6 +7526,7 @@ async fn test_select_opened_file_button_is_hidden_while_auto_reveal_is_on(
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_creating_excluded_entries(cx: &mut gpui::TestAppContext) {
     init_test(cx);
     cx.update(|cx| {
@@ -8779,6 +8739,7 @@ pub(crate) fn toggle_expand_dir(
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_expand_all_for_entry(cx: &mut gpui::TestAppContext) {
     init_test_with_editor(cx);
 
@@ -8974,6 +8935,7 @@ async fn test_expand_all_for_entry(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_collapse_all_for_entry(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -10683,6 +10645,7 @@ async fn test_should_highlight_background_for_selection_drag(cx: &mut gpui::Test
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_hide_root(cx: &mut gpui::TestAppContext) {
     init_test(cx);
 
@@ -11937,6 +11900,7 @@ async fn test_ensure_temporary_folding_when_creating_in_different_nested_dirs(
 }
 
 #[gpui::test]
+#[expect(clippy::too_many_lines, reason = "Has to be split")]
 async fn test_preserve_temporary_unfolded_active_index_on_blur_from_context_menu(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -12599,7 +12563,7 @@ pub(crate) fn init_test(cx: &mut TestAppContext) {
     });
 }
 
-fn init_test_with_editor(cx: &mut TestAppContext) {
+pub(crate) fn init_test_with_editor(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let app_state = AppState::test(cx);
         theme_settings::init(theme::LoadThemes::JustBase, cx);

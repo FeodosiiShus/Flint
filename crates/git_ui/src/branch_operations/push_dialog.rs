@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1369 lines")
+)]
 use std::time::Duration;
 
 use db::kvp::KeyValueStore;

@@ -1,6 +1,10 @@
 //! Nothing in the agents window may go away for a frame and come back, or show for a moment what
 //! it neither was nor becomes. Each test makes one input and looks at every frame until the
 //! window is at rest.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1868 lines")
+)]
 
 use std::{
     path::{Path, PathBuf},

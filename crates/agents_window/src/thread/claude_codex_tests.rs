@@ -2,6 +2,10 @@
 //! frames taken from claude-agent-acp and codex-acp: their `initialize` and
 //! `session/new` as the adapters sent them, and turns built from the
 //! adapters' own scenario snapshots.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2523 lines")
+)]
 
 use super::{
     child_sessions::{ChildEntry, ChildState},

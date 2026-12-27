@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1384 lines")
+)]
 use gpui::{
     AnyElement, AnyView, ClickEvent, ElementId, Hsla, IntoElement, KeybindingKeystroke, Keystroke,
     Rgba, Role, Styled, Toggled, Window, black, div, hsla, prelude::*, transparent_black, white,
@@ -545,6 +549,7 @@ impl Switch {
 }
 
 impl RenderOnce for Switch {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let is_on = self.toggle_state == ToggleState::Selected;
         let is_light_theme = is_light(cx);
@@ -1154,6 +1159,7 @@ impl Component for Switch {
         "A switch component that represents binary states like on/off"
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn preview(_window: &mut Window, _cx: &mut App) -> AnyElement {
         v_flex()
             .gap_6()

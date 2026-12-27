@@ -1,3 +1,8 @@
+#![forbid(clippy::excessive_nesting, clippy::let_underscore_must_use)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 4574 lines")
+)]
 use std::{
     cell::RefCell,
     cmp::{self},
@@ -1910,6 +1915,7 @@ impl Item for KeymapEditor {
 }
 
 impl Render for KeymapEditor {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, _window: &mut Window, cx: &mut ui::Context<Self>) -> impl ui::IntoElement {
         if let SearchMode::KeyStroke { exact_match } = self.search_mode {
             let button = IconButton::new("keystrokes-exact-match", IconName::CaseSensitive)
@@ -2448,6 +2454,7 @@ impl Focusable for KeybindingEditorModal {
 }
 
 impl KeybindingEditorModal {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new(
         create: bool,
         editing_keybind: ProcessedBinding,
@@ -2884,6 +2891,7 @@ impl KeybindingEditorModal {
         Ok(())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn is_any_editor_showing_completions(&self, window: &Window, cx: &App) -> bool {
         let is_editor_showing_completions =
             |focus_handle: &FocusHandle, editor_entity: &Entity<Editor>| -> bool {

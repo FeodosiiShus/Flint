@@ -1,9 +1,7 @@
-use super::EditorElement;
-use crate::{DisplayPoint, DisplayRow, EditorMode, EditorSnapshot};
+use super::{EditorElement, redactions::without_redacted};
+use crate::{DisplayPoint, DisplayRow, EditorMode, EditorSnapshot, scroll::ScrollPixelOffset};
 use gpui::{App, Bounds, Pixels, Point, Role, Window, accesskit, point, size};
 use std::ops::Range;
-
-const REDACTED: char = '•';
 
 impl EditorElement {
     /// Shows the editor and its visible lines to assistive technology.
@@ -12,7 +10,8 @@ impl EditorElement {
         snapshot: &EditorSnapshot,
         rows: Range<DisplayRow>,
         redacted_ranges: &[Range<DisplayPoint>],
-        first_line_origin: Point<Pixels>,
+        content_origin: Point<Pixels>,
+        scroll_position: Point<ScrollPixelOffset>,
         line_height: Pixels,
         bounds: Bounds<Pixels>,
         window: &mut Window,
@@ -32,6 +31,8 @@ impl EditorElement {
             };
             (role, label, placeholder, editor.focus_handle.clone())
         });
+        let first_line_top = f64::from(rows.start.0) * f64::from(line_height) - scroll_position.y;
+        let first_line_origin = content_origin + point(Pixels::ZERO, Pixels::from(first_line_top));
         let mut node = accesskit::Node::new(role);
         if let Some(label) = label {
             node.set_label(label);
@@ -61,40 +62,10 @@ impl EditorElement {
     }
 }
 
-/// Replaces what is blacked out on the screen, such as the values in a private file.
-fn without_redacted(
-    line: String,
-    row: DisplayRow,
-    redacted_ranges: &[Range<DisplayPoint>],
-) -> String {
-    let is_redacted = |column: usize| {
-        redacted_ranges.iter().any(|range| {
-            let point = DisplayPoint::new(row, column as u32);
-            range.start <= point && point < range.end
-        })
-    };
-    if redacted_ranges
-        .iter()
-        .all(|range| row < range.start.row() || range.end.row() < row)
-    {
-        return line;
-    }
-    line.char_indices()
-        .map(|(column, character)| {
-            if is_redacted(column) {
-                REDACTED
-            } else {
-                character
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use super::without_redacted;
     use crate::{
-        DisplayPoint, DisplayRow, Editor,
+        Editor,
         editor_tests::{init_test, update_test_editor_settings},
     };
     use gpui::{Focusable as _, Role, TestAppContext};
@@ -103,17 +74,6 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
     use util::path;
-
-    #[test]
-    fn redacted_values_are_replaced() {
-        let point = |row, column| DisplayPoint::new(DisplayRow(row), column);
-        let ranges = [point(1, 4)..point(1, 11), point(2, 5)..point(3, 2)];
-        let redact = |line: &str, row| without_redacted(line.into(), DisplayRow(row), &ranges);
-        assert_eq!(redact("KEY=secret", 0), "KEY=secret");
-        assert_eq!(redact("KEY=sécret # note", 1), "KEY=•••••• # note");
-        assert_eq!(redact("PEM=\"begin", 2), "PEM=\"•••••");
-        assert_eq!(redact("ab\"", 3), "••\"");
-    }
 
     #[gpui::test]
     fn screen_readers_can_read_a_field_and_its_text(cx: &mut TestAppContext) {

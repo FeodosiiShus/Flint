@@ -83,6 +83,8 @@ impl QuickActionBar {
 }
 
 impl Render for QuickActionBar {
+    #[expect(clippy::excessive_nesting, reason = "Has to be split")]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(editor) = self.active_editor() else {
             return div().id("empty quick action bar");

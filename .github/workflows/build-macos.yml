@@ -110,11 +110,21 @@ jobs:
         if: steps.setup.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: script/delete-old-caches macos
+        run: script/delete-old-caches v0-rust-macos-
 
       - name: Show disk usage
         if: always()
         run: df -h /
+
+      # Saving the cache, which follows the steps, has failed with "target: file changed as we
+      # read it". Names only, as the log is public and arguments can hold secrets.
+      - name: Show what could still write into target
+        if: always() && github.ref == 'refs/heads/main'
+        run: |
+          echo "Processes with a file open in target:"
+          lsof -n 2>/dev/null | grep -F "${GITHUB_WORKSPACE}/target" | awk '{print $1, $2, $NF}' | head -50 || true
+          echo "Running processes by processor time:"
+          ps -axr -o pid=,ppid=,pcpu=,etime=,comm= | head -30 || true
 
   release:
     name: Publish release

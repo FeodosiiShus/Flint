@@ -127,6 +127,7 @@ impl PathList {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn serialize(&self) -> SerializedPathList {
         use std::fmt::Write as _;
 

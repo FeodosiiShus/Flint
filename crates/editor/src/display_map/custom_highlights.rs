@@ -80,6 +80,7 @@ impl<'a> CustomHighlightsChunks<'a> {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn create_highlight_endpoints(
     range: &Range<MultiBufferOffset>,
     text_highlights: Option<&TextHighlights>,

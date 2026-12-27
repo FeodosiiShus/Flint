@@ -102,6 +102,7 @@ use crate::*;
 
 pub(crate) mod debug;
 mod journal;
+mod requests;
 
 pub(crate) use self::journal::{JournalEntry, scaled_rect};
 

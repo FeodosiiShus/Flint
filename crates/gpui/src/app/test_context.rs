@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2090 lines")
+)]
 use crate::{
     Action, AnyView, AnyWindowHandle, App, AppCell, AppContext, AssetSource, AsyncApp,
     AvailableSpace, BackgroundExecutor, BorrowAppContext, Bounds, Capslock, ClipboardItem,
@@ -313,6 +317,7 @@ impl TestAppContext {
 
     /// Adds a new window. The Window will always be backed by a `TestWindow` which
     /// can be retrieved with `self.test_window(handle)`
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn add_window<F, V>(&mut self, build_window: F) -> WindowHandle<V>
     where
         F: FnOnce(&mut Window, &mut Context<V>) -> V,
@@ -336,6 +341,7 @@ impl TestAppContext {
     ///
     /// Unlike `add_window` which uses maximized bounds, this allows controlling
     /// the window dimensions, which is important for layout-sensitive tests.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn open_window<F, V>(
         &mut self,
         window_size: Size<Pixels>,
@@ -360,6 +366,7 @@ impl TestAppContext {
     }
 
     /// Adds a new window with no content.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn add_empty_window(&mut self) -> &mut VisualTestContext {
         let mut cx = self.app.borrow_mut();
         let bounds = Bounds::maximized(None, &cx);
@@ -381,6 +388,7 @@ impl TestAppContext {
     /// Adds a new window, and returns its root view and a `VisualTestContext` which can be used
     /// as a `Window` and `App` for the rest of the test. Typically you would shadow this context with
     /// the returned one. `let (view, cx) = cx.add_window_view(...);`
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn add_window_view<F, V>(
         &mut self,
         build_root_view: F,
@@ -655,6 +663,7 @@ impl TestAppContext {
     }
 
     /// Simulate dispatching an action to the currently focused node in the window.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn dispatch_action<A>(&mut self, window: AnyWindowHandle, action: A)
     where
         A: Action,
@@ -697,6 +706,7 @@ impl TestAppContext {
     }
 
     /// dispatches a single Keystroke (see also `simulate_keystrokes` and `simulate_input`)
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn dispatch_keystroke(&mut self, window: AnyWindowHandle, keystroke: Keystroke) {
         assert!(
             keystroke.is_sent_by_macos(),
@@ -710,6 +720,7 @@ impl TestAppContext {
     }
 
     /// Returns the `TestWindow` backing the given handle.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn test_window(&self, window: AnyWindowHandle) -> TestWindow {
         self.app
             .borrow_mut()
@@ -734,6 +745,10 @@ impl TestAppContext {
             cx.observe(entity, {
                 let tx = tx.clone();
                 move |_, _| {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = tx.unbounded_send(());
                 }
             })
@@ -756,6 +771,10 @@ impl TestAppContext {
         entity
             .update(self, |_, cx: &mut Context<T>| {
                 cx.subscribe(entity, move |_entity, _handle, event, _cx| {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "The error has to be handled"
+                    )]
                     let _ = tx.unbounded_send(event.clone());
                 })
             })
@@ -765,6 +784,7 @@ impl TestAppContext {
 
     /// Runs until the given condition becomes true. (Prefer `run_until_parked` if you
     /// don't need to jump in at a specific time).
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn condition<T: 'static>(
         &mut self,
         entity: &Entity<T>,
@@ -854,6 +874,7 @@ impl<V: 'static> Entity<V> {
 
 impl<V> Entity<V> {
     /// Returns a future that resolves when the condition becomes true.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn condition<Evt>(
         &self,
         cx: &TestAppContext,
@@ -927,6 +948,7 @@ pub struct VisualTestContext {
 
 impl VisualTestContext {
     /// Provides a `Window` and `App` for the duration of the closure.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn update<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
         self.cx
             .update_window(self.window, |_, window, cx| f(window, cx))
@@ -1147,6 +1169,7 @@ impl VisualTestContext {
 
     /// Simulates the user closing the window.
     /// Returns true if the window was closed.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn simulate_close(&mut self) -> bool {
         let handler = self
             .cx
@@ -1343,6 +1366,7 @@ impl VisualContext for VisualTestContext {
 
 impl AnyWindowHandle {
     /// Creates the given view in this window.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn build_entity<V: Render + 'static>(
         &self,
         cx: &mut TestAppContext,

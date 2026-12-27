@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1863 lines")
+)]
 use std::{
     collections::{HashMap, HashSet},
     hash::Hash,
@@ -984,6 +988,7 @@ impl AgentsSidebar {
         self.selection.as_ref() == Some(id) && self.focus_handle.contains_focused(window, cx)
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_project_header(
         &self,
         header: &ProjectHeader,
@@ -1508,7 +1513,7 @@ impl Render for AgentsSidebar {
             Some((history, _)) => history.clone().into_any_element(),
             None => self.render_list(window, cx).into_any_element(),
         };
-        v_flex()
+        ui::fade_hover(v_flex(), cx)
             .size_full()
             .uncovered_surface(cx)
             .child(

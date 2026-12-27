@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 5278 lines")
+)]
 use git_ui_core::askpass_modal::AskPassModal;
 pub(crate) use git_ui_core::notifications::{open_output, show_error_toast};
 
@@ -85,6 +89,7 @@ actions!(
     ]
 );
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn prompt<T>(
     msg: &str,
     detail: Option<&str>,
@@ -913,6 +918,7 @@ impl GitPanel {
         .detach();
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn commit_message_buffer(&self, cx: &App) -> Entity<Buffer> {
         self.commit_editor
             .read(cx)
@@ -1992,6 +1998,10 @@ impl GitPanel {
                 let git_commit_buffer_font_size =
                     ThemeSettings::get_global(cx).git_commit_buffer_font_size(cx) + delta;
 
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "The error has to be handled"
+                )]
                 let _ = settings.theme.git_commit_buffer_font_size.insert(
                     f32::from(theme_settings::clamp_font_size(git_commit_buffer_font_size)).into(),
                 );

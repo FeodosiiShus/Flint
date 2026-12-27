@@ -1,28 +1,53 @@
 use gpui_shared_string::SharedString;
 
-// Should fire: `from` with a short literal (≤ 23 bytes).
-pub fn from_short() -> SharedString {
-    SharedString::from("Favorites")
+// Should fire: `from` with a literal over 23 bytes.
+pub fn from_over_inline() -> SharedString {
+    SharedString::from("SharedString::from with a literal over cap")
 }
 
-// Should fire at elevated severity: `from` with a long literal (> 23 bytes).
+// Should fire: `from` with a long literal (> 23 bytes).
 pub fn from_long() -> SharedString {
     SharedString::from("Right-click for more options")
 }
 
-// Should fire: explicit `.into()` from a string literal.
-pub fn into_short() -> SharedString {
-    "hello".into()
+// Should fire: `from` with a 24-byte literal.
+pub fn from_over_inline_cap() -> SharedString {
+    SharedString::from("123456789012345678901234")
 }
 
-// Should fire: `SharedString::new("...")`.
-pub fn new_short() -> SharedString {
-    SharedString::new("hi")
+// Should fire: explicit `.into()` from a string literal over 23 bytes.
+pub fn into_over_inline() -> SharedString {
+    "into with a literal that exceeds the cap".into()
+}
+
+// Should fire: `SharedString::new("...")` with a literal over 23 bytes.
+pub fn new_over_inline() -> SharedString {
+    SharedString::new("SharedString::new with a literal over cap")
 }
 
 // Should NOT fire: the zero-cost constructor.
 pub fn new_static_short() -> SharedString {
     SharedString::new_static("Favorites")
+}
+
+// Should NOT fire: `from` with a literal that fits inline.
+pub fn from_inline() -> SharedString {
+    SharedString::from("Favorites")
+}
+
+// Should NOT fire: `.into()` on a literal that fits inline.
+pub fn into_inline() -> SharedString {
+    "hello".into()
+}
+
+// Should NOT fire: `SharedString::new` with a literal that fits inline.
+pub fn new_inline() -> SharedString {
+    SharedString::new("hi")
+}
+
+// Should NOT fire: a literal of exactly 23 bytes fits inline.
+pub fn from_at_inline_cap() -> SharedString {
+    SharedString::from("12345678901234567890123")
 }
 
 // Should NOT fire: non-literal input.

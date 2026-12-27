@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3563 lines")
+)]
 use std::{cmp, path::PathBuf, sync::Arc, time::Duration};
 
 use crate::{
@@ -1042,6 +1046,7 @@ impl TerminalPanel {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn move_pane_to_border(&mut self, direction: SplitDirection, cx: &mut Context<Self>) {
         if self
             .center
@@ -1230,6 +1235,7 @@ impl workspace::Item for FailedToSpawnTerminal {
 impl EventEmitter<PanelEvent> for TerminalPanel {}
 
 impl Render for TerminalPanel {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let registrar = cx
             .try_global::<workspace::PaneSearchBarCallbacks>()

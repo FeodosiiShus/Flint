@@ -145,6 +145,7 @@ dependencies = [
  "language",
  "log",
  "markdown",
+ "media_viewer",
  "memchr",
  "menu",
  "node_runtime",
@@ -154,6 +155,7 @@ dependencies = [
  "platform_title_bar",
  "project",
  "proptest",
+ "pulldown-cmark",
  "regex",
  "release_channel",
  "semver",
@@ -2201,6 +2203,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
+name = "colored"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "117725a109d387c937a1533ce01b450cbde6b88abceea8473c4d7a85853cda3c"
+dependencies = [
+ "lazy_static",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "combine"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3061,6 +3073,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b545b8c50194bdd008283985ab0b31dba153cfd5b3066a92770634fbc0d7d291"
 dependencies = [
  "nu-ansi-term",
+]
+
+[[package]]
+name = "dify"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90ce0fb972943b4e88cd03b8f92953df0c71bb05e0bde8e5b684895d808013cc"
+dependencies = [
+ "anyhow",
+ "colored",
+ "getopts",
+ "image",
+ "rayon",
 ]
 
 [[package]]
@@ -4309,6 +4334,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "getopts"
+version = "0.2.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfe4fbac503b8d1f88e6676011885f34b7174f46e59956bba534ba83abded4df"
+dependencies = [
+ "unicode-width 0.2.3",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4735,7 +4769,7 @@ dependencies = [
  "image",
  "libc",
  "log",
- "mach2 0.6.0",
+ "mach2 0.8.1",
  "metal",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
@@ -6464,6 +6498,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "libwebp-sys"
+version = "0.9.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54cd30df7c7165ce74a456e4ca9732c603e8dc5e60784558c1c6dc047f876733"
+dependencies = [
+ "cc",
+ "glob",
+]
+
+[[package]]
 name = "line_ending_selector"
 version = "0.1.0"
 dependencies = [
@@ -6743,6 +6787,12 @@ name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
+
+[[package]]
+name = "mach2"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "173eb56ebc9c6be115dcacdefc557bd5f7d3692ea44e98dcfc0bd257c6292ab9"
 
 [[package]]
 name = "macro_rules_attribute"
@@ -8243,9 +8293,9 @@ dependencies = [
 
 [[package]]
 name = "pathfinder_simd"
-version = "0.5.7"
+version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "866282e66a5609f51217181eecb81cf4f2bf78c79d41b662f9cf711e0fcb60ff"
+checksum = "bf9027960355bf3afff9841918474a81a5f972ac6d226d518060bba758b5ad57"
 dependencies = [
  "rustc_version",
 ]
@@ -11953,6 +12003,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 name = "title_bar"
 version = "0.1.0"
 dependencies = [
+ "fs",
  "git",
  "git_ui_core",
  "gpui",
@@ -11963,6 +12014,7 @@ dependencies = [
  "serde",
  "settings",
  "smallvec",
+ "tempfile",
  "theme",
  "theme_settings",
  "ui",
@@ -12624,8 +12676,10 @@ dependencies = [
 name = "ui"
 version = "0.1.0"
 dependencies = [
+ "assets",
  "chrono",
  "component",
+ "dify",
  "documented",
  "gpui",
  "gpui_macros",
@@ -12644,8 +12698,10 @@ dependencies = [
  "strum",
  "theme",
  "theme_settings",
+ "ui",
  "ui_macros",
  "web-time",
+ "webp",
 ]
 
 [[package]]
@@ -12867,7 +12923,7 @@ dependencies = [
  "itertools 0.14.0",
  "libc",
  "log",
- "mach2 0.6.0",
+ "mach2 0.8.1",
  "nix 0.30.1",
  "path",
  "percent-encoding",
@@ -13631,6 +13687,15 @@ dependencies = [
  "phf_codegen",
  "string_cache",
  "string_cache_codegen",
+]
+
+[[package]]
+name = "webp"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c071456adef4aca59bf6a583c46b90ff5eb0b4f758fc347cea81290288f37ce1"
+dependencies = [
+ "libwebp-sys",
 ]
 
 [[package]]
@@ -15064,7 +15129,7 @@ dependencies = [
 
 [[package]]
 name = "zed"
-version = "1.38.0"
+version = "1.40.0"
 dependencies = [
  "agents_window",
  "anyhow",

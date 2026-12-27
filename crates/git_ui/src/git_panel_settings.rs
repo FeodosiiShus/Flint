@@ -20,6 +20,7 @@ pub struct GitPanelSettings {
 }
 
 impl Settings for GitPanelSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let git_panel = content.git_panel.clone().unwrap();
         Self {

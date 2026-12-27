@@ -8,10 +8,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// rust-analyzer doesn't support include! for files from outside the crate.
 /// Copy them to the OUT_DIR, so we can include them from there, which is supported.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn copy_extension_api_rust_files() -> Result<(), Box<dyn std::error::Error>> {
     let out_dir = env::var("OUT_DIR")?;
     let input_dir = PathBuf::from("../extension_api/wit");
     let output_dir = PathBuf::from(out_dir);
+    fs::remove_dir_all(&output_dir)?;
+    fs::create_dir_all(&output_dir)?;
 
     println!("cargo:rerun-if-changed={}", input_dir.display());
 

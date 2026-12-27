@@ -13,6 +13,7 @@ pub struct TitleBarSettings {
 }
 
 impl Settings for TitleBarSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(s: &SettingsContent) -> Self {
         let content = s.title_bar.clone().unwrap();
         TitleBarSettings {

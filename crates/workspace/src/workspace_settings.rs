@@ -167,6 +167,7 @@ pub struct TabBarSettings {
 }
 
 impl Settings for WorkspaceSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let workspace = &content.workspace;
         Self {
@@ -269,6 +270,7 @@ pub fn observe_accessible_mode(
 }
 
 impl Settings for TabBarSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let tab_bar = content.tab_bar.clone().unwrap();
         TabBarSettings {

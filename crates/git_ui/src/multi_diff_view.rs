@@ -75,6 +75,7 @@ async fn load_entries(
     Ok((entries, common_root))
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn register_entry(
     multibuffer: &Entity<MultiBuffer>,
     entry: Entry,

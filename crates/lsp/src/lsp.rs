@@ -1,3 +1,12 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2878 lines")
+)]
 mod input_handler;
 
 pub use lsp_types::request::*;
@@ -518,6 +527,7 @@ pub const SEMANTIC_TOKEN_MODIFIERS: &[SemanticTokenModifier] = &[
 impl LanguageServer {
     /// Starts a language server process.
     /// A request_timeout of zero or Duration::MAX indicates an indefinite timeout.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn new(
         stderr_capture: Arc<Mutex<Option<String>>>,
         server_id: LanguageServerId,
@@ -828,6 +838,7 @@ impl LanguageServer {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     async fn handle_outgoing_messages<Stdin>(
         stdin: Stdin,
         outbound_rx: async_channel::Receiver<String>,
@@ -864,6 +875,7 @@ impl LanguageServer {
         Ok(())
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub fn default_initialize_params(
         &self,
         pull_diagnostics: bool,
@@ -1204,6 +1216,7 @@ impl LanguageServer {
     }
 
     /// Sends a shutdown request to the language server process and prepares the [`LanguageServer`] to be dropped.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn shutdown(&self) -> Option<impl 'static + Send + Future<Output = Option<()>> + use<>> {
         let tasks = self.io_tasks.lock().take()?;
 
@@ -1710,6 +1723,7 @@ impl LanguageServer {
         Self::notify_internal::<T>(&self.outbound_tx, params)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn notify_internal<T: notification::Notification>(
         outbound_tx: &async_channel::Sender<OutboundMessage>,
         params: T::Params,
@@ -2030,6 +2044,7 @@ impl FakeLanguageServer {
     }
 
     #[cfg(not(target_os = "windows"))]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn root_path() -> Uri {
         Uri::from_file_path("/").unwrap()
     }
@@ -2073,11 +2088,13 @@ impl FakeLanguageServer {
     }
 
     /// Attempts [`Self::try_receive_notification`], unwrapping if it has not received the specified type yet.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn receive_notification<T: notification::Notification>(&mut self) -> T::Params {
         self.try_receive_notification::<T>().await.unwrap()
     }
 
     /// Consumes the notification channel until it finds a notification for the specified type.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn try_receive_notification<T: notification::Notification>(
         &mut self,
     ) -> Option<T::Params> {
@@ -2159,6 +2176,7 @@ impl FakeLanguageServer {
             .await
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn start_progress_with(
         &self,
         token: impl Into<String>,

@@ -1,3 +1,12 @@
+#![forbid(
+    clippy::excessive_nesting,
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files
+)]
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2250 lines")
+)]
 use anyhow::Result;
 use gpui::Action;
 use gpui::{
@@ -1297,6 +1306,7 @@ impl<D: PickerDelegate> Picker<D> {
         self.update_matches_with_options(query, ScrollBehavior::RevealSelected, window, cx);
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn update_matches_with_options(
         &mut self,
         query: String,

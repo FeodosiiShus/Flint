@@ -46,6 +46,7 @@ pub(crate) fn git_commit_lang() -> Arc<Language> {
 }
 
 impl EditorLspTestContext {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn new(
         language: Language,
         capabilities: lsp::ServerCapabilities,
@@ -160,6 +161,7 @@ impl EditorLspTestContext {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn new_rust(
         capabilities: lsp::ServerCapabilities,
         cx: &mut gpui::TestAppContext,
@@ -418,6 +420,7 @@ impl EditorLspTestContext {
         Self::new(language, Default::default(), cx).await
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub async fn new_markdown_with_rust(cx: &mut gpui::TestAppContext) -> Self {
         let context = Self::new(
             Arc::into_inner(markdown_lang()).unwrap(),
@@ -442,6 +445,7 @@ impl EditorLspTestContext {
     }
 
     #[expect(clippy::wrong_self_convention, reason = "This is test code")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn to_lsp_range(&mut self, range: Range<MultiBufferOffset>) -> lsp::Range {
         use language::ToPointUtf16;
         let snapshot = self.update_editor(|editor, window, cx| editor.snapshot(window, cx));
@@ -460,6 +464,7 @@ impl EditorLspTestContext {
     }
 
     #[expect(clippy::wrong_self_convention, reason = "This is test code")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn to_lsp(&mut self, offset: MultiBufferOffset) -> lsp::Position {
         use language::ToPointUtf16;
 

@@ -14,6 +14,7 @@ use workspace::{AppState, WorkspaceStore};
 use crate::{AppContext, draw_until_still, start_app, wait_for};
 
 const STREAMED_TEXT: &str = "The next part of the answer explains `add` a little more. ";
+const NAMING_TEXT: &str = "It compares `src/main.rs` with `out/chart.png` as before. ";
 const ROWS_PER_STEP: usize = 5;
 
 /// The agents window with a session whose agent answered in so many steps.
@@ -61,8 +62,17 @@ impl OpenAgents {
 
     /// A session whose agent works on one answer of `paragraph_count` paragraphs.
     pub fn with_long_answer(paragraph_count: usize) -> Self {
+        Self::with_answer(STREAMED_TEXT, paragraph_count)
+    }
+
+    /// As [`Self::with_long_answer`], with every paragraph naming files.
+    pub fn with_answer_naming_files(paragraph_count: usize) -> Self {
+        Self::with_answer(NAMING_TEXT, paragraph_count)
+    }
+
+    fn with_answer(sentence: &str, paragraph_count: usize) -> Self {
         let mut this = Self::with_running_turn(1);
-        let text = format!("{}\n\n", STREAMED_TEXT.repeat(4)).repeat(paragraph_count);
+        let text = format!("{}\n\n", sentence.repeat(4)).repeat(paragraph_count);
         this.app
             .update(|cx| this.scenario.stream(&text, cx))
             .expect("the window is open");

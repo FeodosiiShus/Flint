@@ -9,6 +9,10 @@
 //! `session_info_update`s whose `_meta.kiro.kind` says what they carry
 //! (context use, credits, compaction, steering, errors). This module does what
 //! Kiro's own terminal client does with all of them, as its `tui.js` shows.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 3736 lines")
+)]
 
 use std::{collections::HashMap, path::Path, time::Duration};
 
@@ -1618,6 +1622,7 @@ impl AgentThread {
     }
 
     /// Reads a `session_info_update`'s `_meta.kiro`, by its `kind`.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(super) fn apply_kiro_session_info(
         &mut self,
         meta: Option<&Map<String, Value>>,
@@ -2563,6 +2568,7 @@ impl AgentThread {
     /// Runs a terminal command the window handles itself; returns whether
     /// `text` was one. Prompts, skills and unknown commands go to the agent
     /// as text, which is how the terminal sends them too.
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(super) fn run_kiro_command(&mut self, input: &str, cx: &mut Context<Self>) -> bool {
         if !self.runs_kiro_command_now(input) {
             return false;

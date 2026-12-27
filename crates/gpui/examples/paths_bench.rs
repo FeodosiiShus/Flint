@@ -14,6 +14,7 @@ struct PaintingViewer {
 }
 
 impl PaintingViewer {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn new(_window: &mut Window, _cx: &mut Context<Self>) -> Self {
         let mut lines = vec![];
 
@@ -69,6 +70,7 @@ impl Render for PaintingViewer {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn run_example() {
     application().run(|cx| {
         cx.open_window(

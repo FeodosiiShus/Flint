@@ -2,6 +2,10 @@
 //! beside the session snapshots the folder after every turn and after every
 //! tool that can change files, without touching the project's own git. The
 //! V3 engine has no checkpoint method, so Flint keeps the repository itself.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1124 lines")
+)]
 
 use std::{
     path::{Path, PathBuf},

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1490 lines")
+)]
 use std::{ops::Range, rc::Rc};
 
 use crate::{
@@ -1086,6 +1090,7 @@ fn render_resize_handles_resizable(
 }
 
 impl RenderOnce for Table {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let interaction_state = self
             .interaction_state

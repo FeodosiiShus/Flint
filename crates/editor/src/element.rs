@@ -1,9 +1,14 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 14052 lines")
+)]
 mod accessibility;
 pub(crate) mod gutter_geometry;
 mod header;
 pub(crate) mod inlay_hint_pill;
 mod inspection_widget;
 mod mouse;
+mod redactions;
 
 use gutter_geometry::{
     VcsMarkerPlacement, crease_toggle_x, gutter_button_x, left_edge_strip_width,
@@ -390,6 +395,7 @@ impl EditorElement {
         self.split_side = Some(side);
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn register_actions(&self, window: &mut Window, cx: &mut App) {
         let editor = &self.editor;
         editor.update(cx, |editor, cx| {
@@ -1106,6 +1112,7 @@ impl EditorElement {
         cursors
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn layout_visible_cursors(
         &self,
         snapshot: &EditorSnapshot,
@@ -2574,6 +2581,7 @@ impl EditorElement {
             .collect()
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn layout_line_numbers(
         &self,
         gutter: &Gutter<'_>,
@@ -3018,6 +3026,7 @@ impl EditorElement {
         line_elements
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_block(
         &self,
         block: &Block,
@@ -3352,6 +3361,7 @@ impl EditorElement {
             .into_any()
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_blocks(
         &self,
         rows: Range<DisplayRow>,
@@ -4130,6 +4140,7 @@ impl EditorElement {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn layout_hover_popovers(
         &self,
         snapshot: &EditorSnapshot,
@@ -4713,6 +4724,8 @@ impl EditorElement {
         window.defer_draw(element, final_origin, 2, None);
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn paint_background(&self, layout: &EditorLayout, window: &mut Window, cx: &mut App) {
         // On glass these fills are left transparent by the surface (`Styled::glass_fills`), while
         // the style keeps the theme's background that text and selection colors are blended
@@ -5698,31 +5711,6 @@ impl EditorElement {
         }
     }
 
-    fn paint_redactions(&mut self, layout: &EditorLayout, window: &mut Window) {
-        if layout.redacted_ranges.is_empty() {
-            return;
-        }
-
-        let line_end_overshoot = layout.line_end_overshoot();
-
-        // A softer than perfect black
-        let redaction_color = gpui::rgb(0x0e1111);
-
-        window.paint_layer(layout.position_map.text_hitbox.bounds, |window| {
-            for range in layout.redacted_ranges.iter() {
-                self.paint_highlighted_range(
-                    range.clone(),
-                    true,
-                    redaction_color.into(),
-                    Pixels::ZERO,
-                    line_end_overshoot,
-                    layout,
-                    window,
-                );
-            }
-        });
-    }
-
     fn paint_navigation_overlays(
         &mut self,
         layout: &mut EditorLayout,
@@ -5785,6 +5773,7 @@ impl EditorElement {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn paint_scrollbars(&mut self, layout: &mut EditorLayout, window: &mut Window, cx: &mut App) {
         let Some(scrollbars_layout) = layout.scrollbars_layout.take() else {
             return;
@@ -6038,6 +6027,7 @@ impl EditorElement {
         scrollbar_layout.marker_quads_for_ranges(cursor_ranges, ScrollbarMarkerLane::Cursor)
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn refresh_slow_scrollbar_markers(
         &self,
         layout: &EditorLayout,
@@ -6608,6 +6598,7 @@ impl Gutter<'_> {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn render_breadcrumb_text(
     mut segments: Vec<HighlightedText>,
     breadcrumb_font: Option<Font>,
@@ -7181,6 +7172,7 @@ impl fmt::Debug for LineFragment {
 }
 
 impl LineWithInvisibles {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn from_chunks<'a>(
         chunks: impl Iterator<Item = HighlightedChunk<'a>>,
         editor_style: &EditorStyle,
@@ -7707,6 +7699,7 @@ impl LineWithInvisibles {
         );
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn draw_with_custom_offset(
         &self,
         layout: &EditorLayout,
@@ -8423,6 +8416,9 @@ impl Element for EditorElement {
         })
     }
 
+    #[expect(clippy::excessive_nesting, reason = "Has to be split")]
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
@@ -9178,19 +9174,12 @@ impl Element for EditorElement {
                             scroll_position.x * f64::from(em_layout_width),
                             scroll_position.y * f64::from(line_height),
                         );
-                        let first_line_origin = content_origin
-                            + point(
-                                Pixels::ZERO,
-                                Pixels::from(
-                                    start_row.as_f64() * f64::from(line_height)
-                                        - scroll_pixel_position.y,
-                                ),
-                            );
                         self.add_accessible_lines(
                             &snapshot,
                             start_row..end_row,
                             &redacted_ranges,
-                            first_line_origin,
+                            content_origin,
+                            scroll_pixel_position,
                             line_height,
                             bounds,
                             window,
@@ -10702,6 +10691,7 @@ pub(crate) struct BlockLayout {
     pub(crate) is_buffer_header: bool,
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn layout_line(
     row: DisplayRow,
     snapshot: &EditorSnapshot,
@@ -10961,6 +10951,7 @@ impl HighlightedRange {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn paint_lines(
         &self,
         start_y: Pixels,
@@ -11079,6 +11070,7 @@ enum CursorPopoverType {
     CodeContextMenu,
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn register_action<T: Action>(
     editor: &Entity<Editor>,
     window: &mut Window,
@@ -11127,6 +11119,7 @@ fn calculate_wrap_width(
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn compute_auto_height_layout(
     editor: &mut Editor,
     min_lines: usize,

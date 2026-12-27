@@ -46,6 +46,7 @@ impl Parse for DynamicSpacingValue {
 }
 
 /// Derives the spacing method for the `DynamicSpacing` enum.
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 pub fn derive_spacing(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DynamicSpacingInput);
 

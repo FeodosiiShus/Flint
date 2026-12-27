@@ -1,4 +1,7 @@
+#![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
 pub mod project_panel_settings;
+mod restore;
+mod row;
 mod undo;
 mod utils;
 
@@ -42,6 +45,7 @@ use project::{
 use project_panel_settings::ProjectPanelSettings;
 use rayon::slice::ParallelSliceMut;
 use schemars::JsonSchema;
+use row::git_status_indicator;
 use serde::Deserialize;
 use settings::{
     DockSide, ProjectPanelEntrySpacing, Settings, SettingsStore, ShowDiagnostics, ShowIndentGuides,
@@ -976,6 +980,7 @@ enum RemovalKind {
 }
 
 impl ProjectPanel {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn new(
         workspace: &mut Workspace,
         window: &mut Window,
@@ -1386,6 +1391,7 @@ impl ProjectPanel {
                 .is_some_and(|context_menu| context_menu.menu.focus_handle(cx).is_focused(window))
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn deploy_context_menu(
         &mut self,
         placement: ContextMenuPlacement,
@@ -2336,6 +2342,7 @@ impl ProjectPanel {
         cx.notify();
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn confirm_edit(
         &mut self,
         refocus: bool,
@@ -2840,103 +2847,6 @@ impl ProjectPanel {
 
     fn delete(&mut self, action: &Delete, window: &mut Window, cx: &mut Context<Self>) {
         self.remove(false, action.skip_prompt, window, cx);
-    }
-
-    fn restore_file(
-        &mut self,
-        action: &git::RestoreFile,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        maybe!({
-            let selection = self.selection?;
-            let project = self.project.read(cx);
-
-            let (_worktree, entry) = self.selected_sub_entry(cx)?;
-            if entry.is_dir() {
-                return None;
-            }
-
-            let project_path = project.path_for_entry(selection.entry_id, cx)?;
-
-            let git_store = project.git_store();
-            let (repository, repo_path) = git_store
-                .read(cx)
-                .repository_and_path_for_project_path(&project_path, cx)?;
-
-            let snapshot = repository.read(cx).snapshot();
-            let status = snapshot.status_for_path(&repo_path)?;
-            if !status.status.is_modified() && !status.status.is_deleted() {
-                return None;
-            }
-
-            let file_name = entry.path.file_name()?.to_string();
-
-            let answer = if !action.skip_prompt {
-                let prompt = format!("Discard changes to {}?", MarkdownInlineCode(&file_name));
-                Some(window.prompt(PromptLevel::Info, &prompt, None, &["Restore", "Cancel"], cx))
-            } else {
-                None
-            };
-
-            cx.spawn_in(window, async move |panel, cx| {
-                if let Some(answer) = answer
-                    && answer.await != Ok(0)
-                {
-                    return anyhow::Ok(());
-                }
-
-                let task = panel.update(cx, |_panel, cx| {
-                    repository.update(cx, |repo, cx| {
-                        repo.checkout_files("HEAD", vec![repo_path], cx)
-                    })
-                })?;
-
-                if let Err(e) = task.await {
-                    panel
-                        .update(cx, |panel, cx| {
-                            let message = format!("Failed to restore {}: {}", file_name, e);
-                            let toast = StatusToast::new(message, cx, |this, _| {
-                                this.icon(
-                                    Icon::new(IconName::XCircle)
-                                        .size(IconSize::Small)
-                                        .color(Color::Error),
-                                )
-                            });
-                            panel
-                                .workspace
-                                .update(cx, |workspace, cx| {
-                                    workspace.toggle_status_toast(toast, cx);
-                                })
-                                .ok();
-                        })
-                        .ok();
-                }
-
-                panel
-                    .update(cx, |panel, cx| {
-                        panel.project.update(cx, |project, cx| {
-                            if let Some(buffer_id) = project
-                                .buffer_store()
-                                .read(cx)
-                                .buffer_id_for_project_path(&project_path)
-                            {
-                                if let Some(buffer) = project.buffer_for_id(*buffer_id, cx) {
-                                    buffer.update(cx, |buffer, cx| {
-                                        let _ = buffer.reload(cx);
-                                    });
-                                }
-                            }
-                        })
-                    })
-                    .ok();
-
-                anyhow::Ok(())
-            })
-            .detach_and_log_err(cx);
-
-            Some(())
-        });
     }
 
     fn add_to_gitignore(
@@ -3889,6 +3799,7 @@ impl ProjectPanel {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn create_paste_path(
         &self,
         source: &SelectedEntry,
@@ -4694,6 +4605,7 @@ impl ProjectPanel {
         Some(())
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn create_new_git_entry(
         parent_entry: &Entry,
         git_summary: GitSummary,
@@ -4824,6 +4736,8 @@ impl ProjectPanel {
             });
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_visible_entries(
         &mut self,
         new_selected_entry: Option<(WorktreeId, ProjectEntryId)>,
@@ -5192,8 +5106,7 @@ impl ProjectPanel {
         cx: &mut Context<Self>,
     ) {
         let mut paths: Vec<Arc<Path>> = paths.iter().map(|path| Arc::from(path.clone())).collect();
-
-        let open_file_after_drop = paths.len() == 1 && paths[0].is_file();
+        let open_file_path = (paths.len() == 1).then(|| paths[0].clone());
 
         let Some((target_directory, worktree, fs)) = maybe!({
             let project = self.project.read(cx);
@@ -5214,6 +5127,10 @@ impl ProjectPanel {
         let workspace = self.workspace.clone();
 
         cx.spawn_in(window, async move |this, cx| {
+            let open_file_after_drop = match open_file_path {
+                Some(path) => cx.background_spawn(async move { path.is_file() }).await,
+                None => false,
+            };
             let result = async {
                 let local_target_directory = worktree.read_with(cx, |worktree, _| {
                     worktree
@@ -5414,6 +5331,7 @@ impl ProjectPanel {
         Self::file_drag_paths_for_selections(&self.project, entries, cx)
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn drag_onto(
         &mut self,
         selections: &DraggedSelection,
@@ -6273,6 +6191,7 @@ impl ProjectPanel {
         false
     }
 
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render_entry(
         &self,
         entry_id: ProjectEntryId,
@@ -6440,15 +6359,7 @@ impl ProjectPanel {
         div()
             .id(id.clone())
             .debug_selector(move || format!("project_panel_row_{}", entry_id.to_usize()))
-            .role(gpui::Role::TreeItem)
-            .when(window.is_a11y_active(), |this| {
-                this.aria_label(details.filename.clone())
-            })
-            .aria_selected(is_active)
-            .aria_level(details.depth + 1)
-            .when(kind.is_dir(), |this| {
-                this.aria_expanded(details.is_expanded)
-            })
+            .map(|this| row::describe(this, &details, is_active, window))
             .relative()
             .group(GROUP_NAME)
             .when_some(
@@ -7791,6 +7702,7 @@ fn item_width_estimate(depth: usize, item_text_chars: usize, is_symlink: bool) -
 }
 
 impl Render for ProjectPanel {
+    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !cx.has_active_drag() {
             self.clear_drag_state(cx);
@@ -8703,35 +8615,12 @@ pub fn par_sort_worktree_entries(
     entries.par_sort_by(|lhs, rhs| cmp_worktree_entries(lhs, rhs, &mode, &order));
 }
 
-fn git_status_indicator(git_status: GitSummary) -> Option<(&'static str, Color)> {
-    if git_status.conflict > 0 {
-        return Some(("!", Color::Conflict));
-    }
-    if git_status.untracked > 0 {
-        return Some(("U", Color::Created));
-    }
-    if git_status.worktree.deleted > 0 {
-        return Some(("D", Color::Deleted));
-    }
-    if git_status.worktree.modified > 0 {
-        return Some(("M", Color::Modified));
-    }
-    if git_status.index.deleted > 0 {
-        return Some(("D", Color::Deleted));
-    }
-    if git_status.index.modified > 0 {
-        return Some(("M", Color::Modified));
-    }
-    if git_status.index.added > 0 {
-        return Some(("A", Color::Created));
-    }
-    None
-}
-
 #[cfg(test)]
 mod project_panel_extra_tests;
 #[cfg(test)]
 mod project_panel_layout_tests;
+#[cfg(test)]
+mod project_panel_restore_tests;
 #[cfg(test)]
 mod project_panel_tests;
 mod tests;

@@ -1,4 +1,10 @@
 //! The Zed Rust Extension API allows you write extensions for [Zed](https://zed.dev/) in Rust.
+#![forbid(
+    clippy::let_underscore_must_use,
+    clippy::mod_module_files,
+    clippy::too_many_lines
+)]
+#![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 
 pub mod http_client;
 pub mod process;
@@ -344,6 +350,7 @@ pub fn register_extension(build_extension: fn() -> Box<dyn Extension>) {
     }
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn extension() -> &'static mut dyn Extension {
     #[expect(static_mut_refs)]
     #[expect(
@@ -454,6 +461,7 @@ impl wit::Guest for Component {
             .and_then(|value| serde_json::to_string(&value).ok()))
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn labels_for_completions(
         language_server_id: String,
         completions: Vec<Completion>,
@@ -470,6 +478,7 @@ impl wit::Guest for Component {
         Ok(labels)
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn labels_for_symbols(
         language_server_id: String,
         symbols: Vec<Symbol>,

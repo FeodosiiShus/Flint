@@ -1388,7 +1388,9 @@ impl AgentThread {
                 if self.features.close {
                     self.close_session(session_id, cx);
                 }
-                LoadingEnd::Failed("Another agent went on in that conversation.".into())
+                LoadingEnd::Failed(SharedString::new_static(
+                    "Another agent went on in that conversation.",
+                ))
             }
             (_, _, end) => end,
         };

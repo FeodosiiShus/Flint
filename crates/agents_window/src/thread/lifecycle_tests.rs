@@ -1,5 +1,9 @@
 //! How a thread moves between starting, working, waiting and stopping, for
 //! every way an agent, a user or a crash can get in between.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2115 lines")
+)]
 
 use super::{child_sessions::ChildState, sessions::PastSession, *};
 use crate::acp::tests::{FakeAgentHandle, FakeLauncher, method};

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+rustup toolchain install
+if [[ "${TEST_ENVIRONMENT}" == "true" ]]; then
+  nightly="$(awk -F'"' '/^channel/ {print $2}' tooling/lints/rust-toolchain.toml)"
+  rustup toolchain install "${nightly}" --profile minimal
+fi
+if [[ "${LINT_TOOLCHAIN}" == "true" ]]; then
+  script/install-dylint --only-toolchain
+fi
+rustup show active-toolchain
+rustc --version
+cargo --version

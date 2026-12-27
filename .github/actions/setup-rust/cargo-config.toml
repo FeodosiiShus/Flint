@@ -1,0 +1,33 @@
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "off"
+
+[profile.dev.build-override]
+debug = false
+split-debuginfo = "off"
+
+[profile.dev.package]
+"*" = { debug = false, opt-level = 1 }
+buffer_diff = { opt-level = 1 }
+clock = { opt-level = 1 }
+collections = { opt-level = 1 }
+fuzzy = { opt-level = 1 }
+fuzzy_nucleo = { opt-level = 1 }
+gpui = { opt-level = 1 }
+gpui_linux = { opt-level = 1 }
+gpui_wgpu = { opt-level = 1 }
+language = { opt-level = 1 }
+markdown = { opt-level = 1 }
+multi_buffer = { opt-level = 1 }
+path = { opt-level = 1 }
+refineable = { opt-level = 1 }
+rope = { opt-level = 1 }
+scheduler = { opt-level = 1 }
+settings = { opt-level = 1 }
+settings_content = { opt-level = 1 }
+sum_tree = { opt-level = 1 }
+syntax_theme = { opt-level = 1 }
+text = { opt-level = 1 }
+theme = { opt-level = 1 }
+ui = { opt-level = 1 }
+util = { opt-level = 1 }

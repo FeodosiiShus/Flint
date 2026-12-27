@@ -65,6 +65,7 @@ impl<'de> serde::Deserialize<'de> for FontFeatures {
                 formatter.write_str("a map of font features")
             }
 
+            #[expect(clippy::unwrap_used, reason = "Has to return an error")]
             fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
             where
                 M: MapAccess<'de>,

@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1292 lines")
+)]
 /*
  * Copyright 2022 - 2025 Zed Industries, Inc.
  * License: Apache-2.0
@@ -954,6 +958,7 @@ pub(crate) struct Clipboard {
 
 impl Clipboard {
     /// Returns the process's clipboard, connecting it to `display` if it doesn't exist yet.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub(crate) fn new(display: &str) -> Result<Self> {
         let mut global_cb = CLIPBOARD.lock();
         if let Some(global_cb) = &*global_cb {

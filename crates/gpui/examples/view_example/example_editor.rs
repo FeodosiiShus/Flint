@@ -472,6 +472,7 @@ impl Element for EditorText {
         EditorTextPrepaint { lines, cursor }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn paint(
         &mut self,
         _id: Option<&gpui::GlobalElementId>,

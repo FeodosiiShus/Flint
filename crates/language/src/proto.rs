@@ -1,4 +1,8 @@
 //! Handles conversions of `language` items to and from the [`rpc`] protocol.
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1066 lines")
+)]
 
 use crate::{
     CursorShape, Diagnostic, DiagnosticMessage, DiagnosticSourceKind,

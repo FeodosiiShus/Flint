@@ -61,16 +61,31 @@ pub fn assert_fades_in(
     );
 }
 
+#[cfg(any(test, feature = "test-support"))]
+fn next_frame(cx: &mut gpui::VisualTestContext) -> usize {
+    let requested = cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    requested
+}
+
 /// Asserts that the window asks for no more frames.
 #[cfg(any(test, feature = "test-support"))]
 pub fn assert_stands_still(cx: &mut gpui::VisualTestContext) {
-    let next_frame = |cx: &mut gpui::VisualTestContext| {
-        let requested = cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-        requested
-    };
     next_frame(cx);
     assert_eq!(next_frame(cx), 0, "it stands still");
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn let_real_time_animations_finish(cx: &mut gpui::VisualTestContext) {
+    const LONGEST_ANIMATION: Duration = Duration::from_secs(2);
+    let started = Instant::now();
+    while next_frame(cx) != 0 {
+        assert!(
+            started.elapsed() < LONGEST_ANIMATION,
+            "the animations finish"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// How long the background of a toggle button takes to follow the selection.
@@ -80,6 +95,19 @@ pub const CONTROL_TRANSITION: Duration = Duration::from_millis(80);
 pub fn transition_control<E: StatefulInteractiveElement>(element: E, cx: &App) -> E {
     if surfaces_move(cx) {
         element.transition_background(CONTROL_TRANSITION)
+    } else {
+        element
+    }
+}
+
+/// How long a background takes to appear under the pointer.
+const HOVER_FADE: Duration = Duration::from_millis(90);
+
+/// Fades in the hover backgrounds inside `element`, while surfaces move. Only for places whose
+/// frames redraw no editor, terminal or conversation.
+pub fn fade_hover<E: InteractiveElement>(element: E, cx: &App) -> E {
+    if surfaces_move(cx) {
+        element.fade_hover_within(HOVER_FADE)
     } else {
         element
     }
@@ -107,6 +135,60 @@ pub fn toggle_motion<E: IntoElement + 'static>(
             draw(container, position.clamp(0., 1.))
         })
         .into_any_element()
+}
+
+/// Asserts that what is under `position` fades in under the pointer, and that the fade adds no
+/// draws of what `draws` counts: whatever is expensive to draw.
+#[cfg(any(test, feature = "test-support"))]
+pub fn assert_hover_fades_in(
+    cx: &mut gpui::VisualTestContext,
+    position: Point<Pixels>,
+    draws: impl Fn(&mut gpui::VisualTestContext) -> usize,
+) {
+    let next_frame = |cx: &mut gpui::VisualTestContext| {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+        let requested = cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        requested
+    };
+    // Points at `position` from outside the window and counts what follows.
+    let point_at_it = |cx: &mut gpui::VisualTestContext, fades: bool| {
+        cx.simulate_mouse_move(
+            gpui::point(px(-10.), px(-10.)),
+            None,
+            gpui::Modifiers::none(),
+        );
+        cx.update(|window, cx| {
+            enable_surface_motion(fades, cx);
+            window.refresh();
+        });
+        // Scrollbars fade on the real clock, so give it the time they take.
+        for _ in 0..60 {
+            std::thread::sleep(Duration::from_millis(25));
+            next_frame(cx);
+        }
+        let draws_before = draws(cx);
+        cx.simulate_mouse_move(position, None, gpui::Modifiers::none());
+        let first = next_frame(cx);
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(25));
+            next_frame(cx);
+        }
+        let last = next_frame(cx);
+        (draws(cx) - draws_before, first, last)
+    };
+    // What the window still has under way from before is not part of the fade.
+    for _ in 0..50 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(30));
+        next_frame(cx);
+    }
+    let (draws_without, idle_frames, _) = point_at_it(cx, false);
+    let (draws_with, first_frames, last_frames) = point_at_it(cx, true);
+    assert!(first_frames > idle_frames, "the highlight pops in");
+    assert_eq!(draws_with, draws_without, "the frames of the fade draw it");
+    assert_eq!(last_frames, idle_frames, "it stands still");
 }
 
 /// How a kind of surface comes and goes. Every presenter of a kind — the modal layer for dialogs
@@ -488,6 +570,22 @@ pub fn field_focus_ring(
 /// asked for once they stand.
 #[cfg(any(test, feature = "test-support"))]
 pub fn assert_outline_fades_in(cx: &mut gpui::VisualTestContext, color: gpui::Hsla) {
+    assert_outline_does_not_pop_in(cx, color);
+    assert_stands_still(cx);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn assert_outline_fades_in_among_real_time_animations(
+    cx: &mut gpui::VisualTestContext,
+    color: gpui::Hsla,
+) {
+    assert_outline_does_not_pop_in(cx, color);
+    let_real_time_animations_finish(cx);
+    assert_stands_still(cx);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn assert_outline_does_not_pop_in(cx: &mut gpui::VisualTestContext, color: gpui::Hsla) {
     fn alpha(cx: &mut gpui::VisualTestContext, color: gpui::Hsla) -> f32 {
         cx.update(|window, cx| {
             window.refresh();
@@ -520,7 +618,6 @@ pub fn assert_outline_fades_in(cx: &mut gpui::VisualTestContext, color: gpui::Hs
         settled - entering > color.a * 0.5,
         "it does not pop in: {entering} then {settled}"
     );
-    assert_stands_still(cx);
 }
 
 #[cfg(test)]

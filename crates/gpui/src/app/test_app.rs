@@ -150,6 +150,7 @@ impl TestApp {
     }
 
     /// Open a test window with the given root view, using maximized bounds.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn open_window<V: Render + 'static>(
         &mut self,
         build_view: impl FnOnce(&mut Window, &mut Context<V>) -> V,
@@ -175,6 +176,7 @@ impl TestApp {
     }
 
     /// Open a test window with specific options.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn open_window_with_options<V: Render + 'static>(
         &mut self,
         options: WindowOptions,
@@ -371,6 +373,7 @@ impl<V: 'static + Render> TestAppWindow<V> {
     }
 
     /// Get the window title.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn title(&self) -> Option<String> {
         let app = self.app.borrow();
         app.read_window(&self.handle, |_, _cx| {
@@ -381,6 +384,7 @@ impl<V: 'static + Render> TestAppWindow<V> {
     }
 
     /// Simulate a keystroke.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn simulate_keystroke(&mut self, keystroke: &str) {
         let keystroke = Keystroke::parse(keystroke).unwrap();
         {
@@ -455,6 +459,7 @@ impl<V: 'static + Render> TestAppWindow<V> {
     }
 
     /// Simulate an input event.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn simulate_event<E: InputEvent>(&mut self, event: E) {
         let platform_input = event.to_platform_input();
         {
@@ -500,6 +505,7 @@ impl<V: 'static + Render> TestAppWindow<V> {
     }
 
     /// Force a redraw of the window.
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn draw(&mut self) {
         let mut app = self.app.borrow_mut();
         let any_handle: AnyWindowHandle = self.handle.into();

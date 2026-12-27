@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 1202 lines")
+)]
 use anyhow::Context as _;
 use collections::HashMap;
 use dap::adapters::DebugAdapterName;
@@ -497,6 +501,7 @@ pub struct LspPullDiagnosticsSettings {
 }
 
 impl Settings for ProjectSettings {
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let project = &content.project.clone();
         let diagnostics = content.diagnostics.as_ref().unwrap();
@@ -819,6 +824,7 @@ impl SettingsObserver {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     pub fn shared(
         &mut self,
         project_id: u64,
@@ -953,6 +959,7 @@ impl SettingsObserver {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn update_local_worktree_settings(
         &mut self,
         worktree: &Entity<Worktree>,

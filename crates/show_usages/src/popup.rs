@@ -1,3 +1,7 @@
+#![cfg_attr(
+    dylint_lib = "lints",
+    expect(file_too_long, reason = "at most 2109 lines")
+)]
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;

@@ -76,6 +76,7 @@ pub fn init_output_file(
     Ok(())
 }
 
+#[expect(clippy::unwrap_used, reason = "Has to return an error")]
 fn open_or_create_log_file(
     path: &PathBuf,
     path_rotate: Option<&PathBuf>,
