@@ -3,8 +3,11 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 8036 lines")
 )]
+mod child_order;
 mod ignore;
 mod worktree_settings;
+
+use child_order::swap_to_front;
 
 use ::ignore::gitignore::{Gitignore, GitignoreBuilder};
 use anyhow::{Context as _, Result, anyhow};
@@ -7028,17 +7031,6 @@ fn is_inside_excluded_directory(
         }
     }
     false
-}
-
-#[expect(clippy::unwrap_used, reason = "Has to return an error")]
-fn swap_to_front(child_paths: &mut Vec<PathBuf>, file: &str) {
-    let position = child_paths
-        .iter()
-        .position(|path| path.file_name().unwrap() == file);
-    if let Some(position) = position {
-        let temp = child_paths.remove(position);
-        child_paths.insert(0, temp);
-    }
 }
 
 fn char_bag_for_path(root_char_bag: CharBag, path: &RelPath) -> CharBag {
