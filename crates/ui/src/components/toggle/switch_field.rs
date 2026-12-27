@@ -141,6 +141,7 @@ impl RenderOnce for SwitchField {
             })
             .child(
                 Switch::new((self.id.clone(), "switch"), self.toggle_state)
+                    .without_group()
                     .disabled(self.disabled)
                     .when_some(
                         self.tab_index.filter(|_| !self.disabled),

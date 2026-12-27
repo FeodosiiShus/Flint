@@ -125,9 +125,14 @@ impl RenderOnce for DropdownMenu {
         } else {
             cx.theme().colors().icon
         };
-        let arrow = Icon::new(IconName::ChevronDown)
-            .size(exact_icon_size(TOOLBAR_ICON_SIDE, window.rem_size()))
-            .color(Color::Custom(arrow_color));
+        let arrow = h_flex()
+            .flex_none()
+            .debug_selector(|| format!("ICON-{:?}", IconName::ChevronDown))
+            .child(
+                Icon::new(IconName::ChevronDown)
+                    .size(exact_icon_size(TOOLBAR_ICON_SIDE, window.rem_size()))
+                    .color(Color::Custom(arrow_color)),
+            );
         let handle = self.handle.unwrap_or_default();
         let expanded = handle.is_deployed();
         let aria_value = self.aria_value.clone().or_else(|| match &self.label {
@@ -166,7 +171,7 @@ impl RenderOnce for DropdownMenu {
                     .min_w_0()
                     .justify_between()
                     .gap_1p5()
-                    .child(label)
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(label))
                     .child(arrow),
             );
 
