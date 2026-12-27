@@ -2,6 +2,10 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 4008 lines")
 )]
+mod missing_file;
+
+use missing_file::UnsavedEditsWithoutFile;
+
 use crate::{
     ActiveDebugLine, Anchor, Autoscroll, BufferSerialization, Capability, Editor, EditorEvent,
     EditorSettings, ExcerptRange, FormatTarget, MultiBuffer, MultiBufferSnapshot, NavigationData,
@@ -75,7 +79,6 @@ use workspace::{
     item::{FollowEvent, ProjectItemKind},
     notifications::NotificationId,
     searchable::SearchOptions,
-    workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError},
 };
 
 /// How long opening a file may wait for its syntax tree. Without it the first frame has no syntax
@@ -2433,37 +2436,6 @@ impl UnopenedFile {
             .file_name()
             .unwrap_or(self.abs_path.as_os_str())
             .to_string_lossy()
-    }
-}
-
-struct UnsavedEditsWithoutFile {
-    file: UnopenedFile,
-    error: anyhow::Error,
-}
-
-impl WorkspaceError for UnsavedEditsWithoutFile {
-    fn primary_message(&self) -> SharedString {
-        format!("Could not open {}", self.file.name()).into()
-    }
-
-    fn secondary_message(&self) -> Option<SharedString> {
-        Some(
-            format!(
-                "{}: {}\nYour unsaved edits are in a tab without a file. Save it to choose where \
-                 they go.",
-                self.file.abs_path.display(),
-                self.error.root_cause()
-            )
-            .into(),
-        )
-    }
-
-    fn primary_action(&self) -> ErrorAction {
-        ErrorAction::dismiss()
-    }
-
-    fn severity(&self) -> ErrorSeverity {
-        ErrorSeverity::Error
     }
 }
 
