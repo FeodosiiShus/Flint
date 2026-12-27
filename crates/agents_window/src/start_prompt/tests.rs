@@ -192,3 +192,35 @@ async fn a_slash_lists_the_commands_the_agent_last_announced_for_the_folder(
     cx.simulate_input("/");
     assert!(suggested(&view, &mut cx).is_empty(), "another agent");
 }
+
+#[gpui::test]
+async fn the_start_page_branch_follows_a_checkout_made_elsewhere(cx: &mut TestAppContext) {
+    let app_state = folders(cx).await;
+    let fs = app_state.fs.as_fake();
+    fs.insert_tree("/code/repository", json!({".git": {}})).await;
+    let dot_git = std::path::Path::new("/code/repository/.git");
+    fs.set_branch_name(dot_git, Some("main"));
+    let (view, mut cx) = open(
+        app_state.clone(),
+        vec![PathBuf::from("/code/repository")],
+        echo_agent(),
+        cx,
+    );
+    cx.run_until_parked();
+    let shown = |view: &Entity<AgentsWindow>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |this, _| this.checkouts.current_branch())
+    };
+    assert_eq!(shown(&view, &mut cx).as_deref(), Some("main"));
+
+    for branch in ["topic", "main"] {
+        fs.set_branch_name(dot_git, Some(branch));
+        fs.insert_file(
+            "/code/repository/.git/HEAD",
+            format!("ref: refs/heads/{branch}").into_bytes(),
+        )
+        .await;
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(shown(&view, &mut cx).as_deref(), Some(branch));
+    }
+}
