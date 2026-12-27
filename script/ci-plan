@@ -689,11 +689,16 @@ def packed_shards(costs: list[PackageCost], budget: float, available: int) -> li
     ]
 
 
-def build_shards(costs: list[PackageCost], maximum_shards: int = MAXIMUM_SHARDS) -> list[Shard]:
+def build_shards(
+    costs: list[PackageCost],
+    maximum_shards: int = MAXIMUM_SHARDS,
+    *,
+    split_packages: bool = True,
+) -> list[Shard]:
     ordered = sorted(costs, key=lambda cost: (-cost.total_seconds, cost.name))
     total_seconds = sum(cost.total_seconds for cost in ordered)
     budget = max(MINIMUM_SHARD_BUDGET_SECONDS, total_seconds / maximum_shards)
-    counts = partition_counts(ordered, budget, maximum_shards)
+    counts = partition_counts(ordered, budget, maximum_shards) if split_packages else {}
     shards = [
         shard
         for cost in ordered
@@ -826,6 +831,8 @@ def plan(
     output_path: Path,
     is_draft: bool = False,
     maximum_shards: int = MAXIMUM_SHARDS,
+    *,
+    split_packages: bool = True,
 ) -> None:
     head = take_snapshot(REPOSITORY_ROOT)
     base = snapshot_of(base_revision)
@@ -833,7 +840,7 @@ def plan(
     all_pending = pending_checks(head, base, passed)
     pending = draft_checks(all_pending, head, base) if is_draft else all_pending
     costs = package_costs(head, pending.tests, load_timings(timings_path))
-    shards = build_shards(costs, maximum_shards)
+    shards = build_shards(costs, maximum_shards, split_packages=split_packages)
     matrix = [shard.matrix_entry() for shard in shards]
 
     if base is None:
@@ -939,6 +946,9 @@ def parse_arguments() -> argparse.Namespace:
     plan_parser.add_argument("--output", type=Path, required=True)
     plan_parser.add_argument("--draft", action="store_true")
     plan_parser.add_argument("--maximum-shards", type=int, default=MAXIMUM_SHARDS)
+    plan_parser.add_argument(
+        "--whole-packages", action="store_true", help="build the tests of each package in one job"
+    )
     repeat_parser = commands.add_parser("repeat")
     repeat_parser.add_argument("--tested-base", required=True)
     repeat_parser.add_argument("--head", required=True)
@@ -969,6 +979,7 @@ def main() -> None:
             arguments.output,
             arguments.draft,
             arguments.maximum_shards,
+            split_packages=not arguments.whole_packages,
         )
     elif arguments.command == "repeat":
         list_checks_to_repeat(arguments.tested_base, arguments.head, arguments.base)

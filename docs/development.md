@@ -122,6 +122,7 @@ Pushes to `main` and to branches without a pull request are not checked.
 
 [`script/ci-plan`](../script/ci-plan) decides what a pull request has to run and splits the tests into at most 9 parallel jobs, or 5 while another full run works or waits. A check is skipped when nothing it depends on differs from `main`, or when it already passed for the same code earlier in the same pull request:
 
+- Each crate's selected tests run in one job. Jobs are balanced using past test timings and an estimate of the build time.
 - A change to a crate runs its tests and those of the crates built on it. A change that is only in tests runs just that crate.
 - A draft leaves out the crates that are only built on the edited ones, and every check except formatting and dependencies. They run once the pull request is marked as ready, even without a new commit. Turning it back into a draft cancels them.
 - After a failure, the next push repeats what failed and what the push changed.

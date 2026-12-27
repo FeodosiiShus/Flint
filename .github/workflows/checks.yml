@@ -100,7 +100,8 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/plan"
           arguments=(plan --timings "${RUNNER_TEMP}/plan/test-timings.json" --output "${RUNNER_TEMP}/plan/plan.json")
-          arguments+=(--maximum-shards "$MAXIMUM_SHARDS")
+          # Every slice of a package would compile the same test binaries again.
+          arguments+=(--maximum-shards "$MAXIMUM_SHARDS" --whole-packages)
           if [ "$EVENT_NAME" = "pull_request" ]; then
             arguments+=(--base HEAD^1 --passed "${RUNNER_TEMP}/passed-checks.json")
           fi
