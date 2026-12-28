@@ -780,6 +780,11 @@ impl ChangesBrowser {
             .justify_between()
             .child(
                 h_flex()
+                    .id("git-log-changes-actions")
+                    .debug_selector(|| "git-log-changes-actions".into())
+                    // In a narrow pane the buttons scroll instead of leaving it.
+                    .min_w_0()
+                    .overflow_x_scroll()
                     .items_center()
                     .gap(px(2.))
                     .child(toolbar_button(
@@ -833,6 +838,7 @@ impl ChangesBrowser {
             .when(tree_actions_visible, |this| {
                 this.child(
                     h_flex()
+                        .flex_none()
                         .items_center()
                         .gap(px(2.))
                         .child(toolbar_button(
