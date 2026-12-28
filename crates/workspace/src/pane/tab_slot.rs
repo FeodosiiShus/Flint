@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Style, Window, px, relative, size,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Size, Style, Window, px, relative, size,
 };
 
 const TAB_SHRUNK_MIN_WIDTH: Pixels = px(120.);
@@ -36,7 +36,8 @@ impl IntoElement for TabSlot {
 }
 
 impl Element for TabSlot {
-    type RequestLayoutState = ();
+    /// The natural size.
+    type RequestLayoutState = Size<Pixels>;
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
@@ -53,7 +54,7 @@ impl Element for TabSlot {
         _: Option<&InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
-    ) -> (LayoutId, ()) {
+    ) -> (LayoutId, Size<Pixels>) {
         let unbounded = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
         let natural = self.tab.layout_as_root(unbounded, window, cx);
         let mut style = Style::default();
@@ -69,7 +70,7 @@ impl Element for TabSlot {
         if self.has_the_row_to_itself {
             style.max_size.width = relative(1.).into();
         }
-        (window.request_layout(style, [], cx), ())
+        (window.request_layout(style, [], cx), natural)
     }
 
     fn prepaint(
@@ -77,12 +78,18 @@ impl Element for TabSlot {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _: &mut (),
+        natural: &mut Size<Pixels>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let space = bounds.size.map(AvailableSpace::Definite);
-        self.tab.layout_as_root(space, window, cx);
+        // A tab placed at its natural size is already laid out. Laying every tab out twice
+        // costs a sixth of a frame that opens or closes a side.
+        if (bounds.size.width - natural.width).abs() >= px(0.5)
+            || (bounds.size.height - natural.height).abs() >= px(0.5)
+        {
+            let space = bounds.size.map(AvailableSpace::Definite);
+            self.tab.layout_as_root(space, window, cx);
+        }
         self.tab.prepaint_at(bounds.origin, window, cx);
     }
 
@@ -91,7 +98,7 @@ impl Element for TabSlot {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
-        _: &mut (),
+        _: &mut Size<Pixels>,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,

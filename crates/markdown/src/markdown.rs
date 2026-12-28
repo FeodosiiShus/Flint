@@ -3394,23 +3394,11 @@ impl MarkdownElementBuilder {
         source_range: Range<usize>,
         chip_background: Option<Hsla>,
     ) {
-        let padding = self.reading_inline_code_padding.clone();
-        let code_source_start = source_range.start;
-        if let Some(padding) = padding.as_ref() {
-            self.push_reading_code_padding(padding, code_source_start);
-        }
-        let chip_start = self.pending_line.text.len();
-        self.push_text(text, source_range);
-        let chip_end = self.pending_line.text.len();
+        let chip = self.push_padded_code_text(text, source_range);
         if let Some(background) = chip_background
-            && chip_start < chip_end
+            && !chip.is_empty()
         {
-            self.pending_line
-                .code_chips
-                .push((chip_start..chip_end, background));
-        }
-        if let Some(padding) = padding.as_ref() {
-            self.push_reading_code_padding(padding, self.current_source_index);
+            self.pending_line.code_chips.push((chip, background));
         }
     }
 
