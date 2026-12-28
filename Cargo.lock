@@ -10557,6 +10557,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "command_palette",
+ "db",
  "editor",
  "file_finder",
  "file_icons",

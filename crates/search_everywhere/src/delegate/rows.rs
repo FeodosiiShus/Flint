@@ -19,7 +19,8 @@ use zed_actions::search_everywhere::{Tab, ToggleNonProjectItems};
 use super::*;
 use super::{labels, toggles};
 
-const NARROW_HEADER_WIDTH: Pixels = px(600.);
+// Under the 599 px of the results beside a preview, where tabs and box share one row.
+const NARROW_HEADER_WIDTH: Pixels = px(560.);
 const SIDE_PANEL_FIRST_TABS: usize = 5;
 
 impl SearchEverywhereDelegate {
@@ -88,6 +89,17 @@ impl SearchEverywhereDelegate {
             .collect()
     }
 
+    /// Takes all the free room, or the wrapping row shrinks to one tab per line.
+    fn render_wrapping_tabs(&self, tabs: &[Tab], cx: &mut Context<Picker<Self>>) -> Div {
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .mr(TABS_FREE_MIN_WIDTH)
+            .flex_wrap()
+            .gap_x(SIDE_TAB_GAP)
+            .children(self.render_tabs(tabs, cx))
+    }
+
     pub(super) fn render_header(
         &self,
         window: &mut Window,
@@ -119,14 +131,7 @@ impl SearchEverywhereDelegate {
                         .flex_none()
                         .min_h(CHECKBOX_ROW_HEIGHT)
                         .px(inset)
-                        .child(
-                            h_flex()
-                                .min_w_0()
-                                .flex_wrap()
-                                .gap_x(SIDE_TAB_GAP)
-                                .children(self.render_tabs(&TABS, cx)),
-                        )
-                        .child(h_flex().flex_1().min_w(TABS_FREE_MIN_WIDTH))
+                        .child(self.render_wrapping_tabs(&TABS, cx))
                         .children(scope),
                 )
                 .child(
@@ -187,14 +192,7 @@ impl SearchEverywhereDelegate {
                     .flex_none()
                     .min_h(CHECKBOX_ROW_HEIGHT)
                     .px(inset)
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .flex_wrap()
-                            .gap_x(SIDE_TAB_GAP)
-                            .children(self.render_tabs(first_tabs, cx)),
-                    )
-                    .child(h_flex().flex_1().min_w(TABS_FREE_MIN_WIDTH))
+                    .child(self.render_wrapping_tabs(first_tabs, cx))
                     .children(scope),
             )
             .child(
