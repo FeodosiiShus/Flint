@@ -6055,6 +6055,7 @@ mod tests {
     #[gpui::test]
     async fn a_long_load_error_wraps_instead_of_being_cut_to_one_line(cx: &mut TestAppContext) {
         let (backend, _form, cx) = manual_form(&["/work/broken"], cx);
+        cx.simulate_resize(gpui::size(px(560.), px(900.)));
         cx.run_until_parked();
         let (_, sender) = backend.pending.borrow_mut().remove(0);
         sender

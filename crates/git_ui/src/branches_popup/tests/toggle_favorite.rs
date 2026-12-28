@@ -11,6 +11,9 @@ async fn toggle_favorite_follows_the_selection_after_mouse_then_keyboard(cx: &mu
     )
     .await;
     fixture.open_in_modal_layer();
+    // Scrolls the row to hover into the popup first: the mouse can only reach a row that shows.
+    fixture.select("  ref:topic");
+    draw_window(&mut fixture);
     fixture.select("  ref:main");
     draw_window(&mut fixture);
     fixture.cx.update(|_, cx| {
