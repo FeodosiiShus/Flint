@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::ops::Range;
 
-use gpui::{AbsoluteLength, FontId, Hsla, Pixels, TextStyleRefinement, Window, px};
+use gpui::{AbsoluteLength, FontId, Hsla, Pixels, TextRun, TextStyleRefinement, Window, px};
 use language::CharClassifier;
 use ui::prelude::*;
 
@@ -163,27 +163,77 @@ impl MarkdownElementBuilder {
         }
     }
 
-    pub(crate) fn push_reading_code_padding(
+    /// Adds the text of code with the room for its plate on both sides. Returns where the code
+    /// itself is in the rendered line.
+    pub(crate) fn push_padded_code_text(
         &mut self,
-        padding: &SharedString,
-        source_index: usize,
-    ) {
-        if padding.is_empty() {
-            return;
+        text: &str,
+        source_range: Range<usize>,
+    ) -> Range<usize> {
+        let padding = self
+            .reading_inline_code_padding
+            .clone()
+            .filter(|padding| !padding.is_empty());
+        if let Some(padding) = &padding {
+            self.push_code_padding_text(padding, source_range.start);
         }
+        let first_run = self.pending_line.runs.len();
         let start = self.pending_line.text.len();
-        self.pending_line.text.push_str(padding.as_ref());
+        self.push_text(text, source_range);
         let end = self.pending_line.text.len();
-        let mut style = self.text_style();
-        style.color = gpui::transparent_black();
-        style.background_color = None;
-        style.underline = None;
-        style.strikethrough = None;
-        self.pending_line.runs.push(style.to_run(padding.len()));
+        if let Some(padding) = &padding {
+            self.push_code_padding_text(padding, self.current_source_index);
+            self.extend_runs_over_padding(first_run, padding.len());
+        }
+        start..end
+    }
+
+    fn push_code_padding_text(&mut self, padding: &str, source_index: usize) {
+        let start = self.pending_line.text.len();
+        self.pending_line.text.push_str(padding);
+        let end = self.pending_line.text.len();
         self.pending_line.code_padding.push(CodePadding {
             rendered: start..end,
             source_index,
         });
+    }
+
+    /// The padding is made of spaces, so it joins the runs of the code: every further run costs a
+    /// text style and a font lookup in each frame. Only a run that draws something behind or
+    /// through a space gets an invisible neighbor instead.
+    fn extend_runs_over_padding(&mut self, first_run: usize, length: usize) {
+        let runs = &mut self.pending_line.runs;
+        if let Some(run) = runs.get_mut(first_run) {
+            if marks_spaces(run) {
+                let padding = invisible_run(run, length);
+                runs.insert(first_run, padding);
+            } else {
+                run.len += length;
+            }
+        }
+        if let Some(run) = runs.last_mut() {
+            if marks_spaces(run) {
+                let padding = invisible_run(run, length);
+                runs.push(padding);
+            } else {
+                run.len += length;
+            }
+        }
+    }
+}
+
+fn marks_spaces(run: &TextRun) -> bool {
+    run.background_color.is_some() || run.underline.is_some() || run.strikethrough.is_some()
+}
+
+fn invisible_run(run: &TextRun, length: usize) -> TextRun {
+    TextRun {
+        len: length,
+        color: gpui::transparent_black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+        ..run.clone()
     }
 }
 
