@@ -71,8 +71,12 @@ use ui::{
     has_any_background_image, has_background_image, prelude::*, right_click_menu,
 };
 use util::{
-    ResultExt, debug_panic, markdown::MarkdownInlineCode, maybe, paths::PathStyle,
-    serde::default_true, truncate_and_remove_front,
+    ResultExt, debug_panic,
+    markdown::{MarkdownInlineCode, markdown_detail},
+    maybe,
+    paths::PathStyle,
+    serde::default_true,
+    truncate_and_remove_front,
 };
 
 /// A selected entry in e.g. project panel.
@@ -5063,10 +5067,10 @@ fn dirty_message_for(buffer_path: Option<ProjectPath>, path_style: PathStyle) ->
     match path {
         Some(path) => {
             let path = truncate_and_remove_front(&path, 80);
-            format!(
+            markdown_detail(format!(
                 "{} contains unsaved edits. Do you want to save it?",
                 MarkdownInlineCode(path.as_str())
-            )
+            ))
         }
         None => "This buffer contains unsaved edits. Do you want to save it?".to_string(),
     }
@@ -11321,7 +11325,7 @@ mod tests {
         };
         assert_eq!(
             dirty_message_for(Some(project_path), PathStyle::Unix),
-            "`dir/__init__.py` contains unsaved edits. Do you want to save it?"
+            markdown_detail("`dir/__init__.py` contains unsaved edits. Do you want to save it?")
         );
         assert_eq!(
             dirty_message_for(None, PathStyle::Unix),

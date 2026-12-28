@@ -597,6 +597,15 @@ async fn plain_titles_keep_names_as_written(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_marked_title_draws_the_file_name_as_code(cx: &mut TestAppContext) {
+    bind_prompt_keys(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let question = util::markdown::markdown_detail("`__init__.py` contains unsaved edits.");
+    let (shown, _) = prompt_texts(cx, &question, None);
+    assert_eq!(shown, "__init__.py contains unsaved edits.");
+}
+
+#[gpui::test]
 async fn a_plain_detail_keeps_each_name_on_its_line(cx: &mut TestAppContext) {
     bind_prompt_keys(cx);
     let (_, cx) = cx.add_window_view(|_, _| Empty);
