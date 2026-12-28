@@ -28,7 +28,7 @@ use crate::{
         attachments::{
             Incoming, accept_file_drops, attach_button, attached_images_strip, pick_files,
         },
-        composer::{model_trigger, option_trigger_colored},
+        composer::{MIN_OPTION_WIDTH, model_trigger, option_trigger_colored},
     },
     usage::{self, UsageState},
 };
@@ -151,6 +151,8 @@ impl AgentsWindow {
         let open_weak_this = weak_this;
         let is_refreshing = self.is_model_menu_refreshing.clone();
         div()
+            .min_w(MIN_OPTION_WIDTH)
+            .flex_shrink(1000.)
             .debug_selector(|| "start-page-model-picker".into())
             .child(
                 PopoverMenu::new("start-page-model-menu")
@@ -670,8 +672,9 @@ impl AgentsWindow {
                             .child(mode_picker),
                     )
                     .child(
+                        // No `min_w_0`: the send button stays, and the model's name is what is cut.
                         h_flex()
-                            .min_w_0()
+                            .flex_shrink(1000.)
                             .items_center()
                             .gap(CONTROL_GAP)
                             .child(model_picker)
@@ -681,6 +684,7 @@ impl AgentsWindow {
                             )
                             .child(
                                 div()
+                                    .flex_none()
                                     .debug_selector(|| "start-agent-session".into())
                                     .child(start_button),
                             ),

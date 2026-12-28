@@ -1615,18 +1615,20 @@ pub(crate) mod window {
             );
             cx.notify();
         });
-        cx.simulate_resize(gpui::size(px(640.), px(760.)));
-        draw_agents_window(&mut cx);
+        for width in [640., 560.] {
+            cx.simulate_resize(gpui::size(px(width), px(760.)));
+            draw_agents_window(&mut cx);
 
-        let card = cx
-            .debug_bounds("start-session-card")
-            .expect("the card is painted");
-        for selector in ["agent-folder", "start-agent-session"] {
-            let bounds = cx.debug_bounds(selector).expect("it is painted");
-            assert!(
-                bounds.right() <= card.right(),
-                "{selector} {bounds:?} {card:?}"
-            );
+            let card = cx
+                .debug_bounds("start-session-card")
+                .expect("the card is painted");
+            for selector in ["agent-folder", "start-agent-session"] {
+                let bounds = cx.debug_bounds(selector).expect("it is painted");
+                assert!(
+                    bounds.right() <= card.right(),
+                    "{selector} {bounds:?} {card:?}"
+                );
+            }
         }
     }
 
