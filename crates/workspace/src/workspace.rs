@@ -34,6 +34,7 @@ mod theme_preview;
 mod toast_layer;
 mod tool_window_bar;
 mod tool_window_header;
+mod tool_window_words;
 mod toolbar;
 pub mod welcome;
 pub mod workspace_error;
