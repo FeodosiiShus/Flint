@@ -1,0 +1,83 @@
+use super::*;
+
+#[gpui::test]
+async fn changed_files_and_rows_of_the_tree_have_a_menu(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    let opened_in_flint = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _events = cx.update(|_, cx| {
+        let opened_in_flint = opened_in_flint.clone();
+        cx.subscribe(&inspector, move |_, event: &InspectorEvent, _| {
+            if let InspectorEvent::OpenInFlint(path) = event {
+                opened_in_flint.borrow_mut().push(path.clone());
+            }
+        })
+    });
+    inspector.update(cx, |inspector, cx| {
+        inspector.changes = vec![changed_file("src/main.rs", Some("old\n"), "new\n")];
+        inspector.sync_changes();
+        cx.notify();
+    });
+    click_at(cx, "inspector-tree-src");
+    let choose = |cx: &mut VisualTestContext, target: &str, entry: &str| {
+        right_click_at(cx, target);
+        click_at(cx, &format!("MENU_ITEM-{entry}"));
+        assert!(!has_bounds(cx, &format!("MENU_ITEM-{entry}")));
+    };
+    let reveal = ui::utils::reveal_in_file_manager_label(false);
+    let file = path("src/main.rs");
+    for (index, target) in ["inspector-change-0", "inspector-tree-main.rs"]
+        .into_iter()
+        .enumerate()
+    {
+        choose(cx, target, "Copy Path");
+        assert_eq!(clipboard_text(cx), file.to_str().map(str::to_string));
+        choose(cx, target, "Copy Relative Path");
+        assert_eq!(clipboard_text(cx).as_deref(), Some("src/main.rs"));
+        choose(cx, target, reveal);
+        assert_eq!(cx.revealed_paths(), vec![file.clone(); index + 1]);
+        choose(cx, target, "Open in Flint");
+        assert_eq!(*opened_in_flint.borrow(), vec![file.clone(); index + 1]);
+        choose(cx, target, "Open");
+        inspector.update_in(cx, |inspector, window, cx| {
+            assert_eq!(inspector.active_file(), Some(file.as_path()));
+            inspector.close_file(&file, window, cx);
+        });
+    }
+
+    right_click_at(cx, "inspector-tree-src");
+    assert!(!has_bounds(cx, "MENU_ITEM-Open"));
+    assert_bounds(cx, &format!("MENU_ITEM-{reveal}"));
+    click_at(cx, "MENU_ITEM-Copy Relative Path");
+    assert_eq!(clipboard_text(cx).as_deref(), Some("src"));
+}
+
+#[gpui::test]
+async fn the_sticky_change_row_has_the_file_menu(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(600.)));
+    cx.run_until_parked();
+    inspector.update(cx, |inspector, cx| {
+        let text = "line\n".repeat(20);
+        inspector
+            .changes
+            .extend((0..3).map(|index| changed_file(&format!("file_{index}.rs"), None, &text)));
+        inspector.sync_changes();
+        inspector.changes_list.scroll_to(ListOffset {
+            item_ix: 1,
+            offset_in_item: px(12.),
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "inspector-sticky-change");
+    right_click_at(cx, "inspector-sticky-change");
+    click_at(cx, "MENU_ITEM-Copy Path");
+    assert!(clipboard_text(cx).is_some(), "the menu copied its path");
+}

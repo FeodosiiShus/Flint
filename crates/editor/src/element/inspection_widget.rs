@@ -426,10 +426,16 @@ impl EditorElement {
         let lsp_store = project.read(cx).lsp_store();
         let lsp_store = lsp_store.read(cx);
         let buffer_servers = lsp_store.language_server_ids_for_opened_buffer(buffer_id);
-        let working = project
-            .read(cx)
-            .language_servers_running_disk_based_diagnostics(cx)
-            .any(|server_id| buffer_servers.is_some_and(|servers| servers.contains(&server_id)));
+        let working = lsp_store
+            .language_server_statuses()
+            .any(|(server_id, status)| {
+                status.has_pending_diagnostic_updates
+                    && status
+                        .pending_work
+                        .values()
+                        .any(|work| work.is_disk_based_diagnostics_progress)
+                    && buffer_servers.is_some_and(|servers| servers.contains(&server_id))
+            });
         let model = inspection_widget_model(
             editor.highlight_level(),
             editor.diagnostic_counts(cx),

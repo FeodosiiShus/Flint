@@ -326,8 +326,9 @@ async fn a_wheel_over_output_scrolls_only_it_until_its_end(cx: &mut TestAppConte
         .expect("the output");
     let before_line = output_line(cx, 0);
     let before_after = cx.debug_bounds("wheel-after").expect("what follows");
+    let wheel = point(area.left() + px(40.), area.top() + px(20.));
     cx.simulate_event(ScrollWheelEvent {
-        position: area.center(),
+        position: wheel,
         delta: ScrollDelta::Pixels(point(px(0.), px(-50.))),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
@@ -340,7 +341,7 @@ async fn a_wheel_over_output_scrolls_only_it_until_its_end(cx: &mut TestAppConte
         before_after.top()
     );
     cx.simulate_event(ScrollWheelEvent {
-        position: area.center(),
+        position: wheel,
         delta: ScrollDelta::Pixels(point(px(0.), px(-5000.))),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
@@ -369,7 +370,7 @@ async fn a_running_output_leaves_the_reader_scrolled_up(cx: &mut TestAppContext)
         .expect("the output area");
     cx.simulate_event(ScrollWheelEvent {
         position: area.center(),
-        delta: ScrollDelta::Pixels(point(px(0.), px(200.))),
+        delta: ScrollDelta::Pixels(point(px(0.), px(20.))),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
     });

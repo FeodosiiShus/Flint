@@ -593,12 +593,9 @@ mod tests {
     include!("keystroke_input_extra_tests.rs");
 
     use super::*;
-    use fs::FakeFs;
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use itertools::Itertools as _;
-    use project::Project;
     use settings::SettingsStore;
-    use workspace::MultiWorkspace;
 
     pub struct KeystrokeInputTestHelper {
         input: Entity<KeystrokeInput>,
@@ -607,18 +604,13 @@ mod tests {
     }
 
     impl KeystrokeInputTestHelper {
-        /// Creates a new test helper with default settings
-        pub fn new(mut cx: VisualTestContext) -> Self {
-            let input = cx.new_window_entity(|window, cx| KeystrokeInput::new(None, window, cx));
-
-            let mut helper = Self {
-                input,
-                current_modifiers: Modifiers::default(),
-                cx,
-            };
-
-            helper.start_recording();
-            helper
+        fn draw_and_start_recording(&mut self) {
+            self.cx.update(|window, _| window.activate_window());
+            self.cx.run_until_parked();
+            self.cx.update(|window, cx| window.draw(cx).clear(cx));
+            self.start_recording();
+            self.cx.update(|window, cx| window.draw(cx).clear(cx));
+            self.cx.run_until_parked();
         }
 
         /// Sets search mode on the input
@@ -1055,12 +1047,15 @@ mod tests {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
         });
 
-        let fs = FakeFs::new(cx.executor());
-        let project = Project::test(fs, [], cx).await;
-        let window_handle =
-            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-        let cx = VisualTestContext::from_window(window_handle.into(), cx);
-        KeystrokeInputTestHelper::new(cx)
+        let window = cx.add_window(|window, cx| KeystrokeInput::new(None, window, cx));
+        let input = window.root(cx).expect("keystroke input window");
+        let mut helper = KeystrokeInputTestHelper {
+            input,
+            current_modifiers: Modifiers::default(),
+            cx: VisualTestContext::from_window(window.into(), cx),
+        };
+        helper.draw_and_start_recording();
+        helper
     }
 
     fn init_dispatch_test(cx: &mut TestAppContext, binding: &str) -> KeystrokeInputTestHelper {
@@ -1081,11 +1076,7 @@ mod tests {
             current_modifiers: Modifiers::default(),
             cx: VisualTestContext::from_window(window.into(), cx),
         };
-        helper.cx.update(|window, _| window.activate_window());
-        helper.cx.run_until_parked();
-        helper.cx.update(|window, cx| window.draw(cx).clear(cx));
-        helper.start_recording();
-        helper.cx.update(|window, cx| window.draw(cx).clear(cx));
+        helper.draw_and_start_recording();
         helper.input.read_with(&helper.cx, |input, _| {
             assert!(input.intercept_subscription.is_some());
         });

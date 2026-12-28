@@ -2590,8 +2590,21 @@ mod tests {
 
     #[gpui::test]
     async fn test_split_hairline_is_not_painted_over(cx: &mut gpui::TestAppContext) {
-        use gpui::Point;
-        use gpui::prelude::IntoElement as _;
+        use gpui::prelude::*;
+
+        struct SplitEditorTestView {
+            editor: Entity<SplittableEditor>,
+        }
+
+        impl Render for SplitEditorTestView {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                self.editor.clone()
+            }
+        }
 
         let (editor, cx) = init_test(cx, SoftWrap::None, DiffViewStyle::Split).await;
         let base_text = "one\ntwo\nthree";
@@ -2612,11 +2625,13 @@ mod tests {
         cx.run_until_parked();
         assert!(editor.update(cx, |editor, _| editor.is_split()));
 
-        let draw_size = gpui::size(px(800.), px(400.));
-        cx.simulate_resize(draw_size);
-        cx.draw(Point::default(), draw_size, |_, _| {
-            editor.clone().into_any_element()
-        });
+        cx.simulate_resize(gpui::size(px(800.), px(400.)));
+        cx.replace_root_view(|_, _| SplitEditorTestView { editor });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
         cx.update(|window, cx| {
             let scale = window.scale_factor();
             let unscaled = |bounds: gpui::Bounds<gpui::ScaledPixels>| {

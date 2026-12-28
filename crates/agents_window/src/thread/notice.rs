@@ -18,6 +18,17 @@ impl NoticeKind {
 }
 
 impl AgentThread {
+    pub(crate) fn push_notice(&mut self, text: impl Into<SharedString>, is_error: bool) {
+        self.entries.push(ThreadEntry::Notice {
+            text: text.into(),
+            kind: if is_error {
+                NoticeKind::Error
+            } else {
+                NoticeKind::Info
+            },
+        });
+    }
+
     pub(crate) fn push_compacting_notice(&mut self) {
         self.entries.push(ThreadEntry::Notice {
             text: SharedString::new_static("Compacting the conversation…"),

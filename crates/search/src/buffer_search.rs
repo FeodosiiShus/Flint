@@ -1978,7 +1978,7 @@ mod tests {
     use workspace::{AppState, MultiWorkspace, Workspace};
     use workspace::{item::Item, searchable::SearchableItem};
 
-    fn init_globals(cx: &mut TestAppContext) {
+    pub(super) fn init_globals(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let store = settings::SettingsStore::test(cx);
             cx.set_global(store);

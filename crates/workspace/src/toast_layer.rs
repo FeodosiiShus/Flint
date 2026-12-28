@@ -278,7 +278,7 @@ impl Render for ToastLayer {
         // The workspace stacks the toast with the notification balloons at the bottom right.
         let toast = h_flex()
             .id("active-toast-container")
-            .occlude()
+            .block_mouse_except_scroll()
             .on_hover(cx.listener(|this, hover_start, _window, cx| {
                 if *hover_start {
                     this.pause_dismiss_timer();

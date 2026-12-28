@@ -5,7 +5,7 @@ use util::markdown::{MarkdownCodeBlock, markdown_detail};
 use crate::WorkspaceSettings;
 
 pub fn code_block(tag: &str, code: &str, after: Option<&str>, cx: &App) -> String {
-    if WorkspaceSettings::get_global(cx).use_system_prompts {
+    if WorkspaceSettings::try_get(cx).is_some_and(|settings| settings.use_system_prompts) {
         joined(code, after)
     } else {
         markdown_detail(markdown(tag, code, after))

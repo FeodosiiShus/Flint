@@ -438,7 +438,7 @@ impl Render for LanguageServerPrompt {
 
         div()
             .id("language_server_prompt_notification")
-            .occlude()
+            .block_mouse_except_scroll()
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             .child(balloon)
     }

@@ -161,14 +161,12 @@ async fn test_diagnostics(cx: &mut TestAppContext) {
              § value used here after move
              § hint: move occurs because `y` has type `Vec<char>`, which does not
              § implement the `Copy` trait
-             §
                  d(x);
              § use of moved value
              § value used here after move
              § hint: move occurs because `x` has type `Vec<char>`, which does not
              § implement the `Copy` trait
              § hint: value moved here
-             §
              }"
         }
     );
@@ -251,14 +249,12 @@ async fn test_diagnostics(cx: &mut TestAppContext) {
              § value used here after move
              § hint: move occurs because `y` has type `Vec<char>`, which does not
              § implement the `Copy` trait
-             §
                  d(x);
              § use of moved value
              § value used here after move
              § hint: move occurs because `x` has type `Vec<char>`, which does not
              § implement the `Copy` trait
              § hint: value moved here
-             §
              }"
         }
     );
@@ -354,14 +350,12 @@ async fn test_diagnostics(cx: &mut TestAppContext) {
              § value used here after move
              § hint: move occurs because `y` has type `Vec<char>`, which does not
              § implement the `Copy` trait
-             §
                  d(x);
              § use of moved value
              § value used here after move
              § hint: move occurs because `x` has type `Vec<char>`, which does not
              § implement the `Copy` trait
              § hint: value moved here
-             §
              }"
         }
     );
@@ -2120,7 +2114,6 @@ async fn test_buffer_diagnostics(cx: &mut TestAppContext) {
              § value used here after move
              § hint: move occurs because `x` has type `Vec<char>`, which does not
              § implement the `Copy` trait
-             §
              }"
         }
     );
@@ -2257,7 +2250,6 @@ async fn test_buffer_diagnostics_without_warnings(cx: &mut TestAppContext) {
              § value used here after move
              § hint: move occurs because `x` has type `Vec<char>`, which does not
              § implement the `Copy` trait
-             §
              }"
         }
     );

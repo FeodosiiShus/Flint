@@ -1,6 +1,79 @@
-use super::tests::{init_multibuffer_test, init_test};
+use super::tests::{init_globals, init_multibuffer_test, init_test};
 use super::*;
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{InteractiveElement as _, Modifiers, Render, TestAppContext, VisualTestContext};
+use language::Buffer;
+use unindent::Unindent as _;
+
+struct HostedSearchBar {
+    search_bar: Entity<BufferSearchBar>,
+}
+
+fn hosted_search_bar(
+    host: &HostedSearchBar,
+    _: &mut Window,
+    _: &mut Context<'_, HostedSearchBar>,
+) -> Option<Entity<BufferSearchBar>> {
+    Some(host.search_bar.clone())
+}
+
+impl Render for HostedSearchBar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut registrar = DivRegistrar::new(hosted_search_bar, cx);
+        BufferSearchBar::register(&mut registrar);
+        registrar
+            .into_div()
+            .id("hosted-search-bar")
+            .size_full()
+            .child(self.search_bar.clone())
+    }
+}
+
+fn init_hosted_test(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<Editor>,
+    Entity<BufferSearchBar>,
+    &mut VisualTestContext,
+) {
+    init_globals(cx);
+    let buffer = cx.new(|cx| {
+        Buffer::local(
+            r#"
+            A regular expression (shortened as regex or regexp;[1] also referred to as
+            rational expression[2][3]) is a sequence of characters that specifies a search
+            pattern in text. Usually such patterns are used by string-searching algorithms
+            for "find" or "find and replace" operations on strings, or for input validation.
+            "#
+            .unindent(),
+            cx,
+        )
+    });
+    let mut editor = None;
+    let mut search_bar = None;
+    let window = cx.add_window(|window, cx| {
+        let default_key_bindings = settings::KeymapFile::load_asset_allow_partial_failure(
+            "keymaps/default-macos.json",
+            cx,
+        )
+        .unwrap();
+        cx.bind_keys(default_key_bindings);
+        let editor_handle = cx.new(|cx| Editor::for_buffer(buffer.clone(), None, window, cx));
+        let search_bar_handle = cx.new(|cx| {
+            let mut search_bar = BufferSearchBar::new(None, window, cx);
+            search_bar.set_active_pane_item(Some(&editor_handle), window, cx);
+            search_bar.show(window, cx);
+            search_bar
+        });
+        editor = Some(editor_handle);
+        search_bar = Some(search_bar_handle.clone());
+        HostedSearchBar {
+            search_bar: search_bar_handle,
+        }
+    });
+    let search_bar = search_bar.unwrap();
+    let cx = VisualTestContext::from_window(*window, cx).into_mut();
+    (editor.unwrap(), search_bar, cx)
+}
 
 fn draw_until_layout_settles(cx: &mut VisualTestContext) {
     for _ in 0..6 {
@@ -74,7 +147,7 @@ async fn the_find_bar_uses_two_rows_below_560_px(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn select_all_matches_is_disabled_without_a_match(cx: &mut TestAppContext) {
-    let (editor, search_bar, cx) = init_test(cx);
+    let (editor, search_bar, cx) = init_hosted_test(cx);
     draw_until_layout_settles(cx);
     cx.update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
 

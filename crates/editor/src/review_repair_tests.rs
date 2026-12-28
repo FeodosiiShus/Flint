@@ -1,12 +1,17 @@
 use crate::{
     actions::ShowCompletions,
     editor_tests::{init_test, update_test_editor_settings},
-    test::editor_lsp_test_context::EditorLspTestContext,
-    test::editor_test_context::EditorTestContext,
+    test::{
+        build_editor, editor_lsp_test_context::EditorLspTestContext,
+        editor_test_context::EditorTestContext,
+    },
 };
-use gpui::{Modifiers, TestAppContext};
-use language::language_settings::{CompletionSettingsContent, WordsCompletionMode};
-use multi_buffer::PathKey;
+use gpui::{AppContext as _, Focusable as _, Modifiers, TestAppContext};
+use language::{
+    Buffer, Capability,
+    language_settings::{CompletionSettingsContent, WordsCompletionMode},
+};
+use multi_buffer::{MultiBuffer, PathKey};
 use std::{cell::Cell, rc::Rc, time::Duration};
 use util::test::marked_text_ranges;
 
@@ -15,16 +20,12 @@ async fn two_excerpt_editor(cx: &mut TestAppContext) -> EditorTestContext {
     update_test_editor_settings(cx, &|settings| {
         settings.expand_excerpt_lines = Some(1);
     });
-    let mut cx = EditorTestContext::new(cx).await;
     let (text, ranges) = marked_text_ranges(
         "zero\n«one\n»two\nthree\nfour\nfive\n«six\n»seven\neight",
         false,
     );
-    cx.update_editor(|editor, window, cx| {
-        editor.set_text(text, window, cx);
-    });
-    let buffer = cx.multibuffer(|multi_buffer, _| multi_buffer.as_singleton().unwrap());
-    cx.update_multibuffer(|multi_buffer, cx| {
+    let buffer = cx.new(|cx| Buffer::local(text, cx));
+    let multi_buffer = cx.new(|cx| {
         let point_ranges = {
             let snapshot = buffer.read(cx).snapshot();
             ranges
@@ -34,10 +35,22 @@ async fn two_excerpt_editor(cx: &mut TestAppContext) -> EditorTestContext {
                 })
                 .collect::<Vec<_>>()
         };
-        let path_key = PathKey::for_buffer(&buffer, cx);
-        multi_buffer.set_excerpts_for_path(path_key, buffer.clone(), point_ranges, 0, cx);
+        let mut multi_buffer = MultiBuffer::new(Capability::ReadWrite);
+        multi_buffer.set_excerpts_for_path(
+            PathKey::for_buffer(&buffer, cx),
+            buffer.clone(),
+            point_ranges,
+            0,
+            cx,
+        );
+        multi_buffer
     });
-    cx.run_until_parked();
+    let editor_window = cx.add_window(|window, cx| {
+        let editor = build_editor(multi_buffer, window, cx);
+        window.focus(&editor.focus_handle(cx), cx);
+        editor
+    });
+    let mut cx = EditorTestContext::for_editor(editor_window, cx).await;
     cx.cx.update(|window, cx| {
         window.draw(cx).clear(cx);
     });

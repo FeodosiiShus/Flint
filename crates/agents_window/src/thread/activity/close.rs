@@ -1,0 +1,59 @@
+use gpui::Context;
+
+use super::Loading;
+use crate::thread::{AgentThread, ThreadEvent, ThreadStatus};
+
+impl AgentThread {
+    /// Ends everything that waited on the agent.
+    pub(in crate::thread) fn close(&mut self, status: ThreadStatus, cx: &mut Context<Self>) {
+        let was_reattaching = std::mem::take(&mut self.reattaching);
+        self.hibernated = false;
+        match self.loading.take() {
+            Some(Loading::Switch(previous) | Loading::Reload(previous)) => {
+                self.return_to(*previous, cx);
+            }
+            Some(Loading::Restored) if !was_reattaching => {
+                self.session_id = None;
+                drop(self.reset_transcript());
+            }
+            Some(Loading::Restored | Loading::First | Loading::Fork) | None => {}
+        }
+        self.loading_id += 1;
+        let was_working = self.turn.as_ref().is_some_and(|turn| !turn.is_stopping());
+        let had_lost_prompt = self.lost_prompt.take().is_some();
+        self.cut_off_at = if was_working {
+            self.sent_messages.first().and_then(|sent| sent.entry)
+        } else if had_lost_prompt || self.opening_prompt.is_some() {
+            self.last_user_entry()
+        } else {
+            self.cut_off_at
+        };
+        if let Some(turn) = self.turn.take() {
+            turn.generation.finish();
+        }
+        self.show_held_kiro_text(cx);
+        self.sent_messages.clear();
+        self.effort_raise = None;
+        self.pending_choices.clear();
+        self.flush_streamed_text(cx);
+        self.end_thoughts();
+        self.cancel_open_tools();
+        let children = self.children.stop_all();
+        self.note_child_updates(children);
+        for permission in std::mem::take(&mut self.permissions) {
+            self.note_permission_update(&permission);
+        }
+        for elicitation in std::mem::take(&mut self.elicitations) {
+            self.note_elicitation_update(&elicitation);
+        }
+        self.opening_prompt = None;
+        self.queue.pause_for_agent();
+        self.pending_images.clear();
+        self.end_compacting_notices();
+        self.omp.extension.deferred.clear();
+        self.omp.extension.tree_loading = false;
+        self.status = status;
+        cx.emit(ThreadEvent::StatusChanged);
+        cx.notify();
+    }
+}

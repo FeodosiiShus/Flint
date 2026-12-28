@@ -3597,17 +3597,6 @@ impl AgentThread {
         self.change_option(&option_id, mode, Some("choosing the access mode"), cx)
     }
 
-    pub(crate) fn push_notice(&mut self, text: impl Into<SharedString>, is_error: bool) {
-        self.entries.push(ThreadEntry::Notice {
-            text: text.into(),
-            kind: if is_error {
-                NoticeKind::Error
-            } else {
-                NoticeKind::Info
-            },
-        });
-    }
-
     pub(crate) fn fail(&mut self, message: String, cx: &mut Context<Self>) {
         // A prompt that waits for a login is sent once the agent signs in.
         if !sessions::is_auth_error(&message) {

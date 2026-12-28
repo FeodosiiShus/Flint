@@ -285,6 +285,7 @@ fn content_modified() -> anyhow::Error {
 
 fn configure(cx: &mut TestAppContext, change: impl Fn(&mut SettingsContent)) {
     init_test(cx, |_| {});
+    cx.update(|cx| cx.set_reduce_motion(true));
     cx.update(|cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |settings| {

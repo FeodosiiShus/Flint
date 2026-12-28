@@ -25,15 +25,19 @@ const SIDE_PANEL_FIRST_TABS: usize = 5;
 impl SearchEverywhereDelegate {
     fn header_is_narrow(&self, window: &Window) -> bool {
         let viewport = window.viewport_size().width;
+        let rem_size = window.rem_size();
         let guessed_narrow = match self.presentation {
             Presentation::Modal => viewport < NARROW_HEADER_WIDTH,
             Presentation::Panel => viewport < NARROW_HEADER_WIDTH * 2.,
         };
-        guessed_narrow
-            || self
-                .header_width
-                .get()
-                .is_some_and(|width| width < NARROW_HEADER_WIDTH && width <= viewport)
+        match self.header_measurement.get() {
+            Some((width, measured_rem, measured_viewport))
+                if measured_rem == rem_size && measured_viewport == viewport =>
+            {
+                width < NARROW_HEADER_WIDTH
+            }
+            _ => guessed_narrow,
+        }
     }
 
     fn header_width_probe(
@@ -41,12 +45,16 @@ impl SearchEverywhereDelegate {
         rendered_narrow: bool,
         cx: &mut Context<Picker<Self>>,
     ) -> AnyElement {
-        let width = self.header_width.clone();
+        let measurement = self.header_measurement.clone();
         let picker = cx.weak_entity();
         canvas(
             move |bounds, window, _| {
                 let measured = bounds.size.width;
-                width.set(Some(measured));
+                measurement.set(Some((
+                    measured,
+                    window.rem_size(),
+                    window.viewport_size().width,
+                )));
                 if (measured < NARROW_HEADER_WIDTH) != rendered_narrow {
                     window.on_next_frame(move |_, cx| {
                         picker.update(cx, |_, cx| cx.notify()).ok();

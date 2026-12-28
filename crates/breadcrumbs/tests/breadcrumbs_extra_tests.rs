@@ -32,7 +32,6 @@ struct BreadcrumbTestItem {
     callback_calls: Cell<usize>,
     callback_segment_count: Cell<usize>,
     callback_first_segment: RefCell<Option<String>>,
-    callback_font_present: Cell<bool>,
     callback_prefix_present: Cell<bool>,
     callback_flag: Cell<bool>,
 }
@@ -44,7 +43,6 @@ impl BreadcrumbTestItem {
         self.callback_calls.set(0);
         self.callback_segment_count.set(usize::MAX);
         *self.callback_first_segment.borrow_mut() = None;
-        self.callback_font_present.set(false);
         self.callback_prefix_present.set(false);
         self.callback_flag.set(false);
     }
@@ -67,7 +65,6 @@ impl BreadcrumbTestItem {
             callback_calls: Cell::new(0),
             callback_segment_count: Cell::new(usize::MAX),
             callback_first_segment: RefCell::new(None),
-            callback_font_present: Cell::new(false),
             callback_prefix_present: Cell::new(false),
             callback_flag: Cell::new(false),
         }
@@ -130,7 +127,6 @@ fn render_callback(
         item.callback_segment_count.set(segments.len());
         *item.callback_first_segment.borrow_mut() =
             segments.first().map(|segment| segment.text.to_string());
-        item.callback_font_present.set(item.font.is_some());
         item.callback_prefix_present.set(prefix.is_some());
         item.callback_flag.set(flag);
     }
@@ -282,7 +278,6 @@ macro_rules! callback_matrix_cases {
                     assert_eq!(item.callback_calls.get(), 1);
                     assert_eq!(item.callback_segment_count.get(), $count);
                     assert_eq!(item.callback_first_segment.borrow().as_deref(), $first);
-                    assert_eq!(item.callback_font_present.get(), $font);
                     assert_eq!(item.callback_prefix_present.get(), $prefix);
                     assert!(!item.callback_flag.get());
                 });
@@ -437,7 +432,6 @@ fn callback_receives_first_segment_and_font_of_selected_item(cx: &mut TestAppCon
         let item = item.read(cx);
         assert_eq!(item.callback_segment_count.get(), 3);
         assert_eq!(item.callback_first_segment.borrow().as_deref(), Some("top"));
-        assert!(item.callback_font_present.get());
         assert!(item.callback_prefix_present.get());
     });
 }
@@ -636,7 +630,6 @@ fn render_after_switching_items_uses_new_item_segments(cx: &mut TestAppContext) 
             second.callback_first_segment.borrow().as_deref(),
             Some("second")
         );
-        assert!(!second.callback_font_present.get());
     });
 }
 

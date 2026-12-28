@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui::{AbsoluteLength, App, FontWeight, TextStyleRefinement, Window, px};
+use gpui::{AbsoluteLength, App, FontWeight, TextStyleRefinement, Window, px, relative};
 use pulldown_cmark::Alignment;
 use ui::{GLASS_RADIUS_XSMALL, ScrollAxes, Scrollbars, WithScrollbar, prelude::*};
 
@@ -109,7 +109,7 @@ pub(crate) fn push_table(
             div()
                 .id(("table", range.start))
                 .debug_selector(|| "markdown_table".into())
-                .w_full()
+                .min_w(relative(1.))
                 .grid()
                 .grid_cols_max_content_auto(column_count as u16)
                 .flex_none()

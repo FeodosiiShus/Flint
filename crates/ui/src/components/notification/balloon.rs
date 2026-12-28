@@ -230,7 +230,7 @@ impl RenderOnce for Balloon {
 
         let balloon = h_flex()
             .id(id)
-            .occlude()
+            .block_mouse_except_scroll()
             .w(BALLOON_METRICS.width)
             .line_height(px(20.))
             .items_start()

@@ -231,7 +231,7 @@ impl Render for BackgroundTaskIndicator {
 
         h_flex()
             .id(("background_task_progress", indicator_id))
-            .occlude()
+            .block_mouse_except_scroll()
             .h(px(32.))
             .flex_none()
             .px(POPOVER_CONTENT_PADDING)

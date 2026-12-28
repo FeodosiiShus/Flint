@@ -6,8 +6,10 @@ mod drop_line;
 mod empty_pane;
 mod hidden_tabs;
 mod tab_colors;
+mod tab_widths;
 use empty_pane::empty_pane_hints;
 use hidden_tabs::{HiddenTab, build_hidden_tabs_menu};
+use tab_widths::{TabWidthKey, TabWidths};
 
 use crate::{
     CloseWindow, OpenOptions, OpenVisible, SplitDirection, ToggleZoom, Workspace,
@@ -48,7 +50,6 @@ use serde::Deserialize;
 use settings::{Settings, SettingsStore};
 use std::{
     any::Any,
-    cell::{Cell, RefCell},
     cmp, fmt, mem,
     num::NonZeroUsize,
     path::PathBuf,
@@ -63,11 +64,10 @@ pub use tab_colors::is_test_file_path;
 use tab_colors::{file_tab_cross_color, island_tab_file_color};
 use theme_settings::ThemeSettings;
 use ui::{
-    ActivityIndicator, ActivityIndicatorKind, BackgroundImageArea, BackgroundImageTarget,
-    CloseButton, CloseButtonSize, ContextMenu, DecoratedIcon, IconButtonShape, IconDecoration,
-    IconDecorationKind, PillTab, PopoverMenu, PopoverMenuHandle, TabBar, TabCloseSlot, Tooltip,
-    background_image_layer, has_any_background_image, has_background_image, prelude::*,
-    right_click_menu,
+    ActivityIndicator, BackgroundImageArea, BackgroundImageTarget, CloseButton, CloseButtonSize,
+    ContextMenu, DecoratedIcon, IconButtonShape, IconDecoration, IconDecorationKind, PillTab,
+    PopoverMenu, PopoverMenuHandle, TabBar, TabCloseSlot, Tooltip, background_image_layer,
+    has_any_background_image, has_background_image, prelude::*, right_click_menu,
 };
 use util::{
     ResultExt, debug_panic, markdown::MarkdownInlineCode, maybe, paths::PathStyle,
@@ -342,7 +342,6 @@ actions!(
 const MAX_NAVIGATION_HISTORY_LEN: usize = 1024;
 const HIDDEN_TAB_VISIBILITY_TOLERANCE: Pixels = px(1.);
 const MINIMUM_UNPINNED_TABS_WIDTH: Pixels = px(120.);
-const TAB_SHRUNK_MIN_WIDTH: Pixels = px(120.);
 const TAB_BAR_DROP_TARGET_WIDTH: Pixels = px(28.);
 const END_BUTTON_GAP: Pixels = px(4.);
 const PINNED_TABS_SHRINK_FACTOR: f32 = 1000.;
@@ -355,22 +354,6 @@ const TAB_DIRTY_DOT_DIAMETER: Pixels = px(8.);
 const TAB_CLOSE_SLOT_GROUP: &str = "file_tab_close_slot";
 const TAB_CLOSE_HOVER_ALPHA: f32 = 0.13;
 const DROP_FILL_OPACITY: f32 = 0.14;
-#[derive(PartialEq)]
-struct TabWidthKey {
-    title: SharedString,
-    detail: usize,
-    preview: bool,
-    indicator: bool,
-    capability: Capability,
-    activity: Option<ActivityIndicatorKind>,
-    has_icon: bool,
-    label_size: LabelSize,
-}
-
-struct TabWidthMeasurement {
-    key: TabWidthKey,
-    width: Rc<Cell<Option<Pixels>>>,
-}
 
 pub enum Event {
     AddItem {
@@ -466,8 +449,7 @@ pub struct Pane {
     project: WeakEntity<Project>,
     pub drag_split_direction: Option<SplitDirection>,
     drop_line: Option<drop_line::DropLine>,
-    tab_widths: Rc<RefCell<HashMap<EntityId, TabWidthMeasurement>>>,
-    pending_tab_widths: Rc<RefCell<Vec<(usize, EntityId)>>>,
+    tab_widths: TabWidths,
     can_drop_predicate: Option<Arc<dyn Fn(&dyn Any, &mut Window, &mut App) -> bool>>,
     can_split_predicate:
         Option<Arc<dyn Fn(&mut Self, &dyn Any, &mut Window, &mut Context<Self>) -> bool>>,
@@ -658,8 +640,7 @@ impl Pane {
             suppress_scroll: false,
             drag_split_direction: None,
             drop_line: None,
-            tab_widths: Rc::new(RefCell::new(HashMap::default())),
-            pending_tab_widths: Rc::new(RefCell::new(Vec::new())),
+            tab_widths: TabWidths::default(),
             workspace,
             project: project.downgrade(),
             can_drop_predicate,
@@ -3231,30 +3212,8 @@ impl Pane {
                 has_icon: icon_present,
                 label_size,
             };
-            let cell = {
-                let mut widths = self.tab_widths.borrow_mut();
-                if widths.get(&item_id).is_none_or(|entry| entry.key != key) {
-                    widths.insert(
-                        item_id,
-                        TabWidthMeasurement {
-                            key,
-                            width: Rc::new(Cell::new(None)),
-                        },
-                    );
-                }
-                widths.get(&item_id).map(|entry| entry.width.clone())
-            };
-            match cell {
-                Some(cell) => match cell.get() {
-                    Some(width) => Some(width.min(TAB_SHRUNK_MIN_WIDTH)),
-                    None => {
-                        let index = ix.saturating_sub(self.pinned_tab_count);
-                        self.pending_tab_widths.borrow_mut().push((index, item_id));
-                        None
-                    }
-                },
-                None => None,
-            }
+            self.tab_widths
+                .shrink_floor(item_id, ix, self.pinned_tab_count, key)
         } else {
             None
         };
@@ -3441,7 +3400,7 @@ impl Pane {
         if self.workspace.upgrade().is_none() {
             return gpui::Empty.into_any();
         }
-        self.pending_tab_widths.borrow_mut().clear();
+        self.tab_widths.clear_pending();
 
         let focus_handle = self.focus_handle.clone();
         let navigate_backward = ui::tab_row_button(
@@ -3515,11 +3474,10 @@ impl Pane {
             );
             self.pinned_tab_count = tab_count;
         }
-        if self.tab_widths.borrow().len() > self.items.len() {
+        if self.tab_widths.measurement_count() > self.items.len() {
             let items = &self.items;
             self.tab_widths
-                .borrow_mut()
-                .retain(|id, _| items.iter().any(|item| item.item_id() == *id));
+                .retain(|id| items.iter().any(|item| item.item_id() == id));
         }
         let unpinned_tabs = tab_items.split_off(self.pinned_tab_count);
         let pinned_tabs = tab_items;
@@ -3735,26 +3693,9 @@ impl Pane {
         let rendered_active_tab_width = self.active_tab_width();
         let reveals_active_tab = !self.suppress_scroll;
         let tab_widths = self.tab_widths.clone();
-        let pending_tab_widths = self.pending_tab_widths.clone();
         canvas(
             move |_, _, cx| {
-                let pending = mem::take(&mut *pending_tab_widths.borrow_mut());
-                let mut measured = false;
-                if !pending.is_empty() {
-                    let widths = tab_widths.borrow();
-                    for (index, id) in pending {
-                        let Some(width) = unpinned_scroll_handle
-                            .bounds_for_item(index)
-                            .map(|bounds| bounds.size.width)
-                        else {
-                            continue;
-                        };
-                        if let Some(entry) = widths.get(&id) {
-                            entry.width.set(Some(width));
-                            measured = true;
-                        }
-                    }
-                }
+                let measured = tab_widths.record_measured(&unpinned_scroll_handle);
                 let hidden_tabs_changed = rendered_hidden_tabs.is_some_and(|rendered| {
                     rendered
                         != (has_hidden_tabs(&pinned_scroll_handle, pinned_tab_count)

@@ -1110,9 +1110,10 @@ async fn the_window_has_the_sizes_of_the_design(cx: &mut TestAppContext) {
     assert_eq!(selected.left() - surface.left(), gpui::px(1. + 5.));
     assert_eq!(surface.right() - selected.right(), gpui::px(1. + 5.));
 
+    let last_row = bounds(cx, "search_everywhere_row-2");
     let footer = bounds(cx, "picker_shell_footer");
     assert_eq!(footer.size.height, gpui::px(30.));
-    assert_eq!(footer.top() - next_row.bottom(), gpui::px(6.));
+    assert_eq!(footer.top() - last_row.bottom(), gpui::px(6.));
 }
 
 #[gpui::test]

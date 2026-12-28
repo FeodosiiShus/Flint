@@ -59,6 +59,14 @@ async fn test_bookmark_toggling_with_label_with_multiple_selections(cx: &mut Tes
 async fn test_long_prompt_field_grows_and_shrinks_its_block(cx: &mut TestAppContext) {
     let mut ctx =
         BookmarkTestContext::new("First line\nSecond line\nThird line\nFourth line", cx).await;
+    ctx.cx.update(|_, cx| {
+        let bindings = settings::KeymapFile::load_asset_allow_partial_failure(
+            "keymaps/default-macos.json",
+            cx,
+        )
+        .expect("the default keymap loads");
+        cx.bind_keys(bindings);
+    });
     let long_question = "Should this commit also update the documentation, the changelog, and every example that mentions the old behaviour of the inline prompt field?";
     ctx.cx
         .simulate_resize(gpui::size(gpui::px(500.), gpui::px(800.)));

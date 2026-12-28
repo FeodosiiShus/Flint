@@ -280,7 +280,7 @@ pub(crate) struct SearchEverywhereDelegate {
     /// Empty answers that would blank the list while other sources are still searching.
     held_updates: Vec<(Source, ResultsUpdate)>,
     pub(crate) panel_side: bool,
-    header_width: Rc<Cell<Option<Pixels>>>,
+    header_measurement: Rc<Cell<Option<(Pixels, Pixels, Pixels)>>>,
     presentation: Presentation,
     loading: LoadingGate,
     scan_watching: bool,
@@ -328,7 +328,7 @@ impl SearchEverywhereDelegate {
             searching: false,
             held_updates: Vec::new(),
             panel_side: false,
-            header_width: Rc::new(Cell::new(None)),
+            header_measurement: Rc::new(Cell::new(None)),
             presentation,
             loading: LoadingGate::new(),
             scan_watching: false,
