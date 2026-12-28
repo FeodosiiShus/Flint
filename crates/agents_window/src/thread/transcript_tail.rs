@@ -123,6 +123,9 @@ impl From<StoredDiff> for TailDiff {
             for (header, stored) in headers.into_iter().zip(stored.hunks) {
                 *header = stored;
             }
+            diff.place = diff
+                .place
+                .and_then(|place| place.moved(&diff.lines, &lines));
             diff.lines = lines.into();
         }
         Self(diff)

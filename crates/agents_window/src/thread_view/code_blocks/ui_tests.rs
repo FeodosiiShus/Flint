@@ -1,3 +1,4 @@
+use crate::thread::diff_place::SourcePlace;
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui::{
@@ -48,7 +49,8 @@ fn changed_file(tag: &str, change: &str) -> FileDiff {
 
 fn prepared(file: FileDiff) -> Rc<PreparedDiff> {
     let lines: Arc<[DiffLine]> = file.lines().into();
-    PreparedDiff::with_file(lines, Arc::new(file))
+    let place = SourcePlace::of(&file, Some(0));
+    PreparedDiff::with_file(lines, Arc::new(file), place)
 }
 
 struct DiffHarness {

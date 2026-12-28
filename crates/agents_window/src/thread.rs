@@ -2,6 +2,7 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 6313 lines")
 )]
+use diff_place::placed_diffs;
 use std::{
     any::{Any, TypeId},
     borrow::Cow,
@@ -47,6 +48,7 @@ pub mod child_sessions;
 pub mod claude;
 pub(crate) mod command_changes;
 pub(crate) mod command_summary;
+pub(crate) mod diff_place;
 pub mod elicitation;
 pub mod keywords;
 pub mod kiro;
@@ -913,6 +915,8 @@ pub struct ComputedDiff {
     pub added: usize,
     pub removed: usize,
     pub state: DiffState,
+    /// Where the lines lie in the texts, while they are those of these texts.
+    pub(crate) place: Option<diff_place::SourcePlace>,
     /// The line where the text is, if the agent told it.
     line: Option<u32>,
     /// The path the file had before it was renamed to the diff's.
@@ -932,6 +936,7 @@ impl ComputedDiff {
         let lines: Arc<[DiffLine]> = file.lines_after(lines_before).into();
         let (added, removed) = count_lines(&lines);
         Self {
+            place: diff_place::SourcePlace::of(&file, lines_before),
             file,
             lines,
             added,
@@ -968,6 +973,7 @@ impl ComputedDiff {
             added: 0,
             removed: 0,
             state,
+            place: None,
             line: None,
             renamed_from: None,
         }
@@ -995,6 +1001,7 @@ impl ComputedDiff {
                 added: 0,
                 removed: 0,
                 state: DiffState::Ready,
+                place: None,
                 line: None,
                 renamed_from: None,
             }
@@ -1035,6 +1042,11 @@ impl ComputedDiff {
                     .then(|| texts(|file| file.old_text.as_deref().unwrap_or_default())),
                 new_text: texts(|file| &file.new_text),
             }),
+            // The texts of several edits follow one another, so no hunk after the first fits.
+            place: match edits {
+                [edit] => edit.place,
+                _ => None,
+            },
             lines: hunks.into_iter().flatten().cloned().collect(),
             added: edits.iter().map(|edit| edit.added).sum(),
             removed: edits.iter().map(|edit| edit.removed).sum(),
@@ -5945,57 +5957,6 @@ fn with_touched_excerpts<'a>(
         old_text: (!(creates && old_text.is_empty())).then_some(old_text),
         new_text: [above, edit.new_text.as_str(), below].concat(),
     })
-}
-
-fn lines_before_excerpt(text: &str, old_text: &str, new_text: &str) -> Option<usize> {
-    let written = only_place(text, new_text)
-        .filter(|_| !text.contains(old_text) || new_text.contains(old_text));
-    let place = written.or_else(|| {
-        only_place(text, old_text)
-            .filter(|_| !text.contains(new_text) || old_text.contains(new_text))
-    })?;
-    Some(text.get(..place)?.matches('\n').count())
-}
-
-async fn lines_before_in_file(
-    fs: Option<&dyn Fs>,
-    path: &Path,
-    old_text: &str,
-    new_text: &str,
-) -> Option<usize> {
-    let fs = fs?;
-    let metadata = fs.metadata(path).await.log_err()??;
-    if metadata.is_dir || metadata.len > MAX_DIFF_BYTES as u64 {
-        return None;
-    }
-    let text = fs.load(path).await.log_err()?;
-    lines_before_excerpt(&text, old_text, new_text).or_else(|| {
-        lines_before_excerpt(
-            &as_claude_shows(&text),
-            &as_claude_shows(old_text),
-            &as_claude_shows(new_text),
-        )
-    })
-}
-
-async fn placed_diffs(
-    files: Vec<(Arc<FileDiff>, Option<u32>)>,
-    excerpt_source: Option<(Option<Arc<dyn Fs>>, PathBuf)>,
-) -> Vec<ComputedDiff> {
-    let mut diffs = Vec::with_capacity(files.len());
-    for (file, line) in files {
-        let lines_before = match (&excerpt_source, file.old_text.as_deref()) {
-            (Some((fs, directory)), Some(old_text)) if !old_text.is_empty() => {
-                let path = directory.join(&file.path);
-                lines_before_in_file(fs.as_deref(), &path, old_text, &file.new_text)
-                    .await
-                    .or_else(|| usize::try_from(line?.saturating_sub(1)).ok())
-            }
-            _ => Some(0),
-        };
-        diffs.push(ComputedDiff::placed(file, lines_before));
-    }
-    diffs
 }
 
 fn is_claude_plan(path: &Path) -> bool {

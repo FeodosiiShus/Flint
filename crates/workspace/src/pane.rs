@@ -3270,7 +3270,10 @@ impl Pane {
                 },
                 capability,
                 activity: item.tab_activity(cx),
-                has_icon: icon.is_some(),
+                // A read-only tab has its lock in front without a file icon, and at the end
+                // with one.
+                has_icon,
+                has_leading: icon.is_some(),
                 label_size,
                 icon_scale: close_scale,
                 rem_size: window.rem_size(),
