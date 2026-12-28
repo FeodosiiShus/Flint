@@ -33,7 +33,15 @@ fn dropdown_trigger_with(
                 .min_w_0()
                 .justify_between()
                 .gap(TRIGGER_GAP)
-                .child(div().flex_1().min_w_0().overflow_hidden().child(label))
+                // A full-width button centres its text; the value stands at the left.
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_left()
+                        .child(label),
+                )
                 .child(dropdown_chevron(chevron_color)),
         )
 }
@@ -287,7 +295,8 @@ impl Component for DropdownMenu {
                             DropdownMenu::new("full-width", "Full Width Dropdown", menu.clone())
                                 .full_width(true)
                                 .into_any_element(),
-                        ),
+                        )
+                        .width(px(320.)),
                     ],
                 ),
                 example_group_with_title(

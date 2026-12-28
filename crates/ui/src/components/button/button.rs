@@ -10,6 +10,8 @@ use crate::{
 
 use super::button_like::ButtonTextColors;
 
+const KEYS_ON_FILL_OPACITY: f32 = 0.75;
+
 /// An element that creates a button with a label and optional icons.
 ///
 /// Common buttons:
@@ -523,6 +525,11 @@ impl RenderOnce for Button {
             pressed: hover_label_color.color(cx),
             focus: hover_label_color.color(cx),
         });
+        // The grey of keys can't be read on the blue of a primary button.
+        if style == ButtonStyle::Primary && !is_disabled {
+            let on_fill = Color::Custom(label_color.color(cx).opacity(KEYS_ON_FILL_OPACITY));
+            self.key_binding = self.key_binding.map(|keys| keys.default_color(on_fill));
+        }
         let loading_icon_id = (self.base.id().clone(), "loading");
         let chrome_region = self.base.chrome_region;
         let loading_icon_size = match chrome_region {
@@ -736,6 +743,23 @@ impl Component for Button {
                             .style(ButtonStyle::Secondary)
                             .size(ButtonSize::Medium)
                             .start_icon(Icon::new(IconName::ArrowDown))
+                            .into_any_element(),
+                    ),
+                    single_example(
+                        "With keys",
+                        Button::new("keys", "Allow once")
+                            .style(ButtonStyle::Primary)
+                            .size(ButtonSize::Medium)
+                            .key_binding(KeyBinding::from_keystrokes(
+                                std::rc::Rc::from([gpui::KeybindingKeystroke::from_keystroke(
+                                    gpui::Keystroke {
+                                        key: "y".into(),
+                                        modifiers: gpui::Modifiers::command(),
+                                        ..Default::default()
+                                    },
+                                )]),
+                                false,
+                            ))
                             .into_any_element(),
                     ),
                     single_example(
