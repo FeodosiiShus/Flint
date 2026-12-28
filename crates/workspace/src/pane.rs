@@ -5,6 +5,7 @@
 mod drop_line;
 mod empty_pane;
 mod hidden_tabs;
+mod lone_actions;
 mod tab_colors;
 mod tab_slot;
 mod tab_tooltip;
@@ -4406,6 +4407,7 @@ impl Render for Pane {
         let should_display_tab_bar = self.should_display_tab_bar.clone();
         let display_tab_bar =
             should_display_tab_bar(window, cx) && !self.shows_tab_bar_in_tool_window_header();
+        let lone_actions = self.render_actions_without_tab_bar(window, cx);
         let Some(project) = self.project.upgrade() else {
             return div().track_focus(&self.focus_handle(cx));
         };
@@ -4604,6 +4606,7 @@ impl Render for Pane {
                                 .v_flex()
                                 .size_full()
                                 .overflow_hidden()
+                                .children(lone_actions)
                                 .child(self.toolbar.clone())
                                 .child(item.to_any_view())
                                 .children(
