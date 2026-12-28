@@ -30,7 +30,7 @@ Choose one in Settings → Appearance → Background Image, or with `workspace: 
 | Key                                | Values                                                                                                                                                      | Default    |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
 | `path`                             | A full path, or one that starts with `~/`. Empty turns the image off                                                                                        | `""`       |
-| `opacity`                          | `0` to `100`                                                                                                                                                | `15`       |
+| `opacity`                          | `0` to `100`                                                                                                                                                | `26`       |
 | `fill`                             | `scale` covers the window, `plain` shows one copy at its own size, `tile` repeats it                                                                        | `"scale"`  |
 | `anchor`                           | Which part stays in place: `center`, `top_left`, `top_center`, `top_right`, `center_left`, `center_right`, `bottom_left`, `bottom_center` or `bottom_right` | `"center"` |
 | `flip_horizontal`, `flip_vertical` | Mirrors the image                                                                                                                                           | `false`    |

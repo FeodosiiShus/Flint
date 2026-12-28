@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use gpui::{
     App, Bounds, ContentMask, Corners, DevicePixels, Global, Hsla, IntoElement, ObjectFit, Pixels,
-    RenderImage, Size, Styled, Window, WindowId, canvas, point, px, size,
+    RenderImage, Size, Styled, Window, WindowId, canvas, fill, point, px, size,
 };
 use gpui_util::ResultExt;
 use smallvec::SmallVec;
@@ -104,6 +104,38 @@ impl BackgroundImageLayers {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static GEOMETRY_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How often this thread has worked out where a background image goes.
+#[cfg(any(test, feature = "test-support"))]
+pub fn background_image_geometry_count() -> usize {
+    GEOMETRY_COUNT.with(std::cell::Cell::get)
+}
+
+/// Gives the window a picture, for tests of crates that don't depend on `image`.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_test_background_image(window: &Window, cx: &mut App) {
+    let pixels = ::image::RgbaImage::from_fn(64, 32, |x, y| {
+        ::image::Rgba([(x * 4) as u8, (y * 8) as u8, 128, 255])
+    });
+    let picture = Arc::new(RenderImage::new(vec![::image::Frame::new(pixels)]));
+    let layer = BackgroundImagePaintLayer {
+        image: picture.clone(),
+        blurred: picture,
+        opacity: 0.5,
+        mode: BackgroundImageMode::Tile,
+        alignment: BackgroundImageAlignment::Center,
+    };
+    let images = WindowBackgroundImages {
+        editor_and_tools: Some(layer),
+        empty_frame: None,
+    };
+    BackgroundImageLayers::set_window(window.window_handle().window_id(), images, cx);
+}
+
 pub fn has_background_image(target: BackgroundImageTarget, window: &Window, cx: &App) -> bool {
     BackgroundImageLayers::layer(window.window_handle().window_id(), target, cx).is_some()
 }
@@ -121,6 +153,8 @@ pub fn background_image_rects(
     mode: BackgroundImageMode,
     alignment: BackgroundImageAlignment,
 ) -> SmallVec<[Bounds<Pixels>; 4]> {
+    #[cfg(any(test, feature = "test-support"))]
+    GEOMETRY_COUNT.with(|count| count.set(count.get() + 1));
     let mut rects = SmallVec::new();
     if image_size.width.0 <= 0
         || image_size.height.0 <= 0
@@ -265,21 +299,51 @@ pub(crate) fn paint_layer_picture(
     corner_radii: Corners<Pixels>,
     window: &mut Window,
 ) {
-    let rects = background_image_rects(
-        area,
+    let rects = layer_rects(layer, area, bounds, window);
+    paint_picture_rects(
+        layer.mode,
+        picture,
+        opacity,
         bounds,
+        &rects,
+        corner_radii,
+        window,
+    );
+}
+
+fn layer_rects(
+    layer: &BackgroundImagePaintLayer,
+    area: Bounds<Pixels>,
+    visible: Bounds<Pixels>,
+    window: &Window,
+) -> SmallVec<[Bounds<Pixels>; 4]> {
+    background_image_rects(
+        area,
+        visible,
         layer.image.size(0),
         window.scale_factor(),
         layer.mode,
         layer.alignment,
-    );
+    )
+}
+
+fn paint_picture_rects(
+    mode: BackgroundImageMode,
+    picture: &Arc<RenderImage>,
+    opacity: f32,
+    bounds: Bounds<Pixels>,
+    rects: &[Bounds<Pixels>],
+    corner_radii: Corners<Pixels>,
+    window: &mut Window,
+) {
     let surface_mask = ContentMask {
         bounds,
         corner_radii: corner_radii.clamp_radii_for_quad_size(bounds.size),
     };
     window.with_content_mask(Some(surface_mask), |window| {
-        for rect in rects {
-            let (painted_bounds, image_bounds) = if layer.mode == BackgroundImageMode::Scale {
+        // The rects may be those of a larger surface that `bounds` is a part of.
+        for &rect in rects.iter().filter(|rect| rect.intersects(&bounds)) {
+            let (painted_bounds, image_bounds) = if mode == BackgroundImageMode::Scale {
                 (rect, rect)
             } else {
                 (bounds, rect)
@@ -297,6 +361,38 @@ pub(crate) fn paint_layer_picture(
                 .log_err();
         }
     });
+}
+
+/// Paints strips of the frame, its fill and the picture over it, each with its own opacity.
+/// It looks like an element per strip with [`frame_image_layer`] in it, but works out the
+/// place of the picture once. All strips lie in `bounds`.
+pub fn paint_frame_image_strips(
+    bounds: Bounds<Pixels>,
+    strips: impl IntoIterator<Item = (Bounds<Pixels>, f32)>,
+    background: Hsla,
+    window: &mut Window,
+    cx: &App,
+) {
+    let window_id = window.window_handle().window_id();
+    let layer = BackgroundImageLayers::layer(window_id, BackgroundImageTarget::EditorAndTools, cx);
+    let picture = layer.map(|layer| {
+        let area = window_background_image_area(window);
+        (layer, layer_rects(layer, area, bounds, window))
+    });
+    for (strip, opacity) in strips {
+        window.paint_quad(fill(strip, background.opacity(opacity)));
+        if let Some((layer, rects)) = &picture {
+            paint_picture_rects(
+                layer.mode,
+                &layer.blurred,
+                frame_image_opacity(layer.opacity) * opacity,
+                strip,
+                rects,
+                Corners::default(),
+                window,
+            );
+        }
+    }
 }
 
 pub fn frame_image_opacity(opacity: f32) -> f32 {

@@ -74,6 +74,14 @@ fn edit_files(mut agents: OpenAgents) -> OpenAgents {
 }
 
 #[library_benchmark]
+#[bench::lines_differ(args = (false), setup = OpenAgents::with_long_diff)]
+#[bench::lines_repeat(args = (true), setup = OpenAgents::with_long_diff)]
+fn show_long_diff(mut agents: OpenAgents) -> OpenAgents {
+    agents.show_long_diff();
+    agents
+}
+
+#[library_benchmark]
 #[bench::steps_10(args = (10), setup = OpenAgents::with_running_turn)]
 #[bench::steps_400(args = (400), setup = OpenAgents::with_running_turn)]
 fn type_in_composer(mut agents: OpenAgents) -> OpenAgents {
@@ -146,6 +154,7 @@ library_benchmark_group!(
         toggle_sides,
         stream_answer,
         edit_files,
+        show_long_diff,
         type_in_composer,
         scroll_conversation,
         switch_sessions

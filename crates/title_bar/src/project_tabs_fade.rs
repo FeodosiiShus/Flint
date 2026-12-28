@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Bounds, Corners, Hsla, IntoElement, ParentElement, Pixels, ScrollHandle,
-    Styled, canvas, div, linear_color_stop, linear_gradient, point, px, size,
+    AnyElement, App, Bounds, Hsla, IntoElement, ParentElement, Pixels, ScrollHandle, Styled,
+    canvas, div, linear_color_stop, linear_gradient, point, px, size,
 };
 use smallvec::SmallVec;
 use ui::{PILL_TAB_GAP, prelude::*};
@@ -79,24 +79,40 @@ fn render_cut_tab_fade(fade: &CutTabFade, background: Hsla, shows_picture: bool)
             .bg(gradient)
             .into_any_element();
     }
-    let step_count = (width / CUT_TAB_FADE_STEP).ceil().max(1.) as usize;
-    h_flex()
-        .debug_selector(move || fade_selector(opaque_at_end))
-        .size_full()
-        .children((0..step_count).map(move |step| {
-            let progress = (step as f32 + 0.5) / step_count as f32;
-            div()
-                .relative()
-                .flex_1()
-                .h_full()
-                .opacity(if opaque_at_end {
+    let strips = canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let step_count = (width / CUT_TAB_FADE_STEP).ceil().max(1.) as usize;
+            // The layout of a row of equal elements adds up their widths in device pixels,
+            // rounds each edge from the left of the row and only then moves it to its place.
+            // The strips do the same, so that they cover the same pixels.
+            let scale_factor = window.scale_factor();
+            let strip_width = width.as_f32() * scale_factor / step_count as f32;
+            let mut offset = 0.;
+            let mut left = bounds.left();
+            let strips = (0..step_count).map(|step| {
+                let progress = (step as f32 + 0.5) / step_count as f32;
+                offset += strip_width;
+                let right = bounds.left() + window.pixel_snap(px(offset / scale_factor));
+                let strip =
+                    Bounds::from_corners(point(left, bounds.top()), point(right, bounds.bottom()));
+                left = right;
+                let opacity = if opaque_at_end {
                     progress
                 } else {
                     1. - progress
-                })
-                .bg(background)
-                .child(ui::frame_image_layer(Corners::default()))
-        }))
+                };
+                (strip, opacity)
+            });
+            let strips: SmallVec<[_; 24]> = strips.collect();
+            ui::paint_frame_image_strips(bounds, strips, background, window, cx);
+        },
+    )
+    .size_full();
+    div()
+        .debug_selector(move || fade_selector(opaque_at_end))
+        .size_full()
+        .child(strips)
         .into_any_element()
 }
 
@@ -185,4 +201,60 @@ pub(crate) fn project_tabs_row(
             background,
         ))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, Render, TestAppContext, Window};
+
+    struct Row(ScrollHandle);
+
+    impl Render for Row {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let tabs = (0..20)
+                .map(|_| div().flex_none().w(px(100.)).h_full().into_any_element())
+                .collect();
+            div()
+                .w(px(530.))
+                .h(px(28.))
+                .child(project_tabs_row(tabs, None, &self.0, "TABS", cx))
+        }
+    }
+
+    #[gpui::test]
+    fn a_cut_edge_works_out_the_picture_once(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let handle = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let handle = handle.clone();
+            move |window, cx| {
+                ui::set_test_background_image(window, cx);
+                Row(handle)
+            }
+        });
+        cx.run_until_parked();
+        handle.set_offset(point(px(-250.), px(0.)));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+        draw(cx);
+        assert!(cx.debug_bounds("PROJECT_TABS_FADE_LEFT").is_some());
+        assert!(cx.debug_bounds("PROJECT_TABS_FADE_RIGHT").is_some());
+
+        let before = ui::background_image_geometry_count();
+        draw(cx);
+        assert_eq!(
+            ui::background_image_geometry_count() - before,
+            2,
+            "once for each cut edge, however wide the fade is"
+        );
+    }
 }

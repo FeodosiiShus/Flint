@@ -304,6 +304,12 @@ fn excerpt_file(old_text: Option<String>, new_text: String) -> Arc<FileDiff> {
     })
 }
 
+/// The diff of an excerpt that starts at line 100.
+fn excerpt_diff(file: Arc<FileDiff>) -> Rc<PreparedDiff> {
+    let place = SourcePlace::of(&file, Some(99));
+    PreparedDiff::with_file(excerpt_lines().into(), file, place)
+}
+
 fn gap_of(diff: &PreparedDiff) -> DiffRow {
     *diff
         .rows
@@ -332,7 +338,7 @@ fn assert_expanded_gap(diff: &PreparedDiff, gap: DiffRow) {
 fn an_excerpt_starting_at_line_100_expands_with_absolute_numbers() {
     let text = excerpt_text(119);
     let file = excerpt_file(Some(text.clone()), text);
-    let diff = PreparedDiff::with_file(excerpt_lines().into(), file);
+    let diff = excerpt_diff(file);
     let gap = gap_of(&diff);
     assert_eq!(gap.skipped, 7);
     assert_eq!(gap.local_start, Some(3));
@@ -343,7 +349,7 @@ fn an_excerpt_starting_at_line_100_expands_with_absolute_numbers() {
 fn a_gap_without_its_text_in_the_excerpt_cannot_expand() {
     let text = excerpt_text(109);
     let file = excerpt_file(Some(text.clone()), text);
-    let diff = PreparedDiff::with_file(excerpt_lines().into(), file);
+    let diff = excerpt_diff(file);
     let gap = gap_of(&diff);
     assert_eq!(gap.skipped, 7);
     assert_eq!(gap.local_start, None);
@@ -393,9 +399,24 @@ fn visible_rows_are_found_at_start_gap_and_end_of_a_long_diff() {
 fn a_deleted_excerpt_expands_from_its_old_text() {
     let text = excerpt_text(119);
     let file = excerpt_file(Some(text), String::new());
-    let diff = PreparedDiff::with_file(excerpt_lines().into(), file);
+    let diff = excerpt_diff(file);
     let gap = gap_of(&diff);
     assert_eq!(gap.skipped, 7);
     assert_eq!(gap.local_start, Some(3));
     assert_expanded_gap(&diff, gap);
+}
+
+#[test]
+fn preparing_a_diff_does_not_read_the_text() {
+    // The text holds none of the lines its place promises, so reading it would tell.
+    let file = excerpt_file(None, "something else".to_string());
+    let place = SourcePlace {
+        lines_before: 99,
+        line_count: 20,
+    };
+    let diff = PreparedDiff::with_file(excerpt_lines().into(), file, Some(place));
+    let gap = gap_of(&diff);
+    assert_eq!(gap.local_start, Some(3));
+    let expanded = diff.expanded(&HashSet::from([gap.gap_index]));
+    assert_eq!(expanded.rows.len(), diff.rows.len(), "nothing to show");
 }
