@@ -58,6 +58,8 @@ mod text_editor_with_preview;
 
 #[cfg(test)]
 mod actions_unit_tests;
+#[cfg(test)]
+mod rename_field_tests;
 mod bookmarks;
 mod clipboard;
 mod code_actions;
@@ -1697,6 +1699,22 @@ impl Render for GutterButtonTooltip {
             )
         })
     }
+}
+
+/// The width of the name in the rename field, with room for the cursor after it.
+fn rename_name_width(
+    rename_editor: &Entity<Editor>,
+    text_style: &TextStyle,
+    cx: &mut BlockContext,
+) -> Pixels {
+    let letters = rename_editor.read(cx.app).text(cx.app).chars().count() + 1;
+    let text_system = cx.window.text_system();
+    let font_id = text_system.resolve_font(&text_style.font());
+    let font_size = text_style.font_size.to_pixels(cx.window.rem_size());
+    let advance = text_system
+        .em_advance(font_id, font_size)
+        .unwrap_or(cx.em_width);
+    advance * letters as f32
 }
 
 impl Editor {
@@ -8052,6 +8070,9 @@ impl Editor {
                                         .contains_focused(cx.window, cx.app);
                                     let mut text_style = cx.editor_style.text.clone();
                                     text_style.color = ui::strong_text(cx.app);
+                                    // One letter of room for the cursor after the name.
+                                    let name_width =
+                                        rename_name_width(&rename_editor, &text_style, cx);
                                     div()
                                         .block_mouse_except_scroll()
                                         .pl(cx.anchor_x)
@@ -8062,6 +8083,7 @@ impl Editor {
                                                 .ml(px(-6.))
                                                 .h(cx.line_height)
                                                 .px(px(6.))
+                                                .w(name_width + px(12.))
                                                 .rounded(GLASS_RADIUS_XSMALL)
                                                 .bg(cx.theme().colors().elevated_surface_background)
                                                 .when(focused, |this| {
