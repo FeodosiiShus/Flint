@@ -4738,10 +4738,6 @@ impl EditorElement {
         let target_point = content_origin + point(target_x, target_y);
 
         let actual_size = element.layout_as_root(Size::<AvailableSpace>::default(), window, cx);
-        eprintln!(
-            "SIG max {max_size:?} actual {actual_size:?} hitbox {:?} target {target_point:?}",
-            hitbox.bounds
-        );
 
         let (popover_bounds_above, popover_bounds_below) = {
             let horizontal_offset = (hitbox.top_right().x
