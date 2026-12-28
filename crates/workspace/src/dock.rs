@@ -324,6 +324,8 @@ pub struct Dock {
     modal_layer: Entity<ModalLayer>,
     resize_dragged: bool,
     tabs_scroll_handle: ScrollHandle,
+    /// The open tab, the row's width and its overflow for which it was last scrolled to the tab.
+    pub(crate) revealed_tab: std::cell::Cell<Option<(usize, Pixels, Pixels)>>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -520,6 +522,7 @@ impl Dock {
                 modal_layer,
                 resize_dragged: false,
                 tabs_scroll_handle: ScrollHandle::new(),
+                revealed_tab: Default::default(),
             }
         });
 
