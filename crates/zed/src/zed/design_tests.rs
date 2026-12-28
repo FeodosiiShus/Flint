@@ -577,9 +577,19 @@ fn every_tool_window_tab_opens_its_panel() {
                 "every tool window has a tab at {configuration:?}: {tabs:?}"
             );
             for (selector, position, index) in tabs {
-                // At the largest font a tab is cut by the `⋯` button, so its start is clicked.
+                // In a small window a row scrolls, so a tab is clicked where it shows.
                 let tab = painted(&mut project, &selector);
-                click_at(&mut project, point(tab.left() + px(8.), tab.center().y));
+                let words = match position {
+                    DockPosition::Left => "tool_window_words_left",
+                    DockPosition::Bottom => "tool_window_words_bottom",
+                    DockPosition::Right => "tool_window_words_right",
+                };
+                let visible = tab.intersect(&painted(&mut project, words));
+                assert!(
+                    visible.size.width >= px(16.) && visible.size.height > px(0.),
+                    "{selector} can be reached at {configuration:?}: {tab:?}"
+                );
+                click_at(&mut project, visible.center());
                 assert_eq!(
                     dock_state(&mut project, position),
                     (true, Some(index)),
