@@ -11,6 +11,15 @@ use ui::{ActivityIndicatorKind, LabelSize};
 
 pub(super) type NaturalSize = Rc<Cell<Option<Size<Pixels>>>>;
 
+/// Where the cross stands, which each gives the tab another width: under the mouse it takes no
+/// room, but the tab has a least width for it.
+#[derive(PartialEq)]
+pub(super) enum CrossPlace {
+    None,
+    BesideName,
+    UnderMouse,
+}
+
 /// Everything that can change how wide a tab is by itself.
 #[derive(PartialEq)]
 pub(super) struct TabWidthKey {
@@ -21,7 +30,7 @@ pub(super) struct TabWidthKey {
     pub(super) pinned: bool,
     pub(super) preview: bool,
     pub(super) indicator: bool,
-    pub(super) cross_beside_name: bool,
+    pub(super) cross: CrossPlace,
     pub(super) capability: Capability,
     pub(super) activity: Option<ActivityIndicatorKind>,
     pub(super) has_icon: bool,

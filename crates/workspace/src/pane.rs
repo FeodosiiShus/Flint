@@ -66,7 +66,7 @@ use std::{
 };
 pub use tab_colors::is_test_file_path;
 use tab_colors::{file_tab_cross_color, island_tab_file_color};
-use tab_widths::{TabWidthKey, TabWidths};
+use tab_widths::{CrossPlace, TabWidthKey, TabWidths};
 use theme_settings::ThemeSettings;
 use ui::{
     ActivityIndicator, BackgroundImageArea, BackgroundImageTarget, CloseButton, CloseButtonSize,
@@ -3263,7 +3263,11 @@ impl Pane {
                 pinned: is_pinned,
                 preview: is_preview,
                 indicator: dirty_dot_color.is_some(),
-                cross_beside_name: close_slot.is_some() && !cross_only_under_mouse,
+                cross: match (&close_slot, cross_only_under_mouse) {
+                    (None, _) => CrossPlace::None,
+                    (Some(_), false) => CrossPlace::BesideName,
+                    (Some(_), true) => CrossPlace::UnderMouse,
+                },
                 capability,
                 activity: item.tab_activity(cx),
                 has_icon: icon.is_some(),

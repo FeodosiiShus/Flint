@@ -459,6 +459,41 @@ fn set_ui_font(cx: &mut App, change: impl FnOnce(&mut settings::ThemeSettingsCon
 }
 
 #[gpui::test]
+async fn a_short_tab_makes_room_for_a_cross_under_the_mouse_in_the_same_frame(
+    cx: &mut TestAppContext,
+) {
+    let (pane, cx) = open_pane(cx).await;
+    cx.update(|_, cx| set_close_button(cx, settings::ShowCloseButton::Hidden));
+    for name in ["a.c", "b.c", "c.c"] {
+        add_named_item(&pane, name, false, cx);
+    }
+    pane.update_in(cx, |pane, window, cx| {
+        pane.activate_item(2, false, false, window, cx)
+    });
+    settle_tab_widths(cx);
+    let without_cross = cx.update(|_, cx| tab_widths_of(&pane, cx)[0]);
+
+    let with_cross = first_frame_after(&pane, cx, |_, cx| {
+        set_close_button(cx, settings::ShowCloseButton::Hover)
+    });
+
+    assert!(
+        with_cross > without_cross,
+        "{without_cross:?} {with_cross:?}"
+    );
+}
+
+fn set_close_button(cx: &mut App, show: settings::ShowCloseButton) {
+    use gpui::UpdateGlobal as _;
+
+    settings::SettingsStore::update_global(cx, |store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.tabs.get_or_insert_default().show_close_button = Some(show);
+        });
+    });
+}
+
+#[gpui::test]
 async fn a_squeezed_tab_is_laid_out_once_a_frame(cx: &mut TestAppContext) {
     use super::super::tab_slot::layouts::{MEASURED, PLACED};
 
