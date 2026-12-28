@@ -632,6 +632,9 @@ impl AgentsWindow {
             .tab_index(0)
             .tab_stop(true);
         let start_button = self.render_start_button(starting, &prompt_focus_handle, cx);
+        let narrowest_model_side = MIN_OPTION_WIDTH.to_pixels(window.rem_size()) * 2.
+            + design::ROUND_BUTTON_SIDE
+            + CONTROL_GAP * 2.;
         let card = composer_card(cx)
             .debug_selector(|| "start-session-card".into())
             .capture_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
@@ -672,8 +675,9 @@ impl AgentsWindow {
                             .child(mode_picker),
                     )
                     .child(
-                        // No `min_w_0`: the send button stays, and the model's name is what is cut.
+                        // Gives way before the mode does, down to room for the send button.
                         h_flex()
+                            .min_w(narrowest_model_side)
                             .flex_shrink(1000.)
                             .items_center()
                             .gap(CONTROL_GAP)

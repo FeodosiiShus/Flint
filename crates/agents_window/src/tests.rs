@@ -1622,6 +1622,10 @@ pub(crate) mod window {
             let card = cx
                 .debug_bounds("start-session-card")
                 .expect("the card is painted");
+            let mode = cx
+                .debug_bounds("start-page-mode-picker")
+                .expect("the mode is painted");
+            assert!(mode.size.width >= px(40.), "the mode is readable: {mode:?}");
             for selector in ["agent-folder", "start-agent-session"] {
                 let bounds = cx.debug_bounds(selector).expect("it is painted");
                 assert!(
