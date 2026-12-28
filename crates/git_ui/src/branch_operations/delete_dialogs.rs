@@ -83,6 +83,7 @@ pub fn render_commit_list(
     let commits = commits.to_vec();
     v_flex()
         .w_full()
+        .max_h(max_height)
         .debug_selector(move || id.to_string())
         .rounded(GLASS_RADIUS_MEDIUM)
         .bg(flat_card_fill(cx))
@@ -501,7 +502,7 @@ mod tests {
 
     impl Render for CommitListProbe {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            render_commit_list("probe-commits", &self.0, "", 6, cx)
+            v_flex().child(render_commit_list("probe-commits", &self.0, "", 6, cx))
         }
     }
 
