@@ -557,3 +557,39 @@ async fn merge_tool_viewer_a_long_path_gives_way_to_the_title(cx: &mut TestAppCo
     }
     assert_eq!(widths.first(), widths.last());
 }
+
+#[gpui::test]
+async fn merge_tool_viewer_show_details_stays_in_its_column_and_can_be_clicked(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let model = new_model(cx, LEFT_ONLY_CHANGE, BASE, BASE);
+    let shown = std::rc::Rc::new(std::cell::Cell::new(false));
+    let titles = plain_titles().map(|_| {
+        let mut title = MergePaneTitle::new(
+            RichText::plain("Changes from ")
+                .with_bold("feature/a-very-long-branch-name-that-cannot-fit".repeat(4)),
+        );
+        title.detail = Some("packages/a-very-long-folder/".repeat(8).into());
+        let shown = shown.clone();
+        title.show_details = Some(std::rc::Rc::new(move |_, _| shown.set(true)));
+        title
+    });
+    let (_viewer, cx) =
+        cx.add_window_view(|window, cx| MergeViewer::new(model.clone(), titles, window, cx));
+    cx.simulate_resize(size(px(900.), px(600.)));
+    cx.run_until_parked();
+
+    let name = cx
+        .debug_bounds("merge-title-name-2")
+        .expect("the right title shows the branch");
+    let link = cx
+        .debug_bounds("merge-title-show-details-2")
+        .expect("the right title offers the details");
+    assert!(
+        link.left() >= name.right() && link.right() <= px(900.) && link.size.width > px(20.),
+        "{link:?} beside {name:?}"
+    );
+    cx.simulate_click(link.center(), Modifiers::none());
+    assert!(shown.get(), "the click reaches Show Details");
+}
