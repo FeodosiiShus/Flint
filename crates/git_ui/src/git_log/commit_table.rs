@@ -2106,6 +2106,7 @@ impl CommitTable {
                         .items_center()
                         .overflow_hidden()
                         .whitespace_nowrap()
+                        .text_ellipsis()
                         .text_color(color)
                         .when(bold, |this| this.font_weight(FontWeight::SEMIBOLD));
                     match other {

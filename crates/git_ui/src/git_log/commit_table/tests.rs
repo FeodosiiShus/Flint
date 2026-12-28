@@ -4,7 +4,7 @@ use git::{
     Oid,
     repository::{CommitData, InitialGraphCommitData},
 };
-use gpui::{TestAppContext, VisualTestContext, point, px, size};
+use gpui::{Modifiers, MouseUpEvent, TestAppContext, VisualTestContext, point, px, size};
 use project::{FakeFs, Project};
 use serde_json::json;
 use settings::SettingsStore;
@@ -122,6 +122,106 @@ fn draw_table(table: &Entity<CommitTable>, cx: &mut VisualTestContext) {
         table.into_any_element()
     });
     cx.run_until_parked();
+}
+
+struct TableHost(Entity<CommitTable>);
+
+impl Render for TableHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.clone())
+    }
+}
+
+#[gpui::test]
+async fn dragging_a_column_border_never_hides_a_column(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        Path::new("/project"),
+        json!({ ".git": {}, "file.txt": "content" }),
+    )
+    .await;
+    fs.set_graph_commits(
+        Path::new("/project/.git"),
+        vec![Arc::new(git::repository::InitialGraphCommitData {
+            sha: Oid::from_bytes(&[1; 20]).expect("valid object id"),
+            parents: smallvec::smallvec![],
+            ref_names: Vec::new(),
+            committer_timestamp: 0,
+            dotted_parents: Vec::new(),
+        })],
+    );
+    let project = Project::test(fs, [Path::new("/project")], cx).await;
+    cx.run_until_parked();
+    let cx = cx.add_empty_window();
+    let table = create_table(&project, cx);
+    cx.update(|window, cx| {
+        window.replace_root(cx, |_, _| TableHost(table.clone()));
+    });
+    cx.simulate_resize(size(px(800.), px(600.)));
+    let redraw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    let columns = |cx: &mut VisualTestContext| {
+        table.read_with(cx, |table, _| {
+            table
+                .frame
+                .as_ref()
+                .expect("the table is drawn")
+                .columns
+                .iter()
+                .map(|column| (column.column, column.width))
+                .collect::<Vec<_>>()
+        })
+    };
+    let border = |cx: &mut VisualTestContext| {
+        table.read_with(cx, |table, _| {
+            let bounds = table.table_bounds.get().expect("the table has bounds");
+            let subject = table
+                .frame
+                .as_ref()
+                .and_then(|frame| frame.columns.get(1))
+                .expect("the subject column");
+            point(
+                bounds.left() + ROW_HORIZONTAL_INSET + subject.right(),
+                bounds.center().y,
+            )
+        })
+    };
+    redraw(cx);
+    let before = columns(cx);
+
+    let start = border(cx);
+    let end = point(px(0.), start.y);
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+    redraw(cx);
+    let dragged = columns(cx);
+    assert_eq!(dragged.len(), before.len(), "{dragged:?}");
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    redraw(cx);
+    assert_eq!(columns(cx), dragged);
+
+    let position = border(cx);
+    for click_count in [1, 2] {
+        cx.simulate_event(MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+    }
+    redraw(cx);
+    assert_eq!(columns(cx), before);
 }
 
 #[gpui::test]
