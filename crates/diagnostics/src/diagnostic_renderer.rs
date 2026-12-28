@@ -213,7 +213,8 @@ impl DiagnosticBlock {
     pub fn render_block(&self, editor: WeakEntity<Editor>, bcx: &BlockContext) -> AnyElement {
         let cx = &bcx.app;
 
-        let max_width = bcx.em_width * 120.;
+        // The block is as wide as the longest line, so what is visible caps the card.
+        let max_width = (bcx.em_width * 120.).min((bcx.text_width - px(16.)).max(px(120.)));
 
         let (severity_color, background_color, icon) = match self.severity {
             DiagnosticSeverity::ERROR => {
@@ -261,6 +262,7 @@ impl DiagnosticBlock {
             .py(px(2.))
             .child(
                 h_flex()
+                    .debug_selector(|| "diagnostic-card".into())
                     .max_w(max_width)
                     .min_h(px(28.))
                     .px(px(8.))
