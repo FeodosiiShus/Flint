@@ -483,7 +483,7 @@ impl Render for WelcomePage {
                 .into_any_element()
         } else {
             second_section
-                .render(first_section_entries, &self.focus_handle, window, cx)
+                .render(first_section_entries, &self.focus_handle)
                 .into_any_element()
         };
 
