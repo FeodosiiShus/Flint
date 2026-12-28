@@ -2106,7 +2106,6 @@ impl CommitTable {
                         .items_center()
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .text_ellipsis()
                         .text_color(color)
                         .when(bold, |this| this.font_weight(FontWeight::SEMIBOLD));
                     match other {
@@ -2118,6 +2117,8 @@ impl CommitTable {
                         }
                         _ => {}
                     }
+                    // The ellipsis needs a box that can be narrower than its text.
+                    let text = div().flex_1().min_w_0().truncate().child(text);
                     cells.push(cell.child(text).into_any_element());
                 }
             }
