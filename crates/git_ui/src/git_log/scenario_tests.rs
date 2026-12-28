@@ -202,7 +202,7 @@ impl workspace::Item for LogItem {
 pub(super) struct Scenario {
     _directory: TempTree,
     project: Entity<Project>,
-    workspace: Entity<Workspace>,
+    pub(super) workspace: Entity<Workspace>,
     pub(super) tab: Entity<GitLogTab>,
     pub(super) cx: VisualTestContext,
 }
@@ -274,6 +274,14 @@ impl Scenario {
             .into_iter()
             .find(|(name, _)| name == selector)
             .map(|(_, bounds)| bounds.center())
+    }
+
+    pub(super) fn settle(&mut self) {
+        for _ in 0..3 {
+            self.cx.run_until_parked();
+            self.cx.update(|window, _| window.refresh());
+        }
+        self.cx.run_until_parked();
     }
 
     pub(super) async fn center_of(&mut self, selector: &str) -> Point<Pixels> {
@@ -1082,7 +1090,7 @@ async fn a_range_filter_shows_what_the_second_revision_adds_to_the_first(cx: &mu
         .await;
 }
 
-struct Authored {
+pub(super) struct Authored {
     repository: PathBuf,
     by_ann: String,
     by_annabel: String,
@@ -1111,7 +1119,7 @@ fn authored_history(sandbox: &Sandbox) -> Authored {
     }
 }
 
-async fn open_authored(cx: &mut TestAppContext) -> (Scenario, Authored) {
+pub(super) async fn open_authored(cx: &mut TestAppContext) -> (Scenario, Authored) {
     let sandbox = Sandbox::new(cx);
     let history = authored_history(&sandbox);
     let repository = history.repository.clone();

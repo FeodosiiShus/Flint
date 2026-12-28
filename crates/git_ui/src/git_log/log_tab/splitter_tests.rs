@@ -170,3 +170,41 @@ async fn a_narrow_log_tab_keeps_the_commits_and_splitters_inside_it(cx: &mut Tes
         "the branch tree comes back with the room"
     );
 }
+
+#[gpui::test]
+async fn an_opened_tree_of_a_narrow_log_is_wide_enough_to_read(cx: &mut gpui::TestAppContext) {
+    let (mut scenario, _history) = crate::git_log::scenario_tests::open_authored(cx).await;
+    for width in [560., 300.] {
+        scenario.cx.simulate_resize(gpui::size(px(width), px(600.)));
+        for open in [true, false] {
+            scenario.settle();
+            if open {
+                let button = scenario.center_of("git-log-branches-expand").await;
+                scenario.cx.simulate_click(button, gpui::Modifiers::none());
+            } else {
+                scenario.tab.update(&mut scenario.cx, |tab, cx| {
+                    tab.branches_pane
+                        .update(cx, |pane, cx| pane.hide_for_test(cx));
+                });
+            }
+            scenario.settle();
+            let root = scenario
+                .cx
+                .debug_bounds("git-log-tab")
+                .expect("the log tab is rendered");
+            let rows = scenario.cx.debug_bounds_with_prefix("COMMIT_ROW-");
+            assert!(!rows.is_empty());
+            for (_, row) in rows {
+                assert!(row.size.width >= px(96.), "{width}: {row:?}");
+                assert!(row.right() <= root.right(), "{width}: {row:?} in {root:?}");
+            }
+            if open {
+                let splitter = scenario.center_of("git-log-branches-splitter-zone").await;
+                assert!(
+                    splitter.x - root.left() >= px(158.),
+                    "{width}: {splitter:?}"
+                );
+            }
+        }
+    }
+}

@@ -77,6 +77,8 @@ pub(crate) struct GitLogTab {
     toolbar_height: Option<Pixels>,
     splitter_bounds: SplitterBounds,
     branches_pane: Entity<BranchesPane>,
+    /// The width of the tab when it was last painted.
+    width: Pixels,
     filter_toolbar: Entity<LogFilterToolbar>,
     commit_table: Entity<CommitTable>,
     changes_browser: Entity<ChangesBrowser>,
@@ -181,6 +183,7 @@ impl GitLogTab {
             toolbar_height: None,
             splitter_bounds: SplitterBounds::default(),
             branches_pane,
+            width: Pixels::ZERO,
             filter_toolbar,
             commit_table,
             changes_browser,
@@ -563,6 +566,10 @@ impl GitLogTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Dragging the tree of a narrow log must not change the width saved for a wide one.
+        if kind == SplitterKind::Branches && self.tree_is_over_narrow_log(cx) {
+            return;
+        }
         let properties = kind.with_size(&self.app_properties, size);
         self.set_app_properties(properties, PropertiesSource::Frame, window, cx);
     }
@@ -818,6 +825,9 @@ impl GitLogTab {
                     .child(cached_pane(self.commit_table.clone().into())),
             )
             .into_any_element();
+        if self.tree_displaces_changes(changes_minimum, cx) {
+            return table_side;
+        }
         let (changes_side, changes_side_minimum) = if self.tab_properties.show_details {
             let details_splitter = Splitter {
                 kind: SplitterKind::Details,
@@ -846,7 +856,7 @@ impl GitLogTab {
         let changes_splitter = Splitter {
             kind: SplitterKind::Changes,
             size: SplitterKind::Changes.size(&self.app_properties),
-            first_minimum: self.commits_minimum(cx),
+            first_minimum: self.commits_minimum(changes_minimum, cx),
             second_minimum: changes_side_minimum,
         };
         self.render_splitter(changes_splitter, table_side, changes_side, cx)
@@ -947,11 +957,24 @@ impl Render for GitLogTab {
         self.sync_toolbar_height(toolbar_height, cx);
         let main_frame = self.render_main_frame(toolbar_height, cx);
         let content = if self.branches_pane.read(cx).is_expanded() {
+            let narrow = self.tree_is_over_narrow_log(cx);
             let branches_splitter = Splitter {
                 kind: SplitterKind::Branches,
-                size: SplitterKind::Branches.size(&self.app_properties),
-                first_minimum: Pixels::ZERO,
-                second_minimum: COMMITS_MINIMUM_SIZE,
+                size: if narrow {
+                    SplitterSize::Pixels(narrow::NARROW_BRANCHES_SIZE)
+                } else {
+                    SplitterKind::Branches.size(&self.app_properties)
+                },
+                first_minimum: if narrow {
+                    narrow::NARROW_BRANCHES_SIZE
+                } else {
+                    Pixels::ZERO
+                },
+                second_minimum: if narrow {
+                    Pixels::ZERO
+                } else {
+                    COMMITS_MINIMUM_SIZE
+                },
             };
             self.render_splitter(
                 branches_splitter,

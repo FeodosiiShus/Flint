@@ -281,6 +281,11 @@ impl BranchesPane {
         self.squeezed && !self.shown_while_squeezed
     }
 
+    /// Whether the user has the tree open over a narrow log.
+    pub(crate) fn is_shown_while_squeezed(&self) -> bool {
+        self.squeezed && self.shown_while_squeezed
+    }
+
     pub(crate) fn set_squeezed(&mut self, squeezed: bool, cx: &mut Context<Self>) {
         if self.squeezed != squeezed {
             self.squeezed = squeezed;

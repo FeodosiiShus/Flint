@@ -5,7 +5,7 @@ use ui::{ResizeHandle, prelude::*};
 
 use crate::git_log::properties::LogAppProperties;
 
-const DIVIDER_WIDTH: Pixels = px(1.);
+pub(super) const DIVIDER_WIDTH: Pixels = px(1.);
 const RESET_PROPORTION: f32 = 0.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
