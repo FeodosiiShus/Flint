@@ -7676,7 +7676,7 @@ mod tests {
             if width > 640. {
                 for (cell_selector, room) in [
                     ("GIT_GRAPH_CELL-Author", px(90.)),
-                    ("GIT_GRAPH_CELL-Date", px(120.)),
+                    ("GIT_GRAPH_CELL-Date", px(112.)),
                     ("GIT_GRAPH_CELL-Commit", px(56.)),
                 ] {
                     let cell = cx.debug_bounds(cell_selector).expect("the cell is painted");
