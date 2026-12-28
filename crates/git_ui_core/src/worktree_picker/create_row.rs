@@ -54,8 +54,9 @@ pub(super) fn create_new_list_item(
                 .size(IconSize::Medium),
         )
         .child(
-            div()
+            v_flex()
                 .debug_selector(|| "worktree-create-label".into())
+                .w_full()
                 .min_w_0()
                 .child(
                     Label::new(label)

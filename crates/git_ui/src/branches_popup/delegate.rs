@@ -1478,7 +1478,7 @@ fn render_repository_row(ix: usize, selected: bool, row: &RepositoryRow, cx: &Ap
         )
         .end_slot(
             div()
-                .when(!selected, |this| this.visible_on_hover("list_item"))
+                .debug_selector(move || format!("branches-popup-repository-arrow-{ix}"))
                 .child(menu_arrow(ix)),
         )
         .into_any_element()
