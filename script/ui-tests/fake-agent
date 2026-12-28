@@ -15,6 +15,8 @@ What it does depends on a word in the message:
   form        asks three questions at once, with long texts
   approval    asks to run a tool, with its long arguments
   crash       ends the process
+  proposal    asks to start on a long plan
+  login       refuses the message until the user signed in
   anything else: thinks, reads a file, and answers
 """
 
@@ -246,6 +248,23 @@ def ask_approval(session):
     say(session, "Done.")
 
 
+def answer_proposal(session):
+    plan = "## Change how the forecast is worded\n\n" + "".join(
+        f"{number}. Read the wording of day {number} and make it say the unit, the sky and the wind in one sentence.\n"
+        for number in range(1, 21)
+    )
+    call = {"toolCallId": "propose", "title": "Ready to code?", "kind": "switch_mode", "rawInput": {"plan": plan}}
+    update(session, sessionUpdate="tool_call", status="pending", **call)
+    ask(
+        "session/request_permission",
+        {"sessionId": session, "toolCall": call, "options": [
+            {"optionId": "yes", "name": "Approve and execute", "kind": "allow_once"},
+            {"optionId": "no", "name": "Refine plan", "kind": "reject_once"},
+        ]},
+    )
+    say(session, "I start on it.")
+
+
 def prompt(request_id, params, folders):
     session = params["sessionId"]
     cancelled.discard(session)
@@ -253,9 +272,14 @@ def prompt(request_id, params, folders):
     if "fail" in text:
         send({"id": request_id, "error": {"code": INTERNAL_ERROR, "message": "The fake agent failed as asked"}})
         return
+    if "login" in text:
+        send({"id": request_id, "error": {"code": -32000, "message": "Authentication required"}})
+        return
     if "crash" in text:
         os._exit(3)
-    if "approval" in text:
+    if "proposal" in text:
+        answer_proposal(session)
+    elif "approval" in text:
         ask_approval(session)
     elif "form" in text:
         answer_form(session)
