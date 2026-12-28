@@ -7,7 +7,7 @@
 )]
 #![cfg_attr(dylint_lib = "lints", forbid(file_too_long))]
 
-use gpui::{TestAppContext, px};
+use gpui::{BorrowAppContext as _, TestAppContext, px};
 use settings::SettingsStore;
 use ui::{ContextMenu, IconName};
 
@@ -17,6 +17,12 @@ fn a_submenu_row_icon_is_the_entry_icon_size(cx: &mut TestAppContext) {
         let settings_store = SettingsStore::test(cx);
         cx.set_global(settings_store);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
+        // Icons are 16 px at the default UI font size; the test settings use 14.
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(15.0.into());
+            });
+        });
     });
     let (_menu, cx) = cx.add_window_view(|window, cx| {
         ContextMenu::new(window, cx, |menu, _, _| {

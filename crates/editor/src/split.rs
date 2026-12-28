@@ -2625,13 +2625,19 @@ mod tests {
         cx.run_until_parked();
         assert!(editor.update(cx, |editor, _| editor.is_split()));
 
-        cx.simulate_resize(gpui::size(px(800.), px(400.)));
-        cx.replace_root_view(|_, _| SplitEditorTestView { editor });
+        cx.simulate_resize(gpui::size(px(1200.), px(400.)));
+        let view = cx.replace_root_view(|_, _| SplitEditorTestView { editor });
         cx.run_until_parked();
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            assert!(
+                view.editor.read(cx).is_split(),
+                "the window is wide enough for the split view"
+            );
+        });
         cx.update(|window, cx| {
             let scale = window.scale_factor();
             let unscaled = |bounds: gpui::Bounds<gpui::ScaledPixels>| {
@@ -2655,8 +2661,8 @@ mod tests {
                     quad.background == gpui::Background::from(separator)
                         && bounds.size.width <= px(2.)
                         && bounds.size.height > px(100.)
-                        && bounds.origin.x > px(300.)
-                        && bounds.origin.x < px(500.)
+                        && bounds.origin.x > px(500.)
+                        && bounds.origin.x < px(700.)
                 })
                 .expect("the split line is painted");
             let line = unscaled(quads[line_index].bounds);
