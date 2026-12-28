@@ -851,6 +851,7 @@ impl TitleBar {
                 .shrinkable()
                 .toggle_state(is_active)
                 .close_slot(TabCloseSlot::over_name(icon_scale).content(close_button))
+                .menu_open(Some(workspace_id) == menu_workspace_id)
                 .debug_selector(move || format!("PROJECT_TAB-{debug_title}"))
                 .tooltip(Tooltip::text(tooltip))
                 .on_click({

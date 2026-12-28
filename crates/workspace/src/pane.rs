@@ -3356,7 +3356,7 @@ impl Pane {
             // The tooltip would be drawn over the menu of the same tab.
             .trigger(move |is_menu_open, _, _| {
                 let tooltip = tab_tooltip_content.filter(|_| !is_menu_open);
-                tab_tooltip::with_tab_tooltip(tab, tooltip, capability)
+                tab_tooltip::with_tab_tooltip(tab.menu_open(is_menu_open), tooltip, capability)
             })
             .menu(move |window, cx| {
                 let extra_actions = item_handle.tab_extra_context_menu_actions(window, cx);
