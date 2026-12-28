@@ -101,3 +101,31 @@ async fn a_long_name_in_a_narrow_panel_leaves_no_stub_of_its_folder(cx: &mut Tes
         .expect("the folder is laid out");
     assert!(folder.size.width <= px(1.), "two dots are left: {folder:?}");
 }
+
+#[gpui::test]
+async fn the_name_of_a_change_shows_no_tooltip_over_its_menu(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    inspector.update(cx, |inspector, cx| {
+        inspector
+            .changes
+            .push(changed_file("src/file.rs", None, "line\n"));
+        inspector.sync_changes();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    draw(cx);
+    right_click_at(cx, "inspector-change-name-0");
+    draw(cx);
+    let name = cx
+        .debug_bounds("inspector-change-name-0")
+        .expect("the name is painted");
+    cx.simulate_mouse_move(name.origin, None, gpui::Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "MENU_ITEM-Copy Path");
+    assert!(cx.debug_bounds("open-file-tooltip").is_none());
+}
