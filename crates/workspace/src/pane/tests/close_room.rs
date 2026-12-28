@@ -1,6 +1,8 @@
 use super::*;
 use crate::dock::test::TestPanel;
-use gpui::{Bounds, EventEmitter, FocusHandle, Focusable, Pixels, Render, SharedString};
+use gpui::{
+    AnyElement, Bounds, EventEmitter, FocusHandle, Focusable, Pixels, Render, SharedString,
+};
 
 const LONG_NAME: &str = "a_very_long_file_name_that_needs_all_of_its_tab.rs";
 
@@ -34,6 +36,10 @@ impl crate::Item for NamedItem {
 
     fn is_dirty(&self, _: &App) -> bool {
         self.is_dirty
+    }
+
+    fn tab_width_text(&self, _: usize, _: &App) -> Option<SharedString> {
+        Some(self.name.clone())
     }
 
     fn tab_tooltip_content(&self, _: &App) -> Option<crate::item::TabTooltipContent> {
@@ -333,6 +339,153 @@ async fn opening_files_in_a_row_never_draws_a_tab_at_a_width_it_then_loses(
 
         assert_eq!(first_frame, settled, "after file {index}");
     }
+}
+
+/// A tab whose title stays while what it draws changes, like the diagnostics' with their counts.
+struct CountingItem {
+    errors: usize,
+    focus_handle: FocusHandle,
+}
+
+impl EventEmitter<()> for CountingItem {}
+
+impl Focusable for CountingItem {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for CountingItem {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().track_focus(&self.focus_handle)
+    }
+}
+
+impl crate::Item for CountingItem {
+    type Event = ();
+
+    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+        "Diagnostics".into()
+    }
+
+    fn tab_content(&self, _: crate::item::TabContentParams, _: &Window, _: &App) -> AnyElement {
+        div()
+            .child(format!("Diagnostics {}", "9".repeat(self.errors)))
+            .into_any_element()
+    }
+}
+
+/// The width of the only tab in the first frame after `change`.
+fn first_frame_after(
+    pane: &Entity<Pane>,
+    cx: &mut VisualTestContext,
+    change: impl FnOnce(&mut Window, &mut App),
+) -> Pixels {
+    cx.update(|window, cx| {
+        change(window, cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        tab_widths_of(pane, cx)[0]
+    })
+}
+
+#[gpui::test]
+async fn a_tab_that_draws_more_than_its_title_grows_in_the_same_frame(cx: &mut TestAppContext) {
+    let (pane, cx) = open_pane(cx).await;
+    let item = cx.new(|cx| CountingItem {
+        errors: 1,
+        focus_handle: cx.focus_handle(),
+    });
+    pane.update_in(cx, |pane, window, cx| {
+        pane.add_item(Box::new(item.clone()), true, true, None, window, cx)
+    });
+    settle_tab_widths(cx);
+    let narrow = cx.update(|_, cx| tab_widths_of(&pane, cx)[0]);
+
+    let wide = first_frame_after(&pane, cx, |_, cx| {
+        item.update(cx, |item, cx| {
+            item.errors = 12;
+            cx.notify();
+        })
+    });
+
+    assert!(wide > narrow, "{narrow:?} {wide:?}");
+}
+
+#[gpui::test]
+async fn a_new_name_or_font_is_measured_again(cx: &mut TestAppContext) {
+    use super::super::tab_slot::layouts::MEASURED;
+
+    let (pane, cx) = open_pane(cx).await;
+    let item = cx.new(|cx| NamedItem {
+        name: "a.rs".into(),
+        is_dirty: false,
+        focus_handle: cx.focus_handle(),
+    });
+    pane.update_in(cx, |pane, window, cx| {
+        pane.add_item(Box::new(item.clone()), true, true, None, window, cx)
+    });
+    settle_tab_widths(cx);
+    let short = cx.update(|_, cx| tab_widths_of(&pane, cx)[0]);
+
+    let renamed = first_frame_after(&pane, cx, |_, cx| {
+        item.update(cx, |item, _| item.name = "a_longer_name.rs".into())
+    });
+    assert!(renamed > short, "{short:?} {renamed:?}");
+
+    let larger = first_frame_after(&pane, cx, |_, cx| {
+        set_ui_font(cx, |theme| theme.ui_font_size = Some(22.0.into()));
+    });
+    assert!(larger > renamed, "{renamed:?} {larger:?}");
+
+    let measured = MEASURED.get();
+    first_frame_after(&pane, cx, |_, cx| {
+        set_ui_font(cx, |theme| {
+            theme.ui_font_weight = Some(settings::FontWeightContent(700.));
+        });
+    });
+    assert!(
+        MEASURED.get() > measured,
+        "a heavier font is measured again"
+    );
+}
+
+fn set_ui_font(cx: &mut App, change: impl FnOnce(&mut settings::ThemeSettingsContent)) {
+    use gpui::UpdateGlobal as _;
+
+    settings::SettingsStore::update_global(cx, |store, cx| {
+        store.update_user_settings(cx, |settings| change(&mut settings.theme));
+    });
+}
+
+#[gpui::test]
+async fn a_squeezed_tab_is_laid_out_once_a_frame(cx: &mut TestAppContext) {
+    use super::super::tab_slot::layouts::{MEASURED, PLACED};
+
+    let (pane, cx) = open_pane(cx).await;
+    for index in 0..20 {
+        add_named_item(
+            &pane,
+            &format!("a_very_long_file_name_{index}.rs"),
+            false,
+            cx,
+        );
+    }
+    settle_tab_widths(cx);
+    let (measured, placed) = (MEASURED.get(), PLACED.get());
+
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    assert_eq!(MEASURED.get() - measured, 0, "nothing is measured again");
+    assert!(
+        PLACED.get() - placed <= 20,
+        "each tab once: {}",
+        PLACED.get() - placed
+    );
+    assert!(PLACED.get() > placed, "the tabs are squeezed");
 }
 
 #[gpui::test]

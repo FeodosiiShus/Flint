@@ -2,7 +2,9 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1951 lines")
 )]
+mod save_options;
 mod tab_content;
+pub use save_options::SaveOptions;
 pub use tab_content::TabContentParams;
 
 use crate::{
@@ -37,23 +39,6 @@ use std::{
 };
 use ui::{ActivityIndicatorKind, Icon, IntoElement, Label, LabelCommon};
 use util::ResultExt;
-
-#[derive(Clone, Copy, Debug)]
-pub struct SaveOptions {
-    pub format: bool,
-    pub force_format: bool,
-    pub autosave: bool,
-}
-
-impl Default for SaveOptions {
-    fn default() -> Self {
-        Self {
-            format: true,
-            force_format: false,
-            autosave: false,
-        }
-    }
-}
 
 #[derive(RegisterSetting)]
 pub struct ItemSettings {
@@ -164,6 +149,13 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
             .color(params.text_color())
             .size(params.label_size.unwrap_or_default())
             .into_any_element()
+    }
+
+    /// Every text [`Item::tab_content`] draws, for an item whose tab is as wide as that text in
+    /// the pane's font makes it. The pane then keeps the tab's size while this stays the same.
+    /// `None`, the default, has the tab measured in every frame.
+    fn tab_width_text(&self, _detail: usize, _cx: &App) -> Option<SharedString> {
+        None
     }
 
     /// Returns the textual contents of the tab.
@@ -494,6 +486,7 @@ pub trait ItemHandle: 'static + Send {
     ) -> gpui::Subscription;
     fn tab_content(&self, params: TabContentParams, window: &Window, cx: &App) -> AnyElement;
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString;
+    fn tab_width_text(&self, detail: usize, cx: &App) -> Option<SharedString>;
     fn suggested_filename(&self, cx: &App) -> SharedString;
     fn suggested_folder(&self, cx: &App) -> Option<PathBuf>;
     fn tab_icon(&self, window: &Window, cx: &App) -> Option<Icon>;
@@ -652,6 +645,10 @@ impl<T: Item> ItemHandle for Entity<T> {
     }
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString {
         self.read(cx).tab_content_text(detail, cx)
+    }
+
+    fn tab_width_text(&self, detail: usize, cx: &App) -> Option<SharedString> {
+        self.read(cx).tab_width_text(detail, cx)
     }
 
     fn suggested_filename(&self, cx: &App) -> SharedString {

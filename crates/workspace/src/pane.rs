@@ -2,6 +2,7 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 11738 lines")
 )]
+mod dirty_message;
 mod drop_line;
 mod empty_pane;
 mod hidden_tabs;
@@ -9,6 +10,7 @@ mod lone_actions;
 mod tab_colors;
 mod tab_slot;
 mod tab_tooltip;
+mod tab_widths;
 use empty_pane::empty_pane_hints;
 use hidden_tabs::{HiddenTab, build_hidden_tabs_menu};
 
@@ -24,7 +26,7 @@ use crate::{
     },
     move_item,
     notifications::NotifyResultExt,
-    prompt_detail, shows_as_unsaved,
+    shows_as_unsaved,
     tab_context_menu::{
         TAB_BAR_MORE_MENU_TOOLTIP, build_tab_bar_more_menu, build_tab_context_menu,
     },
@@ -34,6 +36,7 @@ use crate::{
 use anyhow::Result;
 use client::{ErrorCode, ErrorExt as _};
 use collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use dirty_message::dirty_message_for;
 use futures::{StreamExt, stream::FuturesUnordered};
 use gpui::{
     Action, Anchor, AnyElement, AnyView, App, AsyncWindowContext, Bounds, ClickEvent, Context, Div,
@@ -63,6 +66,7 @@ use std::{
 };
 pub use tab_colors::is_test_file_path;
 use tab_colors::{file_tab_cross_color, island_tab_file_color};
+use tab_widths::{TabWidthKey, TabWidths};
 use theme_settings::ThemeSettings;
 use ui::{
     ActivityIndicator, BackgroundImageArea, BackgroundImageTarget, CloseButton, CloseButtonSize,
@@ -70,9 +74,7 @@ use ui::{
     PopoverMenu, PopoverMenuHandle, TabBar, TabCloseSlot, Tooltip, background_image_layer,
     has_any_background_image, has_background_image, prelude::*, right_click_menu,
 };
-use util::{
-    ResultExt, debug_panic, maybe, paths::PathStyle, serde::default_true, truncate_and_remove_front,
-};
+use util::{ResultExt, debug_panic, maybe, serde::default_true};
 
 /// A selected entry in e.g. project panel.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -445,6 +447,7 @@ pub struct Pane {
     last_focus_handle_by_item: HashMap<EntityId, WeakFocusHandle>,
     nav_history: NavHistory,
     toolbar: Entity<Toolbar>,
+    tab_widths: TabWidths,
     pub(crate) workspace: WeakEntity<Workspace>,
     project: WeakEntity<Project>,
     pub drag_split_direction: Option<SplitDirection>,
@@ -622,6 +625,7 @@ impl Pane {
             max_tabs,
             use_max_tabs,
             last_focus_handle_by_item: Default::default(),
+            tab_widths: TabWidths::default(),
             nav_history: NavHistory(Arc::new(Mutex::new(NavHistoryState {
                 mode: NavigationMode::Normal,
                 backward_stack: Default::default(),
@@ -3250,6 +3254,28 @@ impl Pane {
                 .content(Some(content))
         });
 
+        let width_key = item.tab_width_text(detail, cx).map(|text| {
+            let theme = ThemeSettings::get_global(cx);
+            TabWidthKey {
+                text,
+                detail,
+                selected: is_active,
+                pinned: is_pinned,
+                preview: is_preview,
+                indicator: dirty_dot_color.is_some(),
+                cross_beside_name: close_slot.is_some() && !cross_only_under_mouse,
+                capability,
+                activity: item.tab_activity(cx),
+                has_icon: icon.is_some(),
+                label_size,
+                icon_scale: close_scale,
+                rem_size: window.rem_size(),
+                font: theme.ui_font.clone(),
+                density: theme.ui_density,
+                scale_factor: window.scale_factor(),
+            }
+        });
+        let natural_size = self.tab_widths.natural_size(item_id, width_key);
         let content_params = TabContentParams {
             detail: Some(detail),
             selected: is_active,
@@ -3370,12 +3396,17 @@ impl Pane {
                     cx,
                 )
             });
-        tab_slot::TabSlot::new(menu, gives_way, self.pinned_tab_count == 0)
+        tab_slot::TabSlot::new(menu, natural_size, gives_way, self.pinned_tab_count == 0)
     }
 
     fn render_tab_bar(&mut self, window: &mut Window, cx: &mut Context<Pane>) -> AnyElement {
         if self.workspace.upgrade().is_none() {
             return gpui::Empty.into_any();
+        }
+        if self.tab_widths.len() > self.items.len() {
+            let items = &self.items;
+            self.tab_widths
+                .retain(|id| items.iter().any(|item| item.item_id() == id));
         }
         let focus_handle = self.focus_handle.clone();
         let navigate_backward = ui::tab_row_button(
@@ -5032,28 +5063,6 @@ impl NavHistoryState {
                 pane.update(cx, |pane, cx| pane.history_updated(cx));
             });
         }
-    }
-}
-
-fn dirty_message_for(
-    buffer_path: Option<ProjectPath>,
-    path_style: PathStyle,
-    system_prompts: bool,
-) -> String {
-    let path = buffer_path.as_ref().and_then(|p| {
-        let path = p.path.display(path_style);
-        if path.is_empty() { None } else { Some(path) }
-    });
-    match path {
-        Some(path) => {
-            let path = truncate_and_remove_front(&path, 80);
-            prompt_detail::question_about(
-                &path,
-                "contains unsaved edits. Do you want to save it?",
-                system_prompts,
-            )
-        }
-        None => "This buffer contains unsaved edits. Do you want to save it?".to_string(),
     }
 }
 
@@ -11296,28 +11305,6 @@ mod tests {
                 assert_pane_ids_on_axis(&workspace, expected_ids, expected_axis, cx);
             }
         }
-    }
-
-    #[test]
-    fn test_dirty_message_for_escapes_markdown_in_path() {
-        let project_path = ProjectPath {
-            worktree_id: WorktreeId::from_usize(0),
-            path: util::rel_path::rel_path("dir/__init__.py").into(),
-        };
-        assert_eq!(
-            dirty_message_for(Some(project_path.clone()), PathStyle::Unix, false),
-            util::markdown::markdown_detail(
-                "`dir/__init__.py` contains unsaved edits. Do you want to save it?"
-            )
-        );
-        assert_eq!(
-            dirty_message_for(Some(project_path), PathStyle::Unix, true),
-            "dir/__init__.py contains unsaved edits. Do you want to save it?"
-        );
-        assert_eq!(
-            dirty_message_for(None, PathStyle::Unix, false),
-            "This buffer contains unsaved edits. Do you want to save it?"
-        );
     }
 
     mod property_test {
