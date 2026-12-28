@@ -161,6 +161,19 @@ fn dispatch(harness: &Harness, action: impl Action, cx: &mut TestAppContext) {
     dialog_cx.run_until_parked();
 }
 
+fn press_red_button(harness: &Harness, cx: &mut TestAppContext) {
+    harness
+        .window
+        .update(cx, |_, window, cx| {
+            harness.content.update(cx, |merge_window, cx| {
+                merge_window.accept_confirmation(window, cx);
+            })
+        })
+        .expect("the merge window is open")
+        .expect("the merge window shows its content");
+    cx.run_until_parked();
+}
+
 fn remove_window_without_asking(harness: &Harness, cx: &mut TestAppContext) {
     AnyWindowHandle::from(harness.window)
         .update(cx, |_, window, _| window.remove_window())
@@ -424,7 +437,17 @@ async fn merge_tool_window_cancel_in_the_one_shot_flow_asks_then_restores_the_or
     assert_eq!(result_text(&harness, cx), LEFT_CONFLICT);
     assert!(is_window_open(&harness, cx));
 
+    let question = shown_confirmation(&harness, cx);
     dispatch(&harness, menu::Confirm, cx);
+    assert_eq!(
+        shown_confirmation(&harness, cx),
+        None,
+        "Enter keeps merging"
+    );
+    assert_eq!(result_text(&harness, cx), LEFT_CONFLICT);
+    dispatch(&harness, SaveAndClose, cx);
+    assert_eq!(shown_confirmation(&harness, cx), question);
+    press_red_button(&harness, cx);
     assert_eq!(finished_results(&harness), vec![MergeResult::Cancel]);
     assert_eq!(result_text(&harness, cx), ORIGINAL);
     assert!(!is_window_open(&harness, cx));
@@ -527,7 +550,7 @@ async fn merge_tool_window_accept_right_after_edits_asks_before_discarding_them(
     assert_eq!(result_text(&harness, cx), LEFT_CONFLICT);
 
     dispatch(&harness, AcceptRight, cx);
-    dispatch(&harness, menu::Confirm, cx);
+    press_red_button(&harness, cx);
     assert_eq!(finished_results(&harness), vec![MergeResult::Right]);
     assert_eq!(result_text(&harness, cx), RIGHT_CONFLICT);
     assert!(!is_window_open(&harness, cx));
@@ -646,7 +669,7 @@ async fn merge_tool_window_reverting_the_resolution_asks_and_restores_the_confli
     );
 
     dispatch(&harness, RevertConflictResolution, cx);
-    dispatch(&harness, menu::Confirm, cx);
+    press_red_button(&harness, cx);
     assert_eq!(confirmation_title(&harness, cx), None);
     assert_eq!(result_text(&harness, cx), BASE);
     assert_eq!(

@@ -299,3 +299,17 @@ async fn merge_tool_conflict_banner_returns_to_the_suggestion_after_cancel_resol
         Some(BannerKind::ResolveSuggested)
     );
 }
+
+#[gpui::test]
+async fn merge_tool_conflict_banner_takes_the_whole_width_under_the_tabs(cx: &mut TestAppContext) {
+    let (harness, cx) = open_harness(cx).await;
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(600.)));
+    open_file(&harness, CONFLICTED_FILE, cx).await;
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+
+    let banner = cx
+        .debug_bounds("merge-conflict-banner")
+        .expect("the banner is painted");
+    assert!(banner.size.width > gpui::px(800.), "{banner:?}");
+}
