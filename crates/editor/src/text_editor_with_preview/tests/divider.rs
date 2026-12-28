@@ -17,9 +17,7 @@ impl Render for UnderOverlay {
 }
 
 #[gpui::test]
-async fn text_editor_with_preview_divider_stays_under_what_opens_above(
-    cx: &mut TestAppContext,
-) {
+async fn text_editor_with_preview_divider_stays_under_what_opens_above(cx: &mut TestAppContext) {
     let (editor, cx) = build_focused_editor(cx);
     attach_test_preview(&editor, cx);
     editor.update(cx, |editor, _| {

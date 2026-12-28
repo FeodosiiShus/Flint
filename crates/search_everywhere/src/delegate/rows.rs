@@ -19,8 +19,10 @@ use zed_actions::search_everywhere::{Tab, ToggleNonProjectItems};
 use super::*;
 use super::{labels, toggles};
 
-const NARROW_HEADER_WIDTH: Pixels = px(600.);
+// Under the 599 px of the results beside a preview, where tabs and box share one row.
+const NARROW_HEADER_WIDTH: Pixels = px(560.);
 const SIDE_PANEL_FIRST_TABS: usize = 5;
+const DIRECTORY_MIN_WIDTH: Pixels = px(24.);
 
 impl SearchEverywhereDelegate {
     fn header_is_narrow(&self, window: &Window) -> bool {
@@ -88,6 +90,17 @@ impl SearchEverywhereDelegate {
             .collect()
     }
 
+    /// Takes all the free room, or the wrapping row shrinks to one tab per line.
+    fn render_wrapping_tabs(&self, tabs: &[Tab], cx: &mut Context<Picker<Self>>) -> Div {
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .mr(TABS_FREE_MIN_WIDTH)
+            .flex_wrap()
+            .gap_x(SIDE_TAB_GAP)
+            .children(self.render_tabs(tabs, cx))
+    }
+
     pub(super) fn render_header(
         &self,
         window: &mut Window,
@@ -119,14 +132,7 @@ impl SearchEverywhereDelegate {
                         .flex_none()
                         .min_h(CHECKBOX_ROW_HEIGHT)
                         .px(inset)
-                        .child(
-                            h_flex()
-                                .min_w_0()
-                                .flex_wrap()
-                                .gap_x(SIDE_TAB_GAP)
-                                .children(self.render_tabs(&TABS, cx)),
-                        )
-                        .child(h_flex().flex_1().min_w(TABS_FREE_MIN_WIDTH))
+                        .child(self.render_wrapping_tabs(&TABS, cx))
                         .children(scope),
                 )
                 .child(
@@ -187,14 +193,7 @@ impl SearchEverywhereDelegate {
                     .flex_none()
                     .min_h(CHECKBOX_ROW_HEIGHT)
                     .px(inset)
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .flex_wrap()
-                            .gap_x(SIDE_TAB_GAP)
-                            .children(self.render_tabs(first_tabs, cx)),
-                    )
-                    .child(h_flex().flex_1().min_w(TABS_FREE_MIN_WIDTH))
+                    .child(self.render_wrapping_tabs(first_tabs, cx))
                     .children(scope),
             )
             .child(
@@ -324,13 +323,20 @@ impl SearchEverywhereDelegate {
                 ),
             )
             .child(
-                HighlightedLabel::new(directory, directory_positions)
-                    .single_line()
-                    .size(LabelSize::Small)
-                    .color(Color::Placeholder)
+                // Room for the ellipsis, when a long name leaves the folder nothing.
+                h_flex()
+                    .debug_selector(|| "search_everywhere_directory".into())
                     .flex_1()
-                    .truncate_start()
-                    .highlight_style(highlight_style),
+                    .min_w(DIRECTORY_MIN_WIDTH)
+                    .child(
+                        HighlightedLabel::new(directory, directory_positions)
+                            .single_line()
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder)
+                            .flex_1()
+                            .truncate_start()
+                            .highlight_style(highlight_style),
+                    ),
             )
     }
 

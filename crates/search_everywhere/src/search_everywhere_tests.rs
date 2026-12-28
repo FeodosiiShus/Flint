@@ -23,6 +23,8 @@ use crate::{
 
 pub(crate) fn init_test(cx: &mut TestAppContext) -> Arc<AppState> {
     cx.update(|cx| {
+        // Or a preview that one test opens is stored for all of them.
+        cx.set_global(db::AppDatabase::test_new());
         let app_state = AppState::test(cx);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         release_channel::init(semver::Version::new(0, 0, 0), cx);
@@ -1129,6 +1131,11 @@ async fn a_narrow_window_keeps_the_tabs_and_rows_inside(cx: &mut TestAppContext)
     draw(cx);
     let surface = bounds(cx, "picker_shell_surface");
     assert!(surface.size.width <= gpui::px(420.), "{surface:?}");
+    assert_eq!(
+        bounds(cx, "search_everywhere_tab-0").top(),
+        bounds(cx, "search_everywhere_tab-1").top(),
+        "tabs that fit stand beside each other"
+    );
     for selector in [
         "search_everywhere_tab-5",
         "search_everywhere_row-0",
@@ -1140,6 +1147,34 @@ async fn a_narrow_window_keeps_the_tabs_and_rows_inside(cx: &mut TestAppContext)
             "{selector} {part:?} leaves {surface:?}"
         );
     }
+    let directory = bounds(cx, "search_everywhere_directory");
+    assert!(
+        directory.size.width >= gpui::px(24.) && directory.right() <= surface.right(),
+        "the folder of a long name keeps room for its ellipsis: {directory:?}"
+    );
+}
+
+#[gpui::test]
+async fn beside_a_preview_the_tabs_and_the_box_share_a_row(cx: &mut TestAppContext) {
+    let (_, _, cx) = open_over_files(json!({ "button.tsx": "" }), cx).await;
+    cx.simulate_resize(gpui::size(gpui::px(1512.), gpui::px(945.)));
+    type_query(cx, "button");
+    cx.dispatch_action(picker::TogglePreview);
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+
+    let surface = bounds(cx, "picker_shell_surface");
+    assert_eq!(surface.size.width, gpui::px(1080.), "the preview is beside");
+    let first = bounds(cx, "search_everywhere_tab-0");
+    let last = bounds(cx, "search_everywhere_tab-5");
+    let checkbox = bounds(cx, "search_everywhere_non_project_items");
+    assert_eq!(last.top(), first.top());
+    assert_eq!(checkbox.center().y, first.center().y);
+    assert!(
+        checkbox.left() >= last.right(),
+        "{checkbox:?} over {last:?}"
+    );
 }
 
 #[gpui::test]

@@ -42,7 +42,7 @@ Look at the pictures too. Decide each step by what the last one showed.
 - All other commands are those of xa11y. `script/ui-check guide` explains them and the selectors.
 - If Flint ends, the next command says why. What it printed is in `target/ui-check/output.log`; after `stop` its log is beside it as `Flint.log`.
 
-The agent in the Agents window is "Claude Code". What it does depends on a word in the message: `question`, `permission`, `slow` or `fail`. With anything else it reads a file and answers.
+The agent in the Agents window is "Claude Code". What it does depends on a word in the message: `question`, `permission`, `slow`, `fail`, `edit`, `plan`, `steps`, `subagent`, `long`, `form`, `approval` or `crash`. With anything else it reads a file and answers.
 
 If an element isn't in the tree or has no name, a screen reader can't find it either. Give it a role and a name in the app, with the words that are on the screen or in its tooltip. Click at a position (`click --at X,Y`) only to go on looking, never in a test.
 

@@ -7,8 +7,8 @@ use std::{
 
 use git_ui_core::worktree_dialog::NewWorktreeRequest;
 use gpui::{
-    Anchor, Context, ExternalPaths, FocusHandle, Focusable, FontWeight, Pixels, Role, SharedString,
-    Window, px,
+    Anchor, ClickEvent, Context, ExternalPaths, FocusHandle, Focusable, FontWeight, Pixels, Role,
+    SharedString, Window, px,
 };
 use ui::{
     Button, ButtonLike, ButtonSize, ButtonStyle, ContextMenu, ContextMenuEntry, PopoverMenu,
@@ -28,7 +28,7 @@ use crate::{
         attachments::{
             Incoming, accept_file_drops, attach_button, attached_images_strip, pick_files,
         },
-        composer::{model_trigger, option_trigger_colored},
+        composer::{MIN_OPTION_WIDTH, model_trigger, option_trigger_colored},
     },
     usage::{self, UsageState},
 };
@@ -110,7 +110,13 @@ impl AgentsWindow {
                     harness.install_hint()
                 )))
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.select_harness(harness, cx)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.select_harness(harness, cx);
+                // A pointer leaves the keyboard with the task; Tab keeps it on the agent.
+                if matches!(event, ClickEvent::Mouse(_)) {
+                    window.focus(&this.prompt_editor.focus_handle(cx), cx);
+                }
+            }))
             .child(
                 h_flex()
                     .gap(design::HARNESS_ICON_GAP)
@@ -151,6 +157,8 @@ impl AgentsWindow {
         let open_weak_this = weak_this;
         let is_refreshing = self.is_model_menu_refreshing.clone();
         div()
+            .min_w(MIN_OPTION_WIDTH)
+            .flex_shrink(1000.)
             .debug_selector(|| "start-page-model-picker".into())
             .child(
                 PopoverMenu::new("start-page-model-menu")
@@ -630,6 +638,9 @@ impl AgentsWindow {
             .tab_index(0)
             .tab_stop(true);
         let start_button = self.render_start_button(starting, &prompt_focus_handle, cx);
+        let narrowest_model_side = MIN_OPTION_WIDTH.to_pixels(window.rem_size()) * 2.
+            + design::ROUND_BUTTON_SIDE
+            + CONTROL_GAP * 2.;
         let card = composer_card(cx)
             .debug_selector(|| "start-session-card".into())
             .capture_action(cx.listener(|this, _: &editor::actions::Paste, window, cx| {
@@ -670,8 +681,10 @@ impl AgentsWindow {
                             .child(mode_picker),
                     )
                     .child(
+                        // Gives way before the mode does, down to room for the send button.
                         h_flex()
-                            .min_w_0()
+                            .min_w(narrowest_model_side)
+                            .flex_shrink(1000.)
                             .items_center()
                             .gap(CONTROL_GAP)
                             .child(model_picker)
@@ -681,6 +694,7 @@ impl AgentsWindow {
                             )
                             .child(
                                 div()
+                                    .flex_none()
                                     .debug_selector(|| "start-agent-session".into())
                                     .child(start_button),
                             ),

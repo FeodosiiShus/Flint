@@ -487,3 +487,47 @@ async fn merge_tool_viewer_clicking_the_left_accept_icon_applies_the_left_change
         );
     });
 }
+
+#[gpui::test]
+async fn merge_tool_viewer_a_long_branch_name_ends_inside_its_title(cx: &mut TestAppContext) {
+    init_test(cx);
+    let model = new_model(cx, LEFT_ONLY_CHANGE, BASE, BASE);
+    let titles = plain_titles().map(|_| {
+        MergePaneTitle::new(
+            RichText::plain("Changes from ")
+                .with_bold("feature/a-very-long-branch-name-that-cannot-fit".repeat(4)),
+        )
+    });
+    let (_viewer, cx) =
+        cx.add_window_view(|window, cx| MergeViewer::new(model.clone(), titles, window, cx));
+    cx.simulate_resize(size(px(900.), px(600.)));
+    cx.run_until_parked();
+
+    let name = cx
+        .debug_bounds("merge-title-name-2")
+        .expect("the right title shows the branch name");
+    assert!(
+        name.right() <= px(900.),
+        "the name ends inside the window: {name:?}"
+    );
+}
+
+#[gpui::test]
+async fn merge_tool_viewer_the_status_covers_no_button_in_the_narrowest_window(
+    cx: &mut TestAppContext,
+) {
+    let (_viewer, cx) = settled_viewer(cx, LEFT_ONLY_CHANGE, BASE, BASE);
+    cx.simulate_resize(size(px(700.), px(450.)));
+    cx.run_until_parked();
+
+    let buttons = cx
+        .debug_bounds("merge-resolve-buttons")
+        .expect("the toolbar shows the resolve buttons");
+    let status = cx
+        .debug_bounds("merge-status")
+        .expect("the toolbar shows the status");
+    assert!(
+        buttons.right() <= status.left(),
+        "{buttons:?} is under {status:?}"
+    );
+}

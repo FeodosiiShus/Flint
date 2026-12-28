@@ -1,0 +1,123 @@
+use super::*;
+
+#[gpui::test]
+async fn a_narrow_composer_cuts_the_model_name_before_the_short_options(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let option = |id: &str, category: &str, name: &str| {
+        json!({"id": id, "name": id, "category": category, "type": "select",
+            "currentValue": "first",
+            "options": [{"value": "first", "name": name}, {"value": "other", "name": "Other"}]})
+    };
+    let options = json!([
+        option("model", "model", "Default (recommended) with a long name"),
+        option("mode", "mode", "Auto"),
+        option("tier", "other", "Off"),
+        option("effort", "thought_level", "Default"),
+    ]);
+    let launcher = agent(json!([]), options);
+    let (_view, cx) = open(Harness::Codex, &launcher, &app_state, cx);
+    let widths = |cx: &mut VisualTestContext| {
+        draw(cx);
+        draw(cx);
+        [
+            "thread-option-mode",
+            "thread-option-tier",
+            "thread-option-effort",
+        ]
+        .map(|selector| assert_bounds(cx, selector).size.width)
+    };
+    cx.simulate_resize(gpui::size(px(1100.), px(700.)));
+    let wide = widths(cx);
+
+    cx.simulate_resize(gpui::size(px(440.), px(700.)));
+    assert_eq!(widths(cx), wide, "the short names are not cut");
+    let composer = assert_bounds(cx, "thread-composer");
+    for selector in ["thread-model-picker", "thread-option-effort"] {
+        let option = assert_bounds(cx, selector);
+        assert!(option.right() <= composer.right(), "{selector}: {option:?}");
+    }
+}
+
+fn assert_tabs_and_body_in_window(cx: &mut VisualTestContext, tabs: &str, body: &str) {
+    for width in [560., 720., 1512.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        settle_motion(cx);
+        draw(cx);
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let mut parts = cx.debug_bounds_with_prefix(tabs);
+        assert!(parts.len() > 1, "the tabs are shown at {width}: {parts:?}");
+        parts.sort_by(|one, other| f32::from(one.1.left()).total_cmp(&f32::from(other.1.left())));
+        for pair in parts.windows(2) {
+            assert!(
+                pair[0].1.right() <= pair[1].1.left(),
+                "tabs lie over each other at {width}: {pair:?}"
+            );
+        }
+        let body = assert_bounds(cx, body);
+        for bounds in parts.iter().map(|(_, bounds)| *bounds).chain([body]) {
+            assert!(
+                bounds.left() >= px(0.) && bounds.right() <= viewport.width,
+                "cut off at {width}: {bounds:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+async fn omps_panel_stays_whole_in_every_window_width(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, _cli, _view, cx) = open_omp(&app_state, cx);
+    press_composer_menu(cx, "Model roles");
+    assert_tabs_and_body_in_window(cx, "omp-tab-", "omp-panel-body");
+}
+
+#[gpui::test]
+async fn kiros_panel_stays_whole_in_every_window_width(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = kiro();
+    let (_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    press_composer_menu(cx, "Context");
+    assert_tabs_and_body_in_window(cx, "kiro-tab-", "kiro-panel-body");
+}
+
+#[gpui::test]
+async fn the_title_of_a_question_wraps_in_a_narrow_window(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let mut request = form(json!({"value": {"type": "string", "enum": ["Approve", "Deny"]}}));
+    request["message"] =
+        json!("Allow tool: publish_every_package_of_the_workspace_to_the_registry\nArguments:\n{}");
+    request["requestedSchema"]["required"] = json!(["value"]);
+    let (_launcher, _view, cx) = open_asking(request, &app_state, cx);
+    let height = |width: f32, cx: &mut VisualTestContext| {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        settle_motion(cx);
+        draw(cx);
+        assert_bounds(cx, "question-title").size.height
+    };
+    let wide = height(1200., cx);
+    assert!(
+        height(380., cx) > wide,
+        "the title is cut instead of wrapped"
+    );
+}
+
+#[gpui::test]
+async fn omps_terminal_note_keeps_its_button_in_every_window_width(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, _cli, _view, cx) = open_omp(&app_state, cx);
+    cx.simulate_input("/settings");
+    cx.simulate_keystrokes("escape enter");
+    cx.run_until_parked();
+    click_at(cx, "omp-open-terminal");
+    for width in [560., 720., 1512.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        settle_motion(cx);
+        draw(cx);
+        let composer = assert_bounds(cx, "thread-composer");
+        let button = assert_bounds(cx, "omp-pick-up");
+        assert!(
+            button.left() >= composer.left() && button.right() <= composer.right(),
+            "cut off at {width}: {button:?} in {composer:?}"
+        );
+    }
+}

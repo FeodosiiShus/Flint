@@ -561,6 +561,32 @@ async fn force_push_asks_first_and_can_stop_warning_about_the_target(cx: &mut Te
 }
 
 #[gpui::test]
+async fn a_long_branch_name_leaves_the_push_target_inside_the_dialog(cx: &mut TestAppContext) {
+    const BRANCH: &str =
+        "feature/a-very-long-branch-name-that-must-be-truncated-somewhere-in-the-push-dialog-route";
+    let mut fixture = Fixture::open(cx, |fs, dot_git| {
+        fs.insert_branches(dot_git, &[BRANCH]);
+    })
+    .await;
+
+    fixture.run(|context, window, cx| {
+        manage::push_branch(context, RefTarget::local(BRANCH), window, cx)
+    });
+    fixture.cx.run_until_parked();
+
+    let dialog = fixture
+        .cx
+        .debug_bounds(ui::SurfaceKind::Dialog.debug_selector())
+        .expect("the push dialog is painted");
+    let target = fixture
+        .cx
+        .debug_bounds("push-remote-branch")
+        .expect("the target field is painted");
+    assert!(target.right() <= dialog.right(), "{target:?} vs {dialog:?}");
+    assert!(target.size.width >= gpui::px(160.), "{target:?}");
+}
+
+#[gpui::test]
 async fn the_force_push_action_refuses_protected_targets_and_asks_for_others(
     cx: &mut TestAppContext,
 ) {

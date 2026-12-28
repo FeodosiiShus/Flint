@@ -601,10 +601,10 @@ impl HistoryView {
             .pb(px(2.))
             .child(
                 right_click_menu(SharedString::from(format!("agents-history-row-menu-{id}")))
-                    .trigger(move |_, _, _| {
+                    .trigger(move |menu_open, _, _| {
                         div()
                             .debug_selector(move || format!("agents-history-row-{id}"))
-                            .child(item)
+                            .child(item.menu_open(menu_open))
                     })
                     .maybe_menu(move |window, cx| {
                         history

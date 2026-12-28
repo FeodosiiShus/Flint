@@ -58,8 +58,6 @@ mod text_editor_with_preview;
 
 #[cfg(test)]
 mod actions_unit_tests;
-#[cfg(test)]
-mod rename_field_tests;
 mod bookmarks;
 mod clipboard;
 mod code_actions;
@@ -89,6 +87,8 @@ mod input;
 mod invisibles_unit_tests;
 mod markdown_actions;
 mod navigation;
+#[cfg(test)]
+mod rename_field_tests;
 #[cfg(test)]
 mod review_repair_tests;
 mod rewrap;

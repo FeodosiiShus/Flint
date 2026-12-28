@@ -51,6 +51,17 @@ struct NumberedPanel {
     name: &'static str,
     button: bool,
     count: usize,
+    zoomed: bool,
+}
+
+impl NumberedPanel {
+    fn toggle_zoom(&mut self, _: &crate::ToggleZoom, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(if self.zoomed {
+            PanelEvent::ZoomOut
+        } else {
+            PanelEvent::ZoomIn
+        });
+    }
 }
 
 impl EventEmitter<PanelEvent> for NumberedPanel {}
@@ -62,8 +73,9 @@ impl Focusable for NumberedPanel {
 }
 
 impl Render for NumberedPanel {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .on_action(cx.listener(Self::toggle_zoom))
             .id("numbered-panel")
             .size_full()
             .track_focus(&self.focus_handle)
@@ -119,6 +131,15 @@ impl Panel for NumberedPanel {
         self.priority
     }
 
+    fn is_zoomed(&self, _: &Window, _: &App) -> bool {
+        self.zoomed
+    }
+
+    fn set_zoomed(&mut self, zoomed: bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoomed = zoomed;
+        cx.notify();
+    }
+
     fn header_actions(&self, _: &Window, _: &App) -> Vec<PanelHeaderAction> {
         vec![PanelHeaderAction::new(
             "run",
@@ -160,6 +181,7 @@ async fn setup<'a>(
                     name,
                     button: true,
                     count: 0,
+                    zoomed: false,
                 });
                 workspace.add_panel(panel.clone(), window, cx);
                 panel
@@ -474,6 +496,50 @@ async fn a_right_click_on_a_tab_shows_where_its_window_can_go(cx: &mut TestAppCo
         None,
         "that is the row's menu"
     );
+}
+
+#[gpui::test]
+async fn the_menu_of_a_tool_window_tab_is_not_covered_by_its_tooltip(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(&DESIGN_PANELS, cx).await;
+    open(&setup, DockPosition::Left, cx);
+    let tab = bounds(cx, "tool_window_tab_left_0").center();
+    cx.simulate_mouse_move(tab, None, Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    bounds(cx, "SURFACE-Tooltip");
+
+    right_click(cx, "tool_window_tab_left_0");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+
+    assert_eq!(cx.debug_bounds("SURFACE-Tooltip"), None);
+}
+
+#[gpui::test]
+async fn a_zoomed_tool_window_keeps_its_row_and_zoom_out_brings_the_layout_back(
+    cx: &mut TestAppContext,
+) {
+    let (setup, cx) = setup(&DESIGN_PANELS, cx).await;
+    open(&setup, DockPosition::Left, cx);
+    cx.dispatch_action(ToggleNumberedPanel(4));
+    cx.run_until_parked();
+    let before = bounds(cx, "tool_window_bottom");
+
+    cx.dispatch_action(crate::ToggleZoom);
+    cx.run_until_parked();
+
+    let island = bounds(cx, "zoomed_island");
+    let tab = bounds(cx, "tool_window_tab_bottom_0");
+    assert!(island.contains(&tab.center()), "{tab:?} {island:?}");
+    assert!(tab.top() < island.top() + px(48.), "{tab:?} {island:?}");
+
+    click(cx, "tool_window_zoom_out_bottom");
+
+    assert_eq!(cx.debug_bounds("zoomed_island"), None);
+    assert_eq!(bounds(cx, "tool_window_bottom"), before);
+    bounds(cx, "tool_window_tab_left_0");
 }
 
 #[gpui::test]

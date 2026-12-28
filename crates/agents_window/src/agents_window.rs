@@ -4850,6 +4850,15 @@ impl AgentsWindow {
         let checkout = match self.checkout_mode {
             CheckoutMode::Local => CheckoutChoice::Local,
             CheckoutMode::NewWorktree => {
+                // The form asks for the start again once it has checked what it was given.
+                if let Some(form) = &self.worktree_form
+                    && !form.read(cx).is_settled()
+                    && form.read(cx).branch_problem(cx).is_none()
+                    && form.read(cx).location_problem(cx).is_none()
+                {
+                    form.update(cx, |form, cx| form.submit(false, cx));
+                    return;
+                }
                 let request = match &self.worktree_form {
                     Some(form) => form.update(cx, |form, cx| form.confirm(cx)),
                     None => Err("Name the branch for the new worktree.".to_string()),

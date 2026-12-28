@@ -59,10 +59,10 @@ use ui::{
     ButtonLike, CloseButton, CloseButtonSize, ColumnWidthConfig, ContextMenu, DENSE_ROW_HEIGHT,
     DiffStat, Disclosure, EmptyState, HeaderResizeInfo, IndentGuideColors, ListItem,
     RedistributableColumnsState, ResizeHandle, ScrollableHandle, Spinner, TREE_INDENT, Table,
-    TableInteractionState, TableRenderContext, TableResizeBehavior, Tooltip, WithScrollbar,
+    TableInteractionState, TableResizeBehavior, Tooltip, WithScrollbar,
     bind_redistributable_columns, prelude::*, redistribute_hidden_fractions,
-    redistribute_hidden_widths, render_redistributable_columns_resize_handles, render_table_header,
-    separator_color, strong_text, table_row::TableRow,
+    render_redistributable_columns_resize_handles, separator_color, strong_text,
+    table_row::TableRow,
 };
 use ui_input::InputField;
 use util::{ResultExt, debug_panic};
@@ -74,6 +74,8 @@ use workspace::{
 const COMMIT_CIRCLE_RADIUS: Pixels = px(4.0);
 const COMMIT_CIRCLE_STROKE_WIDTH: Pixels = px(1.5);
 const LANE_WIDTH: Pixels = px(12.0);
+/// How far the headings and rows of the log stand inside their container.
+const GRAPH_SIDE_PADDING: Pixels = px(8.);
 const LEFT_PADDING: Pixels = px(8.0);
 const LINE_WIDTH: Pixels = px(1.5);
 const COPIED_STATE_DURATION: Duration = Duration::from_secs(2);
@@ -81,6 +83,7 @@ const TABLE_COLUMN_COUNT: usize = 4;
 const ROW_TOP_PADDING: Pixels = px(4.);
 const PATH_HISTORY_DOT_CELL_WIDTH: Pixels = px(12.);
 
+mod header;
 mod rows;
 
 struct CopiedState {
@@ -625,15 +628,6 @@ fn format_timestamp(timestamp: i64) -> String {
 
 fn accent_colors_count(accents: &AccentColors) -> usize {
     accents.0.len()
-}
-
-fn graph_header_label(text: &'static str, selector: &'static str, truncate: bool) -> AnyElement {
-    let label = Label::new(text).size(LabelSize::Small).color(Color::Muted);
-    let label = if truncate { label.truncate() } else { label };
-    div()
-        .debug_selector(move || selector.into())
-        .child(label)
-        .into_any_element()
 }
 
 fn render_search_case_toggle(git_graph: &WeakEntity<GitGraph>, cx: &mut App) -> AnyElement {
@@ -1598,10 +1592,10 @@ impl GitGraph {
                 RedistributableColumnsState::new(
                     4,
                     vec![
-                        DefiniteLength::Fraction(0.72),
-                        DefiniteLength::Fraction(0.1),
+                        DefiniteLength::Fraction(0.65),
                         DefiniteLength::Fraction(0.12),
-                        DefiniteLength::Fraction(0.06),
+                        DefiniteLength::Fraction(0.15),
+                        DefiniteLength::Fraction(0.08),
                     ],
                     vec![
                         TableResizeBehavior::Resizable,
@@ -1610,17 +1604,18 @@ impl GitGraph {
                         TableResizeBehavior::Resizable,
                     ],
                 )
+                .with_side_padding(GRAPH_SIDE_PADDING)
             })
         } else {
             cx.new(|_cx| {
                 RedistributableColumnsState::new(
                     5,
                     vec![
-                        DefiniteLength::Fraction(0.14),
-                        DefiniteLength::Fraction(0.6192),
-                        DefiniteLength::Fraction(0.086),
-                        DefiniteLength::Fraction(0.1032),
-                        DefiniteLength::Fraction(0.0516),
+                        DefiniteLength::Fraction(0.1),
+                        DefiniteLength::Fraction(0.55),
+                        DefiniteLength::Fraction(0.12),
+                        DefiniteLength::Fraction(0.15),
+                        DefiniteLength::Fraction(0.08),
                     ],
                     vec![
                         TableResizeBehavior::Resizable,
@@ -1630,6 +1625,7 @@ impl GitGraph {
                         TableResizeBehavior::Resizable,
                     ],
                 )
+                .with_side_padding(GRAPH_SIDE_PADDING)
             })
         };
         let column_visibility = TableRow::from_element(
@@ -2463,8 +2459,9 @@ impl GitGraph {
             .on_action(cx.listener(Self::confirm_search))
             .child(
                 div()
+                    .debug_selector(|| "git-graph-search-field".into())
                     .w(px(320.))
-                    .flex_none()
+                    .min_w_0()
                     .child(self.search_state.input.clone()),
             )
             .child(
@@ -3581,9 +3578,6 @@ impl Render for GitGraph {
             }
         } else {
             let is_path_history = history_path(&self.log_source).is_some();
-            let header_resize_info =
-                HeaderResizeInfo::from_redistributable(&self.column_widths, cx);
-
             let column_filter = self.column_visibility.clone();
 
             // The graph column (index 0) only exists in the non-path-history layout and is
@@ -3597,17 +3591,6 @@ impl Render for GitGraph {
                 .get(table_offset..table_offset + TABLE_COLUMN_COUNT)
                 .map(|slice| TableRow::from_vec(slice.to_vec(), TABLE_COLUMN_COUNT))
                 .unwrap_or_else(|| TableRow::from_element(false, TABLE_COLUMN_COUNT));
-            let header_widths = redistribute_hidden_widths(
-                &self.column_widths.read(cx).widths_to_render(),
-                Some(&column_filter),
-            );
-            let mut header_context =
-                TableRenderContext::for_column_widths(Some(header_widths), true)
-                    .with_column_filter(Some(column_filter));
-            // The rows size each column as a fraction of the whole width. Sharing what is left
-            // beside the cell paddings would shift the headings off their cells.
-            header_context.share_fraction_widths = false;
-
             let [
                 graph_fraction,
                 description_fraction,
@@ -3640,75 +3623,7 @@ impl Render for GitGraph {
                                         cx.stop_propagation();
                                     }),
                                 )
-                                .child(render_table_header(
-                                    if !is_path_history {
-                                        TableRow::from_vec(
-                                            vec![
-                                                graph_header_label(
-                                                    "Graph",
-                                                    "GIT_GRAPH_HEADER-Graph",
-                                                    true,
-                                                ),
-                                                graph_header_label(
-                                                    "Description",
-                                                    "GIT_GRAPH_HEADER-Description",
-                                                    false,
-                                                ),
-                                                graph_header_label(
-                                                    "Author",
-                                                    "GIT_GRAPH_HEADER-Author",
-                                                    false,
-                                                ),
-                                                graph_header_label(
-                                                    "Date",
-                                                    "GIT_GRAPH_HEADER-Date",
-                                                    false,
-                                                ),
-                                                graph_header_label(
-                                                    "Commit",
-                                                    "GIT_GRAPH_HEADER-Commit",
-                                                    false,
-                                                ),
-                                            ],
-                                            5,
-                                        )
-                                    } else {
-                                        TableRow::from_vec(
-                                            vec![
-                                                h_flex()
-                                                    .gap(px(8.))
-                                                    .child(
-                                                        div()
-                                                            .w(PATH_HISTORY_DOT_CELL_WIDTH)
-                                                            .flex_none(),
-                                                    )
-                                                    .child(
-                                                        Label::new("Description")
-                                                            .size(LabelSize::Small)
-                                                            .color(Color::Muted),
-                                                    )
-                                                    .into_any_element(),
-                                                Label::new("Author")
-                                                    .size(LabelSize::Small)
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                                Label::new("Date")
-                                                    .size(LabelSize::Small)
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                                Label::new("Commit")
-                                                    .size(LabelSize::Small)
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                            ],
-                                            4,
-                                        )
-                                    },
-                                    header_context,
-                                    Some(header_resize_info),
-                                    Some(self.column_widths.entity_id()),
-                                    cx,
-                                )),
+                                .child(self.render_headings(window, cx)),
                         )
                         .child({
                             let row_height = Self::row_height(window, cx);
@@ -3743,7 +3658,6 @@ impl Render for GitGraph {
                             let commits_table = Table::new(4)
                                 .interactable(&self.table_interaction_state)
                                 .hide_row_hover()
-                                .no_row_padding()
                                 .width_config(table_width_config)
                                 .column_filter(table_filter)
                                 .map_row(move |(index, row), _window, _cx| {
@@ -3822,7 +3736,7 @@ impl Render for GitGraph {
                                         div().size_full().pt(ROW_TOP_PADDING).child(
                                             h_flex()
                                                 .size_full()
-                                                .px(px(8.))
+                                                .px(GRAPH_SIDE_PADDING)
                                                 .when(!is_path_history && graph_visible, |this| {
                                                     this.child(
                                                         div()
@@ -7738,7 +7652,7 @@ mod tests {
         };
         draw(cx);
 
-        for width in [640., 1000., 1600.] {
+        for width in [290., 640., 920., 1600.] {
             host.update(cx, |host, cx| {
                 host.width = px(width);
                 cx.notify();
@@ -7760,6 +7674,29 @@ mod tests {
                     (heading.left() - cell.left()).abs() <= px(0.1),
                     "{cell_selector} at {width}: heading {heading:?}, cell {cell:?}"
                 );
+            }
+
+            for selector in ["git-graph-search-field", "git-graph-subject-0"] {
+                let bounds = cx.debug_bounds(selector).expect("it is painted");
+                assert!(
+                    bounds.right() <= px(width) && bounds.size.width >= px(90.),
+                    "{selector} at {width}: {bounds:?}"
+                );
+            }
+
+            // Beside the details of a commit the table is about 900 px wide.
+            if width > 640. {
+                for (cell_selector, room) in [
+                    ("GIT_GRAPH_CELL-Author", px(90.)),
+                    ("GIT_GRAPH_CELL-Date", px(112.)),
+                    ("GIT_GRAPH_CELL-Commit", px(56.)),
+                ] {
+                    let cell = cx.debug_bounds(cell_selector).expect("the cell is painted");
+                    assert!(
+                        cell.size.width >= room,
+                        "{cell_selector} at {width} has no room for its text: {cell:?}"
+                    );
+                }
             }
 
             let graph_heading = cx

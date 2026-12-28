@@ -609,6 +609,14 @@ mod tests {
         });
         cx.run_until_parked();
 
+        let before_field = cx
+            .debug_bounds("git-log-date-before-field")
+            .expect("the dialog shows the second date");
+        assert!(
+            before_field.right() <= ui::DialogWidth::Small.pixels(),
+            "the field ends inside the dialog: {before_field:?}"
+        );
+
         cx.dispatch_action(menu::Confirm);
 
         let (after, before) = confirmed.get().expect("the period should be confirmed");

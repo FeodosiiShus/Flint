@@ -221,11 +221,15 @@ fn reading_table_cells_of_few_columns_leave_no_gaps(cx: &mut TestAppContext) {
     let source = "| Agent | You need |\n|---|---:|\n| Claude Code | claude |\n";
     let (_, _, cx) = render_in_window(source, reading_style(), px(720.), cx);
     let bounds = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
-        cx.debug_bounds(selector).expect("the table part is rendered")
+        cx.debug_bounds(selector)
+            .expect("the table part is rendered")
     };
     let table = bounds("markdown_table", cx);
     for (first, second) in [
-        ("markdown_table_header_cell_0", "markdown_table_header_cell_1"),
+        (
+            "markdown_table_header_cell_0",
+            "markdown_table_header_cell_1",
+        ),
         ("markdown_table_cell_0_0", "markdown_table_cell_0_1"),
     ] {
         let first = bounds(first, cx);

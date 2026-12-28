@@ -990,20 +990,20 @@ impl Inspector {
         element: impl IntoElement + 'static,
         cx: &Context<Self>,
     ) -> AnyElement {
-        Self::with_menu_id("menu", path, is_directory, element, cx)
+        Self::with_menu_id("menu", path, is_directory, move |_| element, cx)
     }
 
-    fn with_menu_id(
+    fn with_menu_id<E: IntoElement + 'static>(
         kind: &str,
         path: &Path,
         is_directory: bool,
-        element: impl IntoElement + 'static,
+        element: impl FnOnce(bool) -> E + 'static,
         cx: &Context<Self>,
     ) -> AnyElement {
         let inspector = cx.weak_entity();
         let menu_path = path.to_path_buf();
         right_click_menu(SharedString::from(format!("{kind}-{}", path.display())))
-            .trigger(move |_, _, _| element)
+            .trigger(move |menu_open, _, _| element(menu_open))
             .maybe_menu(move |window, cx| {
                 inspector
                     .update(cx, |this, cx| {
