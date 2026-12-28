@@ -708,6 +708,23 @@ pub fn render_redistributable_columns_resize_handles(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    column_resize_handles(columns_state, hidden, ColumnLine::Always, window, cx)
+}
+
+/// Whether the line between two columns shows while nobody points at it.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum ColumnLine {
+    Always,
+    OnHover,
+}
+
+pub(crate) fn column_resize_handles(
+    columns_state: &Entity<RedistributableColumnsState>,
+    hidden: Option<&TableRow<bool>>,
+    line: ColumnLine,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let side_padding = columns_state.read(cx).side_padding;
     let (column_widths, resize_behavior) = {
         let state = columns_state.read(cx);
@@ -764,6 +781,7 @@ pub fn render_redistributable_columns_resize_handles(
                 entity_id,
                 on_reset,
                 on_drag_end,
+                line,
                 window,
                 cx,
             ));
@@ -796,15 +814,17 @@ pub(crate) fn render_column_resize_divider(
     entity_id: EntityId,
     on_reset: Rc<dyn Fn(&mut Window, &mut App)>,
     on_drag_end: Option<Rc<dyn Fn(&mut App)>>,
+    line: ColumnLine,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     window.with_id(col_idx, |window| {
-        let mut resize_divider = divider.w(px(RESIZE_DIVIDER_WIDTH)).h_full().bg(cx
-            .theme()
-            .colors()
-            .border
-            .opacity(0.8));
+        let mut resize_divider = divider
+            .w(px(RESIZE_DIVIDER_WIDTH))
+            .h_full()
+            .when(line == ColumnLine::Always, |divider| {
+                divider.bg(cx.theme().colors().border.opacity(0.8))
+            });
 
         let mut resize_handle = div()
             .id("column-resize-handle")
