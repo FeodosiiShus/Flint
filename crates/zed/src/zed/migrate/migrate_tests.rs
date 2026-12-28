@@ -183,7 +183,14 @@ async fn a_narrow_window_keeps_the_banner_low_with_its_button_in_view(cx: &mut T
         .debug_bounds("BACKUP_AND_MIGRATE")
         .expect("the banner offers to update the file");
     assert!(button.right() <= width, "{button:?}");
-    assert!(button.bottom() <= gpui::px(300.), "{button:?}");
+    let toolbar = fixture
+        .cx
+        .debug_bounds("pane_toolbar")
+        .expect("the banner lies in the toolbar");
+    assert!(
+        button.bottom() <= toolbar.bottom(),
+        "{button:?} {toolbar:?}"
+    );
     let text = fixture
         .cx
         .debug_bounds("MIGRATION_TEXT")
