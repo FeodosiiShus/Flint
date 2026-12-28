@@ -1,6 +1,27 @@
 use super::*;
 
 impl Inspector {
+    /// The diff of a change, worked out again only once its lines are others.
+    fn prepared_diff(
+        &mut self,
+        path: &Path,
+        lines: &Arc<[DiffLine]>,
+        file: &Arc<FileDiff>,
+        place: Option<SourcePlace>,
+    ) -> Rc<PreparedDiff> {
+        if let Some(prepared) = self
+            .prepared_diffs
+            .get(path)
+            .filter(|prepared| prepared.is_of(lines) && prepared.shares_file(file))
+        {
+            return prepared.clone();
+        }
+        let prepared = PreparedDiff::whole_with_file(lines.clone(), Some(file.clone()), place);
+        self.prepared_diffs
+            .insert(path.to_path_buf(), prepared.clone());
+        prepared
+    }
+
     /// The header of a change, drawn once it is known whether the file's menu is open.
     fn change_header(
         &self,
@@ -115,17 +136,18 @@ impl Inspector {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some((path, lines, file)) = self.changes.get(index).map(|change| {
+        let Some((path, lines, file, place)) = self.changes.get(index).map(|change| {
             (
                 change.diff.path.clone(),
                 change.lines.clone(),
                 change.diff.clone(),
+                change.place,
             )
         }) else {
             return gpui::Empty.into_any_element();
         };
         let prepared = (!self.collapsed_changes.contains(&path))
-            .then(|| self.prepared_diff(&path, &lines, &file));
+            .then(|| self.prepared_diff(&path, &lines, &file, place));
         let diff_scroll = self.diff_scrolls.get(&path).cloned().unwrap_or_default();
         let card_selector = format!("inspector-change-card-{index}");
         let header_selector = format!("inspector-change-{index}");

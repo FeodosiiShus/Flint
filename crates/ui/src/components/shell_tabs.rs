@@ -1,4 +1,4 @@
-use gpui::{AnyElement, Hsla, Interactivity, MouseButton, Rgba, Role, Stateful};
+use gpui::{AnyElement, Hsla, Interactivity, MouseButton, Rgba, Role, Stateful, canvas};
 use smallvec::SmallVec;
 
 use crate::prelude::*;
@@ -15,6 +15,8 @@ const TAB_FOCUS_BORDER: Pixels = px(1.);
 /// How far the focus outline of a text tab stands around its text, without taking room.
 const SIDE_TAB_OUTLINE_PADDING: Pixels = px(3.);
 const PILL_TAB_GROUP: &str = "pill-tab";
+mod hover_copy;
+use hover_copy::{HoverCopy, TabBounds};
 type PillTabName = Box<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>;
 
 enum PillTabChild {
@@ -408,6 +410,7 @@ fn render_pill_tab_child(
     child: PillTabChild,
     giving_way: Option<(Pixels, bool)>,
     menu_open: bool,
+    tab_bounds: &TabBounds,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -431,23 +434,14 @@ fn render_pill_tab_child(
                 name_layer
             };
             slot = slot.child(name_layer.child(name));
-            if let Some((give_way, at_start)) = giving_way {
-                let shortened = render(window, cx);
-                let copy = div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .when(!menu_open, |this| this.visible_on_hover(PILL_TAB_GROUP));
-                let copy = if at_start {
-                    copy.left(give_way).right_0()
-                } else {
-                    copy.left_0().right(give_way)
-                };
-                slot = slot.child(copy.child(shortened));
+            if let Some(giving_way) = giving_way {
+                slot = slot.child(HoverCopy::new(
+                    render,
+                    tab_bounds.clone(),
+                    menu_open,
+                    PILL_TAB_GROUP,
+                    giving_way,
+                ));
             }
             slot.into_any_element()
         }
@@ -506,9 +500,19 @@ impl RenderOnce for PillTab {
             cross_at_end.then_some(end_slot_stays),
             menu_open,
         );
+        let tab_bounds = TabBounds::default();
+        // Laid under the whole tab and placed before its name, which asks where the tab is.
+        let locator = giving_way.map(|_| {
+            let tab_bounds = tab_bounds.clone();
+            canvas(move |bounds, _, _| tab_bounds.set(bounds), |_, _, _, _| {})
+                .absolute()
+                .inset_0()
+        });
         let content = children
             .into_iter()
-            .map(|child| render_pill_tab_child(child, giving_way, menu_open, window, cx))
+            .map(|child| {
+                render_pill_tab_child(child, giving_way, menu_open, &tab_bounds, window, cx)
+            })
             .collect::<SmallVec<[AnyElement; 2]>>();
 
         base.group(PILL_TAB_GROUP)
@@ -534,6 +538,7 @@ impl RenderOnce for PillTab {
             .focus_visible(move |style| style.shadow(vec![keyboard_focus_ring(focus_color)]))
             .role(Role::Tab)
             .aria_selected(selected)
+            .children(locator)
             .children(leading_slot)
             .children(content)
             .children(end_slot)
@@ -834,6 +839,58 @@ mod tests {
                 "{close:?} in {tab:?}, at the start: {at_start}"
             );
         }
+    }
+
+    struct ManyTabs {
+        names_built: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Render for ManyTabs {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.names_built.set(0);
+            let tabs = (0..8).map(|index| {
+                let names_built = self.names_built.clone();
+                PillTab::new(("tab", index as usize))
+                    .debug_selector(move || format!("MANY_TAB-{index}"))
+                    .close_slot(
+                        TabCloseSlot::new(1.)
+                            .only_under_mouse(true)
+                            .content(Some(div().size(px(16.)))),
+                    )
+                    .name(move |_, _| {
+                        names_built.set(names_built.get() + 1);
+                        Label::new("a-rather-long-name.rs")
+                            .truncate()
+                            .into_any_element()
+                    })
+            });
+            div().flex().w(px(400.)).children(tabs)
+        }
+    }
+
+    #[gpui::test]
+    fn only_the_tab_under_the_mouse_builds_its_name_twice(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let names_built = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let names_built = names_built.clone();
+            |_, _| ManyTabs { names_built }
+        });
+        // The test window's mouse starts in its corner, where the first tab stands.
+        cx.simulate_mouse_move(point(px(500.), px(500.)), None, Modifiers::none());
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(names_built.get(), 8);
+
+        let tab = bounds(cx, "MANY_TAB-3");
+        cx.simulate_mouse_move(tab.center(), None, Modifiers::none());
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(names_built.get(), 9);
     }
 
     #[gpui::test]

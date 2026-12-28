@@ -34,6 +34,7 @@ pub(super) struct TabWidthKey {
     pub(super) capability: Capability,
     pub(super) activity: Option<ActivityIndicatorKind>,
     pub(super) has_icon: bool,
+    pub(super) has_leading: bool,
     pub(super) label_size: LabelSize,
     pub(super) icon_scale: Option<f32>,
     pub(super) rem_size: Pixels,

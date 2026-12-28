@@ -292,7 +292,7 @@ fn diff_sections(tool: &ToolEntry) -> impl Iterator<Item = ToolSection> {
     let names_files = tool.diffs.len() > 1 || tool.status != ToolCallStatus::Completed;
     tool.diffs.iter().map(move |diff| ToolSection::Diff {
         path: names_files.then(|| diff.file.path.clone()),
-        diff: PreparedDiff::with_file(diff.lines.clone(), diff.file.clone()),
+        diff: PreparedDiff::with_file(diff.lines.clone(), diff.file.clone(), diff.place),
         counts: total_counts_if_known(std::slice::from_ref(diff)),
     })
 }

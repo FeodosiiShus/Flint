@@ -60,6 +60,25 @@ impl OpenAgents {
         this
     }
 
+    /// A session whose agent changed two lines far apart in a long file.
+    pub fn with_long_diff(is_repetitive: bool) -> Self {
+        let mut this = Self::with_running_turn(1);
+        let changed_files = this.shown_work().2;
+        this.app
+            .update(|cx| this.scenario.edit_long_file(is_repetitive, cx))
+            .expect("the window is open");
+        draw_until_still(&this.app);
+        assert_eq!(this.shown_work().2, changed_files + 1);
+        this
+    }
+
+    pub fn show_long_diff(&mut self) -> usize {
+        self.app
+            .update(|cx| self.scenario.show_long_diff(cx))
+            .expect("the window is open");
+        draw_until_still(&self.app)
+    }
+
     /// A session whose agent works on one answer of `paragraph_count` paragraphs.
     pub fn with_long_answer(paragraph_count: usize) -> Self {
         Self::with_answer(STREAMED_TEXT, paragraph_count)
