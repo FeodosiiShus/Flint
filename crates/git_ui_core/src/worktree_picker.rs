@@ -2121,9 +2121,17 @@ mod tests {
         let (_host, cx) = cx.add_window_view(|_, _| NarrowHost(worktree_picker));
         cx.run_until_parked();
 
+        let (_, row) = cx
+            .debug_bounds_with_prefix("worktree-create-row: ")
+            .first()
+            .cloned()
+            .expect("a create row is painted");
         for selector in ["worktree-create-label", "worktree-row-branch"] {
             let bounds = cx.debug_bounds(selector).expect("the label is painted");
-            assert!(bounds.right() <= px(360.), "{selector}: {bounds:?}");
+            assert!(
+                bounds.right() <= row.right(),
+                "{selector}: {bounds:?} in {row:?}"
+            );
         }
     }
 
