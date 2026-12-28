@@ -6,6 +6,7 @@ mod drop_line;
 mod empty_pane;
 mod hidden_tabs;
 mod tab_colors;
+mod tab_tooltip;
 mod tab_widths;
 use empty_pane::empty_pane_hints;
 use hidden_tabs::{HiddenTab, build_hidden_tabs_menu};
@@ -19,7 +20,7 @@ use crate::{
     item::{
         ActivateOnClose, ClosePosition, Item, ItemBufferKind, ItemHandle, ItemSettings,
         PreviewTabsSettings, ProjectItemKind, SaveOptions, ShowCloseButton, ShowDiagnostics,
-        TabContentParams, TabTooltipContent, WeakItemHandle,
+        TabContentParams, WeakItemHandle,
     },
     move_item,
     notifications::NotifyResultExt,
@@ -3359,30 +3360,18 @@ impl Pane {
             .name(move |window, cx| content_item.tab_content(content_params, window, cx))
             .name_debug_selector(move || format!("TAB_CONTENT-{ix}"))
             .when_some(trailing_read_only, |tab, toggle| tab.end_slot(toggle))
-            .when_some(close_slot, |tab, slot| tab.close_slot(slot))
-            .map(|tab| match tab_tooltip_content {
-                Some(TabTooltipContent::Text(text)) => {
-                    if capability.editable() {
-                        tab.tooltip(Tooltip::text(text))
-                    } else {
-                        tab.tooltip(move |_, cx| {
-                            let text = text.clone();
-                            Tooltip::with_meta(text, None, "Read-Only Tab", cx)
-                        })
-                    }
-                }
-                Some(TabTooltipContent::Custom(element_fn)) => {
-                    tab.tooltip(move |window, cx| element_fn(window, cx))
-                }
-                None => tab,
-            });
+            .when_some(close_slot, |tab, slot| tab.close_slot(slot));
 
         let pane = cx.weak_entity();
         let menu_context = item.item_focus_handle(cx);
         let item_handle = item.boxed_clone();
 
         let menu = right_click_menu(ix)
-            .trigger(|_, _, _| tab)
+            // The tooltip would be drawn over the menu of the same tab.
+            .trigger(move |is_menu_open, _, _| {
+                let tooltip = tab_tooltip_content.filter(|_| !is_menu_open);
+                tab_tooltip::with_tab_tooltip(tab, tooltip, capability)
+            })
             .menu(move |window, cx| {
                 let extra_actions = item_handle.tab_extra_context_menu_actions(window, cx);
                 build_tab_context_menu(
