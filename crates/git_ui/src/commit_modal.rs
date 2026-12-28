@@ -32,6 +32,7 @@ pub struct CommitModal {
     commit_repository: Option<Entity<project::git_store::Repository>>,
     batch_commit: bool,
     working: bool,
+    dismissed: bool,
     commit_error: Option<SharedString>,
     commit_error_output: Option<SharedString>,
     _message_subscription: Subscription,
@@ -51,7 +52,11 @@ impl ModalView for CommitModal {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> workspace::DismissDecision {
-        drop(self.completion.take());
+        // A running commit still has to answer the batch, or the batch would drop the rest.
+        if !self.working {
+            drop(self.completion.take());
+        }
+        self.dismissed = true;
         workspace::DismissDecision::Dismiss(true)
     }
 }
@@ -106,7 +111,9 @@ impl CommitModal {
         self.commit_error_output = None;
         self.message_field
             .update(cx, |field, cx| field.set_disabled(true, cx));
-        cx.spawn(async move |this, cx| {
+        // Held strongly: a batch waits for the commit of a dialog that was closed meanwhile.
+        let this = cx.entity();
+        cx.spawn(async move |_, cx| {
             let result = receiver
                 .await
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("commit completion was cancelled")));
@@ -123,8 +130,11 @@ impl CommitModal {
                         cx.emit(DismissEvent);
                     }
                     // The batch skips a commit whose resolution left nothing to commit, so
-                    // it has to get this error instead of the dialog waiting for a retry.
-                    Some(_) if this.batch_commit && is_empty_commit(&result) => {
+                    // it has to get this error instead of the dialog waiting for a retry. A
+                    // closed dialog cannot be retried, so the batch reports the error.
+                    Some(_)
+                        if this.batch_commit && (this.dismissed || is_empty_commit(&result)) =>
+                    {
                         this.answer_completion(result);
                         cx.emit(DismissEvent);
                     }
@@ -136,8 +146,7 @@ impl CommitModal {
                         cx.notify();
                     }
                 }
-            })
-            .ok();
+            });
         })
         .detach();
         cx.notify();
@@ -258,6 +267,7 @@ impl CommitModal {
             completion: None,
             commit_repository: None,
             batch_commit: false,
+            dismissed: false,
             working: false,
             commit_error: None,
             commit_error_output: None,

@@ -1104,6 +1104,88 @@ mod tests {
         buffer.read_with(&cx, |buffer, _| buffer.text())
     }
 
+    /// Commits the conflict commit of a batch, closes the dialog while git still works and then
+    /// lets git finish. Returns the commit message the user has afterwards.
+    async fn close_the_dialog_during_the_commit(
+        cx: &mut gpui::TestAppContext,
+        failure: Option<&'static str>,
+    ) -> (std::sync::Arc<project::FakeFs>, String) {
+        use gpui::Focusable as _;
+        let (fs, workspace, _, task, mut cx) =
+            batch_fixture(cx, ApplyOperation::CherryPick, false, true).await;
+        let buffer = commit_message(&workspace, &mut cx);
+        buffer.update(&mut cx, |buffer, cx| buffer.set_text("My draft", cx));
+        let gate = fs::FakeBlobReadGate::default();
+        fs.with_git_state(std::path::Path::new("/project/.git"), false, |state| {
+            state.commit_gate = Some(gate.clone())
+        })
+        .expect("gate commit completion");
+        if let Some(message) = failure {
+            fs.set_simulated_git_failure_for_repo(
+                std::path::Path::new("/project/.git"),
+                fs::FakeGitOperation::Commit,
+                Some((GitFailureKind::Other, message)),
+            );
+        }
+        cx.run_until_parked();
+        let modal = workspace
+            .read_with(&cx, |workspace, cx| {
+                workspace.active_modal::<CommitModal>(cx)
+            })
+            .expect("conflict commit modal");
+        modal.update_in(&mut cx, |modal, window, cx| {
+            modal.focus_handle(cx).focus(window, cx);
+            window.dispatch_action(Box::new(git::Commit), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(gate.waiting(), 1);
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            workspace.hide_modal(window, cx);
+        });
+        drop(modal);
+        cx.run_until_parked();
+        assert!(applied(&fs, ApplyOperation::CherryPick).is_empty());
+        gate.open();
+        task.await;
+        cx.run_until_parked();
+        let message = buffer.read_with(&cx, |buffer, _| buffer.text());
+        (fs, message)
+    }
+
+    #[gpui::test]
+    async fn batch_waits_for_backend_commit_after_modal_dismissal(cx: &mut gpui::TestAppContext) {
+        let (fs, message) = close_the_dialog_during_the_commit(cx, None).await;
+        assert_batch_requests(
+            &fs,
+            ApplyOperation::CherryPick,
+            Some(fs::FakeGitOperation::Commit),
+            true,
+        );
+        assert_eq!(
+            applied(&fs, ApplyOperation::CherryPick),
+            vec![description(2, "").sha, description(3, "").sha]
+        );
+        assert_eq!(message, "My draft");
+    }
+
+    #[gpui::test]
+    async fn a_commit_that_fails_after_its_dialog_closed_is_reported(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (fs, message) = close_the_dialog_during_the_commit(cx, Some("hook failed")).await;
+        assert!(applied(&fs, ApplyOperation::CherryPick).is_empty());
+        assert_eq!(message, "My draft");
+        cx.read(|cx| {
+            let notices = cx.global::<BatchNotices>().0.borrow();
+            assert!(
+                notices
+                    .iter()
+                    .any(|notice| notice.severity == NoticeSeverity::Error),
+                "the failure is shown"
+            );
+        });
+    }
+
     #[gpui::test]
     async fn the_draft_message_is_back_after_a_conflict_commit(cx: &mut gpui::TestAppContext) {
         use gpui::Focusable as _;
