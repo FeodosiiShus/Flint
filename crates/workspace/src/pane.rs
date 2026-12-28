@@ -6,11 +6,10 @@ mod drop_line;
 mod empty_pane;
 mod hidden_tabs;
 mod tab_colors;
+mod tab_slot;
 mod tab_tooltip;
-mod tab_widths;
 use empty_pane::empty_pane_hints;
 use hidden_tabs::{HiddenTab, build_hidden_tabs_menu};
-use tab_widths::{TabWidthKey, TabWidths};
 
 use crate::{
     CloseWindow, OpenOptions, OpenVisible, SplitDirection, ToggleZoom, Workspace,
@@ -449,7 +448,6 @@ pub struct Pane {
     project: WeakEntity<Project>,
     pub drag_split_direction: Option<SplitDirection>,
     drop_line: Option<drop_line::DropLine>,
-    tab_widths: TabWidths,
     can_drop_predicate: Option<Arc<dyn Fn(&dyn Any, &mut Window, &mut App) -> bool>>,
     can_split_predicate:
         Option<Arc<dyn Fn(&mut Self, &dyn Any, &mut Window, &mut Context<Self>) -> bool>>,
@@ -640,7 +638,6 @@ impl Pane {
             suppress_scroll: false,
             drag_split_direction: None,
             drop_line: None,
-            tab_widths: TabWidths::default(),
             workspace,
             project: project.downgrade(),
             can_drop_predicate,
@@ -3206,23 +3203,7 @@ impl Pane {
             (!capability.editable())
                 .then(|| read_only_toggle(capability == Capability::Read).into_any_element())
         });
-        let icon_present = icon.is_some();
-        let shrink_floor = if !is_active && !is_pinned {
-            let key = TabWidthKey {
-                title: item.tab_content_text(detail, cx),
-                detail,
-                preview: is_preview,
-                indicator: dirty_dot_color.is_some(),
-                capability,
-                activity: item.tab_activity(cx),
-                has_icon: icon_present,
-                label_size,
-            };
-            self.tab_widths
-                .shrink_floor(item_id, ix, self.pinned_tab_count, key)
-        } else {
-            None
-        };
+        let gives_way = !is_active && !is_pinned;
         let cross_only_under_mouse = close_button.is_some()
             && matches!(show_close_button, ShowCloseButton::Hover)
             && !is_active
@@ -3283,7 +3264,7 @@ impl Pane {
             .then(|| read_only_toggle(true).into_any_element());
 
         let tab = PillTab::new(ix)
-            .when_some(shrink_floor, |tab, floor| tab.min_shrunk_width(floor))
+            .when(gives_way, |tab| tab.shrinkable())
             .debug_selector(move || format!("TAB-{ix}"))
             .toggle_state(is_active)
             .tint(file_color)
@@ -3388,15 +3369,13 @@ impl Pane {
                     cx,
                 )
             });
-        tab_widths::tab_slot(menu, shrink_floor, self.pinned_tab_count == 0)
+        tab_slot::TabSlot::new(menu, gives_way, self.pinned_tab_count == 0)
     }
 
     fn render_tab_bar(&mut self, window: &mut Window, cx: &mut Context<Pane>) -> AnyElement {
         if self.workspace.upgrade().is_none() {
             return gpui::Empty.into_any();
         }
-        self.tab_widths.clear_pending();
-
         let focus_handle = self.focus_handle.clone();
         let navigate_backward = ui::tab_row_button(
             IconButton::new("navigate_backward", IconName::ArrowLeft)
@@ -3468,11 +3447,6 @@ impl Pane {
                 tab_count
             );
             self.pinned_tab_count = tab_count;
-        }
-        if self.tab_widths.measurement_count() > self.items.len() {
-            let items = &self.items;
-            self.tab_widths
-                .retain(|id| items.iter().any(|item| item.item_id() == id));
         }
         let unpinned_tabs = tab_items.split_off(self.pinned_tab_count);
         let pinned_tabs = tab_items;
@@ -3687,10 +3661,8 @@ impl Pane {
         let active_tab_is_pinned = self.is_tab_pinned(self.active_item_index);
         let rendered_active_tab_width = self.active_tab_width();
         let reveals_active_tab = !self.suppress_scroll;
-        let tab_widths = self.tab_widths.clone();
         canvas(
             move |_, _, cx| {
-                let measured = tab_widths.record_measured(&unpinned_scroll_handle);
                 let hidden_tabs_changed = rendered_hidden_tabs.is_some_and(|rendered| {
                     rendered
                         != (has_hidden_tabs(&pinned_scroll_handle, pinned_tab_count)
@@ -3711,7 +3683,7 @@ impl Pane {
                 if active_tab_cut {
                     active_scroll_handle.scroll_to_item(active_tab_index);
                 }
-                if hidden_tabs_changed || active_tab_resized || active_tab_cut || measured {
+                if hidden_tabs_changed || active_tab_resized || active_tab_cut {
                     cx.defer(move |cx| cx.notify(pane_id));
                 }
             },
