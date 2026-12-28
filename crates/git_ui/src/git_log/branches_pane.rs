@@ -268,6 +268,10 @@ impl BranchesPane {
         self.expanded && !self.squeezed
     }
 
+    pub(crate) fn is_squeezed(&self) -> bool {
+        self.squeezed
+    }
+
     pub(crate) fn set_squeezed(&mut self, squeezed: bool, cx: &mut Context<Self>) {
         if self.squeezed != squeezed {
             self.squeezed = squeezed;

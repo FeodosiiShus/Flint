@@ -846,7 +846,7 @@ impl GitLogTab {
         let changes_splitter = Splitter {
             kind: SplitterKind::Changes,
             size: SplitterKind::Changes.size(&self.app_properties),
-            first_minimum: COMMITS_MINIMUM_SIZE,
+            first_minimum: self.commits_minimum(cx),
             second_minimum: changes_side_minimum,
         };
         self.render_splitter(changes_splitter, table_side, changes_side, cx)
