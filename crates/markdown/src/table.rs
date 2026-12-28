@@ -240,9 +240,6 @@ pub(crate) fn push_table_cell(
                 this.border_t_1().pt((cell_padding_y - px(1.)).max(px(0.)))
             })
             .when(is_header, |this| this.bg(table_style.header_fill));
-        if let Some(max_width) = max_cell_width {
-            cell_div = cell_div.max_w(max_width + cell_padding_x * 2.);
-        }
     } else {
         cell_div = cell_div
             .border_color(cx.theme().colors().border)

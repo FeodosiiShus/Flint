@@ -35,6 +35,17 @@ impl crate::Item for NamedItem {
     fn is_dirty(&self, _: &App) -> bool {
         self.is_dirty
     }
+
+    fn tab_tooltip_content(&self, _: &App) -> Option<crate::item::TabTooltipContent> {
+        Some(crate::item::TabTooltipContent::Custom(Box::new(
+            ui::Tooltip::element(|_, _| {
+                div()
+                    .debug_selector(|| "NAMED_ITEM_TOOLTIP".into())
+                    .child("tooltip")
+                    .into_any_element()
+            }),
+        )))
+    }
 }
 
 fn add_named_item(pane: &Entity<Pane>, name: &str, is_dirty: bool, cx: &mut VisualTestContext) {
@@ -283,6 +294,42 @@ async fn forty_file_tabs_shrink_to_the_floor_but_a_short_one_keeps_its_width(
         px(120.),
         "a long tab gives way down to 120 px, no further: {long:?}"
     );
+}
+
+#[gpui::test]
+async fn an_open_tab_wider_than_its_row_cuts_the_name_and_keeps_its_cross(cx: &mut TestAppContext) {
+    let (pane, cx) = open_pane(cx).await;
+    add_named_item(&pane, &LONG_NAME.repeat(2), false, cx);
+    let width = px(400.);
+    cx.simulate_resize(size(width, px(600.)));
+    settle_tab_widths(cx);
+    move_away(cx);
+
+    let tab = drawn(cx, "TAB-0".to_string());
+    let close = cross(cx);
+    assert!(tab.right() <= width, "{tab:?}");
+    assert!(close.right() <= tab.right(), "{close:?} {tab:?}");
+}
+
+#[gpui::test]
+async fn the_menu_of_a_tab_is_not_covered_by_its_tooltip(cx: &mut TestAppContext) {
+    let (pane, cx) = open_pane(cx).await;
+    add_named_item(&pane, "a.rs", false, cx);
+    settle_tab_widths(cx);
+
+    let tab = drawn(cx, "TAB-0".to_string());
+    cx.simulate_mouse_move(tab.center(), None, Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("NAMED_ITEM_TOOLTIP").is_some());
+
+    cx.simulate_mouse_down(tab.center(), MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(tab.center(), MouseButton::Right, Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("NAMED_ITEM_TOOLTIP").is_none());
 }
 
 #[gpui::test]

@@ -537,18 +537,13 @@ impl CommitModal {
             .h(px(28.))
             .gap(px(8.))
             .child(
-                h_flex()
-                    .debug_selector(|| "commit-modal-branch".into())
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_x_hidden()
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_x_hidden()
-                            .child(branch_picker),
-                    ),
+                h_flex().flex_1().min_w_0().overflow_x_hidden().child(
+                    h_flex()
+                        .debug_selector(|| "commit-modal-branch".into())
+                        .min_w_0()
+                        .overflow_x_hidden()
+                        .child(branch_picker),
+                ),
             )
             .when_some(
                 self.batch_commit.then_some(repository_name).flatten(),

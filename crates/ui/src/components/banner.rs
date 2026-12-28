@@ -115,7 +115,14 @@ impl RenderOnce for Banner {
                             .children(self.children),
                     ),
             )
-            .children(self.action_slot)
+            // A control higher than the line must neither move the text nor make the
+            // banner higher, so it is centered on the first line.
+            .children(self.action_slot.map(|action| {
+                h_flex()
+                    .flex_shrink_0()
+                    .when(!self.wrap_content, |this| this.h(window.line_height()))
+                    .child(action)
+            }))
     }
 }
 
