@@ -790,7 +790,7 @@ pub(crate) fn render_buffer_header(
                         .child(
                             h_flex()
                                 .min_w_0()
-                                .flex_1()
+                                .flex_grow_1()
                                 .gap(px(8.))
                                 .overflow_hidden()
                                 .map(|path_header| {
@@ -807,7 +807,10 @@ pub(crate) fn render_buffer_header(
 
                                     path_header
                                         .child(
-                                            ButtonLike::new("filename-button")
+                                            div()
+                                                .min_w_0()
+                                                .debug_selector(|| "buffer_header_filename".into())
+                                                .child(ButtonLike::new("filename-button")
                                                 .style(ButtonStyle::Transparent)
                                                 .hug_content()
                                                 .shrinkable()
@@ -865,8 +868,17 @@ pub(crate) fn render_buffer_header(
                                                         );
                                                     }
                                                 })),
+                                        ),
                                         )
-                                        .when_some(parent_path, |then, path| {
+                                        // The name keeps its width: the path and what follows it get what is left.
+                                        .child(
+                                            h_flex()
+                                                .w(px(0.))
+                                                .flex_grow_1()
+                                                .min_w_0()
+                                                .gap(px(8.))
+                                                .overflow_hidden()
+                                                .when_some(parent_path, |then, path| {
                                             then.child(
                                                 div().min_w_0().flex_shrink(1000.).child(
                                                     Label::new(path)
@@ -898,10 +910,13 @@ pub(crate) fn render_buffer_header(
                                                 cx,
                                             ))
                                         })
+                                        )
                                 }),
                         )
                         .child(
                             h_flex()
+                                .min_w_0()
+                                .flex_shrink(1000.)
                                 .gap(px(8.))
                                 .when_some(diff_stat, |this, (added, removed)| {
                                     let ui_font_size =
@@ -914,28 +929,38 @@ pub(crate) fn render_buffer_header(
                                     )))
                                 })
                                 .when(show_open_file_button, |this| {
+                                    // Without room for all of it the button wraps out of
+                                    // sight; the file name opens the file too.
                                     this.child(
-                                        Button::new("open-file-button", "Open File")
-                                            .style(ButtonStyle::Ghost)
-                                            .color(Color::Muted)
-                                            .when(is_selected, |this| {
-                                                this.key_binding(KeyBinding::for_action_in(
-                                                    &OpenExcerpts,
-                                                    &focus_handle,
-                                                    cx,
-                                                ))
-                                            })
-                                            .on_click(window.listener_for(editor, {
-                                                let jump_data = jump_data.clone();
-                                                move |editor, e: &ClickEvent, window, cx| {
-                                                    editor.open_excerpts_common(
-                                                        Some(jump_data.clone()),
-                                                        e.modifiers().secondary(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }
-                                            })),
+                                        h_flex()
+                                            .h(px(22.))
+                                            .min_w_0()
+                                            .flex_wrap()
+                                            .overflow_hidden()
+                                            .child(div().h(px(22.)))
+                                            .child(
+                                                Button::new("open-file-button", "Open File")
+                                                    .style(ButtonStyle::Ghost)
+                                                    .color(Color::Muted)
+                                                    .when(is_selected, |this| {
+                                                        this.key_binding(KeyBinding::for_action_in(
+                                                            &OpenExcerpts,
+                                                            &focus_handle,
+                                                            cx,
+                                                        ))
+                                                    })
+                                                    .on_click(window.listener_for(editor, {
+                                                        let jump_data = jump_data.clone();
+                                                        move |editor, e: &ClickEvent, window, cx| {
+                                                            editor.open_excerpts_common(
+                                                                Some(jump_data.clone()),
+                                                                e.modifiers().secondary(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    })),
+                                            ),
                                     )
                                 })
                                 .children(

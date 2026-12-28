@@ -13,6 +13,8 @@ mod diagnostic_renderer;
 #[cfg(test)]
 mod hidden_tab_bar_tests;
 #[cfg(test)]
+mod narrow_header_tests;
+#[cfg(test)]
 mod diagnostics_tests;
 
 #[cfg(test)]
