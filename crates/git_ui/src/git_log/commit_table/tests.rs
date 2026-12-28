@@ -4,7 +4,7 @@ use git::{
     Oid,
     repository::{CommitData, InitialGraphCommitData},
 };
-use gpui::{TestAppContext, VisualTestContext, point, px, size};
+use gpui::{Modifiers, MouseUpEvent, TestAppContext, VisualTestContext, point, px, size};
 use project::{FakeFs, Project};
 use serde_json::json;
 use settings::SettingsStore;
@@ -147,6 +147,8 @@ async fn dragging_a_column_border_never_hides_a_column(cx: &mut TestAppContext) 
             sha: Oid::from_bytes(&[1; 20]).expect("valid object id"),
             parents: smallvec::smallvec![],
             ref_names: Vec::new(),
+            committer_timestamp: 0,
+            dotted_parents: Vec::new(),
         })],
     );
     let project = Project::test(fs, [Path::new("/project")], cx).await;
