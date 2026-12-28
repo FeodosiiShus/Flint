@@ -24,7 +24,6 @@ use super::{
         AllowAlways, AllowOnce, AnswerWeight, RejectOnce, answer_button, answer_row,
         question_header, wants_to,
     },
-    scroll_wheel,
 };
 use crate::{
     design,
