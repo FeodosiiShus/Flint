@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui::{TestAppContext, px};
+use gpui::{Modifiers, TestAppContext, px};
 use serde_json::json;
 
 use super::tests::TestWindow;
@@ -187,4 +187,32 @@ async fn the_sidebar_is_as_wide_as_in_the_design(cx: &mut TestAppContext) {
     assert_eq!((search.left(), search.right()), (px(8.), px(252.)));
     let row = window.expect_bounds(&format!("agent-session-row-{id}"));
     assert_eq!((row.left(), row.right()), (px(8.), px(252.)));
+}
+
+#[gpui::test]
+async fn a_row_with_its_menu_open_shows_no_tooltip_over_it(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    let id = window.add("/code/app", "work");
+    let row = format!("agent-session-row-{id}");
+    let position = window.expect_bounds(&row).center();
+    window
+        .cx
+        .simulate_mouse_down(position, gpui::MouseButton::Right, Modifiers::none());
+    window
+        .cx
+        .simulate_mouse_up(position, gpui::MouseButton::Right, Modifiers::none());
+    window.cx.run_until_parked();
+    window.draw();
+    window.hover(&row);
+    window
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    window.cx.run_until_parked();
+    window.draw();
+    assert!(
+        window.bounds("MENU_ITEM-Rename").is_some(),
+        "the menu is open"
+    );
+    assert_eq!(window.bounds("thread-item-tooltip"), None);
 }

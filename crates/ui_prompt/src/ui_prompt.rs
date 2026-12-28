@@ -54,10 +54,8 @@ fn zed_prompt_renderer(
     window: &mut Window,
     cx: &mut App,
 ) -> RenderablePromptHandle {
-    let message_source = MarkdownEscaped(message).to_string();
-    let detail_source = detail
-        .map(prompt_detail_source)
-        .filter(|text| !text.is_empty());
+    let message_source = prompt_source(message);
+    let detail_source = detail.map(prompt_source).filter(|text| !text.is_empty());
     let renderer = cx.new({
         |cx| {
             let actions: Vec<PromptButton> = actions.to_vec();
@@ -96,7 +94,7 @@ fn zed_prompt_renderer(
     renderable
 }
 
-fn prompt_detail_source(text: &str) -> String {
+fn prompt_source(text: &str) -> String {
     match strip_markdown_detail(text) {
         Some(markdown) => markdown.to_string(),
         None => MarkdownEscaped(text).to_string(),

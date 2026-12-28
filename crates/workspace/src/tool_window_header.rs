@@ -1,3 +1,4 @@
+use crate::ToggleZoom;
 use crate::dock::{Dock, DockPosition, PanelHandle, PanelHeaderAction, add_panel_context_entries};
 use crate::tool_window_bar::{more_tool_windows_button, tool_window_tabs};
 use gpui::{Action as _, Anchor, ElementId, Entity};
@@ -204,6 +205,39 @@ fn render_header_actions(
 /// The row of a side: its tool windows as tabs, then, after a thin line, the tabs of the shown
 /// window itself. A side at the left or right also shows that window's buttons while the mouse is
 /// over it; the bottom side has them in the row's menu only.
+/// The last button of the row while its side fills the window.
+fn zoom_out_button(
+    panel: &Arc<dyn PanelHandle>,
+    position: DockPosition,
+    window: &Window,
+    cx: &App,
+) -> Option<impl IntoElement + use<>> {
+    if !panel.is_zoomed(window, cx) {
+        return None;
+    }
+    let position_key = position.key();
+    let panel_id = panel.panel_id();
+    let focus_handle = panel.activation_focus_handle(cx);
+    let button = IconButton::new(("tool-window-zoom-out", panel_id), IconName::Minimize)
+        .shape(IconButtonShape::Square)
+        .icon_size(IconSize::Small)
+        .icon_color(Color::Muted)
+        .box_size(HEADER_ACTION_BUTTON_SIZE)
+        .aria_label("Zoom Out")
+        .tooltip(Tooltip::text("Zoom Out"))
+        .on_click(move |_, window, cx| {
+            window.focus(&focus_handle, cx);
+            window.dispatch_action(ToggleZoom.boxed_clone(), cx);
+        });
+    Some(
+        div()
+            .flex_none()
+            .ml(HEADER_ACTION_BUTTON_GAP)
+            .debug_selector(move || format!("tool_window_zoom_out_{position_key}"))
+            .child(button),
+    )
+}
+
 pub(crate) fn render_tool_window_header(
     dock: &Dock,
     panel: Arc<dyn PanelHandle>,
@@ -317,6 +351,7 @@ pub(crate) fn render_tool_window_header(
             None => this.child(div().flex_1()),
         })
         .children(actions)
+        .children(zoom_out_button(&panel, position, window, cx))
         .into_any_element()
 }
 

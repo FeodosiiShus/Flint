@@ -30667,10 +30667,11 @@ async fn test_completions_default_resolve_data_handling(cx: &mut TestAppContext)
         editor.context_menu_prev(&ContextMenuPrevious, window, cx);
     });
     cx.run_until_parked();
-    // Completions that have already been resolved are skipped.
+    // Completions that have already been resolved are skipped. The drawn menu shows 11 whole
+    // rows, so with the padding the last 15 are wanted.
     assert_eq!(
         *resolved_items.lock(),
-        items[items.len() - 16..items.len() - 4]
+        items[items.len() - 15..items.len() - 4]
             .iter()
             .cloned()
             .map(|mut item| {

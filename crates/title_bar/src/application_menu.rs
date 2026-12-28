@@ -116,6 +116,16 @@ impl ApplicationMenu {
         cleaned
     }
 
+    /// A system menu isn't drawn here. It is taken out first, so that the separators around it
+    /// don't stay as two lines.
+    fn drawn_items(items: Vec<OwnedMenuItem>) -> Vec<OwnedMenuItem> {
+        let drawn = items
+            .into_iter()
+            .filter(|item| !matches!(item, OwnedMenuItem::SystemMenu(_)))
+            .collect();
+        Self::sanitize_menu_items(drawn)
+    }
+
     fn build_menu_from_items(
         entry: MenuEntry,
         window: &mut Window,
@@ -124,7 +134,7 @@ impl ApplicationMenu {
         ContextMenu::build(window, cx, |menu, window, cx| {
             // Grab current focus handle so menu can shown items in context with the focused element
             let menu = menu.when_some(window.focused(cx), |menu, focused| menu.context(focused));
-            let sanitized_items = Self::sanitize_menu_items(entry.menu.items);
+            let sanitized_items = Self::drawn_items(entry.menu.items);
             Self::extend_menu_with_items(menu, sanitized_items)
         })
     }
@@ -663,6 +673,26 @@ mod tests {
                 "{description:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_skipped_system_menu_leaves_one_separator() {
+        let services = OwnedMenuItem::SystemMenu(gpui::OwnedOsMenu {
+            name: "Services".into(),
+            menu_type: gpui::SystemMenuType::Services,
+        });
+        let items = vec![
+            action_item("Open"),
+            separator(),
+            services,
+            separator(),
+            action_item("Quit"),
+        ];
+
+        assert_eq!(
+            describe(&ApplicationMenu::drawn_items(items)),
+            ["Open", "-", "Quit"]
+        );
     }
 
     #[test]

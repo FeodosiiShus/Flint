@@ -1,6 +1,6 @@
 use gpui::App;
 use settings::Settings as _;
-use util::markdown::{MarkdownCodeBlock, markdown_detail};
+use util::markdown::{MarkdownCodeBlock, MarkdownInlineCode, markdown_detail};
 
 use crate::WorkspaceSettings;
 
@@ -9,6 +9,16 @@ pub fn code_block(tag: &str, code: &str, after: Option<&str>, cx: &App) -> Strin
         joined(code, after)
     } else {
         markdown_detail(markdown(tag, code, after))
+    }
+}
+
+/// A question that begins with a name: code in the app's own dialog, plain text in a system one,
+/// which would show the backticks.
+pub fn question_about(name: &str, question: &str, system_prompts: bool) -> String {
+    if system_prompts {
+        format!("{name} {question}")
+    } else {
+        markdown_detail(format!("{} {question}", MarkdownInlineCode(name)))
     }
 }
 
