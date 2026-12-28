@@ -81,19 +81,23 @@ fn columns_table(
 }
 
 fn open_columns(cx: &mut TestAppContext) -> &mut VisualTestContext {
-    open(cx, |_, cx| {
-        let state = cx.new(|_| {
-            RedistributableColumnsState::new(
-                2,
-                vec![
-                    DefiniteLength::Fraction(FIRST_COLUMN),
-                    DefiniteLength::Fraction(1.0 - FIRST_COLUMN),
-                ],
-                vec![TableResizeBehavior::Resizable; 2],
-            )
+    // The states must outlive a frame: the ids of the table's elements come from them.
+    let entities = std::cell::OnceCell::new();
+    open(cx, move |_, cx| {
+        let (state, interaction_state) = entities.get_or_init(|| {
+            let state = cx.new(|_| {
+                RedistributableColumnsState::new(
+                    2,
+                    vec![
+                        DefiniteLength::Fraction(FIRST_COLUMN),
+                        DefiniteLength::Fraction(1.0 - FIRST_COLUMN),
+                    ],
+                    vec![TableResizeBehavior::Resizable; 2],
+                )
+            });
+            (state, cx.new(|cx| TableInteractionState::new(cx)))
         });
-        let interaction_state = cx.new(|cx| TableInteractionState::new(cx));
-        columns_table(state, interaction_state)
+        columns_table(state.clone(), interaction_state.clone())
     })
 }
 
@@ -103,6 +107,18 @@ fn line_start(cx: &mut VisualTestContext) -> (gpui::Point<Pixels>, Pixels) {
         .expect("the second column cell is painted");
     let line_x = cell.left() - CELL_PADDING;
     (point(line_x, cell.center().y), line_x)
+}
+
+#[gpui::test]
+fn cell_content_stands_one_cell_padding_beside_the_edge_and_the_line(cx: &mut TestAppContext) {
+    let cx = open_columns(cx);
+    let line = WIDTH * FIRST_COLUMN;
+    for row in ["HEAD", "ROW"] {
+        let first = if row == "HEAD" { "HEAD-0" } else { "ROW-0" };
+        let second = if row == "HEAD" { "HEAD-1" } else { "ROW-1" };
+        assert_eq!(left_of(cx, first), CELL_PADDING);
+        assert!((left_of(cx, second) - (line + CELL_PADDING)).abs() <= px(0.05));
+    }
 }
 
 #[gpui::test]

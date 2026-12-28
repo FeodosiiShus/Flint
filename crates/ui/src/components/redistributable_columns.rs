@@ -105,6 +105,7 @@ pub struct RedistributableColumnsState {
     pub(crate) preview_widths: TableRow<DefiniteLength>,
     pub(crate) resize_behavior: TableRow<TableResizeBehavior>,
     pub(crate) cached_container_width: Pixels,
+    side_padding: Pixels,
 }
 
 impl RedistributableColumnsState {
@@ -124,6 +125,7 @@ impl RedistributableColumnsState {
             preview_widths: widths,
             resize_behavior: resize_behavior.into_table_row(cols),
             cached_container_width: Default::default(),
+            side_padding: px(0.),
         }
     }
 
@@ -181,12 +183,19 @@ impl RedistributableColumnsState {
         }
     }
 
+    /// For a caller whose rows stand this far inside the container of the resize lines.
+    /// A `Table` has no such padding.
+    pub fn with_side_padding(mut self, padding: Pixels) -> Self {
+        self.side_padding = padding;
+        self
+    }
+
     pub fn cached_container_width(&self) -> Pixels {
         self.cached_container_width
     }
 
     pub fn set_cached_container_width(&mut self, width: Pixels) {
-        self.cached_container_width = width - TABLE_SIDE_PADDING * 2.0;
+        self.cached_container_width = width - self.side_padding * 2.0;
     }
 
     pub fn commit_preview(&mut self) {
@@ -362,8 +371,8 @@ impl RedistributableColumnsState {
     ) {
         let drag_position = drag_event.event.position;
         let bounds = drag_event.bounds;
-        let content_left = bounds.left() + TABLE_SIDE_PADDING;
-        let content_width = bounds.right() - bounds.left() - TABLE_SIDE_PADDING * 2.0;
+        let content_left = bounds.left() + self.side_padding;
+        let content_width = bounds.right() - bounds.left() - self.side_padding * 2.0;
         if content_width <= px(0.) {
             return;
         }
@@ -699,6 +708,24 @@ pub fn render_redistributable_columns_resize_handles(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    column_resize_handles(columns_state, hidden, ColumnLine::Always, window, cx)
+}
+
+/// Whether the line between two columns shows while nobody points at it.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum ColumnLine {
+    Always,
+    OnHover,
+}
+
+pub(crate) fn column_resize_handles(
+    columns_state: &Entity<RedistributableColumnsState>,
+    hidden: Option<&TableRow<bool>>,
+    line: ColumnLine,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let side_padding = columns_state.read(cx).side_padding;
     let (column_widths, resize_behavior) = {
         let state = columns_state.read(cx);
         (
@@ -754,6 +781,7 @@ pub fn render_redistributable_columns_resize_handles(
                 entity_id,
                 on_reset,
                 on_drag_end,
+                line,
                 window,
                 cx,
             ));
@@ -765,7 +793,7 @@ pub fn render_redistributable_columns_resize_handles(
         .absolute()
         .inset_0()
         .w_full()
-        .px(TABLE_SIDE_PADDING)
+        .px(side_padding)
         .children(children)
         .into_any_element()
 }
@@ -786,15 +814,17 @@ pub(crate) fn render_column_resize_divider(
     entity_id: EntityId,
     on_reset: Rc<dyn Fn(&mut Window, &mut App)>,
     on_drag_end: Option<Rc<dyn Fn(&mut App)>>,
+    line: ColumnLine,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     window.with_id(col_idx, |window| {
-        let mut resize_divider = divider.w(px(RESIZE_DIVIDER_WIDTH)).h_full().bg(cx
-            .theme()
-            .colors()
-            .border
-            .opacity(0.8));
+        let mut resize_divider = divider
+            .w(px(RESIZE_DIVIDER_WIDTH))
+            .h_full()
+            .when(line == ColumnLine::Always, |divider| {
+                divider.bg(cx.theme().colors().border.opacity(0.8))
+            });
 
         let mut resize_handle = div()
             .id("column-resize-handle")

@@ -23,6 +23,8 @@ const ROW_SIDE_INSET: Pixels = px(8.);
 const LABEL_MAX_WIDTH: Pixels = px(150.);
 const COMMIT_DOT_SIZE: Pixels = px(8.);
 
+const SUBJECT_MIN_WIDTH: Pixels = px(96.);
+
 impl GitGraph {
     pub(super) fn ref_label_groups(&self, ref_names: &[SharedString]) -> Vec<RefLabelGroup> {
         let labels = ref_labels::parse_ref_labels(ref_names, &self.ref_context.remote_names);
@@ -164,10 +166,17 @@ impl GitGraph {
                                 .gap(px(8.))
                                 .overflow_hidden()
                                 .when_some(path_history_dot, |this, dot| this.child(dot))
-                                .child(subject_label)
+                                // Chips give way before the subject is squeezed out.
+                                .child(
+                                    h_flex()
+                                        .debug_selector(move || format!("git-graph-subject-{idx}"))
+                                        .flex_1()
+                                        .min_w(SUBJECT_MIN_WIDTH)
+                                        .child(subject_label),
+                                )
                                 .when(!ref_groups.is_empty(), |this| {
                                     this.child(
-                                        h_flex().gap(px(4.)).children(
+                                        h_flex().min_w_0().overflow_hidden().gap(px(4.)).children(
                                             ref_groups
                                                 .iter()
                                                 .map(|group| self.render_ref_chip(group, idx, cx)),
