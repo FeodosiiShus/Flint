@@ -374,9 +374,9 @@ async fn reading_a_file_again_keeps_the_place_and_the_selection(cx: &mut TestApp
     fs.insert_file(path("a.rs"), lines.clone().into_bytes())
         .await;
     wait(&mut window);
-    let editor = inspector.read_with(&window.cx, |inspector, _| {
+    let editor = inspector.read_with(&window.cx, |inspector, cx| {
         match &inspector.tabs.first().expect("a file is open").content {
-            FileContent::Loaded { editor, .. } => editor.clone(),
+            FileContent::Loaded { editor, .. } => editor.read(cx).rhs_editor().clone(),
             FileContent::Loading
             | FileContent::Image(_)
             | FileContent::Video(_)

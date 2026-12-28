@@ -662,13 +662,12 @@ impl AgentsTest {
                     .collect::<Vec<_>>()
             });
             shown.sort();
-            rows = 0;
-            while self
-                .bounds(&format!("inspector-change-name-{rows}"))
-                .is_some()
-            {
-                rows += 1;
-            }
+            rows = self
+                .cx
+                .debug_bounds_with_prefix("file-head-file-name")
+                .into_iter()
+                .filter(|(name, _)| name.as_str() == "file-head-file-name")
+                .count();
             if shown == expected && rows == expected.len() {
                 return;
             }

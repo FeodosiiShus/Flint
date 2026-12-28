@@ -68,6 +68,12 @@ impl FileTab {
             is_deleted: false,
             is_loading: false,
             is_outdated: false,
+            place: None,
+            text_revision: 0,
+            synced_text: 0,
+            synced_base: None,
+            _editor_sides: None,
+            _diff_sync: Task::ready(()),
             _load: Task::ready(()),
         }
     }
@@ -106,6 +112,7 @@ impl Inspector {
     /// Watches the folders that the tree shows and those of the open files, and nothing else.
     pub(super) fn sync_disk_watch(&mut self, cx: &mut Context<Self>) {
         let folders = self
+            .file_tree
             .expanded
             .iter()
             .filter(|folder| self.is_in_open_folders(folder))
@@ -130,7 +137,7 @@ impl Inspector {
             .ancestors()
             .skip(1)
             .take_while(|ancestor| *ancestor != self.directory)
-            .all(|ancestor| self.expanded.contains(ancestor))
+            .all(|ancestor| self.file_tree.expanded.contains(ancestor))
     }
 
     fn show_changes_on_disk(
@@ -161,12 +168,16 @@ impl Inspector {
             self.read_file_again(&path, window, cx);
         }
         for folder in changes.listings.union(&changes.folders) {
-            if *folder == self.directory || self.expanded.contains(folder) {
+            if *folder == self.directory || self.file_tree.expanded.contains(folder) {
                 self.load_directory(folder.clone(), cx);
             }
         }
         if !changes.listings.is_empty() || !changes.folders.is_empty() {
-            self.check_deleted_files(cx);
+            self.invalidate_filter_index(cx);
+            self.refresh_ignored(cx);
+        }
+        if !changes.listings.is_empty() || !changes.folders.is_empty() {
+            self.check_deleted_files(window, cx);
         }
     }
 
@@ -184,6 +195,7 @@ impl Inspector {
             self.read_file_again(&path, window, cx);
         }
         let directories = self
+            .file_tree
             .expanded
             .iter()
             .chain([&self.directory])
@@ -192,8 +204,10 @@ impl Inspector {
         for directory in directories {
             self.load_directory(directory, cx);
         }
+        self.invalidate_filter_index(cx);
+        self.refresh_ignored(cx);
         self.rerun_filter(cx);
-        self.check_deleted_files(cx);
+        self.check_deleted_files(window, cx);
     }
 
     /// Reads an open file again, after the reading that is under way, if there is one.
@@ -224,7 +238,7 @@ impl Inspector {
         tab._load = cx.spawn_in(window, async move |this, cx| {
             let metadata = fs.metadata(&path).await;
             let is_missing = matches!(metadata, Ok(None));
-            let identity = metadata.ok().flatten().as_ref().map(FileIdentity::of);
+            let identity = metadata.log_err().flatten().as_ref().map(FileIdentity::of);
             let load = this.update_in(cx, |this, window, cx| {
                 let tab = this.tabs.iter_mut().find(|tab| tab.path == path)?;
                 if is_missing && let Some(identity) = tab.identity.take() {
@@ -252,7 +266,7 @@ impl Inspector {
                     this.start_load(&path, window, cx);
                 }
             })
-            .ok();
+            .log_err();
         });
     }
 
@@ -287,7 +301,7 @@ impl Inspector {
         self.disk_refresh = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(DISK_REFRESH_DELAY).await;
             this.update_in(cx, |this, window, cx| this.read_disk_again(window, cx))
-                .ok();
+                .log_err();
         }));
     }
 }

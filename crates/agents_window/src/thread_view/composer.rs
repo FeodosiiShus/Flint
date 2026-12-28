@@ -32,9 +32,9 @@ use agent_client_protocol_schema::v1::PlanEntryStatus;
 use chrono::Utc;
 use editor::{Editor, EditorEvent, HighlightKey, MultiBufferOffset};
 use gpui::{
-    AnyElement, App, Context, Entity, EntityId, EventEmitter, ExternalPaths, FocusHandle,
-    Focusable, HighlightStyle, Hsla, Pixels, Point, Rems, ScrollHandle, SharedString, Subscription,
-    Task, TextRun, WeakEntity, Window, deferred, px, rems,
+    AnyElement, App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
+    HighlightStyle, Hsla, Pixels, Point, Rems, ScrollHandle, SharedString, Subscription, Task,
+    TextRun, WeakEntity, Window, deferred, px, rems,
 };
 use picker::{Picker, RelativeHeight, RelativeWidth};
 use theme::ActiveTheme as _;
@@ -1363,8 +1363,8 @@ impl ComposerArea {
             .child(div().pt(px(8.)).px(CONTROL_INSET).pb(px(7.)).child(toolbar));
         accept_file_drops(
             card,
-            cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                this.attach(Incoming::Files(paths.paths().to_vec()), window, cx)
+            cx.listener(|this, paths: &[PathBuf], window, cx| {
+                this.attach(Incoming::Files(paths.to_vec()), window, cx)
             }),
         )
         .into_any_element()

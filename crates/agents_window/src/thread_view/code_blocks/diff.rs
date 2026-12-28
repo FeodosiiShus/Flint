@@ -42,20 +42,15 @@ pub(crate) fn render_diff_card(
         .min_w_0()
         .overflow_hidden()
         .debug_selector(|| "diff-card".into())
-        .child(render_diff(id.clone(), diff, None));
+        .child(render_diff(id.clone(), diff));
     let diff = diff.clone();
     copyable(id, card, move |_| diff.text(), cx).into_any_element()
 }
 
-pub(crate) fn render_diff(
-    id: impl Into<SharedString>,
-    diff: &Rc<PreparedDiff>,
-    scroll_handle: Option<&ScrollHandle>,
-) -> AnyElement {
+pub(crate) fn render_diff(id: impl Into<SharedString>, diff: &Rc<PreparedDiff>) -> AnyElement {
     DiffView {
         id: id.into(),
         diff: diff.clone(),
-        scroll_handle: scroll_handle.cloned(),
     }
     .into_any_element()
 }
@@ -156,16 +151,11 @@ impl Element for DiffLineFills {
 struct DiffView {
     id: SharedString,
     diff: Rc<PreparedDiff>,
-    scroll_handle: Option<ScrollHandle>,
 }
 
 impl RenderOnce for DiffView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self {
-            id,
-            diff: source,
-            scroll_handle,
-        } = self;
+        let Self { id, diff: source } = self;
         let expansion = window.use_keyed_state(
             SharedString::from(format!("diff-expansion-{id}")),
             cx,
@@ -209,7 +199,7 @@ impl RenderOnce for DiffView {
             cx,
             |_, _| ScrollHandle::new(),
         );
-        let handle = scroll_handle.unwrap_or_else(|| stored_handle.read(cx).clone());
+        let handle = stored_handle.read(cx).clone();
         let character_width = AgentText::Code.character_width(window, cx);
         let row_height = AgentText::Code.row_height(cx);
         let content_width = character_width * diff.longest_line as f32 + px(24.);

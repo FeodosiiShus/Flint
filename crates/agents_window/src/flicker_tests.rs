@@ -830,8 +830,7 @@ fn what_is_under_the_mouse_is_marked_in_one_step() {
             "open-session-folder",
             "close-session",
             "inspector-changes-tab",
-            "inspector-change-0",
-            "inspector-change-name-0",
+            "file-head-file-name",
             "thread-composer",
         ] {
             // From a place without a tooltip, which would go before the next one comes.
@@ -1555,7 +1554,7 @@ fn a_file_opened_in_the_panel_takes_the_place_of_the_changes_at_once() {
         click(&mut window.cx, "toggle-review");
         settle(&mut window);
         let recording = record(&mut window.cx, LONG_QUIET, |cx| {
-            click(cx, "inspector-change-name-0")
+            click(cx, "file-head-file-name")
         });
         for frame in &recording.0 {
             assert!(
@@ -1571,8 +1570,8 @@ fn a_file_opened_in_the_panel_takes_the_place_of_the_changes_at_once() {
             "inspector-changes-tab",
             "inspector-file-tab-0",
             "inspector-close-tab-0",
-            "inspector-change-0",
-            "inspector-change-0",
+            "file-head-file-name",
+            "file-head-file-name",
         ] {
             let recording = record(&mut window.cx, LONG_QUIET, |cx| click(cx, tab));
             recording.assert_direct(tab);
@@ -1586,7 +1585,7 @@ fn a_file_the_agent_changes_stays_in_its_place_in_the_panel() {
         let mut window = with_a_change(1900., cx).await;
         click(&mut window.cx, "toggle-review");
         settle(&mut window);
-        click(&mut window.cx, "inspector-change-name-0");
+        click(&mut window.cx, "file-head-file-name");
         settle(&mut window);
         window
             .app_state
@@ -1620,7 +1619,7 @@ fn a_file_the_agent_changes_stays_where_the_user_scrolled_it() {
         write(300).await;
         click(&mut window.cx, "toggle-review");
         settle(&mut window);
-        click(&mut window.cx, "inspector-change-name-0");
+        click(&mut window.cx, "file-head-file-name");
         settle(&mut window);
         let first = Frame::take(&mut window.cx).text_in("inspector-file-body");
         let position = window.expect_bounds("inspector-file-body").center();

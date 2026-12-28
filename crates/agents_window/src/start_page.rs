@@ -7,8 +7,8 @@ use std::{
 
 use git_ui_core::worktree_dialog::NewWorktreeRequest;
 use gpui::{
-    Anchor, ClickEvent, Context, ExternalPaths, FocusHandle, Focusable, FontWeight, Pixels, Role,
-    SharedString, Window, px,
+    Anchor, ClickEvent, Context, FocusHandle, Focusable, FontWeight, Pixels, Role, SharedString,
+    Window, px,
 };
 use ui::{
     Button, ButtonLike, ButtonSize, ButtonStyle, ContextMenu, ContextMenuEntry, PopoverMenu,
@@ -702,8 +702,8 @@ impl AgentsWindow {
             );
         let card = accept_file_drops(
             card,
-            cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                this.attach_to_prompt(Incoming::Files(paths.paths().to_vec()), window, cx)
+            cx.listener(|this, paths: &[PathBuf], window, cx| {
+                this.attach_to_prompt(Incoming::Files(paths.to_vec()), window, cx)
             }),
         );
 

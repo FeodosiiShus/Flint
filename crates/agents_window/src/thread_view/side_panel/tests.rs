@@ -77,8 +77,17 @@ fn assert_panel(window: &mut TestWindow, open: bool, tree: bool) {
     assert_eq!(is_lit(window, BROWSE), tree, "Browse Files is lit");
 }
 
+fn composer_text(window: &TestWindow) -> String {
+    window.view.read_with(&window.cx, |this, cx| {
+        let session = this.active_session().expect("a session is active");
+        session.view.read(cx).composer.read(cx).text(cx)
+    })
+}
+
 #[gpui::test]
-async fn browse_files_opens_and_closes_the_whole_panel(cx: &mut TestAppContext) {
+async fn browse_files_opens_the_panel_with_the_tree_and_closes_a_panel_it_opened(
+    cx: &mut TestAppContext,
+) {
     let mut window = open_session(WIDE, folder(), cx).await;
     for width in [WIDE, DEFAULT, NARROW] {
         window.cx.simulate_resize(size(px(width), px(760.)));
@@ -95,9 +104,20 @@ async fn browse_files_opens_and_closes_the_whole_panel(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-async fn browse_files_adds_the_tree_to_a_panel_that_has_none(cx: &mut TestAppContext) {
+async fn browse_files_twice_closes_a_panel_it_opened_itself(cx: &mut TestAppContext) {
     let mut window = open_session(DEFAULT, folder(), cx).await;
-    for width in [DEFAULT, NARROW] {
+    window.click(BROWSE);
+    assert_panel(&mut window, true, true);
+    window.click(BROWSE);
+    assert_panel(&mut window, false, false);
+}
+
+#[gpui::test]
+async fn browse_files_twice_leaves_a_panel_review_changes_opened_open_without_the_tree(
+    cx: &mut TestAppContext,
+) {
+    let mut window = open_session(DEFAULT, folder(), cx).await;
+    for width in [WIDE, DEFAULT, NARROW] {
         window.cx.simulate_resize(size(px(width), px(760.)));
         window.draw();
         window.click(REVIEW);
@@ -105,17 +125,70 @@ async fn browse_files_adds_the_tree_to_a_panel_that_has_none(cx: &mut TestAppCon
         window.click(BROWSE);
         assert_panel(&mut window, true, true);
         window.click(BROWSE);
+        assert_panel(&mut window, true, false);
+        window.click(REVIEW);
         assert_panel(&mut window, false, false);
     }
 }
 
 #[gpui::test]
-async fn browse_files_closes_a_wide_panel_that_review_changes_opened(cx: &mut TestAppContext) {
+async fn review_changes_shows_no_tree_at_any_width(cx: &mut TestAppContext) {
     let mut window = open_session(WIDE, folder(), cx).await;
+    for width in [WIDE, DEFAULT, NARROW] {
+        window.cx.simulate_resize(size(px(width), px(760.)));
+        window.draw();
+        window.click(REVIEW);
+        assert_panel(&mut window, true, false);
+        window.click(REVIEW);
+        assert_panel(&mut window, false, false);
+    }
+}
+
+#[gpui::test]
+async fn hiding_and_showing_the_sidebar_keeps_the_tree_closed(cx: &mut TestAppContext) {
+    let mut window = open_session(DEFAULT, folder(), cx).await;
     window.click(REVIEW);
+    assert_panel(&mut window, true, false);
+    window.click("hide-agents-sidebar");
+    assert_panel(&mut window, true, false);
+    window.click("show-agents-sidebar");
+    assert_panel(&mut window, true, false);
+}
+
+#[gpui::test]
+async fn the_close_button_of_the_tree_hides_only_the_tree(cx: &mut TestAppContext) {
+    let mut window = open_session(DEFAULT, folder(), cx).await;
+    window.click(REVIEW);
+    window.click("inspector-find-file");
+    window.type_text("notes");
+    assert!(shows(&mut window, "CLOSE_BUTTON-inspector-clear-filter"));
+    window.click("inspector-hide-tree");
+    assert_panel(&mut window, true, false);
+    assert!(!shows(&mut window, "CLOSE_BUTTON-inspector-clear-filter"));
+    window.type_text("x");
+    assert_eq!(composer_text(&window), "");
+    window.click("inspector-find-file");
     assert_panel(&mut window, true, true);
+    assert!(!shows(&mut window, "CLOSE_BUTTON-inspector-clear-filter"));
+}
+
+#[gpui::test]
+async fn resizing_keeps_the_tree_as_the_user_left_it(cx: &mut TestAppContext) {
+    let mut window = open_session(WIDE, folder(), cx).await;
     window.click(BROWSE);
-    assert_panel(&mut window, false, false);
+    assert_panel(&mut window, true, true);
+    for width in [NARROW, WIDE] {
+        window.cx.simulate_resize(size(px(width), px(760.)));
+        window.draw();
+        assert_panel(&mut window, true, true);
+    }
+    window.click("inspector-hide-tree");
+    assert_panel(&mut window, true, false);
+    for width in [NARROW, WIDE] {
+        window.cx.simulate_resize(size(px(width), px(760.)));
+        window.draw();
+        assert_panel(&mut window, true, false);
+    }
 }
 
 #[gpui::test]

@@ -328,6 +328,14 @@ fn depth(path: &str) -> usize {
 /// The files git tracks or would track in `root`, which honours the
 /// repository's ignore rules. `None` when `root` is not in a repository.
 async fn git_files(fs: &Arc<dyn Fs>, root: &Path) -> Option<Vec<String>> {
+    git_listing(fs, root, &["--cached", "--others", "--exclude-standard"]).await
+}
+
+pub(crate) async fn git_listing(
+    fs: &Arc<dyn Fs>,
+    root: &Path,
+    options: &[&str],
+) -> Option<Vec<String>> {
     let mut in_repository = false;
     for ancestor in root.ancestors() {
         if matches!(fs.metadata(&ancestor.join(".git")).await, Ok(Some(_))) {
@@ -339,24 +347,16 @@ async fn git_files(fs: &Arc<dyn Fs>, root: &Path) -> Option<Vec<String>> {
         return None;
     }
     let output = util::command::new_command("git")
-        .args([
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ])
+        .args([&["ls-files", "-z"], options].concat())
         .current_dir(root)
         .stdin(util::command::Stdio::null())
         .output()
         .await;
     match output {
         Ok(output) if output.status.success() => Some(
-            output
-                .stdout
-                .split(|byte| *byte == 0)
-                .filter(|path| !path.is_empty())
-                .map(|path| String::from_utf8_lossy(path).into_owned())
+            String::from_utf8_lossy(&output.stdout)
+                .split_terminator('\0')
+                .map(str::to_owned)
                 .collect(),
         ),
         Ok(output) => {

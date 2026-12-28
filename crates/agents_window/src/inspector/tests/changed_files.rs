@@ -32,9 +32,7 @@ pub(super) fn changed(
         new_text: String::new(),
     };
     ChangedFile {
-        renamed_from: None,
         lines: diff.lines().into(),
-        place: None,
         diff: Arc::new(diff),
         added,
         removed,
@@ -50,10 +48,8 @@ pub(super) fn changed_file(relative: &str, old_text: Option<&str>, new_text: &st
         new_text: new_text.to_string(),
     });
     ChangedFile {
-        renamed_from: None,
         diff: computed.file,
         lines: computed.lines,
-        place: computed.place,
         added: computed.added,
         removed: computed.removed,
         version: 1,

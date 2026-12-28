@@ -1039,13 +1039,8 @@ async fn changed_files_open_in_the_review_panel(cx: &mut TestAppContext) {
     change_files(&view, &["a.rs", "b.rs"], cx);
     click_at(cx, "review-changes");
     draw(cx);
-    assert_bounds(cx, "inspector-change-card-0");
-    click_at(cx, "inspector-change-0");
-    draw(cx);
-    assert!(!has_bounds(cx, "inspector-change-diff-0"));
-    click_at(cx, "inspector-change-1");
-    draw(cx);
-    assert!(!has_bounds(cx, "inspector-change-diff-1"));
+    assert_bounds(cx, "inspector-changes");
+    assert_bounds(cx, "file-head-file-name");
 
     let header = assert_bounds(cx, "thread-edits-header");
     cx.simulate_click(
@@ -1055,14 +1050,8 @@ async fn changed_files_open_in_the_review_panel(cx: &mut TestAppContext) {
     click_at(cx, "thread-edit-1");
     draw(cx);
     let inspector = shown_inspector(&view, cx);
-    assert_bounds(cx, "inspector-change-diff-1");
+    assert_bounds(cx, "inspector-changes-document");
     inspector.read_with(cx, |inspector, _| assert_eq!(inspector.active_file(), None));
-    let list = assert_bounds(cx, "inspector-changes");
-    let card = assert_bounds(cx, "inspector-change-card-1");
-    assert!(
-        card.top() - list.top() < px(20.),
-        "the clicked file is at the top"
-    );
 }
 
 #[gpui::test]

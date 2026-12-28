@@ -1748,6 +1748,45 @@
     }
   },
   {
+    "context": "Inspector",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-f": "buffer_search::Deploy"
+    }
+  },
+  {
+    "context": "InspectorTree",
+    "use_key_equivalents": true,
+    "bindings": {
+      "left": "agents_window::CollapseSelectedEntry",
+      "cmd-left": "agents_window::CollapseAllEntries",
+      "right": "agents_window::ExpandSelectedEntry",
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+      "home": "menu::SelectFirst",
+      "end": "menu::SelectLast",
+      "cmd-up": "menu::SelectFirst",
+      "cmd-down": "menu::SelectLast",
+      "enter": "menu::Confirm",
+      "escape": "menu::Cancel",
+      "cmd-d": "agents_window::DuplicateTreeEntries",
+      "cmd-c": "agents_window::CopyTreeEntries",
+      "cmd-alt-c": "agents_window::CopyTreePath",
+      "alt-cmd-shift-c": "agents_window::CopyTreeRelativePath",
+      "f2": "agents_window::RenameTreeEntries",
+      "shift-f6": "agents_window::RenameTreeEntries",
+      "cmd-backspace": "agents_window::TrashTreeEntries",
+      "cmd-delete": "agents_window::TrashTreeEntries"
+    }
+  },
+  {
+    "context": "InspectorTree && !InspectorTreeEditing && !InspectorTreeSearching && !InspectorTreeFilterFocused",
+    "use_key_equivalents": true,
+    "bindings": {
+      "space": "agents_window::OpenTreeEntry"
+    }
+  },
+  {
     // Control is still held from opening it.
     "context": "SessionSwitcher",
     "use_key_equivalents": true,

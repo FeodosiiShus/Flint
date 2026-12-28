@@ -43,7 +43,9 @@ use crate::{
     actions::{DisableBreakpoint, EditLogBreakpoint, EnableBreakpoint, ToggleBreakpoint},
     display_map::Companion,
 };
+mod condition;
 mod diff_style_controls;
+use condition::SplitCondition;
 pub use diff_style_controls::DiffStyleControls;
 
 pub(crate) fn patches_for_lhs_range(
@@ -421,7 +423,9 @@ pub struct SplittableEditor {
     rhs_multibuffer: Entity<MultiBuffer>,
     rhs_editor: Entity<Editor>,
     lhs: Option<LhsEditor>,
-    workspace: WeakEntity<Workspace>,
+    workspace: Option<WeakEntity<Workspace>>,
+    project: Option<Entity<Project>>,
+    split_condition: SplitCondition,
     split_state: Entity<SplitEditorState>,
     searched_side: Option<SplitSide>,
     /// The preferred diff style.
@@ -506,9 +510,29 @@ impl SplittableEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::create(
+            style,
+            rhs_multibuffer,
+            Some(project),
+            Some(workspace),
+            SplitCondition::Always,
+            window,
+            cx,
+        )
+    }
+
+    fn create(
+        style: DiffViewStyle,
+        rhs_multibuffer: Entity<MultiBuffer>,
+        project: Option<Entity<Project>>,
+        workspace: Option<Entity<Workspace>>,
+        split_condition: SplitCondition,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let rhs_editor = cx.new(|cx| {
             let mut editor =
-                Editor::for_multibuffer(rhs_multibuffer.clone(), Some(project.clone()), window, cx);
+                Editor::for_multibuffer(rhs_multibuffer.clone(), project.clone(), window, cx);
             editor.set_expand_all_diff_hunks(cx);
             editor.disable_code_lens(cx);
             editor.disable_inline_diagnostics();
@@ -557,20 +581,23 @@ impl SplittableEditor {
             }),
         ];
 
+        let workspace_weak = workspace.as_ref().map(|workspace| workspace.downgrade());
+        let deferred_workspace = workspace_weak.clone();
         let this = cx.weak_entity();
         window.defer(cx, {
-            let workspace = workspace.downgrade();
             let rhs_editor = rhs_editor.downgrade();
             move |window, cx| {
-                workspace
-                    .update(cx, |workspace, cx| {
-                        rhs_editor
-                            .update(cx, |editor, cx| {
-                                editor.added_to_workspace(workspace, window, cx);
-                            })
-                            .ok();
-                    })
-                    .ok();
+                if let Some(workspace) = deferred_workspace {
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            rhs_editor
+                                .update(cx, |editor, cx| {
+                                    editor.added_to_workspace(workspace, window, cx);
+                                })
+                                .ok();
+                        })
+                        .ok();
+                }
                 if style == DiffViewStyle::Split {
                     this.update(cx, |this, cx| {
                         this.split(window, cx);
@@ -585,7 +612,9 @@ impl SplittableEditor {
             rhs_editor,
             rhs_multibuffer,
             lhs: None,
-            workspace: workspace.downgrade(),
+            workspace: workspace_weak,
+            project,
+            split_condition,
             split_state,
             searched_side: None,
             too_narrow_for_split: false,
@@ -600,10 +629,10 @@ impl SplittableEditor {
         if self.lhs.is_some() {
             return;
         }
-        let Some(workspace) = self.workspace.upgrade() else {
+        if !self.can_split(cx) {
             return;
-        };
-        let project = workspace.read(cx).project().clone();
+        }
+        let project = self.project.clone();
         let all_paths = self.diff_paths(cx);
         if all_paths.is_empty() && !self.rhs_multibuffer.read(cx).is_empty() {
             return;
@@ -624,7 +653,7 @@ impl SplittableEditor {
         let rhs_editor = self.rhs_editor.downgrade();
         let lhs_editor = cx.new(|cx| {
             let mut editor =
-                Editor::for_multibuffer(lhs_multibuffer.clone(), Some(project.clone()), window, cx);
+                Editor::for_multibuffer(lhs_multibuffer.clone(), project.clone(), window, cx);
             editor.set_number_deleted_lines(true, cx);
             editor.set_delegate_expand_excerpts(true);
             editor.set_diff_hunk_renderer(
@@ -681,11 +710,23 @@ impl SplittableEditor {
                         let translated =
                             translate_lhs_selections_to_rhs(selections_by_buffer, this, cx);
                         if !translated.is_empty() {
-                            let workspace = this.workspace.clone();
                             let split = *split;
-                            Editor::open_buffers_in_workspace(
-                                workspace, translated, split, window, cx,
-                            );
+                            if let Some(workspace) = this.workspace.clone() {
+                                Editor::open_buffers_in_workspace(
+                                    workspace, translated, split, window, cx,
+                                );
+                            } else {
+                                let selections_by_buffer = translated
+                                    .into_iter()
+                                    .map(|(buffer, selection)| {
+                                        (buffer.read(cx).remote_id(), selection)
+                                    })
+                                    .collect();
+                                cx.emit(EditorEvent::OpenExcerptsRequested {
+                                    selections_by_buffer,
+                                    split,
+                                });
+                            }
                         }
                     }
                 }
@@ -890,28 +931,6 @@ impl SplittableEditor {
             });
             editor.set_suppress_selection_callback(false);
         });
-    }
-
-    pub fn toggle_split(
-        &mut self,
-        _: &ToggleSplitDiff,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match self.diff_view_style {
-            DiffViewStyle::Unified => {
-                self.diff_view_style = DiffViewStyle::Split;
-                if !self.too_narrow_for_split {
-                    self.split(window, cx);
-                }
-            }
-            DiffViewStyle::Split => {
-                self.diff_view_style = DiffViewStyle::Unified;
-                if self.is_split() {
-                    self.unsplit(window, cx);
-                }
-            }
-        }
     }
 
     fn intercept_toggle_breakpoint(
@@ -1266,35 +1285,6 @@ impl SplittableEditor {
                 }
             }
         });
-    }
-
-    fn width_changed(&mut self, width: Pixels, window: &mut Window, cx: &mut Context<Self>) {
-        self.last_width = Some(width);
-
-        let min_ems = EditorSettings::get_global(cx).minimum_split_diff_width;
-
-        let style = self.rhs_editor.read(cx).create_style(cx);
-        let font_id = window.text_system().resolve_font(&style.text.font());
-        let font_size = style.text.font_size.to_pixels(window.rem_size());
-        let em_advance = window
-            .text_system()
-            .em_advance(font_id, font_size)
-            .unwrap_or(font_size);
-        let min_width = em_advance * min_ems;
-        let is_split = self.lhs.is_some();
-
-        self.too_narrow_for_split = min_ems > 0.0 && width < min_width;
-
-        match self.diff_view_style {
-            DiffViewStyle::Unified => {}
-            DiffViewStyle::Split => {
-                if self.too_narrow_for_split && is_split {
-                    self.unsplit(window, cx);
-                } else if !self.too_narrow_for_split && !is_split {
-                    self.split(window, cx);
-                }
-            }
-        }
     }
 
     pub fn remove_excerpts_for_buffer(
@@ -1944,7 +1934,10 @@ impl Item for SplittableEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.workspace = workspace.weak_handle();
+        self.workspace = Some(workspace.weak_handle());
+        if self.project.is_none() {
+            self.project = Some(workspace.project().clone());
+        }
         self.rhs_editor.update(cx, |rhs_editor, cx| {
             rhs_editor.added_to_workspace(workspace, window, cx);
         });
@@ -2214,6 +2207,7 @@ impl Render for SplittableEditor {
 #[cfg(test)]
 mod tests {
     mod alignment;
+    mod split_condition;
     use std::{any::TypeId, sync::Arc};
 
     use buffer_diff::BufferDiff;
