@@ -24,6 +24,19 @@ impl Inspector {
         let changes_view = self.changes_view.read(cx);
         let editor = changes_view.editor().clone();
         let has_files = changes_view.has_files();
+        let state = self.thread.read(cx).changes_state().clone();
+        let shows_files_changed =
+            !self.changes.is_empty() || !matches!(state, ChangesState::Reading);
+        let error_line = if let ChangesState::Failed(error) = &state
+            && !self.changes.is_empty()
+        {
+            Some(super::messages::tree_message(
+                SharedString::from(format!("Git could not read the changes: {error}")),
+                0,
+            ))
+        } else {
+            None
+        };
         let header = h_flex()
             .debug_selector(|| "inspector-changes-header".into())
             .w_full()
@@ -33,14 +46,16 @@ impl Inspector {
             .px(px(8.))
             .items_center()
             .gap(px(4.))
-            .child(
-                div().min_w_0().flex_shrink(1000.).overflow_hidden().child(
-                    Label::new(files_changed_label(self.changes.len()))
-                        .size(LabelSize::Default)
-                        .color(Color::Muted)
-                        .truncate(),
-                ),
-            )
+            .when(shows_files_changed, |header| {
+                header.child(
+                    div().min_w_0().flex_shrink(1000.).overflow_hidden().child(
+                        Label::new(files_changed_label(self.changes.len()))
+                            .size(LabelSize::Default)
+                            .color(Color::Muted)
+                            .truncate(),
+                    ),
+                )
+            })
             .children(counts.map(|(added, removed)| {
                 div()
                     .min_w_0()
@@ -93,6 +108,7 @@ impl Inspector {
             .size_full()
             .overflow_hidden()
             .child(div().w_full().flex_none().px(px(8.)).child(header))
+            .children(error_line)
             .child(
                 div()
                     .id("inspector-changes")

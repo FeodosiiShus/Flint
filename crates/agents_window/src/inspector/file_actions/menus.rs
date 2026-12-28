@@ -200,7 +200,7 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ContextMenu> {
-        let deleted = self.file_tree.deleted_files.contains(path);
+        let deleted = self.file_tree.deleted_files.contains(path) || !self.fs.path_exists(path);
         let target_paths = self.paths_for_target(path);
         let copy_path_text = target_paths
             .iter()

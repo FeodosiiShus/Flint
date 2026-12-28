@@ -414,3 +414,91 @@ async fn reading_a_file_again_keeps_the_place_and_the_selection(cx: &mut TestApp
     );
     assert_eq!(place(&mut window), before);
 }
+
+#[gpui::test]
+async fn files_beside_a_folded_chain_appear(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    let app_state = window.app_state.clone();
+    let fs = app_state.fs.clone();
+    window
+        .cx
+        .update(|_, cx| AppState::set_global(app_state, cx));
+    fs.as_fake()
+        .insert_tree(ROOT, json!({"src": {"main": {"keep.rs": ""}}}))
+        .await;
+    window.cx.simulate_resize(gpui::size(px(1900.), px(900.)));
+    let first = window.add(ROOT, "one");
+    window.click(&format!("agent-session-row-{first}"));
+    window
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(400));
+    window.draw();
+    window.click("browse-session-files");
+    wait(&mut window);
+    window.expect_bounds("inspector-tree-main");
+    fs.as_fake()
+        .create_dir(&path("src/test"))
+        .await
+        .expect("the folder is made");
+    wait(&mut window);
+    window.expect_bounds("inspector-tree-src");
+    window.click("inspector-tree-src");
+    window.expect_bounds("inspector-tree-test");
+}
+
+#[gpui::test]
+async fn a_removed_file_leaves_an_open_search(cx: &mut TestAppContext) {
+    let (mut window, _first, _second, inspector) = window_with_a_reviewed_file(cx).await;
+    let fs = window.app_state.fs.as_fake();
+    window.click("inspector-filter");
+    window.type_text("a.rs");
+    assert!(
+        inspector.read_with(&window.cx, |inspector, _| {
+            inspector
+                .file_tree
+                .filter_results
+                .iter()
+                .any(|result| result.path == path("a.rs"))
+        }),
+        "the file is found first"
+    );
+    remove(&fs, "a.rs").await;
+    wait(&mut window);
+    assert!(
+        !inspector.read_with(&window.cx, |inspector, _| {
+            inspector
+                .file_tree
+                .filter_results
+                .iter()
+                .any(|result| result.path == path("a.rs"))
+        }),
+        "the removed file stays in the search results"
+    );
+}
+
+#[gpui::test]
+async fn a_rename_while_a_file_is_read_keeps_the_tab_updating(cx: &mut TestAppContext) {
+    let (mut window, _first, _second, inspector) = window_with_a_reviewed_file(cx).await;
+    let fs = window.app_state.fs.as_fake();
+    inspector.update_in(&mut window.cx, |inspector, window, cx| {
+        inspector.start_load(&path("a.rs"), window, cx);
+        inspector.tabs[0].path = path("renamed.rs");
+    });
+    window.cx.run_until_parked();
+    fs.insert_file(path("renamed.rs"), b"renamed\n".to_vec())
+        .await;
+    inspector.update_in(&mut window.cx, |inspector, window, cx| {
+        inspector.read_file_again(&path("renamed.rs"), window, cx);
+    });
+    window.cx.run_until_parked();
+    window.draw();
+    assert_eq!(
+        text(&window, &inspector, "renamed.rs").as_deref(),
+        Some("renamed\n")
+    );
+    assert!(
+        !inspector.read_with(&window.cx, |inspector, _| inspector.tabs[0].is_loading),
+        "the tab is not left loading"
+    );
+}

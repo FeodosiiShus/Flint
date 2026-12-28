@@ -72,8 +72,6 @@ pub(crate) const INSPECTOR_MIN_WIDTH: f32 = 360.;
 const INSPECTOR_WIDTH_FRACTION: f32 = 0.44;
 /// Files larger than this are not shown; they are rarely source code.
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
-/// How many bytes are checked for a NUL byte to tell binary files apart.
-const BINARY_PROBE_BYTES: usize = 8 * 1024;
 /// How long the panel waits after a command of the agent before it reads the disk again. Commands
 /// that end within that time cost one reading.
 const DISK_REFRESH_DELAY: Duration = Duration::from_millis(300);
@@ -314,14 +312,46 @@ impl Inspector {
         }
     }
 
+    fn keep_focus_of_editor(
+        &self,
+        editor: &Entity<SplittableEditor>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let (rhs_editor, lhs_editor) = {
+            let editor = editor.read(cx);
+            (editor.rhs_editor().clone(), editor.lhs_editor().cloned())
+        };
+        self.keep_focus_of(&rhs_editor.focus_handle(cx), window, cx);
+        if let Some(lhs_editor) = lhs_editor {
+            self.keep_focus_of(&lhs_editor.focus_handle(cx), window, cx);
+        }
+    }
+
     fn keep_focus_of_content(&self, content: &FileContent, window: &mut Window, cx: &mut App) {
         match content {
             FileContent::Loaded { editor, .. } => {
-                self.keep_focus_of(&editor.focus_handle(cx), window, cx)
+                self.keep_focus_of_editor(editor, window, cx);
             }
             FileContent::Image(view) => self.keep_focus_of(&view.focus_handle(cx), window, cx),
             FileContent::Video(view) => self.keep_focus_of(&view.focus_handle(cx), window, cx),
             FileContent::Loading | FileContent::Failed(_) => {}
+        }
+    }
+
+    fn keep_focus_of_changes_view(&self, window: &mut Window, cx: &mut App) {
+        let editor = self.changes_view.read(cx).editor().clone();
+        self.keep_focus_of_editor(&editor, window, cx);
+    }
+
+    fn keep_focus_of_shown(&self, window: &mut Window, cx: &mut App) {
+        match &self.active_file {
+            Some(path) => {
+                if let Some(tab) = self.tabs.iter().find(|tab| &tab.path == path) {
+                    self.keep_focus_of_content(&tab.content, window, cx);
+                }
+            }
+            None => self.keep_focus_of_changes_view(window, cx),
         }
     }
 
@@ -337,6 +367,9 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.active_file.as_deref() != Some(path.as_path()) {
+            self.keep_focus_of_shown(window, cx);
+        }
         let reveal_path = path.clone();
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) {
             self.shown_before = None;
@@ -392,11 +425,14 @@ impl Inspector {
     fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_file.clone() {
             Some(path) => self.close_file(&path, window, cx),
-            None => self.close_changes(cx),
+            None => self.close_changes(window, cx),
         }
     }
 
-    fn close_changes(&mut self, cx: &mut Context<Self>) {
+    fn close_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_file.is_none() {
+            self.keep_focus_of_changes_view(window, cx);
+        }
         let Some(first_file) = self.tabs.first().map(|tab| tab.path.clone()) else {
             self.close_with_last_tab(cx);
             return;
@@ -421,6 +457,9 @@ impl Inspector {
 
     /// Shows the changes with those of `path` open and at the top.
     pub(crate) fn show_change(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_file.is_some() {
+            self.keep_focus_of_shown(window, cx);
+        }
         self.show_changes(cx);
         self.changes_view
             .update(cx, |view, cx| view.reveal(path, window, cx));
@@ -589,9 +628,10 @@ async fn load_text(fs: &dyn Fs, path: &Path) -> Result<String> {
         ));
     }
     let bytes = fs.load_bytes(path).await?;
-    let probe = bytes.get(..BINARY_PROBE_BYTES).unwrap_or(&bytes);
-    if probe.contains(&0) {
+    if (bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]))
+        && bytes.len() % 2 != 0
+    {
         return Err(anyhow!("This is a binary file."));
     }
-    String::from_utf8(bytes).map_err(|_| anyhow!("This is a binary file."))
+    project::git_store::decode_git_text(bytes).map_err(|_| anyhow!("This is a binary file."))
 }

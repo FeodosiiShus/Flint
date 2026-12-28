@@ -111,16 +111,20 @@ impl Inspector {
 
     /// Watches the folders that the tree shows and those of the open files, and nothing else.
     pub(super) fn sync_disk_watch(&mut self, cx: &mut Context<Self>) {
-        let folders = self
+        let mut folders = self
             .file_tree
             .expanded
             .iter()
             .filter(|folder| self.is_in_open_folders(folder))
-            .map(PathBuf::as_path)
-            .chain(self.tabs.iter().filter_map(|tab| tab.path.parent()))
-            .chain([self.directory.as_path()])
-            .map(Path::to_path_buf)
+            .cloned()
             .collect::<HashSet<_>>();
+        folders.extend(self.visible_chain_folders());
+        folders.extend(
+            self.tabs
+                .iter()
+                .filter_map(|tab| tab.path.parent().map(Path::to_path_buf)),
+        );
+        folders.insert(self.directory.clone());
         let Some(watch) = &mut self.disk_sync.watch else {
             return;
         };
@@ -167,14 +171,19 @@ impl Inspector {
         for path in changed_files {
             self.read_file_again(&path, window, cx);
         }
+        let chain_folders = self.visible_chain_folders();
         for folder in changes.listings.union(&changes.folders) {
-            if *folder == self.directory || self.file_tree.expanded.contains(folder) {
+            if *folder == self.directory
+                || self.file_tree.expanded.contains(folder)
+                || chain_folders.contains(folder)
+            {
                 self.load_directory(folder.clone(), cx);
             }
         }
         if !changes.listings.is_empty() || !changes.folders.is_empty() {
             self.invalidate_filter_index(cx);
             self.refresh_ignored(cx);
+            self.rerun_filter(cx);
         }
         if !changes.listings.is_empty() || !changes.folders.is_empty() {
             self.check_deleted_files(window, cx);
@@ -228,19 +237,31 @@ impl Inspector {
     }
 
     pub(super) fn start_load(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) else {
+        let Some(started_at) = self.tabs.iter().position(|tab| tab.path == path) else {
             return;
         };
-        tab.is_loading = true;
-        tab.is_outdated = false;
+        let previous_identity = self.tabs[started_at].identity;
+        self.tabs[started_at].is_loading = true;
+        self.tabs[started_at].is_outdated = false;
         let fs = self.fs.clone();
         let path = path.to_path_buf();
-        tab._load = cx.spawn_in(window, async move |this, cx| {
+        let spawned = cx.spawn_in(window, async move |this, cx| {
             let metadata = fs.metadata(&path).await;
             let is_missing = matches!(metadata, Ok(None));
             let identity = metadata.log_err().flatten().as_ref().map(FileIdentity::of);
             let load = this.update_in(cx, |this, window, cx| {
-                let tab = this.tabs.iter_mut().find(|tab| tab.path == path)?;
+                let index = this.loading_tab_index(&path, started_at, previous_identity)?;
+                let tab = this.tabs.get_mut(index)?;
+                if tab.path != path {
+                    let current = tab.path.clone();
+                    let outdated = tab.is_outdated;
+                    tab.is_loading = false;
+                    tab.is_outdated = false;
+                    if outdated {
+                        this.start_load(&current, window, cx);
+                    }
+                    return None;
+                }
                 if is_missing && let Some(identity) = tab.identity.take() {
                     this.look_for_moved_file(path.clone(), identity, window, cx);
                     return None;
@@ -257,17 +278,39 @@ impl Inspector {
             };
             load.await;
             this.update_in(cx, |this, window, cx| {
-                let Some(tab) = this.tabs.iter_mut().find(|tab| tab.path == path) else {
+                let Some(index) = this.loading_tab_index(&path, started_at, previous_identity)
+                else {
                     return;
                 };
+                let Some(tab) = this.tabs.get_mut(index) else {
+                    return;
+                };
+                let current = tab.path.clone();
+                let outdated = tab.is_outdated;
                 tab.identity = identity;
                 tab.is_loading = false;
-                if tab.is_outdated {
-                    this.start_load(&path, window, cx);
+                tab.is_outdated = false;
+                if outdated {
+                    this.start_load(&current, window, cx);
                 }
             })
             .log_err();
         });
+        self.tabs[started_at]._load = spawned;
+    }
+
+    fn loading_tab_index(
+        &self,
+        path: &Path,
+        started_at: usize,
+        previous_identity: Option<FileIdentity>,
+    ) -> Option<usize> {
+        if let Some(index) = self.tabs.iter().position(|tab| tab.path == path) {
+            return Some(index);
+        }
+        let tab = self.tabs.get(started_at)?;
+        (tab.is_loading && tab.path != path && tab.identity == previous_identity)
+            .then_some(started_at)
     }
 
     pub(super) fn handle_thread_event(

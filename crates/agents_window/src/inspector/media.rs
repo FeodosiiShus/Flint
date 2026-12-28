@@ -1,6 +1,8 @@
 //! Reading the files of the panel's tabs, and showing pictures and videos among them.
 
-use super::file_view::{base_text, configure_file_editor, desired_file_base, setup_file_editor};
+use super::file_view::{
+    base_text, configure_file_editor, deleted_note, desired_file_base, setup_file_editor,
+};
 use super::text_diff::NormalizedText;
 use super::*;
 use editor::{EditorSettings, MultiBuffer};
@@ -90,11 +92,14 @@ impl Inspector {
             .iter()
             .find(|tab| tab.path == path)
             .is_some_and(|tab| tab.is_deleted);
-        let deleted_change = is_deleted
-            && self
-                .changes
-                .iter()
-                .any(|change| change.diff.path.as_path() == path.as_path());
+        let change = self
+            .changes
+            .iter()
+            .find(|change| change.diff.path.as_path() == path.as_path());
+        let deleted_change = is_deleted && change.is_some();
+        let deleted_note = deleted_change
+            .then(|| change.and_then(deleted_note))
+            .flatten();
         if !deleted_change {
             match FileKind::of(&path) {
                 // An SVG is also read as the text it is.
@@ -121,6 +126,17 @@ impl Inspector {
             })
         };
         cx.spawn_in(window, async move |this, cx| {
+            if let Some(note) = deleted_note {
+                let failed_path = path.clone();
+                this.update_in(cx, |this, window, cx| {
+                    if let Some(tab) = this.tabs.iter().find(|tab| tab.path == failed_path) {
+                        this.keep_focus_of_content(&tab.content, window, cx);
+                    }
+                    this.set_content(&failed_path, FileContent::Failed(note.into()), cx);
+                })
+                .ok();
+                return;
+            }
             let text = match text.await {
                 Ok(text) => text,
                 Err(error) => {
@@ -238,7 +254,9 @@ impl Inspector {
                 cx,
             )
         });
-        setup_file_editor(&editor, cx);
+        let inspector = cx.weak_entity();
+        setup_file_editor(&editor, path, inspector.clone(), cx);
+        let left_path = path.to_path_buf();
         let subscription = cx.observe(&editor, {
             let mut configured_left = None;
             move |_, editor, cx| {
@@ -250,7 +268,7 @@ impl Inspector {
                     return;
                 }
                 configured_left = Some(left.entity_id());
-                configure_file_editor(&left, cx);
+                configure_file_editor(&left, &left_path, inspector.clone(), cx);
             }
         });
         self.set_content(path, FileContent::Loaded { text_diff, editor }, cx);

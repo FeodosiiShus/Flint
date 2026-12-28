@@ -95,6 +95,10 @@ pub(super) struct FileTree {
     pub(super) filter_editor: Entity<Editor>,
     pub(super) filter_query: String,
     pub(super) filter_results: Vec<FilterMatch>,
+    pub(super) filter_candidates: Option<(
+        Arc<mentions::FileIndex>,
+        Arc<[fuzzy_nucleo::StringMatchCandidate]>,
+    )>,
     pub(super) filter_searching: bool,
     pub(super) filter_task: Option<Task<()>>,
     pub(super) filter_outdated: bool,
@@ -144,6 +148,7 @@ impl FileTree {
             filter_editor,
             filter_query: String::new(),
             filter_results: Vec::new(),
+            filter_candidates: None,
             filter_searching: false,
             filter_task: None,
             filter_outdated: false,

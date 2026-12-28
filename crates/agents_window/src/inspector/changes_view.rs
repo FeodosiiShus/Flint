@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::Result;
+use buffer_diff::BufferDiff;
 use collections::{HashMap, HashSet};
 use editor::{
     Addon, Bias, BufferOffset, Editor, EditorEvent, EditorSettings, HiddenDiffHunkRenderer,
@@ -16,8 +17,8 @@ use editor::{
 use fs::Fs;
 use git::status::{FileStatus, StatusCode, TrackedStatus};
 use gpui::{
-    App, AppContext as _, AsyncWindowContext, Context, Entity, EntityId, EventEmitter,
-    Focusable as _, Subscription, Task, WeakEntity, Window,
+    App, AppContext as _, AsyncWindowContext, Context, Entity, EventEmitter, Focusable as _,
+    Subscription, Task, WeakEntity, Window,
 };
 use language::{
     Buffer, BufferId, Capability, LanguageRegistry, Point, language_settings::SoftWrap,
@@ -44,6 +45,7 @@ pub(super) enum ChangesViewEvent {
 struct NoteContent {
     text: String,
     buffer: Entity<Buffer>,
+    diff: Entity<BufferDiff>,
 }
 
 enum EntryContent {
@@ -126,16 +128,14 @@ pub(super) struct ChangesView {
     directory: PathBuf,
     language_registry: Option<Arc<LanguageRegistry>>,
     inspector: WeakEntity<Inspector>,
-    multibuffer: Entity<MultiBuffer>,
     editor: Entity<SplittableEditor>,
     files: Vec<FileEntry>,
     wanted: Vec<DesiredFile>,
     working: bool,
     _load_task: Option<Task<()>>,
-    configured_left: Option<EntityId>,
     pending_reveal: Option<PathBuf>,
     is_cursor_placed: bool,
-    _subscription: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<ChangesViewEvent> for ChangesView {}
@@ -173,33 +173,55 @@ impl ChangesView {
             splittable.set_diff_hunk_renderer(Some(Arc::new(HiddenDiffHunkRenderer)), cx);
             splittable
         });
-        let subscription = cx.subscribe_in(
-            &editor,
-            window,
-            |this, _, event: &EditorEvent, _window, cx| {
-                if let EditorEvent::OpenExcerptsRequested {
-                    selections_by_buffer,
-                    ..
-                } = event
-                {
-                    this.open_requested(selections_by_buffer, cx);
+        let subscriptions = vec![
+            cx.subscribe_in(
+                &editor,
+                window,
+                |this, _, event: &EditorEvent, _window, cx| {
+                    if let EditorEvent::OpenExcerptsRequested {
+                        selections_by_buffer,
+                        ..
+                    } = event
+                    {
+                        this.open_requested(selections_by_buffer, cx);
+                    }
+                },
+            ),
+            cx.observe_in(&editor, window, {
+                let mut configured_left = None;
+                move |this, editor: Entity<SplittableEditor>, window, cx| {
+                    let Some(lhs) = editor.read(cx).lhs_editor().cloned() else {
+                        configured_left = None;
+                        return;
+                    };
+                    if configured_left == Some(lhs.entity_id()) {
+                        return;
+                    }
+                    configured_left = Some(lhs.entity_id());
+                    let view = cx.weak_entity();
+                    let inspector = this.inspector.clone();
+                    lhs.update(cx, |editor, cx| {
+                        configure_editor(editor, window, cx, view.clone(), inspector.clone());
+                        editor.register_addon(ChangesAddon {
+                            changes_view: view,
+                            inspector,
+                        });
+                    });
                 }
-            },
-        );
+            }),
+        ];
         Self {
             directory,
             language_registry,
             inspector,
-            multibuffer,
             editor,
             files: Vec::new(),
             wanted: Vec::new(),
             working: false,
             _load_task: None,
-            configured_left: None,
             pending_reveal: None,
             is_cursor_placed: false,
-            _subscription: subscription,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -307,7 +329,6 @@ impl ChangesView {
 
     fn install_note(&mut self, desired: &DesiredFile, note_text: &str, cx: &mut Context<Self>) {
         let editor = self.editor.clone();
-        let multibuffer = self.multibuffer.clone();
         let existing = self
             .files
             .iter()
@@ -322,6 +343,11 @@ impl ChangesView {
         });
         let was_folded = old_buffer_id.is_some_and(|id| is_folded(&editor, id, cx));
         let note_buffer = note_buffer(&desired.path, &self.directory, note_text.to_string(), cx);
+        let max_point = note_buffer.read(cx).max_point();
+        let note_diff = cx.new(|cx| {
+            let snapshot = note_buffer.read(cx).snapshot();
+            BufferDiff::new_unchanged(&snapshot.text, None, None, cx)
+        });
         let key = desired.key.clone();
         let buffer = note_buffer.clone();
         if let Some(old_key) = old_key {
@@ -329,13 +355,13 @@ impl ChangesView {
                 editor.remove_excerpts_for_path(old_key, cx);
             });
         }
-        multibuffer.update(cx, |multibuffer, cx| {
-            let max_point = buffer.read(cx).max_point();
-            multibuffer.set_excerpts_for_path(
+        editor.update(cx, |editor, cx| {
+            editor.update_excerpts_for_path(
                 key,
-                buffer.clone(),
+                buffer,
                 [Point::zero()..max_point],
                 0,
+                note_diff.clone(),
                 cx,
             );
         });
@@ -354,6 +380,7 @@ impl ChangesView {
             content: Some(EntryContent::Note(NoteContent {
                 text: note_text.to_string(),
                 buffer: note_buffer,
+                diff: note_diff,
             })),
         };
         match existing {
@@ -596,7 +623,10 @@ impl ChangesView {
                         .remote_id(),
                 ),
             ),
-            EntryContent::Note(note) => (note.buffer.read(cx).remote_id(), None),
+            EntryContent::Note(note) => (
+                note.buffer.read(cx).remote_id(),
+                Some(note.diff.read(cx).base_text_buffer().read(cx).remote_id()),
+            ),
         };
         let editor = self.editor.clone();
         editor.update(cx, |editor, cx| {
@@ -652,21 +682,6 @@ impl ChangesView {
         editor.update(cx, |editor, cx| {
             editor.update_split(window, cx);
         });
-        let lhs = editor.read(cx).lhs_editor().cloned();
-        if let Some(lhs) = lhs
-            && self.configured_left != Some(lhs.entity_id())
-        {
-            let view = cx.weak_entity();
-            let inspector = self.inspector.clone();
-            lhs.update(cx, |editor, cx| {
-                configure_editor(editor, window, cx, view.clone(), inspector.clone());
-                editor.register_addon(ChangesAddon {
-                    changes_view: view,
-                    inspector,
-                });
-            });
-            self.configured_left = Some(lhs.entity_id());
-        }
     }
 
     fn open_requested(
@@ -764,7 +779,10 @@ fn content_has_buffer(content: &EntryContent, buffer_id: BufferId, cx: &App) -> 
             let diff = text_diff.diff.read(cx);
             diff.buffer_id == buffer_id || diff.base_text_buffer().read(cx).remote_id() == buffer_id
         }
-        EntryContent::Note(note) => note.buffer.read(cx).remote_id() == buffer_id,
+        EntryContent::Note(note) => {
+            note.buffer.read(cx).remote_id() == buffer_id
+                || note.diff.read(cx).base_text_buffer().read(cx).remote_id() == buffer_id
+        }
     }
 }
 
@@ -784,7 +802,7 @@ fn note_of(change: &ChangedFile) -> Option<String> {
             if change.diff.new_text.is_empty() {
                 Some("Empty file".to_string())
             } else {
-                Some("Only line endings changed".to_string())
+                Some("No text changes".to_string())
             }
         }
     }
@@ -867,7 +885,7 @@ fn custom_context_menu(
     }))
 }
 
-fn extend_inspector_path_menu(
+pub(super) fn extend_inspector_path_menu(
     menu: ContextMenu,
     path: &Path,
     inspector: &WeakEntity<Inspector>,

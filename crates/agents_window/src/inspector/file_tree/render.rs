@@ -5,8 +5,9 @@ use gpui::{
     SharedString, Window, deferred, px,
 };
 use ui::{
-    CloseButton, CloseButtonSize, ContextMenu, HighlightedLabel, IconButton, IconName,
-    IndentGuideColors, ListItem, ResizeHandle, Tooltip, tab_row_button,
+    CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, HighlightedLabel, IconButton,
+    IconName, IconPosition, IndentGuideColors, ListItem, PopoverMenu, ResizeHandle, Tooltip,
+    tab_row_button,
 };
 
 use crate::sidebar::search_field;
@@ -19,6 +20,7 @@ use super::super::DraggedFiles;
 use super::*;
 
 const TREE_COUNTS_MIN_WIDTH: f32 = 240.;
+const TREE_HEADER_MIN_WIDTH: f32 = 128.;
 
 #[derive(Clone)]
 struct DraggedTreeEdge;
@@ -46,7 +48,7 @@ impl Inspector {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let rows = self.tree_rows();
-        let header = self.render_tree_header(window, cx);
+        let header = self.render_tree_header(width, window, cx);
         let show_counts = width >= px(TREE_COUNTS_MIN_WIDTH);
         let show_indent_guides = self.file_tree.show_indent_guides;
         let rows_for_indent = rows.clone();
@@ -151,7 +153,67 @@ impl Inspector {
         self.with_file_actions(tree, cx).into_any_element()
     }
 
-    fn render_tree_header(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn select_opened_file_from_header(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = self.active_file.clone()
+            && !self.file_tree.filter_query.trim().is_empty()
+            && !self
+                .file_tree
+                .filter_results
+                .iter()
+                .any(|result| result.path == path)
+        {
+            self.file_tree.filter_editor.update(cx, |editor, cx| {
+                editor.set_text("", window, cx);
+            });
+            self.set_filter(String::new(), cx);
+        }
+        self.select_opened_file(cx);
+    }
+
+    fn tree_header_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ContextMenu> {
+        let changed_only = self.file_tree.changed_only;
+        let has_opened = self.active_file.is_some();
+        let inspector = cx.weak_entity();
+        let toggle = inspector.clone();
+        let select = inspector.clone();
+        let collapse = inspector;
+        ContextMenu::build(window, cx, move |menu, _, _| {
+            menu.toggleable_entry(
+                "Changed Files Only",
+                changed_only,
+                IconPosition::Start,
+                None,
+                move |_, cx| {
+                    toggle
+                        .update(cx, |this, cx| this.toggle_changed_only(cx))
+                        .log_err();
+                },
+            )
+            .item(
+                ContextMenuEntry::new("Select Opened File")
+                    .disabled(!has_opened)
+                    .handler(move |window, cx| {
+                        select
+                            .update(cx, |this, cx| {
+                                this.select_opened_file_from_header(window, cx)
+                            })
+                            .log_err();
+                    }),
+            )
+            .entry("Collapse All", None, move |window, cx| {
+                collapse
+                    .update(cx, |this, cx| this.collapse_all_folders(window, cx))
+                    .log_err();
+            })
+        })
+    }
+
+    fn render_tree_header(
+        &self,
+        width: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let clear = CloseButton::new("inspector-clear-filter", CloseButtonSize::Inline)
             .aria_label("Clear search")
             .tooltip(Tooltip::text("Clear Search"))
@@ -163,7 +225,8 @@ impl Inspector {
         let filter = search_field(&self.file_tree.filter_editor, Some(clear), window, cx).w_full();
         let changed_only = self.file_tree.changed_only;
         let has_opened = self.active_file.is_some();
-        let buttons = h_flex()
+        let narrow = width < px(TREE_HEADER_MIN_WIDTH);
+        let mut buttons = h_flex()
             .flex_none()
             .w_full()
             .min_w_0()
@@ -177,44 +240,76 @@ impl Inspector {
                         .color(Color::Muted)
                         .truncate(),
                 ),
-            )
-            .child(tree_header_button(
-                "inspector-changed-only",
-                IconButton::new("inspector-changed-only", IconName::Diff)
-                    .icon_size(IconSize::Small)
-                    .icon_color(Color::Muted)
-                    .toggle_state(changed_only)
-                    .tooltip(Tooltip::text("Changed Files Only"))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_changed_only(cx))),
-                cx,
-            ))
-            .child(tree_header_button(
-                "inspector-select-opened-file",
-                IconButton::new("inspector-select-opened-file", IconName::Locate)
-                    .icon_size(IconSize::Small)
-                    .icon_color(Color::Muted)
-                    .disabled(!has_opened)
-                    .tooltip(Tooltip::text("Select Opened File"))
-                    .on_click(cx.listener(|this, _, _, cx| this.select_opened_file(cx))),
-                cx,
-            ))
-            .child(tree_header_button(
-                "inspector-collapse-all-folders",
-                IconButton::new("inspector-collapse-all-folders", IconName::CollapseAll)
-                    .icon_size(IconSize::Small)
-                    .icon_color(Color::Muted)
-                    .tooltip(Tooltip::text("Collapse All"))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.collapse_all_folders(window, cx)),
-                    ),
-                cx,
-            ))
-            .child(
+            );
+        if narrow {
+            let inspector = cx.weak_entity();
+            buttons = buttons.child(
                 div()
                     .flex_none()
-                    .debug_selector(|| "inspector-hide-tree".into())
-                    .child(hide),
+                    .debug_selector(|| "inspector-tree-more".into())
+                    .child(
+                        PopoverMenu::new("inspector-tree-more-menu")
+                            .menu(move |window, cx| {
+                                inspector
+                                    .update(cx, |this, cx| this.tree_header_menu(window, cx))
+                                    .log_err()
+                            })
+                            .trigger_with_tooltip(
+                                tab_row_button(
+                                    IconButton::new("inspector-tree-more", IconName::Ellipsis)
+                                        .icon_size(IconSize::Small)
+                                        .icon_color(Color::Muted)
+                                        .aria_label("More"),
+                                    cx,
+                                ),
+                                Tooltip::text("More"),
+                            )
+                            .anchor(gpui::Anchor::TopRight),
+                    ),
             );
+        } else {
+            buttons =
+                buttons
+                    .child(tree_header_button(
+                        "inspector-changed-only",
+                        IconButton::new("inspector-changed-only", IconName::Diff)
+                            .icon_size(IconSize::Small)
+                            .icon_color(Color::Muted)
+                            .toggle_state(changed_only)
+                            .tooltip(Tooltip::text("Changed Files Only"))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_changed_only(cx))),
+                        cx,
+                    ))
+                    .child(tree_header_button(
+                        "inspector-select-opened-file",
+                        IconButton::new("inspector-select-opened-file", IconName::Locate)
+                            .icon_size(IconSize::Small)
+                            .icon_color(Color::Muted)
+                            .disabled(!has_opened)
+                            .tooltip(Tooltip::text("Select Opened File"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.select_opened_file_from_header(window, cx)
+                            })),
+                        cx,
+                    ))
+                    .child(tree_header_button(
+                        "inspector-collapse-all-folders",
+                        IconButton::new("inspector-collapse-all-folders", IconName::CollapseAll)
+                            .icon_size(IconSize::Small)
+                            .icon_color(Color::Muted)
+                            .tooltip(Tooltip::text("Collapse All"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.collapse_all_folders(window, cx)
+                            })),
+                        cx,
+                    ));
+        }
+        buttons = buttons.child(
+            div()
+                .flex_none()
+                .debug_selector(|| "inspector-hide-tree".into())
+                .child(hide),
+        );
         v_flex()
             .flex_none()
             .w_full()

@@ -195,3 +195,45 @@ async fn test_without_workspace_lhs_open_excerpts_emits_event(cx: &mut gpui::Tes
     assert_eq!(snapshot.offset_to_point(9), Point::new(1, 0));
     assert_eq!(snapshot.offset_to_point(14), Point::new(1, 5));
 }
+
+#[gpui::test]
+async fn test_unsplitting_while_left_column_is_focused_focuses_right_column(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::Focusable as _;
+    let cx = init_without_workspace_window(cx, DiffViewStyle::Split);
+    let editor = open_without_workspace_editor(cx, DiffViewStyle::Split);
+    let _view = cx.replace_root_view(|_, _| SplitEditorTestView {
+        editor: editor.clone(),
+    });
+    flush_split_layout(cx);
+    let (buffer, diff) = buffer_with_diff("one\ntwo\n", "one\nchanged\n", cx);
+    editor.update(cx, |editor, cx| {
+        editor.update_excerpts_for_path(
+            PathKey::sorted(0),
+            buffer.clone(),
+            vec![Point::new(0, 0)..buffer.read(cx).max_point()],
+            0,
+            diff.clone(),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    editor.update_in(cx, |editor, window, cx| editor.update_split(window, cx));
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |editor, _| editor.is_split()));
+    let lhs = editor.read_with(cx, |editor, _| editor.lhs_editor().expect("split").clone());
+    let rhs = editor.read_with(cx, |editor, _| editor.rhs_editor().clone());
+    lhs.update_in(cx, |lhs, window, cx| lhs.focus_handle(cx).focus(window, cx));
+    cx.run_until_parked();
+    assert!(cx.update(|window, cx| lhs.read(cx).focus_handle(cx).contains_focused(window, cx)));
+    editor.update_in(cx, |editor, window, cx| {
+        editor.toggle_split(&crate::ToggleSplitDiff, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(!editor.read_with(cx, |editor, _| editor.is_split()));
+    assert!(
+        cx.update(|window, cx| rhs.read(cx).focus_handle(cx).contains_focused(window, cx)),
+        "the right column gets the keyboard when the left column goes away"
+    );
+}

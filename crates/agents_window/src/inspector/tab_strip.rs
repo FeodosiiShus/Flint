@@ -40,9 +40,9 @@ impl Inspector {
                 .scale(icon_scale)
                 .aria_label("Close tab")
                 .tooltip(Tooltip::text("Close Tab"))
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
-                    this.close_changes(cx);
+                    this.close_changes(window, cx);
                 })),
         )
     }
@@ -63,7 +63,12 @@ impl Inspector {
             .debug_selector(|| "inspector-changes-tab".into())
             .toggle_state(shows_changes)
             .close_slot(changes_slot.content(Some(changes_close)))
-            .on_click(cx.listener(|this, _, _, cx| this.show_changes(cx)))
+            .on_click(cx.listener(|this, _, window, cx| {
+                if this.active_file.is_some() {
+                    this.keep_focus_of_shown(window, cx);
+                }
+                this.show_changes(cx);
+            }))
             .child(
                 Icon::new(IconName::FileDiff)
                     .size(IconSize::Medium)

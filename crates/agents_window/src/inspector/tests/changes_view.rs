@@ -33,6 +33,67 @@ fn use_unified_view(cx: &mut TestAppContext) {
     });
 }
 
+fn use_split_view(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let mut settings = EditorSettings::get_global(cx).clone();
+        settings.diff_view_style = DiffViewStyle::Split;
+        settings.minimum_split_diff_width = 1.;
+        EditorSettings::override_global(settings, cx);
+    });
+}
+
+fn display_row_of(
+    editor: &Entity<editor::Editor>,
+    text: &str,
+    cx: &mut VisualTestContext,
+) -> Option<u32> {
+    editor.update(cx, |editor, cx| {
+        let snapshot = editor.display_snapshot(cx);
+        let max_row = snapshot.max_point().row().0;
+        (0..=max_row).find(|row| snapshot.line(DisplayRow(*row)).as_str() == text)
+    })
+}
+
+fn lhs_position_of_line(
+    inspector: &Entity<Inspector>,
+    line: &str,
+    cx: &mut VisualTestContext,
+) -> gpui::Point<gpui::Pixels> {
+    let bounds = assert_bounds(cx, "inspector-changes-document");
+    let editor = inspector.read_with(cx, |inspector, cx| {
+        inspector.changes_view.read(cx).editor().clone()
+    });
+    let lhs = editor.read_with(cx, |editor, _| {
+        editor
+            .lhs_editor()
+            .expect("the split view has a left column")
+            .clone()
+    });
+    lhs.update_in(cx, |lhs, window, cx| {
+        let (font_id, line_height, font_size) = {
+            let style = lhs.style(cx);
+            (
+                window.text_system().resolve_font(&style.text.font()),
+                style.text.line_height_in_pixels(window.rem_size()),
+                style.text.font_size.to_pixels(window.rem_size()),
+            )
+        };
+        let snapshot = lhs.snapshot(window, cx);
+        let row = (0..=snapshot.display_snapshot.max_point().row().0)
+            .find(|row| snapshot.display_snapshot.line(DisplayRow(*row)).as_str() == line)
+            .expect("the left column shows the line");
+        let display_point = editor::DisplayPoint::new(DisplayRow(row), 0);
+        let gutter = snapshot.gutter_dimensions(font_id, font_size, window, cx);
+        let relative = lhs
+            .display_to_pixel_point(display_point, &snapshot, window, cx)
+            .expect("the line is visible");
+        bounds.origin
+            + gpui::point(gutter.width, gpui::Pixels::ZERO)
+            + relative
+            + gpui::point(gpui::Pixels::ZERO, line_height * 0.5)
+    })
+}
+
 fn rhs_editor(inspector: &Entity<Inspector>, cx: &mut VisualTestContext) -> Entity<editor::Editor> {
     let changes = inspector.read_with(cx, |inspector, cx| {
         inspector.changes_view.read(cx).editor().clone()
@@ -640,4 +701,164 @@ async fn an_update_does_not_rebuild_an_unchanged_file(cx: &mut TestAppContext) {
         diff_entity_id(&inspector, &path("src/main.rs"), cx),
         main_diff
     );
+}
+
+#[gpui::test]
+async fn line_endings_and_mode_only_changes_show_their_notes(cx: &mut TestAppContext) {
+    init(cx);
+    use_unified_view(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    let from_computed = |computed: ComputedDiff| ChangedFile {
+        diff: computed.file,
+        lines: computed.lines,
+        added: computed.added,
+        removed: computed.removed,
+        version: 1,
+        state: computed.state,
+    };
+    let line_endings = ComputedDiff::with_texts(
+        FileDiff {
+            path: path("line_endings.txt"),
+            old_text: Some("one\ntwo\n".to_string()),
+            new_text: "one\r\ntwo\r\n".to_string(),
+        },
+        None,
+    );
+    let mode_only = ComputedDiff::with_texts(
+        FileDiff {
+            path: path("mode.sh"),
+            old_text: Some("echo hi\n".to_string()),
+            new_text: "echo hi\n".to_string(),
+        },
+        None,
+    );
+    set_inspector_changes(
+        &inspector,
+        vec![from_computed(line_endings), from_computed(mode_only)],
+        cx,
+    );
+    draw(cx);
+    let text = changes_display_text(&inspector, cx);
+    assert!(
+        header_row_for_file(&inspector, &path("line_endings.txt"), cx).is_some(),
+        "the file whose line endings changed is in the document: {text}"
+    );
+    assert!(
+        text.contains("Only line endings changed"),
+        "the line ending change has its note: {text}"
+    );
+    assert!(
+        text.contains("No text changes"),
+        "the identical text has a neutral note: {text}"
+    );
+}
+
+#[gpui::test]
+async fn a_note_file_in_split_view_keeps_both_columns_aligned(cx: &mut TestAppContext) {
+    init(cx);
+    use_split_view(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    let note = ChangedFile {
+        diff: Arc::new(FileDiff {
+            path: path("a.bin"),
+            old_text: Some(String::new()),
+            new_text: String::new(),
+        }),
+        lines: Arc::from([DiffLine::Hunk("Not a text file".to_string())]),
+        added: 0,
+        removed: 0,
+        version: 1,
+        state: DiffState::Ready,
+    };
+    let changed = changed_file(
+        "z/main.rs",
+        Some("alpha\nbeta\ngamma\n"),
+        "alpha\nBETA\ngamma\n",
+    );
+    set_inspector_changes(&inspector, vec![note, changed], cx);
+    draw(cx);
+    let editor = inspector.read_with(cx, |inspector, cx| {
+        inspector.changes_view.read(cx).editor().clone()
+    });
+    let (lhs, rhs) = editor.read_with(cx, |editor, _| {
+        (
+            editor.lhs_editor().expect("split view").clone(),
+            editor.rhs_editor().clone(),
+        )
+    });
+    for line in ["alpha", "gamma"] {
+        let lhs_row = display_row_of(&lhs, line, cx);
+        let rhs_row = display_row_of(&rhs, line, cx);
+        assert!(lhs_row.is_some(), "the left column shows {line}");
+        assert_eq!(
+            lhs_row, rhs_row,
+            "the rows of the columns stay aligned for {line}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn right_click_in_the_new_left_column_shows_the_menu(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        let mut settings = EditorSettings::get_global(cx).clone();
+        settings.diff_view_style = DiffViewStyle::Unified;
+        settings.minimum_split_diff_width = 1.;
+        EditorSettings::override_global(settings, cx);
+    });
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    set_inspector_changes(
+        &inspector,
+        vec![changed_file(
+            "src/main.rs",
+            Some("top\nremoved\nbottom\n"),
+            "top\nbottom\n",
+        )],
+        cx,
+    );
+    draw(cx);
+    click_at(cx, "ICON-DiffSplit");
+    cx.run_until_parked();
+    draw(cx);
+    let editor = inspector.read_with(cx, |inspector, cx| {
+        inspector.changes_view.read(cx).editor().clone()
+    });
+    assert!(
+        editor.read_with(cx, |editor, _| editor.is_split()),
+        "clicking Split splits the view"
+    );
+    let lhs = editor.read_with(cx, |editor, _| {
+        editor
+            .lhs_editor()
+            .expect("the split view has a left column")
+            .clone()
+    });
+    let lhs_buffer_id = lhs.update(cx, |lhs, cx| {
+        let multibuffer = lhs.buffer().clone();
+        let snapshot = multibuffer.read(cx).snapshot(cx);
+        snapshot
+            .excerpts()
+            .next()
+            .map(|excerpt| excerpt.context.start.buffer_id)
+            .expect("the left column shows the file")
+    });
+    assert!(
+        lhs.read_with(cx, |lhs, cx| lhs.status_for_buffer_id(lhs_buffer_id, cx))
+            .is_some(),
+        "the left column has the panel's addon"
+    );
+    let position = lhs_position_of_line(&inspector, "removed", cx);
+    cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+    draw(cx);
+    assert_bounds(cx, "MENU_ITEM-Open");
 }

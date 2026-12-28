@@ -281,6 +281,10 @@ impl Inspector {
                 if Some(current.as_path()) == edit_directory {
                     break;
                 }
+                let (deleted_files, deleted_dirs) = self.deleted_children_in(current);
+                if !deleted_files.is_empty() || !deleted_dirs.is_empty() {
+                    break;
+                }
                 let Some(Listing::Loaded(entries)) = self.file_tree.listings.get(current) else {
                     break;
                 };
@@ -296,6 +300,32 @@ impl Inspector {
             }
         }
         (display.into(), chain)
+    }
+
+    pub(crate) fn visible_chain_folders(&mut self) -> HashSet<PathBuf> {
+        let rows = self.tree_rows();
+        let mut folders = HashSet::default();
+        for row in rows.iter() {
+            let TreeRow::Directory {
+                path, display_name, ..
+            } = row
+            else {
+                continue;
+            };
+            if !display_name.contains('/') {
+                continue;
+            }
+            folders.insert(path.clone());
+            for ancestor in path.ancestors().skip(1) {
+                if ancestor == self.directory || !ancestor.starts_with(&self.directory) {
+                    break;
+                }
+                if self.file_tree.listings.contains_key(ancestor) {
+                    folders.insert(ancestor.to_path_buf());
+                }
+            }
+        }
+        folders
     }
 
     fn deleted_children_in(&self, directory: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -487,10 +517,18 @@ impl Inspector {
                     if this.file_tree.listings.get(&directory) == Some(&listing) {
                         return;
                     }
+                    let holds_one_folder = matches!(
+                        &listing,
+                        Listing::Loaded(entries)
+                            if matches!(entries.as_slice(), [only] if only.is_dir)
+                    );
                     this.file_tree.listings.insert(directory.clone(), listing);
                     this.file_tree.tree_rows = None;
                     this.load_visible_directory_children(&directory, cx);
                     this.finish_pending_reveal(cx);
+                    if holds_one_folder {
+                        this.sync_disk_watch(cx);
+                    }
                     cx.notify();
                 })
                 .log_err();
@@ -549,11 +587,13 @@ impl Inspector {
         cx.notify();
     }
 
-    pub(crate) fn show_folder(&mut self, folder: Folder) {
+    pub(crate) fn show_folder(&mut self, folder: Folder, cx: &mut Context<Self>) {
+        let directory = self.directory.clone();
         self.file_tree
             .listings
-            .insert(self.directory.clone(), Listing::Loaded(folder.0));
+            .insert(directory.clone(), Listing::Loaded(folder.0));
         self.file_tree.tree_rows = None;
+        self.load_visible_directory_children(&directory, cx);
     }
 
     pub(crate) fn check_deleted_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {

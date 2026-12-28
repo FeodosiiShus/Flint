@@ -28,7 +28,7 @@ max_lines = 1774
 
 [[rules]]
 path = "crates/agents_window/src/inspector/tests.rs"
-max_lines = 1971
+max_lines = 1900
 
 [[rules]]
 path = "crates/agents_window/src/saved_sessions_tests.rs"
@@ -148,7 +148,7 @@ max_lines = 3403
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/composer_tests/controls_tests.rs"
-max_lines = 6282
+max_lines = 6213
 
 [[rules]]
 path = "crates/agents_window/src/thread_view/composer_tests/view_tests.rs"
@@ -368,7 +368,7 @@ max_lines = 2835
 
 [[rules]]
 path = "crates/editor/src/split.rs"
-max_lines = 6372
+max_lines = 6347
 
 [[rules]]
 path = "crates/editor/src/text_editor_with_preview.rs"

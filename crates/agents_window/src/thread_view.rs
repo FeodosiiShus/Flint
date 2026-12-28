@@ -643,7 +643,7 @@ impl ThreadView {
             },
         ));
         if let Some(folder) = self.folder.take() {
-            inspector.update(cx, |inspector, _| inspector.show_folder(folder));
+            inspector.update(cx, |inspector, cx| inspector.show_folder(folder, cx));
         }
         self.inspector = Some(inspector.clone());
         Some(inspector)

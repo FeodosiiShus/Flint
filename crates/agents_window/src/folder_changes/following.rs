@@ -87,6 +87,16 @@ impl FollowedFolders {
     }
 
     fn state_of(&self, folder: &Path, cx: &App) -> ChangesState {
+        for followed in &self.folders {
+            let error = match &followed.state {
+                FolderState::Failed(error) => Some(error.clone()),
+                FolderState::Open { changes, .. } => changes.read(cx).error().cloned(),
+                FolderState::Opening | FolderState::NoRepository => None,
+            };
+            if let Some(error) = error {
+                return ChangesState::Failed(error);
+            }
+        }
         let state = self
             .folders
             .iter()

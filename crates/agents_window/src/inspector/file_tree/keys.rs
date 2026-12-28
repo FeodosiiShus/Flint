@@ -53,6 +53,7 @@ impl Inspector {
             editor.set_text("", window, cx);
         });
         self.keep_focus_of(&self.file_tree.filter_editor.focus_handle(cx), window, cx);
+        self.keep_focus_of(&self.file_tree.focus_handle, window, cx);
         cx.notify();
     }
 
@@ -93,10 +94,98 @@ impl Inspector {
     }
 
     pub(crate) fn selected_paths(&self) -> Vec<PathBuf> {
-        if !self.file_tree.selection.marked.is_empty() {
-            self.file_tree.selection.marked.iter().cloned().collect()
+        let marked = self
+            .file_tree
+            .selection
+            .marked
+            .iter()
+            .filter(|path| self.selection_path_still_present(path))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !marked.is_empty() {
+            marked
         } else {
-            self.file_tree.selection.focused.iter().cloned().collect()
+            self.file_tree
+                .selection
+                .focused
+                .iter()
+                .filter(|path| self.selection_path_still_present(path))
+                .cloned()
+                .collect()
+        }
+    }
+
+    fn selection_path_still_present(&self, path: &Path) -> bool {
+        self.fs.path_exists(path)
+            || self.file_tree.deleted_files.contains(path)
+            || self
+                .file_tree
+                .deleted_files
+                .iter()
+                .any(|deleted| deleted.starts_with(path))
+            || self.file_tree.unchecked_files.contains(path)
+    }
+
+    pub(crate) fn forget_selection_under(&mut self, roots: &[PathBuf]) {
+        let under = |path: &Path| {
+            roots
+                .iter()
+                .any(|root| path == root || path.starts_with(root))
+        };
+        let focused_gone = self
+            .file_tree
+            .selection
+            .focused
+            .as_deref()
+            .is_some_and(|path| under(path));
+        let stale_marked = self
+            .file_tree
+            .selection
+            .marked
+            .iter()
+            .filter(|path| under(path))
+            .cloned()
+            .collect::<Vec<_>>();
+        if focused_gone {
+            self.file_tree.selection.focused = None;
+        }
+        for path in stale_marked {
+            self.file_tree.selection.marked.remove(&path);
+        }
+    }
+
+    pub(crate) fn drop_stale_selection(&mut self) {
+        let focused_gone = self
+            .file_tree
+            .selection
+            .focused
+            .as_deref()
+            .is_some_and(|path| !self.selection_path_still_present(path));
+        let stale_marked = self
+            .file_tree
+            .selection
+            .marked
+            .iter()
+            .filter(|path| !self.selection_path_still_present(path))
+            .cloned()
+            .collect::<Vec<_>>();
+        if focused_gone {
+            self.file_tree.selection.focused = None;
+        }
+        for path in stale_marked {
+            self.file_tree.selection.marked.remove(&path);
+        }
+    }
+
+    pub(crate) fn remove_paths_from_filter(&mut self, paths: &[PathBuf]) {
+        let before = self.file_tree.filter_results.len();
+        self.file_tree.filter_results.retain(|found| {
+            !paths
+                .iter()
+                .any(|path| found.path.as_path() == path.as_path() || found.path.starts_with(path))
+        });
+        if self.file_tree.filter_results.len() != before {
+            self.file_tree.tree_rows = None;
         }
     }
 
@@ -157,9 +246,11 @@ impl Inspector {
 
     pub(crate) fn reload_directory(&mut self, directory: &Path, cx: &mut Context<Self>) {
         self.file_tree.tree_rows = None;
+        self.drop_stale_selection();
         self.invalidate_filter_index(cx);
         self.refresh_ignored(cx);
         self.load_directory(directory.to_path_buf(), cx);
+        self.rerun_filter(cx);
         cx.notify();
     }
 
@@ -359,10 +450,10 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let paths = self.selected_paths();
-        if !paths.is_empty() {
-            self.rename_paths(paths, window, cx);
-        }
+        let Some(path) = self.file_tree.selection.focused.clone() else {
+            return;
+        };
+        self.rename_paths(vec![path], window, cx);
     }
 
     pub(crate) fn trash_tree_entries(
@@ -589,8 +680,12 @@ impl Inspector {
             return;
         }
         if event.modifiers().secondary() {
-            self.toggle_tree_mark(path);
-            self.file_tree.selection.focused = Some(path.to_path_buf());
+            let marked = self.toggle_tree_mark(path);
+            self.file_tree.selection.focused = if marked {
+                Some(path.to_path_buf())
+            } else {
+                None
+            };
             window.focus(&self.file_tree.focus_handle, cx);
             cx.notify();
             return;
@@ -606,13 +701,16 @@ impl Inspector {
         cx.notify();
     }
 
-    fn toggle_tree_mark(&mut self, path: &Path) {
+    fn toggle_tree_mark(&mut self, path: &Path) -> bool {
         let selection = &mut self.file_tree.selection;
         if selection.marked.is_empty() {
             selection.marked.extend(selection.focused.clone());
         }
-        if !selection.marked.remove(path) {
+        if selection.marked.remove(path) {
+            false
+        } else {
             selection.marked.insert(path.to_path_buf());
+            true
         }
     }
 
