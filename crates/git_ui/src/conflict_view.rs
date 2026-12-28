@@ -467,6 +467,9 @@ mod label_tests {
     fn a_long_branch_name_is_shortened_on_its_button() {
         assert_eq!(use_branch_label("HEAD"), "Use HEAD");
         let label = use_branch_label(&"feature/long-name-".repeat(5));
-        assert!(label.ends_with('…') && label.chars().count() <= 33, "{label}");
+        assert!(
+            label.ends_with('…') && label.chars().count() <= 33,
+            "{label}"
+        );
     }
 }
