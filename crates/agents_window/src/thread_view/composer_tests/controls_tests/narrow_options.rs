@@ -139,3 +139,22 @@ async fn the_choices_start_under_a_wrapped_question_name(cx: &mut TestAppContext
     assert!(name.size.height > px(24.), "the name wraps: {name:?}");
     assert!(choice.top() >= name.bottom(), "{choice:?} lies on {name:?}");
 }
+
+#[gpui::test]
+async fn a_long_sign_in_button_stays_in_every_window_width(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = signed_out_agent(json!({"id": "browser",
+        "name": "Sign in with a browser using the account of your whole organisation and its single sign-on"}));
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    for width in [560., 720., 1512.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        settle_motion(cx);
+        draw(cx);
+        let composer = assert_bounds(cx, "thread-composer");
+        let button = assert_bounds(cx, "sign-in-method-0");
+        assert!(
+            button.left() >= composer.left() && button.right() <= composer.right(),
+            "cut off at {width}: {button:?} in {composer:?}"
+        );
+    }
+}
