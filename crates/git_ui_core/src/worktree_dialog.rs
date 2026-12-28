@@ -2098,10 +2098,13 @@ impl PickerDelegate for BranchListDelegate {
                         .spacing(ListItemSpacing::Dense)
                         .toggle_state(selected)
                         .start_slot(Icon::new(icon).size(IconSize::Medium).color(Color::Muted))
-                        .child(HighlightedLabel::new(
-                            entry.name.clone(),
-                            branch_match.positions.clone(),
-                        ))
+                        .child(
+                            HighlightedLabel::new(
+                                entry.name.clone(),
+                                branch_match.positions.clone(),
+                            )
+                            .truncate(),
+                        )
                         .when_some(badge, |this, badge| {
                             this.end_slot(
                                 Label::new(badge)
@@ -6050,6 +6053,29 @@ mod tests {
             request(&form, cx),
             Err("Cannot read the branches: fatal: not a git repository".to_string())
         );
+    }
+
+    #[gpui::test]
+    async fn browse_stays_beside_the_location_field_in_a_narrow_dialog(cx: &mut TestAppContext) {
+        let (_backend, form, cx) = manual_form(&["/work/a-repository-with-a-long-folder-name"], cx);
+        cx.simulate_resize(gpui::size(px(470.), px(900.)));
+        form.update_in(cx, |form, window, cx| {
+            form.location_input.update(cx, |input, cx| {
+                input.set_text("/a/very/long/location/for/all/of/the/worktrees", window, cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let location = cx
+            .debug_bounds("new-worktree-location")
+            .expect("the location field is painted");
+        let browse = cx
+            .debug_bounds("new-worktree-browse")
+            .expect("the browse button is painted");
+        assert!(location.right() <= browse.left(), "{location:?} vs {browse:?}");
+        assert!(browse.right() <= px(470.), "{browse:?}");
+        assert!(browse.size.width >= px(60.), "{browse:?}");
     }
 
     #[gpui::test]
