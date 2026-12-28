@@ -2309,7 +2309,7 @@ impl GitGraph {
         &mut self,
         position: Point<Pixels>,
         index: usize,
-        ref_name: Option<SharedString>,
+        ref_names: Vec<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2329,7 +2329,7 @@ impl GitGraph {
                     .map(|tag_name| SharedString::from(tag_name.to_string()))
                     .collect(),
             },
-            ref_name,
+            ref_names,
             self.focus_handle.clone(),
             repository,
             self.workspace.clone(),
@@ -3366,7 +3366,7 @@ impl GitGraph {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.deploy_entry_context_menu(event.position, entry_idx, None, window, cx);
+        self.deploy_entry_context_menu(event.position, entry_idx, Vec::new(), window, cx);
         cx.stop_propagation();
     }
 

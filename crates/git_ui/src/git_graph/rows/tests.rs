@@ -137,7 +137,7 @@ async fn file_history_focuses_the_commit_table_and_ignores_focus_search(cx: &mut
 }
 
 #[gpui::test]
-async fn right_clicking_a_tracked_ref_group_copies_the_local_branch(cx: &mut TestAppContext) {
+async fn right_clicking_a_tracked_ref_group_offers_both_refs(cx: &mut TestAppContext) {
     let sha = Oid::from_bytes(&[3; 20]).expect("a valid oid").to_string();
     let (_, cx) = open_graph(
         cx,
@@ -169,14 +169,20 @@ async fn right_clicking_a_tracked_ref_group_copies_the_local_branch(cx: &mut Tes
     cx.simulate_mouse_up(chip.center(), MouseButton::Right, Modifiers::none());
     cx.run_until_parked();
 
+    assert!(cx.debug_bounds("MENU_ITEM-main").is_some());
+    let remote = cx
+        .debug_bounds("MENU_ITEM-origin/main")
+        .expect("the menu offers the remote branch");
+    cx.simulate_click(remote.center(), Modifiers::none());
+    cx.run_until_parked();
     let copy_ref = cx
         .debug_bounds("MENU_ITEM-Copy Ref Name")
-        .expect("the menu offers Copy Ref Name");
+        .expect("the remote branch offers Copy Ref Name");
     cx.simulate_click(copy_ref.center(), Modifiers::none());
     cx.run_until_parked();
     assert_eq!(
         cx.read_from_clipboard().and_then(|item| item.text()),
-        Some("main".to_string())
+        Some("origin/main".to_string())
     );
 }
 

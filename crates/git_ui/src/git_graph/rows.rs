@@ -53,7 +53,7 @@ impl GitGraph {
         commit_idx: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ref_name = group_ref_name(group);
+        let ref_names = group_ref_names(group);
         let debug_name = group.name.clone();
         let chip = self.render_chip(group, cx);
         div()
@@ -68,7 +68,7 @@ impl GitGraph {
                     this.deploy_entry_context_menu(
                         event.position,
                         commit_idx,
-                        ref_name.clone(),
+                        ref_names.clone(),
                         window,
                         cx,
                     );
@@ -342,16 +342,16 @@ fn render_subject_label(
         .into_any_element()
 }
 
-fn group_ref_name(group: &RefLabelGroup) -> Option<SharedString> {
+fn group_ref_names(group: &RefLabelGroup) -> Vec<SharedString> {
     if group.is_detached_head {
-        return None;
+        return Vec::new();
     }
     group
         .labels
         .iter()
-        .find(|label| label.kind != RefLabelKind::Head)
+        .filter(|label| label.kind != RefLabelKind::Head && !label.name.is_empty())
         .map(|label| label.name.clone())
-        .filter(|name| !name.is_empty())
+        .collect()
 }
 
 fn ref_group_is_head(group: &RefLabelGroup, current_branch: Option<&str>) -> bool {
