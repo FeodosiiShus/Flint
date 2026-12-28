@@ -100,3 +100,24 @@ async fn the_title_of_a_question_wraps_in_a_narrow_window(cx: &mut TestAppContex
         "the title is cut instead of wrapped"
     );
 }
+
+#[gpui::test]
+async fn omps_terminal_note_keeps_its_button_in_every_window_width(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, _cli, _view, cx) = open_omp(&app_state, cx);
+    cx.simulate_input("/settings");
+    cx.simulate_keystrokes("escape enter");
+    cx.run_until_parked();
+    click_at(cx, "omp-open-terminal");
+    for width in [560., 720., 1512.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        settle_motion(cx);
+        draw(cx);
+        let composer = assert_bounds(cx, "thread-composer");
+        let button = assert_bounds(cx, "omp-pick-up");
+        assert!(
+            button.left() >= composer.left() && button.right() <= composer.right(),
+            "cut off at {width}: {button:?} in {composer:?}"
+        );
+    }
+}
