@@ -272,7 +272,7 @@ script/publish-mac
 This takes the newest `main` and:
 
 1. runs the tests that need macOS, except the ones that open windows and take the focus;
-2. builds the app once and packs it into a DMG;
+2. builds the app once, packs it into a DMG, and stops if the program inside doesn't come from this commit;
 3. tests the app from that DMG: its signature, the programs inside it, and a [UI script](#check-the-interface-with-a-script) in the running app;
 4. publishes the same DMG as the latest release, `vX.Y.Z`.
 

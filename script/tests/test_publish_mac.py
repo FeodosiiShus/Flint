@@ -11,8 +11,10 @@ DMG = "target/aarch64-apple-darwin/release/Flint-aarch64.dmg"
 
 STUBS = {
     "local-ci-tests": 'echo "tests $*" >> "$CALLS"\n[ ! -e "$FAIL/tests" ]',
-    "bundle-mac": 'echo build >> "$CALLS"\n[ ! -e "$FAIL/build" ]\n'
-    "mkdir -p target/aarch64-apple-darwin/release/dmg/Flint.app\n"
+    "bundle-mac": 'echo "build${CARGO_TARGET_DIR:-}${RUSTC:-}" >> "$CALLS"\n[ ! -e "$FAIL/build" ]\n'
+    "programs=target/aarch64-apple-darwin/release/dmg/Flint.app/Contents/MacOS\n"
+    'mkdir -p "$programs"\n'
+    '[ -e "$FAIL/stale" ] || git rev-parse HEAD > "$programs/flint"\n'
     f'echo "app of build $(grep -c build "$CALLS")" > {DMG}',
     "test-mac-app": 'echo "app $(cat "$1")" >> "$CALLS"\n[ ! -e "$FAIL/app" ]',
     "publish-mac-release": 'if [ "$1" = --check ]; then exit 0; fi\n'
@@ -104,6 +106,21 @@ class PublishMacTest(unittest.TestCase):
             self.assertNotEqual(completed.returncode, 0)
             self.assertFalse([call for call in calls if call.startswith("publish")], calls)
             (self.failures / failure).unlink()
+
+    def test_an_app_of_another_commit_is_not_published(self):
+        self.publish("--build-only")
+        self.push("Second")
+        (self.failures / "stale").touch()
+        completed, calls = self.publish()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("was not built from", completed.stderr)
+        self.assertFalse([call for call in calls if call.startswith("publish")], calls)
+
+    def test_cargo_settings_of_the_shell_do_not_reach_the_build(self):
+        self.environment.update(CARGO_TARGET_DIR="/elsewhere", RUSTC="/other/rustc")
+        completed, calls = self.publish()
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("build", calls)
 
     def test_publishing_again_after_a_failed_upload_does_not_build_again(self):
         (self.failures / "publish").touch()
