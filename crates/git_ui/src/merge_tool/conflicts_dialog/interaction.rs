@@ -120,18 +120,28 @@ impl ConflictsDialog {
     pub(super) fn select_next(
         &mut self,
         _: &menu::SelectNext,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(Overlay::Confirm(confirmation)) = &self.overlay {
+            confirmation.answers.move_focus(true, window, cx);
+            cx.notify();
+            return;
+        }
         self.move_selection(SelectionMove::Next, false, cx);
     }
 
     pub(super) fn select_previous(
         &mut self,
         _: &menu::SelectPrevious,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(Overlay::Confirm(confirmation)) = &self.overlay {
+            confirmation.answers.move_focus(false, window, cx);
+            cx.notify();
+            return;
+        }
         self.move_selection(SelectionMove::Previous, false, cx);
     }
 
@@ -301,13 +311,11 @@ impl ConflictsDialog {
     }
 
     fn activate_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .overlay
-            .as_ref()
-            .is_some_and(|overlay| overlay.is_confirmation())
-        {
-            // Every question of this dialog throws work away, so Enter says no.
-            self.answer_confirmation(false, window, cx);
+        if let Some(Overlay::Confirm(confirmation)) = &self.overlay {
+            // Every question of this dialog throws work away, so Enter says no unless the
+            // user has moved the focus to yes.
+            let accepted = confirmation.answers.yes.is_focused(window);
+            self.answer_confirmation(accepted, window, cx);
             return;
         }
         if self.input_blocked() {

@@ -25,9 +25,9 @@ impl GitLogTab {
             move |bounds, _, cx| {
                 let squeezed = bounds.size.width < BRANCHES_MINIMUM_TAB_WIDTH;
                 cx.defer(move |cx| {
-                    let was_squeezed = branches_pane.read(cx).is_squeezed();
+                    let was_expanded = branches_pane.read(cx).is_expanded();
                     branches_pane.update(cx, |pane, cx| pane.set_squeezed(squeezed, cx));
-                    if was_squeezed != squeezed {
+                    if was_expanded != branches_pane.read(cx).is_expanded() {
                         tab.update(cx, |_, cx| cx.notify()).log_err();
                     }
                 });

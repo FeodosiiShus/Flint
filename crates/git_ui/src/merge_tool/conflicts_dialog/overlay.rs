@@ -1,3 +1,4 @@
+use crate::merge_tool::merge_window::AnswerFocus;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -18,6 +19,7 @@ pub(super) struct ConfirmOverlay {
     pub(super) yes_label: SharedString,
     pub(super) no_label: SharedString,
     pub(super) reply: Option<oneshot::Sender<bool>>,
+    pub(super) answers: AnswerFocus,
 }
 
 pub(super) struct ProgressOverlay {
@@ -126,6 +128,7 @@ impl ConflictsDialog {
             yes_label: SharedString::from(yes_label.to_string()),
             no_label: SharedString::from(no_label.to_string()),
             reply: Some(sender),
+            answers: AnswerFocus::new(cx),
         }));
         cx.notify();
         receiver
@@ -180,12 +183,14 @@ impl ConflictsDialog {
         let no_button = Button::new("conflicts-confirm-no", confirmation.no_label.clone())
             .size(ButtonSize::Medium)
             .style(ButtonStyle::Secondary)
+            .track_focus(&confirmation.answers.no)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.answer_confirmation(false, window, cx);
             }));
         let yes_button = Button::new("conflicts-confirm-yes", confirmation.yes_label.clone())
             .size(ButtonSize::Medium)
             .style(ButtonStyle::Danger)
+            .track_focus(&confirmation.answers.yes)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.answer_confirmation(true, window, cx);
             }));

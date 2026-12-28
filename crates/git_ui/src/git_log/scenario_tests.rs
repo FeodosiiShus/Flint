@@ -203,7 +203,7 @@ pub(super) struct Scenario {
     _directory: TempTree,
     project: Entity<Project>,
     workspace: Entity<Workspace>,
-    tab: Entity<GitLogTab>,
+    pub(super) tab: Entity<GitLogTab>,
     pub(super) cx: VisualTestContext,
 }
 

@@ -776,3 +776,17 @@ async fn merge_tool_window_jetbrains_keymap_navigates_differences_only_with_f7(
     assert_eq!(caret_line(&harness, cx), 1);
     assert_eq!(result_text(&harness, cx), TEN_BASE);
 }
+
+#[gpui::test]
+async fn merge_tool_window_tab_reaches_the_red_button_and_enter_presses_it(
+    cx: &mut TestAppContext,
+) {
+    let harness = open_merge(cx, LEFT_CONFLICT, BASE, RIGHT_CONFLICT, false).await;
+    dispatch(&harness, ResolveUsingLeft, cx);
+    dispatch(&harness, SaveAndClose, cx);
+    dispatch(&harness, menu::SelectNext, cx);
+    dispatch(&harness, menu::SelectNext, cx);
+    dispatch(&harness, menu::Confirm, cx);
+    assert_eq!(finished_results(&harness), vec![MergeResult::Cancel]);
+    assert_eq!(result_text(&harness, cx), ORIGINAL);
+}

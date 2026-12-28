@@ -1415,3 +1415,19 @@ async fn merge_tool_a_long_file_name_ends_before_the_status_columns(cx: &mut Tes
         "{name:?} in {header:?}"
     );
 }
+
+#[gpui::test]
+async fn merge_tool_tab_reaches_the_red_button_of_a_question_and_enter_presses_it(
+    cx: &mut TestAppContext,
+) {
+    let mut open = open_dialog(&[conflict("a.txt", AUTO_BASE, AUTO_OURS, AUTO_THEIRS)], cx).await;
+    open.dialog.resolve_all_simple_conflicts();
+    select_file(&mut open, "a.txt");
+    open.dialog
+        .update_in(|dialog, window, cx| dialog.revert_selected_resolution(window, cx));
+    open.dialog.dispatch(menu::SelectNext);
+    open.dialog.dispatch(menu::SelectNext);
+    open.dialog.dispatch(menu::Confirm);
+    assert_eq!(shown_confirmation(&open), None);
+    assert!(open.dialog.resolved_files().is_empty());
+}
