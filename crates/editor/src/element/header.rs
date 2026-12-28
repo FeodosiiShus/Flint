@@ -813,6 +813,9 @@ pub(crate) fn render_buffer_header(
                                                 .shrinkable()
                                                 .child(
                                                     h_flex()
+                                                        .debug_selector(|| {
+                                                            "file-head-file-name".into()
+                                                        })
                                                         .min_w_0()
                                                         .gap(px(8.))
                                                         .when(

@@ -389,7 +389,14 @@ pub fn render_breadcrumb_text(
                 .map(|editor_entity| editor_entity.focus_handle(cx));
             h_flex()
                 .id("breadcrumb_container")
-                .flex_grow_1()
+                // In a file head the names take only what the file name leaves free.
+                .map(|this| {
+                    if multibuffer_header {
+                        this.flex_1()
+                    } else {
+                        this.flex_grow_1()
+                    }
+                })
                 .min_w_0()
                 .child(
                     ButtonLike::new("toggle outline view")
@@ -626,6 +633,20 @@ mod tests {
         assert!(
             row.size.width >= name.size.width && name.size.width > px(20.),
             "the name has no room: {name:?} in {row:?}"
+        );
+
+        let file_name = cx
+            .debug_bounds("file-head-file-name")
+            .expect("the file name is in the file head");
+        cx.simulate_resize(gpui::size(px(280.), px(400.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let narrow_file_name = cx
+            .debug_bounds("file-head-file-name")
+            .expect("the file name is in the narrow file head");
+        assert_eq!(
+            narrow_file_name.size.width, file_name.size.width,
+            "the names at the cursor push the file name away"
         );
     }
 
