@@ -8,7 +8,7 @@ use std::{
 
 use collections::{HashMap, HashSet};
 use gpui::{
-    ClickEvent, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, ScrollHandle,
+    ClickEvent, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, Pixels, ScrollHandle,
     WeakEntity,
 };
 
@@ -29,6 +29,10 @@ use util::paths::PathStyle;
 
 use crate::{DismissDecision, ModalView, ToggleWorktreeSecurity};
 
+/// The header, the footer and the room under the dialog.
+const HEADER_AND_FOOTER_HEIGHT: Pixels = px(112.);
+const MIN_BODY_HEIGHT: Pixels = px(64.);
+
 pub struct SecurityModal {
     restricted_paths: HashMap<WorktreeId, RestrictedPath>,
     home_dir: Option<PathBuf>,
@@ -37,6 +41,7 @@ pub struct SecurityModal {
     remote_host: Option<RemoteHostLocation>,
     focus_handle: FocusHandle,
     project_list_scroll_handle: ScrollHandle,
+    body_scroll_handle: ScrollHandle,
     trusted: Option<bool>,
     /// Editable trust scope shown inline with the checkbox when a single
     /// project is being prompted for; read-only until the checkbox is ticked.
@@ -169,6 +174,90 @@ impl Render for SecurityModal {
             })
             .collect::<Vec<_>>();
 
+        let body = v_flex()
+            .w_full()
+            .gap(px(12.))
+            .child(
+                div()
+                    .w_full()
+                    .vertical_scrollbar_for(
+                        &self.project_list_scroll_handle,
+                        window,
+                        cx,
+                    )
+                    .child(
+                        v_flex()
+                            .id("paths_container")
+                            .debug_selector(|| "security_paths".into())
+                            .w_full()
+                            .max_h(px(96.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.project_list_scroll_handle)
+                            .children(paths),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .child(
+                        Label::new(
+                            "Untrusted projects are opened in Restricted Mode to protect your system.",
+                        )
+                        .color(Color::Muted),
+                    )
+                    .child(
+                        Label::new(
+                            "Review .zed/settings.json for any extensions or commands configured by this project.",
+                        )
+                        .color(Color::Muted),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .child(Label::new("Restricted Mode prevents:").color(Color::Muted))
+                    .child(security_bullet(
+                        "Project settings from being applied",
+                        cx,
+                    ))
+                    .child(security_bullet("Language servers from running", cx))
+                    .child(security_bullet(
+                        "MCP Server integrations from installing",
+                        cx,
+                    )),
+            )
+            .map(|this| {
+                let Some(trust_label) = trust_label else {
+                    return this;
+                };
+                match trust_input {
+                    // Single project: the editable scope field replaces
+                    // the static folder name, inline with the checkbox.
+                    Some(input) => this.child(
+                        // Top-aligned so the field's validation error
+                        // grows downward without shifting the checkbox;
+                        // the checkbox sits in a fixed-height box matching
+                        // the input row.
+                        h_flex()
+                            .w_full()
+                            .items_start()
+                            .gap(px(8.))
+                            .child(
+                                self.render_trust_checkbox(
+                                    SharedString::new_static("Trust all projects in"),
+                                    cx,
+                                ),
+                            )
+                            .child(div().flex_1().min_w_0().child(input)),
+                    ),
+                    // Zero or several projects: keep the static label.
+                    None => this.child(
+                        self.render_trust_checkbox(
+                            SharedString::from(trust_label),
+                            cx,
+                        ),
+                    ),
+                }
+            });
+
         AlertModal::new("security-modal")
             .width(DialogWidth::Medium)
             .key_context("SecurityModal")
@@ -176,97 +265,15 @@ impl Render for SecurityModal {
             .on_action(cx.listener(|this, _: &menu::Confirm, _window, cx| {
                 this.trust_and_dismiss(cx);
             }))
-            .on_action(cx.listener(|security_modal, _: &ToggleWorktreeSecurity, _window, cx| {
-                security_modal.trusted = Some(false);
-                security_modal.dismiss(cx);
-            }))
+            .on_action(
+                cx.listener(|security_modal, _: &ToggleWorktreeSecurity, _window, cx| {
+                    security_modal.trusted = Some(false);
+                    security_modal.dismiss(cx);
+                }),
+            )
             .icon(Icon::new(IconName::Warning).color(waiting_color(cx)))
             .title(header_label)
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .w_full()
-                            .vertical_scrollbar_for(
-                                &self.project_list_scroll_handle,
-                                window,
-                                cx,
-                            )
-                            .child(
-                                v_flex()
-                                    .id("paths_container")
-                                    .debug_selector(|| "security_paths".into())
-                                    .w_full()
-                                    .max_h(px(96.))
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.project_list_scroll_handle)
-                                    .children(paths),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .child(
-                                Label::new(
-                                    "Untrusted projects are opened in Restricted Mode to protect your system.",
-                                )
-                                .color(Color::Muted),
-                            )
-                            .child(
-                                Label::new(
-                                    "Review .zed/settings.json for any extensions or commands configured by this project.",
-                                )
-                                .color(Color::Muted),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .child(Label::new("Restricted Mode prevents:").color(Color::Muted))
-                            .child(security_bullet(
-                                "Project settings from being applied",
-                                cx,
-                            ))
-                            .child(security_bullet("Language servers from running", cx))
-                            .child(security_bullet(
-                                "MCP Server integrations from installing",
-                                cx,
-                            )),
-                    )
-                    .map(|this| {
-                        let Some(trust_label) = trust_label else {
-                            return this;
-                        };
-                        match trust_input {
-                            // Single project: the editable scope field replaces
-                            // the static folder name, inline with the checkbox.
-                            Some(input) => this.child(
-                                // Top-aligned so the field's validation error
-                                // grows downward without shifting the checkbox;
-                                // the checkbox sits in a fixed-height box matching
-                                // the input row.
-                                h_flex()
-                                    .w_full()
-                                    .items_start()
-                                    .gap(px(8.))
-                                    .child(
-                                        self.render_trust_checkbox(
-                                            SharedString::new_static("Trust all projects in"),
-                                            cx,
-                                        ),
-                                    )
-                                    .child(div().flex_1().min_w_0().child(input)),
-                            ),
-                            // Zero or several projects: keep the static label.
-                            None => this.child(
-                                self.render_trust_checkbox(
-                                    SharedString::from(trust_label),
-                                    cx,
-                                ),
-                            ),
-                        }
-                    }),
-            )
+            .child(self.scrollable_body(body, window, cx))
             .footer(
                 ModalFooter::new()
                     .end_button(
@@ -296,6 +303,30 @@ impl Render for SecurityModal {
 }
 
 impl SecurityModal {
+    /// A low window scrolls what the dialog says, so that its answers stay in view.
+    fn scrollable_body(
+        &self,
+        body: impl IntoElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let around = ui::DIALOG_TOP_OFFSET + HEADER_AND_FOOTER_HEIGHT;
+        let height = (window.viewport_size().height - around).max(MIN_BODY_HEIGHT);
+        div()
+            .w_full()
+            .vertical_scrollbar_for(&self.body_scroll_handle, window, cx)
+            .child(
+                div()
+                    .id("security-body")
+                    .debug_selector(|| "security_body".into())
+                    .w_full()
+                    .max_h(height)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.body_scroll_handle)
+                    .child(body),
+            )
+    }
+
     pub fn new(
         worktree_store: WeakEntity<WorktreeStore>,
         remote_host: Option<impl Into<RemoteHostLocation>>,
@@ -309,6 +340,7 @@ impl SecurityModal {
             restricted_paths: HashMap::default(),
             focus_handle: cx.focus_handle(),
             project_list_scroll_handle: ScrollHandle::new(),
+            body_scroll_handle: ScrollHandle::new(),
             trust_parents: false,
             home_dir: std::env::home_dir(),
             trusted: None,
@@ -679,6 +711,7 @@ mod tests {
                 remote_host: None,
                 focus_handle: cx.focus_handle(),
                 project_list_scroll_handle: ScrollHandle::new(),
+                body_scroll_handle: ScrollHandle::new(),
                 trusted: None,
                 trust_path_input,
             }
@@ -700,6 +733,21 @@ mod tests {
                 }
             })
             .expect("rows are painted")
+    }
+
+    #[gpui::test]
+    async fn a_low_window_keeps_the_answers_under_the_body(cx: &mut TestAppContext) {
+        let paths = (0..3)
+            .map(|index| format!("/projects/project-{index}"))
+            .collect::<Vec<_>>();
+        let cx = open_security_modal(cx, &paths).await;
+        let height = px(360.);
+        cx.simulate_resize(size(px(600.), height));
+        cx.run_until_parked();
+
+        let body = cx.debug_bounds("security_body").expect("the body is drawn");
+        let footer = px(52.);
+        assert!(body.bottom() + footer <= height, "{body:?}");
     }
 
     #[gpui::test]
