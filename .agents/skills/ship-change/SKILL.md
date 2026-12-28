@@ -109,7 +109,7 @@ grep -caF "$(gh release view <tag> --json targetCommitish --jq .targetCommitish)
 - `cli --version` and the version in Finder prove nothing: they come from `Info.plist`, which is right even around an old program.
 - Look at the screenshots in `target/aarch64-apple-darwin/release/app-test` of the publish worktree, and compare them with what this version changed.
 - Publishing doesn't update any Mac. Give the user the install command from the end of the output, and say that Flint has to be closed first.
-- If the file is wrong, tell the user which versions are affected. Build the same commit again, check it as above, and replace the file with `gh release upload <tag> <dmg> --clobber`.
+- If the file is wrong, tell the user which versions are affected. GitHub doesn't let anyone replace the file of a published release, so raise the version and publish again.
 
 ## Report
 
