@@ -6073,7 +6073,10 @@ mod tests {
         let browse = cx
             .debug_bounds("new-worktree-browse")
             .expect("the browse button is painted");
-        assert!(location.right() <= browse.left(), "{location:?} vs {browse:?}");
+        assert!(
+            location.right() <= browse.left(),
+            "{location:?} vs {browse:?}"
+        );
         assert!(browse.right() <= px(470.), "{browse:?}");
         assert!(browse.size.width >= px(60.), "{browse:?}");
     }
