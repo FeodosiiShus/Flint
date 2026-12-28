@@ -390,8 +390,8 @@ mod tests {
         init_test(cx);
         let fs = FakeFs::new(cx.executor());
         let files = |prefix: &str| -> serde_json::Value {
-            (0..100)
-                .map(|index| (format!("{prefix}_{index:03}.txt"), json!("")))
+            (0..1024)
+                .map(|index| (format!("{prefix}_{index:04}.txt"), json!("")))
                 .collect::<serde_json::Map<_, _>>()
                 .into()
         };
@@ -413,7 +413,7 @@ mod tests {
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
         });
-        let target_index = 180;
+        let target_index = 1400;
         let (first, target) = panel.read_with(&cx, |panel, _| {
             let first = &panel.state.visible_entries[0];
             let target = panel.entry_at_index(target_index).unwrap();
@@ -428,6 +428,7 @@ mod tests {
                 },
             )
         });
+        assert_ne!(first.worktree_id, target.worktree_id);
         panel.update(&mut cx, |panel, _| panel.selection = Some(first));
         panel.update(&mut cx, |panel, cx| {
             panel

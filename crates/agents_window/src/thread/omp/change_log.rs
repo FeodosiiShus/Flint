@@ -87,7 +87,7 @@ struct Record {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Edit {
-    WholeText(String),
+    Blob(String),
     Hunks(Vec<(usize, usize, Vec<String>)>),
 }
 
@@ -215,10 +215,10 @@ impl ChangeLog {
                 .map(Cow::Borrowed),
         };
         if let Some(gap) = &record.gap {
-            before = Some(Cow::Owned(self.edited(before.as_deref(), gap).await?));
+            before = self.edited(before.as_deref(), gap).await?.map(Cow::Owned);
         }
         let after = match record.edit.as_ref().context("the change has no edit")? {
-            Some(edit) => Some(self.edited(before.as_deref(), edit).await?),
+            Some(edit) => self.edited(before.as_deref(), edit).await?,
             None => None,
         };
         Ok(ChangedText {
@@ -227,11 +227,17 @@ impl ChangeLog {
         })
     }
 
-    async fn edited(&self, text: Option<&str>, edit: &Edit) -> Result<String> {
+    async fn edited(&self, text: Option<&str>, edit: &Edit) -> Result<Option<String>> {
         match edit {
-            Edit::WholeText(text) => self.whole_text(text).await,
-            Edit::Hunks(hunks) => with_hunks(text.unwrap_or_default(), hunks)
-                .context("the edit does not fit the text before it"),
+            Edit::Blob(name) => {
+                let json = self.whole_text(name).await?;
+                let hunks: Vec<(usize, usize, Vec<String>)> =
+                    serde_json::from_str(&json).context("the change blob is not line hunks")?;
+                with_hunks(text, &hunks).context("the edit does not fit the text before it")
+            }
+            Edit::Hunks(hunks) => {
+                with_hunks(text, hunks).context("the edit does not fit the text before it")
+            }
         }
     }
 
@@ -265,10 +271,10 @@ impl ChangeLog {
     }
 }
 
-fn with_hunks(text: &str, hunks: &[(usize, usize, Vec<String>)]) -> Option<String> {
+fn with_hunks(text: Option<&str>, hunks: &[(usize, usize, Vec<String>)]) -> Option<Option<String>> {
     let lines = match text {
-        "" => Vec::new(),
-        text => text.split('\n').collect::<Vec<_>>(),
+        None => Vec::new(),
+        Some(text) => text.split('\n').collect::<Vec<_>>(),
     };
     let mut edited = Vec::with_capacity(lines.len());
     let mut position = 0;
@@ -278,7 +284,11 @@ fn with_hunks(text: &str, hunks: &[(usize, usize, Vec<String>)]) -> Option<Strin
         position = start.checked_add(*removed)?;
     }
     edited.extend(lines.get(position..)?);
-    Some(edited.join("\n"))
+    Some(if edited.is_empty() {
+        None
+    } else {
+        Some(edited.join("\n"))
+    })
 }
 
 impl AgentThread {

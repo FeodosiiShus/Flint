@@ -3762,7 +3762,11 @@ mod tests {
     }
 
     #[cfg(unix)]
-    async fn assert_opens_in(terminal: &Entity<Terminal>, directory: &Path, cx: &TestAppContext) {
+    pub(super) async fn assert_opens_in(
+        terminal: &Entity<Terminal>,
+        directory: &Path,
+        cx: &TestAppContext,
+    ) {
         let working_directory =
             || terminal.read_with(cx, |terminal, _| terminal.working_directory());
         for _ in 0..500 {
@@ -3836,53 +3840,6 @@ mod tests {
             .expect("the terminal is split");
         let split = split.read_with(cx, |view, _| view.terminal().clone());
         assert_opens_in(&split, &parent, cx).await;
-    }
-
-    #[gpui::test]
-    async fn deserialize_restores_saved_cwd_and_title(cx: &mut TestAppContext) {
-        cx.executor().allow_parking();
-        let connection = db::AppDatabase::test_new().0;
-        cx.update(|cx| cx.set_global(db::AppDatabase(connection)));
-        let (project, workspace, window_handle) = init_test_with_window(cx).await;
-        let workspace_id = WorkspaceId::from_i64(77);
-        let item_id = 123;
-        let cwd = std::env::temp_dir().canonicalize().unwrap();
-        let db = cx.update(|cx| TerminalDb::global(cx));
-        let insert_workspace = format!(
-            "INSERT INTO workspaces(workspace_id, timestamp) VALUES ({}, CURRENT_TIMESTAMP)",
-            i64::from(workspace_id)
-        );
-        db.write(move |connection| connection.exec(&insert_workspace)?())
-            .await
-            .unwrap();
-        db.save_working_directory(item_id, workspace_id, cwd.clone())
-            .await
-            .unwrap();
-        db.save_custom_title(item_id, workspace_id, Some("Saved title".into()))
-            .await
-            .unwrap();
-        let deserialize = window_handle
-            .update(cx, |multi_workspace, window, cx| {
-                let workspace = multi_workspace.workspace().clone();
-                let project = workspace.read(cx).project().clone();
-                TerminalView::deserialize(
-                    project,
-                    workspace.downgrade(),
-                    workspace_id,
-                    item_id,
-                    window,
-                    cx,
-                )
-            })
-            .unwrap();
-        let terminal_view = deserialize.await.unwrap();
-        assert_eq!(
-            cx.read(|cx| terminal_view.read(cx).custom_title().map(str::to_string)),
-            Some("Saved title".to_string())
-        );
-        let terminal = cx.read(|cx| terminal_view.read(cx).terminal().clone());
-        assert_opens_in(&terminal, &cwd, cx).await;
-        let _ = (project, workspace);
     }
 
     // Terminal rename tests

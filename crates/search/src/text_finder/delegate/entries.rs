@@ -173,9 +173,10 @@ impl Delegate {
                 || self.matches.len() < self.selected_matches.len()
                 || self.pinned_index.len() != self.selected_matches.len())
         {
+            let previously_selected_match = self.selected_match_identity();
             self.matches.extend(new_matches);
             self.prepend_selected_matches();
-            self.rebuild_entries();
+            self.rebuild_entries_with_selection(previously_selected_match);
             return;
         }
         if prepend_selected && !self.selected_matches.is_empty() {
@@ -199,15 +200,25 @@ impl Delegate {
         );
     }
 
-    pub(crate) fn rebuild_entries(&mut self) {
-        let previously_selected_match = match self.entries.get(self.selected_index) {
+    fn selected_match_identity(&self) -> Option<(ProjectPath, Range<usize>)> {
+        match self.entries.get(self.selected_index) {
             Some(Entry::Match(match_index)) => self
                 .matches
                 .get(*match_index)
                 .map(|search_match| (search_match.path.clone(), search_match.range.clone())),
             _ => None,
-        };
+        }
+    }
 
+    pub(crate) fn rebuild_entries(&mut self) {
+        let previously_selected_match = self.selected_match_identity();
+        self.rebuild_entries_with_selection(previously_selected_match);
+    }
+
+    pub(crate) fn rebuild_entries_with_selection(
+        &mut self,
+        previously_selected_match: Option<(ProjectPath, Range<usize>)>,
+    ) {
         rebuild_layout(
             &mut self.entries,
             &mut self.tail_header_index,

@@ -753,7 +753,7 @@ impl PickerDelegate for Delegate {
             self.reset_results();
             self.active_query = None;
             self.prepend_selected_matches();
-            self.rebuild_entries();
+            self.rebuild_entries_with_selection(None);
             cx.notify();
             return Task::ready(());
         };

@@ -376,7 +376,7 @@ max_lines = 2072
 
 [[rules]]
 path = "crates/editor/src/semantic_tokens.rs"
-max_lines = 2943
+max_lines = 2851
 
 [[rules]]
 path = "crates/editor/src/split.rs"
@@ -1028,7 +1028,7 @@ max_lines = 24318
 
 [[rules]]
 path = "crates/project_panel/src/project_panel.rs"
-max_lines = 8559
+max_lines = 8558
 
 [[rules]]
 path = "crates/project_panel/src/project_panel_extra_tests.rs"
@@ -1188,7 +1188,7 @@ max_lines = 1017
 
 [[rules]]
 path = "crates/terminal_view/src/terminal_view.rs"
-max_lines = 4872
+max_lines = 4829
 
 [[rules]]
 path = "crates/text/src/tests_extra.rs"

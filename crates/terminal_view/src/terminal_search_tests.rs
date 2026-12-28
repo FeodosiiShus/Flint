@@ -1,6 +1,6 @@
 use super::*;
 use gpui::{TestAppContext, VisualTestContext};
-use project::search::SearchQuery;
+use project::{Project, search::SearchQuery};
 use workspace::searchable::{SearchToken, SearchableItem as _};
 
 fn range(start_line: i32, start_col: usize, end_line: i32, end_col: usize) -> Range {
@@ -189,6 +189,56 @@ async fn replacing_output_resets_view_scrolling_hover_and_search(cx: &mut TestAp
         assert!(!view.blinking_terminal_enabled);
         assert!(terminal.read(cx).matches.is_empty());
     });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn deserialize_restores_saved_cwd_and_title(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let connection = db::AppDatabase::test_new().0;
+    cx.update(|cx| cx.set_global(db::AppDatabase(connection)));
+    let (_fake_project, workspace, window_handle) = super::tests::init_test_with_window(cx).await;
+    let project = Project::test(project::RealFs::new(None, cx.executor()), [], cx).await;
+    let tree = util::test::TempTree::new(serde_json::json!({ "terminal-cwd": {} }));
+    let cwd = tree.path().canonicalize().unwrap().join("terminal-cwd");
+    let workspace_id = WorkspaceId::from_i64(77);
+    let item_id = 123;
+    let db = cx.update(|cx| TerminalDb::global(cx));
+    let insert_workspace = format!(
+        "INSERT INTO workspaces(workspace_id, timestamp) VALUES ({}, CURRENT_TIMESTAMP)",
+        i64::from(workspace_id)
+    );
+    db.write(move |connection| connection.exec(&insert_workspace)?())
+        .await
+        .unwrap();
+    db.save_working_directory(item_id, workspace_id, cwd.clone())
+        .await
+        .unwrap();
+    db.save_custom_title(item_id, workspace_id, Some("Saved title".into()))
+        .await
+        .unwrap();
+    let deserialize_project = project.clone();
+    let deserialize = window_handle
+        .update(cx, |multi_workspace, window, cx| {
+            let workspace = multi_workspace.workspace().clone();
+            TerminalView::deserialize(
+                deserialize_project,
+                workspace.downgrade(),
+                workspace_id,
+                item_id,
+                window,
+                cx,
+            )
+        })
+        .unwrap();
+    let terminal_view = deserialize.await.unwrap();
+    assert_eq!(
+        cx.read(|cx| terminal_view.read(cx).custom_title().map(str::to_string)),
+        Some("Saved title".to_string())
+    );
+    let terminal = cx.read(|cx| terminal_view.read(cx).terminal().clone());
+    super::tests::assert_opens_in(&terminal, &cwd, cx).await;
+    let _ = (project, workspace, tree);
 }
 
 #[gpui::test]

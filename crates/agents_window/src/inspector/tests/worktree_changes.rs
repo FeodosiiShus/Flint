@@ -1,0 +1,638 @@
+use super::*;
+
+use crate::{
+    AgentsServices, AgentsWindow, NewAgentSession,
+    acp::{
+        AgentCommand, AgentLauncher,
+        tests::{FakeAgentHandle, FakeLauncher, method},
+    },
+    agents_window_handle,
+    harness::Harness,
+    open_agents_window,
+    tests::TestServices,
+    thread::StartOptions,
+    usage::{UsageEnvironment, tests::FakeCommands},
+};
+use git::status::{FileStatus, StatusCode, TrackedStatus};
+use gpui::{
+    AnyWindowHandle, Bounds, DevicePixels, EntityId, Font, FontId, FontMetrics, FontRun, GlyphId,
+    Hsla, LineLayout, NoopTextSystem, Pixels, PlatformTextSystem, RenderGlyphParams, Size,
+    TestDispatcher, TextRenderingMode, WindowHandle,
+};
+use parking_lot::Mutex;
+use project::Project;
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use workspace::{MultiWorkspace, Workspace};
+use zed_actions::git::ViewUncommittedChanges;
+
+const MAIN: &str = "/code/app";
+const WORKTREE: &str = "/code/trees/fix-login";
+const OTHER: &str = "/code/other";
+
+fn dirty_statuses() -> Vec<(&'static str, FileStatus)> {
+    vec![
+        ("modified.txt", FileStatus::worktree(StatusCode::Modified)),
+        (
+            "partial.txt",
+            FileStatus::Tracked(TrackedStatus {
+                index_status: StatusCode::Modified,
+                worktree_status: StatusCode::Modified,
+            }),
+        ),
+        ("staged.txt", FileStatus::index(StatusCode::Modified)),
+        ("new-staged.txt", FileStatus::index(StatusCode::Added)),
+        (
+            "new-draft.txt",
+            FileStatus::Tracked(TrackedStatus {
+                index_status: StatusCode::Added,
+                worktree_status: StatusCode::Modified,
+            }),
+        ),
+        ("untracked.txt", FileStatus::Untracked),
+    ]
+}
+
+fn expected_statuses() -> Vec<(String, FileStatus)> {
+    let mut statuses = dirty_statuses()
+        .into_iter()
+        .map(|(path, status)| (path.to_string(), status))
+        .collect::<Vec<_>>();
+    statuses.sort_by(|left, right| left.0.cmp(&right.0));
+    statuses
+}
+
+async fn populate_repositories(fs: &FakeFs) {
+    fs.insert_tree(
+        "/code",
+        json!({
+            "app": {
+                ".git": {},
+                "main-only.txt": "main\n",
+                "src": {"main.rs": "fn main() {}\n"},
+            },
+            "other": {
+                ".git": {},
+                "other-only.txt": "other\n",
+                "lib.rs": "pub fn other() {}\n",
+            },
+        }),
+    )
+    .await;
+    fs.insert_tree(
+        WORKTREE,
+        json!({
+            "committed.txt": "committed\n",
+            "src": {"main.rs": "fn main() {}\n"},
+            "modified.txt": "modified\n",
+            "partial.txt": "partial\n",
+            "staged.txt": "staged\n",
+            "new-staged.txt": "new staged\n",
+            "new-draft.txt": "new draft\n",
+            "untracked.txt": "untracked\n",
+        }),
+    )
+    .await;
+
+    let main_dot_git = Path::new(MAIN).join(".git");
+    fs.set_branch_name(&main_dot_git, Some("main"));
+    let main_committed = [("src/main.rs", "fn main() {}\n".to_string())];
+    fs.set_head_and_index_for_repo(&main_dot_git, &main_committed);
+    fs.set_head_for_repo(&main_dot_git, &main_committed, "first");
+    fs.set_status_for_repo(&main_dot_git, &[("main-only.txt", FileStatus::Untracked)]);
+
+    let other_dot_git = Path::new(OTHER).join(".git");
+    let other_committed = [("lib.rs", "pub fn other() {}\n".to_string())];
+    fs.set_head_and_index_for_repo(&other_dot_git, &other_committed);
+    fs.set_head_for_repo(&other_dot_git, &other_committed, "first");
+    fs.set_status_for_repo(&other_dot_git, &[("other-only.txt", FileStatus::Untracked)]);
+
+    fs.add_linked_worktree_for_repo(
+        &main_dot_git,
+        true,
+        git::repository::Worktree {
+            path: PathBuf::from(WORKTREE),
+            ref_name: Some("refs/heads/topic".into()),
+            sha: "first".into(),
+            is_main: false,
+            is_bare: false,
+        },
+    )
+    .await;
+
+    let worktree_dot_git = Path::new(WORKTREE).join(".git");
+    let worktree_committed = [
+        ("src/main.rs", "fn main() {}\n".to_string()),
+        ("committed.txt", "committed\n".to_string()),
+    ];
+    fs.set_head_and_index_for_repo(&worktree_dot_git, &worktree_committed);
+    fs.set_head_for_repo(&worktree_dot_git, &worktree_committed, "first");
+    fs.set_status_for_repo(&worktree_dot_git, &dirty_statuses());
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Captured {
+    project_id: EntityId,
+    repository: Option<PathBuf>,
+    statuses: Vec<(String, FileStatus)>,
+}
+
+fn capture_uncommitted_changes(workspace: &mut Workspace, captures: Arc<Mutex<Vec<Captured>>>) {
+    workspace.register_action(move |workspace, _: &ViewUncommittedChanges, _window, cx| {
+        let project = workspace.project().clone();
+        let project_id = project.entity_id();
+        let active_repository = project.read(cx).active_repository(cx);
+        let (repository, statuses) = match active_repository {
+            Some(repository) => {
+                let snapshot = repository.read(cx).snapshot();
+                let statuses = snapshot
+                    .statuses_by_path
+                    .iter()
+                    .map(|entry| (entry.repo_path.as_unix_str().to_string(), entry.status))
+                    .collect();
+                (
+                    Some(snapshot.work_directory_abs_path.to_path_buf()),
+                    statuses,
+                )
+            }
+            None => (None, Vec::new()),
+        };
+        captures.lock().push(Captured {
+            project_id,
+            repository,
+            statuses,
+        });
+    });
+}
+
+fn init_worktree_app(cx: &mut TestAppContext, launcher: Arc<dyn AgentLauncher>) -> Arc<AppState> {
+    cx.update(|cx| {
+        let app_state = AppState::test(cx);
+        cx.set_global(db::AppDatabase::test_new());
+        release_channel::init(semver::Version::new(0, 0, 0), cx);
+        editor::init(cx);
+        workspace::init(app_state.clone(), cx);
+        crate::init(cx);
+        AppState::set_global(app_state.clone(), cx);
+        cx.set_global(TestServices(Arc::new(move || AgentsServices {
+            commands: FakeCommands::new([]),
+            launcher: launcher.clone(),
+            usage_environment: UsageEnvironment {
+                home: PathBuf::from("/home/nobody"),
+                claude_config_dir: None,
+                codex_home: None,
+                data_home: None,
+                use_keychain: false,
+            },
+            search_path: Some(std::ffi::OsString::new()),
+            git_binary: None,
+        })));
+        app_state
+    })
+}
+
+fn worktree_launcher(editing: bool) -> Arc<dyn AgentLauncher> {
+    Arc::new(FakeLauncher::new(
+        move |message: &Value, agent: &FakeAgentHandle| {
+            let id = &message["id"];
+            match method(message) {
+                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
+                Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
+                Some("session/prompt") => {
+                    if editing {
+                        agent.update(
+                            "session-1",
+                            json!({
+                                "sessionUpdate": "tool_call",
+                                "toolCallId": "edit-1",
+                                "title": "Edit main.rs",
+                                "kind": "edit",
+                                "status": "completed",
+                                "content": [{
+                                    "type": "diff",
+                                    "path": format!("{WORKTREE}/src/main.rs"),
+                                    "oldText": "fn main() {}\n",
+                                    "newText": "fn main() {\n    run();\n}\n",
+                                }],
+                            }),
+                        );
+                    } else {
+                        agent.update(
+                            "session-1",
+                            json!({
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": "echo: read only"},
+                            }),
+                        );
+                    }
+                    agent.respond(id, json!({"stopReason": "end_turn"}));
+                }
+                _ => {}
+            }
+        },
+    ))
+}
+
+struct WorktreeSession {
+    code_window: AnyWindowHandle,
+    code_workspace: Entity<Workspace>,
+    agents: WindowHandle<AgentsWindow>,
+    captures: Arc<Mutex<Vec<Captured>>>,
+    code_project_id: EntityId,
+    cx: VisualTestContext,
+}
+
+fn draw_handle(window: AnyWindowHandle, cx: &mut TestAppContext) {
+    window
+        .update(cx, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+}
+
+async fn open_worktree_session(editing: bool, cx: &mut TestAppContext) -> WorktreeSession {
+    let app_state = init_worktree_app(cx, worktree_launcher(editing));
+    let fs = app_state.fs.as_fake();
+    populate_repositories(&fs).await;
+
+    let captures = Arc::new(Mutex::new(Vec::new()));
+    let code_project = Project::test(
+        app_state.fs.clone(),
+        [Path::new(MAIN), Path::new(WORKTREE)],
+        cx,
+    )
+    .await;
+    code_project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+    let main_worktree_id = code_project.read_with(cx, |project, cx| {
+        project
+            .visible_worktrees(cx)
+            .find_map(|worktree| {
+                let worktree = worktree.read(cx);
+                (worktree.abs_path().as_ref() == Path::new(MAIN)).then(|| worktree.id())
+            })
+            .expect("the main worktree is open")
+    });
+    code_project.update(cx, |project, cx| {
+        project.git_store().update(cx, |git_store, cx| {
+            git_store.set_active_repo_for_worktree(main_worktree_id, cx);
+        });
+    });
+    let code_window_handle =
+        cx.add_window(|window, cx| MultiWorkspace::test_new(code_project.clone(), window, cx));
+    let code_window: AnyWindowHandle = code_window_handle.into();
+    let code_workspace = code_window_handle
+        .update(cx, |multi_workspace, _, _| {
+            multi_workspace.workspace().clone()
+        })
+        .expect("the code window is open");
+
+    let other_project = Project::test(app_state.fs.clone(), [Path::new(OTHER)], cx).await;
+    other_project
+        .update(cx, |project, cx| project.git_scans_complete(cx))
+        .await;
+    let other_window_handle =
+        cx.add_window(|window, cx| MultiWorkspace::test_new(other_project, window, cx));
+    let other_window: AnyWindowHandle = other_window_handle.into();
+    let other_workspace = other_window_handle
+        .update(cx, |multi_workspace, _, _| {
+            multi_workspace.workspace().clone()
+        })
+        .expect("the other code window is open");
+
+    code_workspace.update(cx, |workspace, cx| {
+        capture_uncommitted_changes(workspace, captures.clone());
+        cx.notify();
+    });
+    other_workspace.update(cx, |workspace, cx| {
+        capture_uncommitted_changes(workspace, captures.clone());
+        cx.notify();
+    });
+    let code_project_id =
+        code_workspace.read_with(cx, |workspace, _| workspace.project().entity_id());
+
+    let observer_captures = captures.clone();
+    cx.update(|cx| {
+        cx.observe_new(move |workspace: &mut Workspace, _, _| {
+            capture_uncommitted_changes(workspace, observer_captures.clone());
+        })
+        .detach();
+    });
+
+    draw_handle(code_window, cx);
+    draw_handle(other_window, cx);
+
+    cx.update(|cx| open_agents_window(Vec::new(), Some(code_window), cx));
+    cx.run_until_parked();
+    let agents = cx.update(|cx| agents_window_handle(cx).expect("the agents window opens"));
+    let session_view = agents
+        .update(cx, |this, window, cx| {
+            let thread = this.start_thread(
+                StartOptions {
+                    harness: Harness::KiroCli,
+                    command: AgentCommand {
+                        program: PathBuf::from("kiro-cli"),
+                        arguments: vec!["acp".into()],
+                        environment: Vec::new(),
+                    },
+                    directory: PathBuf::from(WORKTREE),
+                    model: None,
+                    effort: None,
+                    mode: None,
+                    client_version: "0.0.0".into(),
+                },
+                Some("what changed?".into()),
+                cx,
+            );
+            this.add_session(
+                NewAgentSession {
+                    harness: Harness::KiroCli,
+                    project: PathBuf::from(WORKTREE),
+                    directory: PathBuf::from(WORKTREE),
+                    branch: Some("topic".into()),
+                    is_linked_worktree: true,
+                    thread,
+                },
+                window,
+                cx,
+            );
+            this.active_session()
+                .expect("the session is active")
+                .view
+                .clone()
+        })
+        .expect("the agents window is open");
+
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(4));
+        cx.run_until_parked();
+    }
+
+    let mut window_cx = VisualTestContext::from_window(agents.into(), cx);
+    window_cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    window_cx.run_until_parked();
+    session_view.update_in(&mut window_cx, |view, window, cx| {
+        view.show_panel(window, cx)
+    });
+    for _ in 0..4 {
+        window_cx.run_until_parked();
+        window_cx
+            .cx
+            .executor()
+            .advance_clock(Duration::from_millis(400));
+        window_cx.run_until_parked();
+        draw(&mut window_cx);
+    }
+
+    WorktreeSession {
+        code_window,
+        code_workspace,
+        agents,
+        captures,
+        code_project_id,
+        cx: window_cx,
+    }
+}
+
+fn session_inspector(session: &WorktreeSession) -> Entity<Inspector> {
+    session
+        .agents
+        .read_with(&session.cx, |this, cx| {
+            this.active_session()
+                .expect("the session is active")
+                .view
+                .read(cx)
+                .review_panel()
+                .expect("the review panel is open")
+                .clone()
+        })
+        .expect("the agents window is open")
+}
+
+fn session_change_paths(session: &WorktreeSession) -> Vec<PathBuf> {
+    session_inspector(session).read_with(&session.cx, |inspector, _| {
+        inspector
+            .changes
+            .iter()
+            .map(|change| change.diff.path.clone())
+            .collect()
+    })
+}
+
+fn click_uncommitted_changes(session: &mut WorktreeSession) {
+    draw(&mut session.cx);
+    let bounds = assert_bounds(&mut session.cx, "inspector-worktree-changes");
+    session
+        .cx
+        .simulate_click(bounds.center(), gpui::Modifiers::none());
+    session.cx.run_until_parked();
+    for _ in 0..12 {
+        if !session.captures.lock().is_empty() {
+            break;
+        }
+        draw_handle(session.code_window, &mut session.cx.cx);
+        draw(&mut session.cx);
+        session
+            .cx
+            .cx
+            .executor()
+            .advance_clock(Duration::from_millis(200));
+        session.cx.run_until_parked();
+    }
+    draw(&mut session.cx);
+}
+
+fn assert_worktree_changes_dispatched(session: &WorktreeSession) {
+    let captures = session.captures.lock();
+    assert_eq!(
+        captures.len(),
+        1,
+        "the button invokes ViewUncommittedChanges once: {:?}",
+        *captures
+    );
+    let captured = &captures[0];
+    assert_eq!(
+        captured.project_id, session.code_project_id,
+        "the action goes to the editor workspace with the session folder open"
+    );
+    assert_eq!(
+        captured.repository.as_deref(),
+        Some(Path::new(WORKTREE)),
+        "the linked worktree repository is active"
+    );
+    let mut statuses = captured.statuses.clone();
+    statuses.sort_by(|left, right| left.0.cmp(&right.0));
+    assert_eq!(
+        statuses,
+        expected_statuses(),
+        "the active repository sees every preexisting uncommitted file in the worktree"
+    );
+    assert_eq!(
+        session.cx.cx.update(|cx| cx.active_window()),
+        Some(session.code_window),
+        "the editor comes forward"
+    );
+    let folders = session
+        .code_workspace
+        .read_with(&session.cx, |workspace, cx| {
+            workspace
+                .visible_worktrees(cx)
+                .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+                .collect::<Vec<_>>()
+        });
+    assert!(
+        folders.contains(&PathBuf::from(WORKTREE)),
+        "the session folder is open in the editor: {folders:?}"
+    );
+}
+
+#[gpui::test]
+async fn dirty_linked_worktree_opens_uncommitted_changes_without_mixing_them_into_session_changes(
+    cx: &mut TestAppContext,
+) {
+    let mut session = open_worktree_session(false, cx).await;
+    assert!(session_change_paths(&session).is_empty());
+    draw(&mut session.cx);
+    assert_bounds(&mut session.cx, "inspector-changes-empty");
+    assert_bounds(&mut session.cx, "inspector-worktree-changes");
+
+    click_uncommitted_changes(&mut session);
+    assert_worktree_changes_dispatched(&session);
+    assert!(
+        session_change_paths(&session).is_empty(),
+        "preexisting worktree files stay out of the session's Changes list"
+    );
+}
+
+#[gpui::test]
+async fn session_changes_keep_the_uncommitted_changes_button_and_open_the_worktree_changes(
+    cx: &mut TestAppContext,
+) {
+    let mut session = open_worktree_session(true, cx).await;
+    let changed_path = PathBuf::from(format!("{WORKTREE}/src/main.rs"));
+    assert_eq!(session_change_paths(&session), [changed_path.clone()]);
+    draw(&mut session.cx);
+    assert!(!has_bounds(&mut session.cx, "inspector-changes-empty"));
+    assert_bounds(&mut session.cx, "inspector-worktree-changes");
+
+    click_uncommitted_changes(&mut session);
+    assert_worktree_changes_dispatched(&session);
+    assert_eq!(
+        session_change_paths(&session),
+        [changed_path],
+        "only the session's own change remains in Changes"
+    );
+}
+
+#[derive(Clone, Default)]
+struct RecordingTextSystem {
+    recorded: Arc<Mutex<Vec<String>>>,
+}
+
+impl PlatformTextSystem for RecordingTextSystem {
+    fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> gpui::Result<()> {
+        NoopTextSystem.add_fonts(fonts)
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        NoopTextSystem.all_font_names()
+    }
+
+    fn font_id(&self, descriptor: &Font) -> gpui::Result<FontId> {
+        NoopTextSystem.font_id(descriptor)
+    }
+
+    fn font_metrics(&self, font_id: FontId) -> FontMetrics {
+        NoopTextSystem.font_metrics(font_id)
+    }
+
+    fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> gpui::Result<Bounds<f32>> {
+        NoopTextSystem.typographic_bounds(font_id, glyph_id)
+    }
+
+    fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> gpui::Result<Size<f32>> {
+        NoopTextSystem.advance(font_id, glyph_id)
+    }
+
+    fn glyph_for_char(&self, font_id: FontId, character: char) -> Option<GlyphId> {
+        NoopTextSystem.glyph_for_char(font_id, character)
+    }
+
+    fn glyph_raster_bounds(
+        &self,
+        params: &RenderGlyphParams,
+    ) -> gpui::Result<Bounds<DevicePixels>> {
+        NoopTextSystem.glyph_raster_bounds(params)
+    }
+
+    fn rasterize_glyph(
+        &self,
+        params: &RenderGlyphParams,
+        raster_bounds: Bounds<DevicePixels>,
+    ) -> gpui::Result<(Size<DevicePixels>, Vec<u8>)> {
+        NoopTextSystem.rasterize_glyph(params, raster_bounds)
+    }
+
+    fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        self.recorded.lock().push(text.to_string());
+        NoopTextSystem.layout_line(text, font_size, runs)
+    }
+
+    fn recommended_rendering_mode(&self, font_id: FontId, font_size: Pixels) -> TextRenderingMode {
+        NoopTextSystem.recommended_rendering_mode(font_id, font_size)
+    }
+
+    fn glyph_dilation_for_color(&self, color: Hsla) -> u8 {
+        NoopTextSystem.glyph_dilation_for_color(color)
+    }
+}
+
+async fn draw_empty_changes(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    inspector.update(cx, |inspector, cx| inspector.show_changes(cx));
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+}
+
+#[test]
+fn empty_changes_title_names_the_session_and_the_button_names_uncommitted_changes() {
+    let dispatcher = TestDispatcher::new(0);
+    let text_system = RecordingTextSystem::default();
+    let recorded = text_system.recorded.clone();
+    let mut cx =
+        TestAppContext::build_with_text_system(dispatcher.clone(), None, Arc::new(text_system));
+    let executor = cx.foreground_executor().clone();
+    executor.block_test(draw_empty_changes(&mut cx));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        cx.background_executor().forbid_parking();
+        cx.quit();
+    });
+    cx.run_until_parked();
+    drop(cx);
+    dispatcher.drain_tasks();
+
+    let texts = recorded.lock().clone();
+    let joined = texts.join("\n");
+    assert!(
+        joined.contains("No changes in this session"),
+        "the empty Changes view says it is session-scoped: {joined}"
+    );
+    assert!(
+        joined.contains("Uncommitted Changes"),
+        "the empty Changes view labels the worktree action: {joined}"
+    );
+}

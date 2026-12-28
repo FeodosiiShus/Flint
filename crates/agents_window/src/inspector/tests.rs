@@ -34,7 +34,7 @@ use changed_files::{changed, changed_file};
 mod change_file_menu;
 mod disk;
 mod media;
-
+mod worktree_changes;
 fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
         AppState::test(cx);

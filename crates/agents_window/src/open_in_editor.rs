@@ -45,6 +45,65 @@ pub(crate) fn show_folder_in_editor(path: PathBuf, window: &Window, cx: &mut App
     show_existing_in_editor(path, FOLDER_IS_MISSING, window, cx);
 }
 
+pub(crate) fn show_uncommitted_changes(path: PathBuf, window: &Window, cx: &mut App) {
+    let message = format!("Could not open uncommitted changes in {}", path.display());
+    let agents_window = window.window_handle();
+    let open = open_paths(vec![path.clone()], false, cx);
+    cx.spawn(async move |cx| -> Result<()> {
+        let OpenResult {
+            window: editor_window,
+            workspace,
+            ..
+        } = open.await?;
+        let project = cx.update(|cx| workspace.read(cx).project().clone());
+        let worktree = cx.update(|cx| {
+            project
+                .read(cx)
+                .find_worktree(&path, cx)
+                .map(|(worktree, _)| worktree)
+        });
+        let project_path = cx
+            .update(|cx| project.read(cx).find_project_path(&path, cx))
+            .with_context(|| format!("Flint could not find {} in the editor", path.display()))?;
+        let repository_known = cx.update(|cx| {
+            project
+                .read(cx)
+                .git_store()
+                .read(cx)
+                .repository_and_path_for_project_path(&project_path, cx)
+                .is_some()
+        });
+        if !repository_known
+            && let Some(worktree) = worktree
+            && cx.update(|cx| worktree.read(cx).is_local())
+        {
+            worktree
+                .update(cx, |worktree, _| worktree.wait_for_snapshot(1))
+                .await?;
+        }
+        cx.update(|cx| -> Result<()> {
+            let git_store = project.read(cx).git_store().clone();
+            if git_store
+                .read(cx)
+                .repository_and_path_for_project_path(&project_path, cx)
+                .is_none()
+            {
+                bail!("{} is not in a Git repository", path.display());
+            }
+            git_store.update(cx, |git_store, cx| {
+                git_store.set_active_repo_for_path(&project_path, cx);
+            });
+            editor_window.update(cx, |_, window, cx| {
+                show_editor_window(window, agents_window, cx);
+                window.dispatch_action(Box::new(zed_actions::git::ViewUncommittedChanges), cx);
+            })?;
+            Ok(())
+        })?;
+        anyhow::Ok(())
+    })
+    .detach_and_prompt_err(&message, window, cx, |_, _, _| None);
+}
+
 /// The editor opens an empty document in the place of what is missing, and saving that would
 /// bring the file back.
 fn show_existing_in_editor(path: PathBuf, missing: &'static str, window: &Window, cx: &mut App) {

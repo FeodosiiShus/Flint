@@ -1546,6 +1546,15 @@ mod tests {
             vec![MultiBufferOffset(0)..MultiBufferOffset(1)]
         );
 
+        let (entered, release) = super::preparation::install_preparation_gate();
+        let stale_task = editor.update_in(cx, |editor, _, cx| {
+            editor.refresh_semantic_tokens(None, true, cx);
+            editor.semantic_token_state.take_update_task()
+        });
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        entered.await.expect("preparation should pause at the gate");
+
         // Get the excerpt id for the TOML excerpt and expand it down by 2 lines.
         let toml_anchor = editor.read_with(cx, |editor, cx| {
             editor
@@ -1572,13 +1581,22 @@ mod tests {
         // After expansion, the excerpt covers lines 0-2, so 'a', 'b', 'c' should all be highlighted.
         // Content is now "a = 1\nb = 2\nc = 3\n" (18 chars).
         // 'a' at offset 0, 'b' at offset 6, 'c' at offset 12.
+        let expanded_highlights = vec![
+            MultiBufferOffset(0)..MultiBufferOffset(1),
+            MultiBufferOffset(6)..MultiBufferOffset(7),
+            MultiBufferOffset(12)..MultiBufferOffset(13),
+        ];
         assert_eq!(
             extract_semantic_highlights(&editor, &cx),
-            vec![
-                MultiBufferOffset(0)..MultiBufferOffset(1),
-                MultiBufferOffset(6)..MultiBufferOffset(7),
-                MultiBufferOffset(12)..MultiBufferOffset(13),
-            ]
+            expanded_highlights
+        );
+        release.send(()).ok();
+        stale_task.await;
+        cx.run_until_parked();
+        assert_eq!(
+            extract_semantic_highlights(&editor, &cx),
+            expanded_highlights,
+            "stale preparation from the smaller excerpt must not replace expanded tokens"
         );
     }
 
@@ -2788,116 +2806,6 @@ mod tests {
             "expected 'main' chunk to have both diagnostic and semantic styling: {:?}",
             chunks
         );
-    }
-
-    #[gpui::test]
-    async fn editing_during_preparation_keeps_anchors_and_typed_letters(cx: &mut TestAppContext) {
-        use gpui::{Hsla, Rgba};
-
-        init_test(cx, |_| {});
-        update_test_language_settings(cx, &|language_settings| {
-            language_settings.languages.0.insert(
-                "Rust".into(),
-                LanguageSettingsContent {
-                    semantic_tokens: Some(SemanticTokens::Full),
-                    ..LanguageSettingsContent::default()
-                },
-            );
-        });
-        let mut cx = EditorLspTestContext::new_rust(
-            lsp::ServerCapabilities {
-                semantic_tokens_provider: Some(
-                    lsp::SemanticTokensServerCapabilities::SemanticTokensOptions(
-                        lsp::SemanticTokensOptions {
-                            legend: lsp::SemanticTokensLegend {
-                                token_types: vec!["function".into()],
-                                token_modifiers: Vec::new(),
-                            },
-                            full: Some(lsp::SemanticTokensFullOptions::Delta { delta: None }),
-                            ..lsp::SemanticTokensOptions::default()
-                        },
-                    ),
-                ),
-                ..lsp::ServerCapabilities::default()
-            },
-            cx,
-        )
-        .await;
-        let red = Rgba {
-            r: 1.0,
-            g: 0.0,
-            b: 0.0,
-            a: 1.0,
-        };
-        cx.update(|_, cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings.global_lsp_settings = Some(GlobalLspSettingsContent {
-                        semantic_token_rules: Some(SemanticTokenRules {
-                            rules: vec![SemanticTokenRule {
-                                token_type: Some("function".to_string()),
-                                foreground_color: Some(red),
-                                ..SemanticTokenRule::default()
-                            }],
-                        }),
-                        ..GlobalLspSettingsContent::default()
-                    });
-                });
-            });
-        });
-        let mut full_request = cx
-            .set_request_handler::<lsp::request::SemanticTokensFullRequest, _, _>(
-                |_, _, _| async move {
-                    Ok(Some(lsp::SemanticTokensResult::Tokens(
-                        lsp::SemanticTokens {
-                            data: vec![0, 3, 4, 0, 0],
-                            result_id: None,
-                        },
-                    )))
-                },
-            );
-        cx.set_state("ˇfn main() {}");
-        assert!(full_request.next().await.is_some());
-        cx.executor().advance_clock(Duration::from_millis(200));
-        cx.run_until_parked();
-        assert_eq!(
-            extract_semantic_highlights(&cx.editor, &cx),
-            vec![MultiBufferOffset(3)..MultiBufferOffset(7)]
-        );
-
-        let (entered, release) = super::preparation::install_preparation_gate();
-        cx.set_state("ˇfn main() { }");
-        let stale_task =
-            cx.update_editor(|editor, _, _| editor.semantic_token_state.take_update_task());
-        cx.executor().advance_clock(Duration::from_millis(200));
-        cx.run_until_parked();
-        entered.await.expect("preparation should pause at the gate");
-
-        cx.set_state("ˇfn mainx() { }");
-        release.send(()).ok();
-        stale_task.await;
-
-        assert_eq!(
-            extract_semantic_highlights(&cx.editor, &cx),
-            vec![MultiBufferOffset(3)..MultiBufferOffset(7)]
-        );
-        let editor = cx.editor.clone();
-        let styles = extract_painted_semantic_styles(&editor, &mut cx.cx.cx);
-        let red: Hsla = red.into();
-        for (offset, style) in styles.iter().enumerate().take(8).skip(3) {
-            assert_eq!(
-                style.and_then(|style| style.color),
-                Some(red),
-                "typed letter at offset {offset} should keep the token color"
-            );
-        }
-        assert_ne!(
-            styles[2].and_then(|style| style.color),
-            Some(red),
-            "a space before the word must not take the token color"
-        );
-        cx.executor().advance_clock(Duration::from_millis(200));
-        cx.run_until_parked();
     }
 
     pub(super) fn extract_painted_semantic_styles(
