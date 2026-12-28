@@ -8,6 +8,7 @@ pub(super) const ADDITIONAL_GAP: Pixels = px(8.);
 pub(super) const TEXT_HORIZONTAL_PADDING: Pixels = px(16.);
 pub(super) const TEXT_LEFT_PADDING: Pixels = px(8.);
 pub(super) const MINIMUM_COLUMN_WIDTH: Pixels = px(15.);
+const SUBJECT_MINIMUM_WIDTH: Pixels = px(160.);
 pub(super) const BORDER_THICKNESS: Pixels = px(3.);
 pub(super) const HASH_WIDTH_SAMPLE: &str = "eeeeeeee";
 const FIRST_DATA_COLUMN_INDEX: usize = 1;
@@ -86,7 +87,7 @@ pub(super) fn layout_columns(
     table_width: Pixels,
     mut width_of: impl FnMut(usize, LogColumn) -> Pixels,
 ) -> Vec<ColumnBounds> {
-    let widths: Vec<Option<Pixels>> = columns
+    let mut widths: Vec<Option<Pixels>> = columns
         .iter()
         .enumerate()
         .map(|(index, column)| match column {
@@ -99,7 +100,17 @@ pub(super) fn layout_columns(
         .iter()
         .flatten()
         .fold(Pixels::ZERO, |total, width| total + *width);
-    let commit_width = (table_width - fixed_width).max(MINIMUM_COLUMN_WIDTH);
+    // In a narrow table the other columns give way, so that the subject can still be read.
+    let subject_room = SUBJECT_MINIMUM_WIDTH.min(table_width * 0.5);
+    let mut commit_width = table_width - fixed_width;
+    if commit_width < subject_room && fixed_width > Pixels::ZERO {
+        let scale = f32::from(table_width - subject_room) / f32::from(fixed_width);
+        for width in widths.iter_mut().flatten() {
+            *width = *width * scale;
+        }
+        commit_width = subject_room;
+    }
+    let commit_width = commit_width.max(MINIMUM_COLUMN_WIDTH);
     let mut left = Pixels::ZERO;
     columns
         .iter()
@@ -313,4 +324,13 @@ mod tests {
             vec![(LogColumn::Date, 120.)]
         );
     }
+
+    #[test]
+    fn a_narrow_table_keeps_room_for_the_subject() {
+        let columns = [LogColumn::Commit, LogColumn::Author, LogColumn::Date];
+        let bounds = layout_columns(&columns, px(200.), |_, _| px(120.));
+        let widths: Vec<Pixels> = bounds.iter().map(|column| column.width).collect();
+        assert_eq!(widths, [px(100.), px(50.), px(50.)]);
+    }
 }
+
