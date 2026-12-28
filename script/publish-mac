@@ -9,6 +9,9 @@ fail() {
   exit 1
 }
 
+unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR RUSTC
+unset CARGO_UNSTABLE_FEATURE_UNIFICATION CARGO_RESOLVER_FEATURE_UNIFICATION
+
 build_only=false
 if [[ $# -eq 1 && "$1" == "--build-only" ]]; then
   build_only=true
@@ -88,6 +91,8 @@ else
   CARGO_PROFILE_RELEASE_DEBUG=none CARGO_INCREMENTAL=0 \
     CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="--remap-path-prefix=${HOME}=/build" \
     script/bundle-mac -s
+  program="${release_directory}/dmg/Flint.app/Contents/MacOS/flint"
+  grep -qaF "${commit}" "${program}" || fail "the app was not built from ${commit}, not publishing it: ${program}"
   files_with_home_path="$(grep -rlaF "${HOME}" "${release_directory}/dmg" || true)"
   [[ -z "${files_with_home_path}" ]] || fail "the app contains the path of your home directory, not publishing it: ${files_with_home_path}"
   script/test-mac-app "${dmg}"
