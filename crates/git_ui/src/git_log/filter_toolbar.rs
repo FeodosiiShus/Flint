@@ -2001,18 +2001,20 @@ impl Render for LogFilterToolbar {
             .items_center()
             .child(text_field)
             .child(
+                // The filters and the buttons scroll together, so that a narrow pane loses none.
                 h_flex()
                     .id("git-log-filter-chips")
                     .debug_selector(|| "git-log-filter-chips".into())
+                    .flex_1()
                     // Never narrower than this, or there is nothing left to scroll in.
                     .min_w(px(64.))
                     .overflow_x_scroll()
                     .items_center()
-                    .gap(px(2.))
-                    .children(chips),
+                    .gap(px(8.))
+                    .child(h_flex().items_center().gap(px(2.)).children(chips))
+                    .child(div().flex_1().min_w_0())
+                    .child(div().flex_none().child(right_corner)),
             )
-            .child(div().flex_1().min_w_0())
-            .child(right_corner)
             .children(popup)
     }
 }

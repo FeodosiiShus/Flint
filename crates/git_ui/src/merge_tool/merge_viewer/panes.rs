@@ -6,7 +6,7 @@ use gpui::{
     Stateful, Window, point, px,
 };
 use merge_diff::{Side, ThreeSide};
-use ui::{Balloon, Banner, Button, ButtonStyle, Tooltip, prelude::*, strong_text};
+use ui::{Balloon, Banner, ButtonLink, Tooltip, prelude::*, strong_text};
 use util::ResultExt as _;
 
 use super::{
@@ -76,13 +76,6 @@ fn icon_namespace(side: ThreeSide) -> &'static str {
         ThreeSide::Base => "merge-gutter-icon-result",
         ThreeSide::Right => "merge-gutter-icon-right",
     }
-}
-
-// Not a `ButtonLink`: here it takes no width of its own and ends up outside its row.
-fn link_button(id: impl Into<gpui::ElementId>, label: &'static str) -> Button {
-    Button::new(id, label)
-        .style(ButtonStyle::Ghost)
-        .color(Color::Accent)
 }
 
 impl MergeViewer {
@@ -247,10 +240,11 @@ impl MergeViewer {
                         .debug_selector(move || format!("merge-title-show-details-{index}"))
                         .ml_auto()
                         .flex_none()
-                        .child(
-                            link_button(("merge-title-show-details", index), SHOW_DETAILS_LABEL)
-                                .on_click(move |_, window, cx| show_details(window, cx)),
-                        ),
+                        .child(ButtonLink::action(
+                            ("merge-title-show-details", index),
+                            SHOW_DETAILS_LABEL,
+                            move |_, window, cx| show_details(window, cx),
+                        )),
                 )
             });
         h_flex()
@@ -414,9 +408,12 @@ impl MergeViewer {
 
     fn render_notification(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let notification = self.visible_notification()?;
-        let action = link_button("merge-notification-hide", HIDE_NOTIFICATION_LABEL)
-            .on_click(cx.listener(|viewer, _, _, cx| viewer.hide_notification(cx)))
-            .tooltip(Tooltip::text(HIDE_NOTIFICATION_TOOLTIP));
+        let action = ButtonLink::action(
+            "merge-notification-hide",
+            HIDE_NOTIFICATION_LABEL,
+            cx.listener(|viewer, _, _, cx| viewer.hide_notification(cx)),
+        )
+        .tooltip(Tooltip::text(HIDE_NOTIFICATION_TOOLTIP));
         Some(self.render_banner_place(notification.severity(), notification.text(), action))
     }
 
@@ -424,8 +421,11 @@ impl MergeViewer {
         if !self.conflict_invalid {
             return None;
         }
-        let action = link_button("merge-notification-abort-resolve", ABORT_RESOLVE_LABEL)
-            .on_click(cx.listener(|viewer, _, _, cx| viewer.abort_resolve(cx)));
+        let action = ButtonLink::action(
+            "merge-notification-abort-resolve",
+            ABORT_RESOLVE_LABEL,
+            cx.listener(|viewer, _, _, cx| viewer.abort_resolve(cx)),
+        );
         Some(self.render_banner_place(invalid_conflict_severity(), CONFLICT_INVALID_TEXT, action))
     }
 

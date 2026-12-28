@@ -9,7 +9,7 @@ use project::{
     Project, ProjectPath,
     git_store::{GitStoreEvent, Repository},
 };
-use ui::{Banner, Button, ButtonStyle, prelude::*};
+use ui::{Banner, ButtonLink, prelude::*};
 use workspace::{
     ItemHandle, Pane, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, Workspace,
 };
@@ -247,14 +247,14 @@ impl ConflictBanner {
     }
 
     fn render_link(&self, link: BannerLink, cx: &mut Context<Self>) -> AnyElement {
-        // Not a `ButtonLink`: it takes no width in the toolbar and ends up beside the banner.
-        Button::new(link.element_id(), link.label())
-            .style(ButtonStyle::Ghost)
-            .color(Color::Accent)
-            .on_click(cx.listener(move |banner, _, window, cx| {
+        ButtonLink::action(
+            link.element_id(),
+            link.label(),
+            cx.listener(move |banner, _, window, cx| {
                 banner.activate(link, window, cx);
-            }))
-            .into_any_element()
+            }),
+        )
+        .into_any_element()
     }
 }
 

@@ -93,10 +93,12 @@ async fn a_narrow_log_tab_keeps_the_commits_and_splitters_inside_it(cx: &mut Tes
         .cx
         .debug_bounds("git-log-tab")
         .expect("the log tab is rendered");
-    let branches_splitter = scenario.center_of("git-log-branches-splitter-zone").await;
     assert!(
-        branches_splitter.x > root.left() && branches_splitter.x < root.right(),
-        "the branches splitter stays inside the tab: {branches_splitter:?} in {root:?}"
+        scenario
+            .cx
+            .debug_bounds("git-log-branches-splitter-zone")
+            .is_none(),
+        "the branch tree yields to the commits in a narrow tab"
     );
     let changes_splitter = scenario.center_of("git-log-changes-splitter-zone").await;
     assert!(
@@ -117,5 +119,54 @@ async fn a_narrow_log_tab_keeps_the_commits_and_splitters_inside_it(cx: &mut Tes
     assert!(
         row.left() >= root.left() && row.right() <= root.right(),
         "the commit row stays inside the tab: {row:?} in {root:?}"
+    );
+
+    for expected in [true, false] {
+        let selector = if expected {
+            "git-log-branches-expand"
+        } else {
+            "git-log-branches-splitter-zone"
+        };
+        let button = scenario.center_of(selector).await;
+        if expected {
+            scenario.cx.simulate_click(button, gpui::Modifiers::none());
+        } else {
+            scenario.tab.update(&mut scenario.cx, |tab, cx| {
+                tab.branches_pane
+                    .update(cx, |pane, cx| pane.hide_for_test(cx));
+            });
+        }
+        for _ in 0..2 {
+            scenario.cx.run_until_parked();
+            scenario.cx.update(|window, _| window.refresh());
+        }
+        scenario.cx.run_until_parked();
+        assert_eq!(
+            scenario
+                .cx
+                .debug_bounds("git-log-branches-splitter-zone")
+                .is_some(),
+            expected,
+            "the user opens and closes the tree of a narrow log"
+        );
+        let subjects = scenario
+            .cx
+            .debug_bounds_with_prefix("COMMIT_ROW-")
+            .into_iter()
+            .all(|(_, row)| row.size.width >= px(96.));
+        assert!(subjects, "the commits stay readable");
+    }
+
+    scenario.cx.simulate_resize(gpui::size(px(1200.), px(600.)));
+    scenario.cx.update(|window, _| window.refresh());
+    scenario.cx.run_until_parked();
+    scenario.cx.update(|window, _| window.refresh());
+    scenario.cx.run_until_parked();
+    assert!(
+        scenario
+            .cx
+            .debug_bounds("git-log-branches-splitter-zone")
+            .is_some(),
+        "the branch tree comes back with the room"
     );
 }

@@ -96,6 +96,10 @@ pub(crate) struct BranchesPane {
     search_input: Entity<InputField>,
     scroll_handle: UniformListScrollHandle,
     expanded: bool,
+    /// The log is too narrow for the tree; what the user chose is kept for when it fits.
+    squeezed: bool,
+    /// The user opened the tree although the log is narrow.
+    shown_while_squeezed: bool,
     single_click: BranchesSingleClickAction,
     toolbar_height: Pixels,
     data: PaneData,
@@ -157,6 +161,8 @@ impl BranchesPane {
             search_input,
             scroll_handle: UniformListScrollHandle::new(),
             expanded,
+            squeezed: false,
+            shown_while_squeezed: false,
             single_click,
             toolbar_height: DEFAULT_TOOLBAR_HEIGHT,
             data: PaneData::default(),
@@ -258,11 +264,29 @@ impl BranchesPane {
 
     pub(crate) fn set_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
         self.expanded = expanded;
+        self.shown_while_squeezed = expanded && self.squeezed;
         cx.notify();
     }
 
     pub(crate) fn is_expanded(&self) -> bool {
-        self.expanded
+        if self.squeezed {
+            self.shown_while_squeezed
+        } else {
+            self.expanded
+        }
+    }
+
+    /// Whether the narrow log keeps the tree closed.
+    pub(crate) fn is_squeezed(&self) -> bool {
+        self.squeezed && !self.shown_while_squeezed
+    }
+
+    pub(crate) fn set_squeezed(&mut self, squeezed: bool, cx: &mut Context<Self>) {
+        if self.squeezed != squeezed {
+            self.squeezed = squeezed;
+            self.shown_while_squeezed = false;
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_single_click_action(
@@ -285,12 +309,28 @@ impl BranchesPane {
     }
 
     fn hide_branches(&mut self, cx: &mut Context<Self>) {
+        if self.squeezed {
+            // What the user chose for a wide log stays.
+            self.shown_while_squeezed = false;
+            cx.notify();
+            return;
+        }
         self.expanded = false;
         cx.emit(BranchesPaneEvent::ExpandedChanged(false));
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(super) fn hide_for_test(&mut self, cx: &mut Context<Self>) {
+        self.hide_branches(cx);
+    }
+
     fn expand_from_stripe(&mut self, cx: &mut Context<Self>) {
+        if self.squeezed {
+            self.shown_while_squeezed = true;
+            cx.notify();
+            return;
+        }
         self.expanded = true;
         cx.emit(BranchesPaneEvent::ExpandedChanged(true));
         cx.notify();
@@ -618,7 +658,7 @@ impl BranchesPane {
     }
 
     fn selection_changed(&mut self, cx: &mut Context<Self>) {
-        if !self.expanded {
+        if !self.is_expanded() {
             return;
         }
         match self.single_click {
@@ -1301,6 +1341,7 @@ impl BranchesPane {
                     .flex_none()
                     .justify_center()
                     .items_center()
+                    .debug_selector(|| "git-log-branches-expand".into())
                     .child(
                         IconButton::new("git-log-branches-expand", IconName::ArrowExpand)
                             .shape(IconButtonShape::Square)
@@ -2017,7 +2058,7 @@ impl Drop for BranchesPane {
 
 impl Render for BranchesPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.expanded {
+        if !self.is_expanded() {
             return self.render_stripe(cx);
         }
         h_flex()

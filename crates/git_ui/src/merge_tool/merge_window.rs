@@ -16,7 +16,7 @@ use project::git_store::{GitStore, GitStoreEvent};
 use ui::{CloseButton, CloseButtonSize, IslandMetrics, prelude::*, strong_text};
 use util::ResultExt as _;
 
-pub(crate) use self::finish::MergeResult;
+pub(crate) use self::{confirmation::AnswerFocus, finish::MergeResult};
 use self::{
     confirmation::render_confirmation,
     finish::{
@@ -186,6 +186,7 @@ struct ActiveConfirmation {
     text: finish::ConfirmationText,
     pending: PendingFinish,
     focus_handle: FocusHandle,
+    answers: AnswerFocus,
 }
 
 pub(crate) struct MergeWindow {
@@ -365,6 +366,7 @@ impl MergeWindow {
             text: confirmation_text(pending, self.iterative),
             pending,
             focus_handle,
+            answers: AnswerFocus::new(cx),
         });
         cx.notify();
     }
@@ -378,8 +380,24 @@ impl MergeWindow {
         cx.notify();
     }
 
-    /// Enter never throws work away: on a red question it keeps the merge.
+    fn move_answer_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(confirmation) = self.confirmation.as_ref() {
+            confirmation.answers.move_focus(forward, window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Enter presses the answer that has the focus. Without one it never throws work away: on a
+    /// red question it keeps the merge.
     fn press_default_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(confirmation) = self.confirmation.as_ref() {
+            if confirmation.answers.yes.is_focused(window) {
+                return self.accept_confirmation(window, cx);
+            }
+            if confirmation.answers.no.is_focused(window) {
+                return self.dismiss_confirmation(window, cx);
+            }
+        }
         match self
             .confirmation
             .as_ref()
@@ -595,6 +613,7 @@ impl Render for MergeWindow {
             render_confirmation(
                 &confirmation.text,
                 &confirmation.focus_handle,
+                &confirmation.answers,
                 yes_style,
                 move |window, cx| {
                     weak_window
@@ -612,6 +631,16 @@ impl Render for MergeWindow {
                 },
             )
             .on_action(confirm_listener)
+            .on_action(
+                cx.listener(|merge_window, _: &menu::SelectNext, window, cx| {
+                    merge_window.move_answer_focus(true, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|merge_window, _: &menu::SelectPrevious, window, cx| {
+                    merge_window.move_answer_focus(false, window, cx);
+                }),
+            )
             .on_action(dismiss_listener)
         });
         let island_radius = IslandMetrics::current(cx).corner_radius;

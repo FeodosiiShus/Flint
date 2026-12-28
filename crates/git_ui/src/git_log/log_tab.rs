@@ -4,6 +4,7 @@
 )]
 mod cached_views;
 mod filters;
+mod narrow;
 mod persistence;
 mod splitter;
 #[cfg(test)]
@@ -845,7 +846,7 @@ impl GitLogTab {
         let changes_splitter = Splitter {
             kind: SplitterKind::Changes,
             size: SplitterKind::Changes.size(&self.app_properties),
-            first_minimum: COMMITS_MINIMUM_SIZE,
+            first_minimum: self.commits_minimum(cx),
             second_minimum: changes_side_minimum,
         };
         self.render_splitter(changes_splitter, table_side, changes_side, cx)
@@ -965,7 +966,9 @@ impl Render for GitLogTab {
                 .child(div().flex_1().min_w_0().h_full().child(main_frame))
                 .into_any_element()
         };
-        root.on_action(cx.listener(Self::focus_text_filter))
+        root.relative()
+            .child(self.watch_width(cx))
+            .on_action(cx.listener(Self::focus_text_filter))
             .on_action(cx.listener(Self::toggle_details))
             .on_action(cx.listener(Self::refresh))
             .on_action(cx.listener(Self::go_to_hash_or_ref))
