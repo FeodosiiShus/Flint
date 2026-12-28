@@ -182,7 +182,9 @@ impl Inspector {
                 .px(px(8.))
                 .bg(cx.theme().colors().editor_background)
                 .keep_glass_fill()
-                .child(Self::with_path_menu(&path, false, header, cx))
+                // The row under it has the same menu, which would answer the click as well.
+                .block_mouse_except_scroll()
+                .child(Self::with_menu_id("sticky-menu", &path, false, header, cx))
                 .into_any_element(),
         )
     }

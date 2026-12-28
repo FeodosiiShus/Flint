@@ -581,6 +581,7 @@ impl Render for SmartOperationDialog {
                             .child(
                                 v_flex()
                                     .w_full()
+                                    .max_h(px(204.))
                                     .debug_selector(|| "smart-operation-files".into())
                                     .rounded(GLASS_RADIUS_MEDIUM)
                                     .bg(flat_card_fill(cx))

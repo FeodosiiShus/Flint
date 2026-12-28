@@ -3601,8 +3601,12 @@ impl Render for GitGraph {
                 &self.column_widths.read(cx).widths_to_render(),
                 Some(&column_filter),
             );
-            let header_context = TableRenderContext::for_column_widths(Some(header_widths), true)
-                .with_column_filter(Some(column_filter));
+            let mut header_context =
+                TableRenderContext::for_column_widths(Some(header_widths), true)
+                    .with_column_filter(Some(column_filter));
+            // The rows size each column as a fraction of the whole width. Sharing what is left
+            // beside the cell paddings would shift the headings off their cells.
+            header_context.share_fraction_widths = false;
 
             let [
                 graph_fraction,

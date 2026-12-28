@@ -31,6 +31,22 @@ impl ElicitationCard {
             })
     }
 
+    pub(super) fn focus_option(
+        &self,
+        field_index: usize,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let option = self
+            .option_focuses
+            .get(field_index)
+            .and_then(|options| options.iter().find(|option| option.value == value));
+        if let Some(option) = option {
+            window.focus(&option.handle, cx);
+        }
+    }
+
     fn focus_targets(&self, cx: &App) -> Vec<FocusHandle> {
         let mut targets = Vec::new();
         for field_index in 0..self.elicitation.fields().len() {
