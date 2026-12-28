@@ -1,0 +1,4 @@
+ruleDirs:
+  - tooling/fast-lints/ast-grep/rules
+testConfigs:
+  - testDir: tooling/fast-lints/ast-grep/tests

@@ -25,6 +25,8 @@ The checks before a worktree with submodules is deleted, in `crates/agents_windo
 
 The search of conversations in the Agents window history, in `crates/agents_window/src/history/text_search.rs`, takes from `src/main/ai-vault-search/query/session-search-engine.ts` of [Orca](https://github.com/stablyai/orca), commit `74da4904`, the idea of ranking sessions found by name apart from those found by text, with one excerpt for each. MIT, Copyright (c) 2026 Lovecast Inc.
 
+The fast Rust structural checks in `tooling/fast-lints` follow the function-line and nesting checks in [rust-clippy](https://github.com/rust-lang/rust-clippy/tree/rust-1.101.0/clippy_lints/src), tag `rust-1.101.0`, licensed under Apache-2.0 or MIT, Copyright (c) The Rust Project Contributors.
+
 The rest of this page lists what comes from [JetBrains/intellij-community](https://github.com/JetBrains/intellij-community), licensed under Apache-2.0. JetBrains and IntelliJ names and logos are trademarks of JetBrains s.r.o.
 
 Which files of an answer are shown as cards, by their extension, in `crates/agents_window/src/thread/agent_file.rs` and `crates/agents_window/src/thread_view/file_cards.rs`, follows the idea of `packages/shared/src/mediaPreview.ts` of [T3 Code](https://github.com/pingdotgg/t3code), commit `142829be`. No code was copied. MIT, Copyright (c) 2026 T3 Tools Inc.

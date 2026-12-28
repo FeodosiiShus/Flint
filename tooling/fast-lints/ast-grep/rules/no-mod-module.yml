@@ -1,0 +1,14 @@
+id: no-mod-module
+language: Rust
+severity: error
+message: "Move this module out of mod.rs into a named file; mod.rs files are not allowed."
+files:
+  - "**/mod.rs"
+ignores:
+  - "**/tests/**"
+rule:
+  kind: source_file
+  not:
+    has:
+      kind: inner_attribute_item
+      regex: "clippy::mod_module_files"

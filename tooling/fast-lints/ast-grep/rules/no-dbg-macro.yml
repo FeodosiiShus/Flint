@@ -1,0 +1,9 @@
+id: no-dbg-macro
+language: Rust
+severity: error
+message: "Remove dbg!; workspace lints deny dbg_macro."
+rule:
+  kind: macro_invocation
+  has:
+    field: macro
+    regex: "^(?:std::|core::)?dbg$"

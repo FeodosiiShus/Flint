@@ -97,7 +97,26 @@ A file that was longer before the limit has a rule of its own in [`loq.toml`](..
 
 Crates that keep a rule everywhere forbid breaking it at the top of their main file, so no attribute can switch it off there. In the other crates a new `#[expect]` still works. It isn't allowed, and a reviewer has to look for it.
 
-Claude Code, Codex and omp run [`script/lint-changed`](../script/lint-changed) by themselves, on the crates that the branch changes: Clippy at the end of a turn, Clippy and the check for long files (which needs `pipx`) before `git push`. A linter that isn't installed or needs more than two minutes, because nothing is built yet, is left to the pull request, and a note says so. Codex asks once whether you trust the hooks of the project: open `/hooks` and allow them.
+Claude Code, Codex and omp run fast Rust checks before finishing a coding task and send problems back to the agent to fix. The checks build nothing and change no source files. A missing tool or a failed check is reported rather than treated as success. Install the tools first:
+
+| Tool                                                     | Install                                      |
+| -------------------------------------------------------- | -------------------------------------------- |
+| [rustfmt](https://github.com/rust-lang/rustfmt)          | `rustup component add rustfmt`               |
+| [ast-grep](https://ast-grep.github.io/guide/quick-start) | `brew install ast-grep`                      |
+| [loq](https://github.com/jakekaplan/loq)                 | `cargo install --locked loq --version 0.2.0` |
+| [Bun](https://bun.sh/docs/installation)                  | `brew install oven-sh/bun/bun`               |
+
+The hook checks formatting, the limits for files, functions and nested blocks, `mod.rs` files, the `dbg` and `todo` macros, `.unwrap()` outside tests, and calls that [`clippy.toml`](../clippy.toml) disallows when they are written with their full path. The limits for functions and nested blocks, `.unwrap()` and the disallowed calls are reported only where they touch lines that the branch changed, so older code doesn't block you. The hook reads the source only, so it can't see types or what macros expand to, and Clippy still runs the same rules for pull requests.
+
+Claude Code and local Codex sessions check both the main agent and coding subagents. Claude Code also checks before a subagent hands back its report. Codex asks whether you trust the project hooks: open `/hooks` and allow them again after their definition changes. Local command hooks do not cover Codex Cloud.
+
+The check covers changed and new Rust files on the branch, compared with `origin/main` when available. In a shared working tree this includes other agents' unfinished files; use separate worktrees when agents need independent checks.
+
+In omp 19.8.15, the main agent is checked before finishing, and a subagent is checked before submitting through `yield`. Subagents that return plain text have no blocking completion hook in that version; the main agent still checks the combined changes before handing the task back to you.
+
+The checks are in `tooling/fast-lints`. To run them by hand, use `bun tooling/fast-lints/bin/check.js`; [its instructions](../tooling/fast-lints/AGENTS.md) say how to test them and the hooks.
+
+Before `git push`, [`script/lint-changed`](../script/lint-changed) still runs Clippy and the check for long files, which needs `pipx`. These slower checks and Dylint remain separate from the fast completion hook.
 
 Pull requests check every file on Ubuntu, also the code that is only compiled on macOS: the job "Clippy for macOS" runs [`script/clippy-for-macos`](../script/clippy-for-macos), which compiles the C libraries for a Mac with [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild). It links nothing and doesn't compile the Metal shaders. Dylint only sees the code that is compiled on Linux. On a Mac, `bash script/clippy` runs Clippy.
 
