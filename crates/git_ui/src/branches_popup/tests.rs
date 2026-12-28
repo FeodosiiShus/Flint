@@ -977,8 +977,8 @@ async fn multiple_repositories_add_repository_rows_and_switching_changes_the_tre
         cx: visual_cx,
     };
 
-    fixture.cx.update(|window, _| window.refresh());
-    fixture.cx.run_until_parked();
+    fixture.open_in_modal_layer();
+    draw_window(&mut fixture);
     assert_eq!(
         fixture
             .cx
