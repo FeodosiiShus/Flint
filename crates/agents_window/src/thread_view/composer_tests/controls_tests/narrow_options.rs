@@ -37,3 +37,45 @@ async fn a_narrow_composer_cuts_the_model_name_before_the_short_options(cx: &mut
         assert!(option.right() <= composer.right(), "{selector}: {option:?}");
     }
 }
+
+fn assert_tabs_and_body_in_window(cx: &mut VisualTestContext, tabs: &str, body: &str) {
+    for width in [560., 720., 1512.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        settle_motion(cx);
+        draw(cx);
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let mut parts = cx.debug_bounds_with_prefix(tabs);
+        assert!(parts.len() > 1, "the tabs are shown at {width}: {parts:?}");
+        parts.sort_by(|one, other| f32::from(one.1.left()).total_cmp(&f32::from(other.1.left())));
+        for pair in parts.windows(2) {
+            assert!(
+                pair[0].1.right() <= pair[1].1.left(),
+                "tabs lie over each other at {width}: {pair:?}"
+            );
+        }
+        let body = assert_bounds(cx, body);
+        for bounds in parts.iter().map(|(_, bounds)| *bounds).chain([body]) {
+            assert!(
+                bounds.left() >= px(0.) && bounds.right() <= viewport.width,
+                "cut off at {width}: {bounds:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+async fn omps_panel_stays_whole_in_every_window_width(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, _cli, _view, cx) = open_omp(&app_state, cx);
+    press_composer_menu(cx, "Model roles");
+    assert_tabs_and_body_in_window(cx, "omp-tab-", "omp-panel-body");
+}
+
+#[gpui::test]
+async fn kiros_panel_stays_whole_in_every_window_width(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = kiro();
+    let (_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    press_composer_menu(cx, "Context");
+    assert_tabs_and_body_in_window(cx, "kiro-tab-", "kiro-panel-body");
+}
