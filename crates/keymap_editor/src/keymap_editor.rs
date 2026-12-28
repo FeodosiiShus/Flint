@@ -2084,6 +2084,7 @@ impl Render for KeymapEditor {
                     .overflow_hidden()
                     .child(
                         Table::new(COLS)
+                    .hide_row_hover()
                     .interactable(&self.table_interaction_state)
                     .empty_table_callback({
                         let this = cx.entity();
@@ -2276,6 +2277,7 @@ impl Render for KeymapEditor {
                                 conflict.is_user_keybind_conflict()
                             });
                             let selected_fill = window_fills(cx).open;
+                            let hover_fill = window_fills(cx).hover;
                             let conflict_fill = danger_color(cx).opacity(BANNER_FILL_OPACITY);
                             let focus_ring = (is_selected
                                 && this.focus_handle.is_focused(window)
@@ -2359,9 +2361,14 @@ impl Render for KeymapEditor {
                                         .when(is_unbound_by_unbind, |row| {
                                             row.tooltip(Tooltip::text("This action is unbound"))
                                         })
-                                        .when(is_selected, |row| {
-                                            row.bg(selected_fill)
-                                                .hover(|style| style.bg(selected_fill))
+                                        .h(ui::LIST_ROW_HEIGHT)
+                                        .rounded(SELECTED_ROW_RADIUS)
+                                        .map(|row| {
+                                            if is_selected {
+                                                row.bg(selected_fill)
+                                            } else {
+                                                row.hover(|style| style.bg(hover_fill))
+                                            }
                                         })
                                         .when_some(focus_ring, |row, ring| {
                                             row.shadow(vec![ring])
@@ -4005,6 +4012,29 @@ mod tests {
             });
             assert_eq!(keystrokes, vec!["ctrl-k".to_string()]);
         });
+    }
+
+    #[gpui::test]
+    async fn selecting_a_row_with_the_keyboard_draws_it(cx: &mut TestAppContext) {
+        let keymap_content = r#"[{"bindings": {"alt-cmd-shift-c": "zed::OpenKeymap"}}]"#;
+        let (_fs, keymap_editor, mut cx) = setup_keymap_editor(cx, keymap_content).await;
+
+        cx.update(|window, _| window.activate_window());
+        let workspace = keymap_editor.read_with(&cx, |editor, _| editor.workspace.clone());
+        workspace
+            .update_in(&mut cx, |workspace, window, cx| {
+                let item = Box::new(keymap_editor.clone());
+                workspace.add_item_to_active_pane(item, None, true, window, cx);
+            })
+            .expect("the workspace is open");
+        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.dispatch_action(menu::SelectNext);
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+
+        keymap_editor.read_with(&cx, |editor, _| assert!(editor.selected_index.is_some()));
     }
 
     #[gpui::test]
