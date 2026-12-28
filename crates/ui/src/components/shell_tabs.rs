@@ -880,6 +880,9 @@ mod tests {
             let names_built = names_built.clone();
             |_, _| ManyTabs { names_built }
         });
+        // The test window's mouse starts in its corner, where the first tab stands.
+        cx.simulate_mouse_move(point(px(500.), px(500.)), None, Modifiers::none());
+        cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         assert_eq!(names_built.get(), 8);
 
