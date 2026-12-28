@@ -1997,23 +1997,27 @@ impl Render for LogFilterToolbar {
             .h(toolbar_height())
             .flex_none()
             .px(px(8.))
-            .gap(px(8.))
             .items_center()
-            .child(text_field)
             .child(
-                // The filters and the buttons scroll together, so that a narrow pane loses none.
+                // The search field, the filters and the buttons scroll together, so that a narrow
+                // pane loses none of them.
                 h_flex()
                     .id("git-log-filter-chips")
                     .debug_selector(|| "git-log-filter-chips".into())
                     .flex_1()
-                    // Never narrower than this, or there is nothing left to scroll in.
-                    .min_w(px(64.))
+                    .min_w_0()
                     .overflow_x_scroll()
                     .items_center()
                     .gap(px(8.))
+                    .child(text_field)
                     .child(h_flex().items_center().gap(px(2.)).children(chips))
                     .child(div().flex_1().min_w_0())
-                    .child(div().flex_none().child(right_corner)),
+                    .child(
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "git-log-filter-buttons".into())
+                            .child(right_corner),
+                    ),
             )
             .children(popup)
     }
