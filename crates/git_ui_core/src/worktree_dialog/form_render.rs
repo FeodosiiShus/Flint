@@ -178,17 +178,29 @@ impl NewWorktreeForm {
             .min_w_0()
             .gap(px(8.))
             .items_end()
-            .child(self.tab_stop(
-                FormField::Location,
-                div().flex_1().min_w_0().child(self.location_input.clone()),
-                cx,
-            ))
             .child(
-                Button::new("new-worktree-browse", "Browse…")
-                    .size(ButtonSize::Medium)
-                    .style(ButtonStyle::Secondary)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.browse_for_location(window, cx)),
+                div()
+                    .debug_selector(|| "new-worktree-location".into())
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(self.tab_stop(
+                        FormField::Location,
+                        div().w_full().child(self.location_input.clone()),
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "new-worktree-browse".into())
+                    .flex_none()
+                    .child(
+                        Button::new("new-worktree-browse", "Browse…")
+                            .size(ButtonSize::Medium)
+                            .style(ButtonStyle::Secondary)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.browse_for_location(window, cx)
+                            })),
                     ),
             );
         let status = match (problem, preview) {
