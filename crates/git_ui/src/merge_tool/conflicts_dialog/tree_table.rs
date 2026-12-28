@@ -309,11 +309,14 @@ impl ConflictsDialog {
                         this.child(badge_chip(badge, cx))
                     })
                     .when_some(parent_path.as_ref(), |this, parent| {
+                        // Takes only what the name leaves, so the path gives way first.
                         this.child(
-                            Label::new(parent.clone())
-                                .size(LabelSize::Small)
-                                .color(Color::Placeholder)
-                                .truncate(),
+                            div().flex_1().min_w_0().child(
+                                Label::new(parent.clone())
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder)
+                                    .truncate(),
+                            ),
                         )
                     })
                     .into_any_element()

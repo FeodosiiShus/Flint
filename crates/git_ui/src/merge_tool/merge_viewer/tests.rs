@@ -531,3 +531,29 @@ async fn merge_tool_viewer_the_status_covers_no_button_in_the_narrowest_window(
         "{buttons:?} is under {status:?}"
     );
 }
+
+#[gpui::test]
+async fn merge_tool_viewer_a_long_path_gives_way_to_the_title(cx: &mut TestAppContext) {
+    init_test(cx);
+    let model = new_model(cx, LEFT_ONLY_CHANGE, BASE, BASE);
+    let titles = |detail: Option<gpui::SharedString>| {
+        plain_titles().map(|_| {
+            let mut title = MergePaneTitle::new(RichText::new().with_bold("Result"));
+            title.detail = detail.clone();
+            title
+        })
+    };
+    let mut widths = Vec::new();
+    for detail in [None, Some("packages/a-very-long-folder/".repeat(8).into())] {
+        let (_viewer, cx) = cx.add_window_view(|window, cx| {
+            MergeViewer::new(model.clone(), titles(detail.clone()), window, cx)
+        });
+        cx.simulate_resize(size(px(900.), px(600.)));
+        cx.run_until_parked();
+        let name = cx
+            .debug_bounds("merge-title-name-1")
+            .expect("the middle title is painted");
+        widths.push(name.size.width);
+    }
+    assert_eq!(widths.first(), widths.last());
+}

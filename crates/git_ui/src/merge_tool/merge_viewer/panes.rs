@@ -200,6 +200,8 @@ impl MergeViewer {
             let tooltip = title.detail_tooltip.clone();
             div()
                 .id(("merge-title-path", index))
+                // Takes only what the title leaves, so the path gives way first.
+                .flex_1()
                 .min_w_0()
                 .overflow_hidden()
                 .when_some(tooltip, |element, tooltip| {
