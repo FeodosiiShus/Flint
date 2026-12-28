@@ -585,7 +585,7 @@ async fn a_long_branch_name_leaves_the_push_target_inside_the_dialog(cx: &mut Te
             .expect("the push dialog is painted");
         let target = fixture
             .cx
-            .debug_bounds("push-remote-branch")
+            .debug_bounds("INPUT_FIELD")
             .expect("the target field is painted");
         assert!(
             target.right() <= dialog.right(),
