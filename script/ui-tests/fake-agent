@@ -18,6 +18,7 @@ What it does depends on a word in the message:
   proposal    asks to start on a long plan
   login       refuses the message until the user signed in
   send        hands over a picture and a document with long names
+  page        asks to open a page with a long address
   anything else: thinks, reads a file, and answers
 """
 
@@ -291,7 +292,12 @@ def prompt(request_id, params, folders):
         return
     if "crash" in text:
         os._exit(3)
-    if "send" in text:
+    if "page" in text:
+        ask("elicitation/create", {"mode": "url", "sessionId": session, "elicitationId": "page",
+            "url": "https://example.com/authorize?client=weather-forecast&state=" + "0123456789" * 12,
+            "message": "Open the page and allow the forecast to read the calendar of the whole team"})
+        say(session, "Thank you.")
+    elif "send" in text:
         answer_with_files(session, folders.get(session, "."))
     elif "proposal" in text:
         answer_proposal(session)
