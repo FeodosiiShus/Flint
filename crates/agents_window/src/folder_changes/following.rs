@@ -10,8 +10,8 @@ use gpui::{App, AppContext as _, Context, Entity, SharedString, Subscription, Ta
 
 use super::{FolderChanges, Refresh};
 use crate::{
-    AgentsWindow,
-    thread::{ChangesState, FolderChangeSet},
+    AgentSession, AgentsWindow,
+    thread::{ChangesState, FolderChangeSet, working_folder::WorkingFolder},
     thread_store::ThreadId,
     worktree::{self, FolderRepository},
 };
@@ -21,6 +21,7 @@ const MAX_FOLLOWED_FOLDERS: usize = 64;
 #[derive(Default)]
 pub(crate) struct FollowedFolders {
     folders: Vec<FollowedFolder>,
+    running_searches: usize,
 }
 
 struct FollowedFolder {
@@ -58,6 +59,16 @@ impl FollowedFolders {
             .iter()
             .find(|followed| followed.folder == folder)?
             .changes()
+    }
+
+    fn has_known_counts(&self, cx: &App) -> bool {
+        self.running_searches == 0
+            && !self.folders.is_empty()
+            && self.folders.iter().all(|followed| match &followed.state {
+                FolderState::NoRepository => true,
+                FolderState::Opening | FolderState::Failed(_) => false,
+                FolderState::Open { changes, .. } => changes.read(cx).has_known_counts(),
+            })
     }
 
     fn is_outside_git(&self, folder: &Path) -> bool {
@@ -155,8 +166,32 @@ impl AgentsWindow {
             session.followed.folders = folders;
         }
         if has_dropped_folders {
+            self.follow_folders(id, cx);
             self.show_folder_changes(id, cx);
         }
+    }
+
+    pub(crate) fn changed_lines(&self, session: &AgentSession, cx: &App) -> Option<(usize, usize)> {
+        session.followed.has_known_counts(cx).then(|| {
+            let diffs = session.thread.read(cx).changed_diffs();
+            diffs.iter().fold((0, 0), |(added, removed), diff| {
+                (added + diff.added, removed + diff.removed)
+            })
+        })
+    }
+
+    pub(crate) fn note_folder_search(&mut self, id: ThreadId) {
+        if let Some(session) = self.session_mut(id) {
+            session.followed.running_searches += 1;
+        }
+    }
+
+    pub(crate) fn finish_folder_search(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        if let Some(session) = self.session_mut(id) {
+            session.followed.running_searches -= 1;
+        }
+        self.store_changed_lines(id, cx);
+        self.sync_changed_session(id, cx);
     }
 
     pub(crate) fn refresh_folders(
@@ -169,19 +204,21 @@ impl AgentsWindow {
         let Some(session) = self.session(id) else {
             return;
         };
-        let mut unopened = Vec::new();
+        let mut looked_up = Vec::new();
         for followed in &session.followed.folders {
-            match &followed.state {
+            let is_looked_up = match &followed.state {
                 FolderState::Open { changes, .. } => {
                     changes.update(cx, |changes, cx| changes.refresh(refresh, cx));
+                    refresh == Refresh::Everything
                 }
-                FolderState::NoRepository | FolderState::Failed(_) => {
-                    unopened.push(followed.folder.clone());
-                }
-                FolderState::Opening => {}
+                FolderState::NoRepository | FolderState::Failed(_) => true,
+                FolderState::Opening => false,
+            };
+            if is_looked_up {
+                looked_up.push(followed.folder.clone());
             }
         }
-        for folder in unopened {
+        for folder in looked_up {
             let opening = self.open_folder(id, folder.clone(), cx);
             if let Some(followed) = self.followed_folder(id, &folder) {
                 followed._opening = opening;
@@ -230,9 +267,16 @@ impl AgentsWindow {
         found: Result<Option<(FolderRepository, PathBuf)>>,
         cx: &mut Context<Self>,
     ) {
+        let shown = self
+            .session(id)
+            .and_then(|session| session.followed.repository_of(folder))
+            .cloned();
         let state = match found {
             Ok(Some((found, real_work_directory))) => {
                 let changes = self.changes_of(found, real_work_directory, cx);
+                if shown.as_ref() == Some(&changes) {
+                    return;
+                }
                 let subscription = cx.observe(&changes, move |this, _, cx| {
                     this.follow_folders(id, cx);
                     this.show_folder_changes(id, cx);
@@ -245,6 +289,9 @@ impl AgentsWindow {
             Ok(None) => FolderState::NoRepository,
             Err(error) => {
                 log::warn!("opening the repository of {}: {error:#}", folder.display());
+                if shown.is_some() {
+                    return;
+                }
                 FolderState::Failed(format!("{error:#}").into())
             }
         };
@@ -268,7 +315,8 @@ impl AgentsWindow {
         let known = self
             .folder_changes
             .get(&found.work_directory)
-            .and_then(|changes| changes.upgrade());
+            .and_then(|changes| changes.upgrade())
+            .filter(|changes| changes.read(cx).git_directory() == found.repository.path());
         if let Some(changes) = known {
             return changes;
         }
@@ -302,10 +350,22 @@ impl AgentsWindow {
                 let is_linked_worktree = home.repository().read(cx).is_linked_worktree();
                 (home.branch().cloned(), is_linked_worktree)
             });
+        let moved_working_folder = session.working.as_ref().and_then(|working| {
+            let changes = session.followed.repository_of(&working.folder)?.read(cx);
+            let current = WorkingFolder {
+                folder: working.folder.clone(),
+                branch: changes.branch().cloned(),
+                is_linked_worktree: changes.repository().read(cx).is_linked_worktree(),
+            };
+            (changes.is_read() && *working != current).then_some(current)
+        });
         let thread = session.thread.clone();
         thread.update(cx, |thread, cx| thread.set_folder_changes(changes, cx));
         if let Some((branch, is_linked_worktree)) = checkout {
             self.set_checkout(id, branch, is_linked_worktree, cx);
+        }
+        if moved_working_folder.is_some() {
+            self.set_working_folder(id, moved_working_folder, cx);
         }
         self.store_changed_lines(id, cx);
         self.sync_changed_session(id, cx);

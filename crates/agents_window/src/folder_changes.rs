@@ -16,7 +16,7 @@ use fs::{Fs, MTime};
 use futures::StreamExt as _;
 use git::{
     DOT_GIT,
-    repository::{GitRepository, RepoPath},
+    repository::{GitRepository, RepoPath, Worktree},
     status::{DiffStat, FileStatus},
 };
 use gpui::{
@@ -28,7 +28,7 @@ use util::{ResultExt as _, rel_path::RelPath};
 pub(crate) use self::following::FollowedFolders;
 use crate::{
     checkout_watch::git_dir_watch::GitDirWatch,
-    thread::{ComputedDiff, DiffState, FileDiff, MAX_DIFF_BYTES},
+    thread::{ComputedDiff, DiffState, FileDiff, MAX_DIFF_BYTES, git_diff::too_large_note},
     worktree::FolderRepository,
 };
 
@@ -84,7 +84,8 @@ pub(crate) struct FolderChanges {
     files: Vec<FolderFile>,
     nested_folders: Vec<PathBuf>,
     branch: Option<SharedString>,
-    error: Option<SharedString>,
+    status_error: Option<SharedString>,
+    scan_error: Option<SharedString>,
     is_read: bool,
     is_shown: bool,
     queued: Option<Refresh>,
@@ -107,7 +108,7 @@ impl FolderChanges {
         });
         let subscription = cx.subscribe(&repository, |this, _, event, cx| {
             if let RepositoryEvent::ScanError(error) = event {
-                this.error = error.clone().map(Into::into);
+                this.status_error = error.clone().map(Into::into);
                 cx.notify();
             }
         });
@@ -119,7 +120,8 @@ impl FolderChanges {
             files: Vec::new(),
             nested_folders: Vec::new(),
             branch: None,
-            error: None,
+            status_error: None,
+            scan_error: None,
             is_read: false,
             is_shown: false,
             queued: None,
@@ -145,8 +147,16 @@ impl FolderChanges {
         &self.real_work_directory
     }
 
+    pub(crate) fn git_directory(&self) -> PathBuf {
+        self.backend.path()
+    }
+
     pub(crate) fn error(&self) -> Option<&SharedString> {
-        self.error.as_ref()
+        self.status_error.as_ref().or(self.scan_error.as_ref())
+    }
+
+    pub(crate) fn has_known_counts(&self) -> bool {
+        self.is_read && self.error().is_none()
     }
 
     pub(crate) fn is_read(&self) -> bool {
@@ -175,6 +185,11 @@ impl FolderChanges {
     }
 
     pub(crate) fn refresh(&mut self, refresh: Refresh, cx: &mut Context<Self>) {
+        let refresh = if self.error().is_some() {
+            Refresh::Everything
+        } else {
+            refresh
+        };
         self.queued = self.queued.max(Some(refresh));
         if self.refresh.is_some() {
             return;
@@ -210,8 +225,15 @@ impl FolderChanges {
                 let fs = fs.clone();
                 async move { Scan::read(&snapshot, backend.as_ref(), fs.as_ref()).await }
             })
-            .await?;
-        let Some(waiting) = this.update(cx, |this, cx| this.list(scan, cx))? else {
+            .await;
+        let waiting = this.update(cx, |this, cx| match scan {
+            Ok(scan) => this.list(scan, cx),
+            Err(error) => {
+                this.show_scan_error(&error, cx);
+                None
+            }
+        })?;
+        let Some(waiting) = waiting else {
             return Ok(());
         };
         let compared = compare(&repository, waiting, fs, cx).await?;
@@ -229,13 +251,21 @@ impl FolderChanges {
         }
     }
 
+    fn show_scan_error(&mut self, error: &anyhow::Error, cx: &mut Context<Self>) {
+        log::warn!("listing the changed files: {error:#}");
+        self.scan_error = Some(format!("{error:#}").into());
+        cx.notify();
+    }
+
     fn list(&mut self, scan: Scan, cx: &mut Context<Self>) -> Option<Vec<ScannedFile>> {
         let mut known = std::mem::take(&mut self.files)
             .into_iter()
             .map(|file| (file.diff.path().to_path_buf(), file))
             .collect::<HashMap<_, _>>();
         let known_count = known.len();
-        let mut has_changed = !self.is_read || self.nested_folders != scan.nested_folders;
+        let had_error = self.scan_error.take().is_some();
+        let mut has_changed =
+            had_error || !self.is_read || self.nested_folders != scan.nested_folders;
         let mut waiting = Vec::new();
         for scanned in scan.files {
             let previous = known.remove(&scanned.path);
@@ -399,17 +429,16 @@ impl Scan {
             scan.nested_folders
                 .push(snapshot.repo_path_to_abs_path(&repository));
         }
-        scan.forget_worktrees_of_other_sessions(snapshot, fs).await;
+        if !scan.nested_folders.is_empty() {
+            let worktrees = backend.worktrees().await?;
+            scan.forget_worktrees_of_other_sessions(&worktrees, fs)
+                .await;
+        }
         Ok(scan)
     }
 
-    async fn forget_worktrees_of_other_sessions(
-        &mut self,
-        snapshot: &RepositorySnapshot,
-        fs: &dyn Fs,
-    ) {
-        let worktrees = snapshot
-            .linked_worktrees()
+    async fn forget_worktrees_of_other_sessions(&mut self, worktrees: &[Worktree], fs: &dyn Fs) {
+        let worktrees = worktrees
             .iter()
             .map(|worktree| worktree.path.as_path())
             .collect::<HashSet<_>>();
@@ -486,6 +515,11 @@ impl ScannedFile {
     }
 
     async fn compare(&self, old_bytes: Option<Vec<u8>>, fs: &dyn Fs) -> ComputedDiff {
+        let old_size = old_bytes.as_ref().map_or(0, Vec::len);
+        let new_size = self.source.on_disk.map_or(0, |(_, size)| size as usize);
+        if old_size + new_size > MAX_DIFF_BYTES {
+            return self.with_note(&too_large_note(old_size + new_size));
+        }
         match self.texts(old_bytes, fs).await {
             Ok(texts) => ComputedDiff::with_texts(texts, self.source.stat),
             Err(error) => {
@@ -503,10 +537,7 @@ impl ScannedFile {
                 .await?
                 .to_string_lossy()
                 .into_owned(),
-            Some((_, size)) => {
-                anyhow::ensure!(size <= MAX_DIFF_BYTES as u64, "the file is too large");
-                decode_git_text(fs.load_bytes(&self.path).await?)?
-            }
+            Some(_) => decode_git_text(fs.load_bytes(&self.path).await?)?,
         };
         Ok(FileDiff {
             path: self.path.clone(),

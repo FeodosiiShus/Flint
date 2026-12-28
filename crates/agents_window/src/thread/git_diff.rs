@@ -9,6 +9,13 @@ use super::{
 const CONTEXT_LINES: u32 = 3;
 const COMPARING_NOTE: &str = "Comparing…";
 
+pub(crate) fn too_large_note(size: usize) -> String {
+    format!(
+        "Too large to compare line by line ({} MB)",
+        size.div_ceil(1024 * 1024)
+    )
+}
+
 impl ComputedDiff {
     pub(crate) fn waiting_for_texts(
         path: PathBuf,
@@ -44,15 +51,11 @@ impl ComputedDiff {
     pub(crate) fn with_texts(file: FileDiff, stat: Option<DiffStat>) -> Self {
         let size = file.size();
         if size > MAX_DIFF_BYTES {
-            let note = format!(
-                "Too large to compare line by line ({} MB)",
-                size.div_ceil(1024 * 1024)
-            );
             return Self::with_note(
                 file.path,
                 file.old_text.is_none(),
                 stat.unwrap_or_default(),
-                note,
+                too_large_note(size),
             );
         }
         let diff = Self::new(file);

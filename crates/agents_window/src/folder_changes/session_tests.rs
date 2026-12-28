@@ -3,11 +3,12 @@ use std::{
     time::Duration,
 };
 
-use gpui::TestAppContext;
+use gpui::{App, TestAppContext};
 use serde_json::json;
 
+use super::Refresh;
 use crate::{
-    AppState, CHECKOUT_MAX_AGE, ToggleReview,
+    AgentsWindow, AppState, CHECKOUT_MAX_AGE, ToggleReview,
     thread::ChangesState,
     worktree_scenario_tests::{AgentsTest, Fixture, git},
 };
@@ -40,6 +41,11 @@ fn refresh(test: &mut AgentsTest) {
     test.cx.deactivate_window();
     test.cx.update(|window, _| window.activate_window());
     test.cx.run_until_parked();
+}
+
+fn counted_lines(window: &AgentsWindow, cx: &App) -> Option<(usize, usize)> {
+    let shown = window.sidebar.read(cx).summary(window.active_session?)?;
+    Some((shown.lines_added, shown.lines_removed))
 }
 
 fn shown_changes(test: &AgentsTest) -> Vec<Vec<PathBuf>> {
@@ -148,6 +154,99 @@ async fn a_repository_inside_the_folder_is_listed_but_another_sessions_worktree_
 
     let mut test = session_in(&fixture.app, cx).await;
     test.expect_changes(&[&changed]).await;
+
+    let late = fixture.app.join("trees/late");
+    git(
+        &fixture.app,
+        &["worktree", "add", "-b", "late", text(&late)],
+    );
+    std::fs::write(late.join("late.txt"), "late\n").expect("the file is written");
+    let own = fixture.app.join("own.txt");
+    std::fs::write(&own, "own\n").expect("the file is written");
+    refresh(&mut test);
+    test.expect_changes(&[&own, &changed]).await;
+}
+
+#[gpui::test]
+async fn a_folder_that_becomes_a_repository_shows_its_own_changes(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.app.join(".git/info/exclude"), "scratch/\n")
+        .expect("the file is written");
+    let scratch = fixture.app.join("scratch");
+    std::fs::create_dir_all(&scratch).expect("the folder is made");
+    let note = scratch.join("note.txt");
+    std::fs::write(&note, "one\n").expect("the file is written");
+    let mut test = session_in(&scratch, cx).await;
+    test.expect_changes(&[]).await;
+
+    git(&scratch, &["init", "-b", "own"]);
+    test.view.update(&mut test.cx, |this, cx| {
+        let id = this.active_session.expect("a session is active");
+        this.read_checkout(id, Duration::ZERO, cx);
+    });
+    test.expect_changes(&[&note]).await;
+    test.wait("the branch of the new repository is shown", |this, _| {
+        this.active_session()
+            .is_some_and(|session| session.branch.as_deref() == Some("own"))
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn a_branch_switched_where_the_agent_works_is_shown(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let worktree = fixture.linked_worktree("agent");
+    let edited = worktree.join("packages/web/index.ts");
+    let committed = std::fs::read_to_string(&edited).expect("the file is there");
+    let mut test = session_in(&fixture.app, cx).await;
+    test.edit(&edited, &committed, "export const agent = 1\n")
+        .await;
+    let works_on = |this: &AgentsWindow, branch: &str| {
+        this.active_session()
+            .and_then(|session| session.working.as_ref())
+            .is_some_and(|working| working.branch.as_deref() == Some(branch))
+    };
+    test.wait("the agent works in the worktree", |this, _| {
+        works_on(this, "agent")
+    })
+    .await;
+    test.expect_changes(&[&edited]).await;
+
+    git(&worktree, &["switch", "-c", "moved"]);
+    test.view.update(&mut test.cx, |this, cx| {
+        for changes in this.folder_changes.values() {
+            changes
+                .update(cx, |changes, cx| changes.refresh(Refresh::Everything, cx))
+                .expect("the folder is followed");
+        }
+    });
+    test.wait("the switched branch is shown", |this, _| {
+        works_on(this, "moved")
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn an_empty_new_file_does_not_hold_back_the_counts_of_a_hidden_window(
+    cx: &mut TestAppContext,
+) {
+    let fixture = Fixture::new();
+    let mut test = session_in(&fixture.app, cx).await;
+    test.expect_changes(&[]).await;
+    test.cx
+        .simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    test.cx.run_until_parked();
+
+    std::fs::write(fixture.app.join("empty.txt"), "").expect("the file is written");
+    std::fs::write(fixture.app.join("three.txt"), "1\n2\n3\n").expect("the file is written");
+    test.view.update(&mut test.cx, |this, cx| {
+        let id = this.active_session.expect("a session is active");
+        this.read_checkout(id, Duration::ZERO, cx);
+    });
+    test.wait("the sidebar counts the lines", |this, cx| {
+        counted_lines(this, cx) == Some((3, 0))
+    })
+    .await;
 }
 
 #[gpui::test]
@@ -200,4 +299,8 @@ async fn a_file_edited_in_a_repository_below_a_folder_without_git_is_listed(
     test.edit(&edited, "one\n", "two\n").await;
     refresh(&mut test);
     test.expect_changes(&[&edited]).await;
+    test.wait("the sidebar counts the lines", |this, cx| {
+        counted_lines(this, cx) == Some((1, 1))
+    })
+    .await;
 }

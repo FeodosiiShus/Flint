@@ -47,7 +47,7 @@ pub mod claude;
 pub(crate) mod command_summary;
 pub(crate) mod diff_place;
 pub mod elicitation;
-mod git_diff;
+pub(crate) mod git_diff;
 pub mod keywords;
 pub mod kiro;
 pub mod mentions;

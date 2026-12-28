@@ -90,18 +90,18 @@ use sidebar::{
 };
 use start_mode::StartModes;
 use thread::{
-    AgentOffer, AgentThread, ChangesState, OptionCategory, OptionChoice, SessionChange,
-    StartOptions, ThreadEvent, ThreadOption, ThreadStatus, message_queue::UserMessage,
-    sessions::PastSession, transcript_tail::TranscriptTail,
+    AgentOffer, AgentThread, OptionCategory, OptionChoice, SessionChange, StartOptions,
+    ThreadEvent, ThreadOption, ThreadStatus, message_queue::UserMessage, sessions::PastSession,
+    transcript_tail::TranscriptTail,
 };
 use thread_store::{ModelCatalog, ThreadId, ThreadMetadata, ThreadStore, WindowState};
+use thread_view::ThreadView;
 use thread_view::attachments::{
     Attachment, Incoming, PastedImage, append_written, attach, hide_image_markers,
     images_still_marked, insert_written, written_attachments,
 };
 use thread_view::composer::ComposerDraft;
 use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
-use thread_view::{KnownCounts, ThreadView};
 use usage::{CommandRunner, SystemCommandRunner, UsageEnvironment, UsageMonitor, UsageSources};
 use worktree::{CheckoutChoice, FolderWorktreeFormBackend};
 
@@ -524,25 +524,6 @@ fn mark_visited(id: AgentActivityId, cx: &mut App) {
 /// Whether the session's agent process is still there to lose.
 fn is_alive(status: &ThreadStatus) -> bool {
     !matches!(status, ThreadStatus::Failed(_) | ThreadStatus::Closed(_))
-}
-
-/// The lines added and removed in the session, `None` until every change has been compared.
-fn changed_lines(thread: &AgentThread) -> Option<(usize, usize)> {
-    if *thread.changes_state() != ChangesState::Read {
-        return None;
-    }
-    let mut sum = (0, 0);
-    for diff in thread.changed_diffs() {
-        match KnownCounts::of(diff) {
-            KnownCounts::Lines(added, removed) => {
-                sum.0 += added;
-                sum.1 += removed;
-            }
-            KnownCounts::NotYet => return None,
-            KnownCounts::TooLarge => {}
-        }
-    }
-    Some(sum)
 }
 
 struct AgentSession {
@@ -2832,9 +2813,11 @@ impl AgentsWindow {
             Some((shown.lines_added, shown.lines_removed))
         };
         let lines = if is_loaded {
-            changed_lines(thread).or_else(shown).or_else(stored)
+            self.changed_lines(session, cx)
+                .or_else(shown)
+                .or_else(stored)
         } else {
-            stored().or_else(|| changed_lines(thread))
+            stored().or_else(|| self.changed_lines(session, cx))
         };
         let (lines_added, lines_removed) = lines.unwrap_or_default();
         SessionSummary {
@@ -2916,7 +2899,7 @@ impl AgentsWindow {
         let lines = self.session(id).and_then(|session| {
             let thread = session.thread.read(cx);
             let is_idle = thread.status == ThreadStatus::Idle && thread.session_id().is_some();
-            is_idle.then(|| changed_lines(thread)).flatten()
+            is_idle.then(|| self.changed_lines(session, cx)).flatten()
         });
         if let Some((added, removed)) = lines {
             self.store.update(cx, |store, cx| {
@@ -5492,8 +5475,11 @@ impl AgentsWindow {
     /// Names where the agent works now. Unlike [`Self::read_checkout`] it asks Git for no status,
     /// so that it can follow every move during a turn.
     fn locate_working_folder(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        self.note_folder_search(id);
         self.queue_git_work(id, cx, async move |this, cx| {
             Self::find_working_folder(&this, id, cx).await;
+            this.update(cx, |this, cx| this.finish_folder_search(id, cx))
+                .ok();
         });
     }
 
