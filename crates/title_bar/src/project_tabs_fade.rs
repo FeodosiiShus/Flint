@@ -79,29 +79,30 @@ fn render_cut_tab_fade(fade: &CutTabFade, background: Hsla, shows_picture: bool)
             .bg(gradient)
             .into_any_element();
     }
-    let columns = fade.columns.clone();
     let strips = canvas(
         |_, _, _| {},
         move |bounds, _, window, cx| {
             let step_count = (width / CUT_TAB_FADE_STEP).ceil().max(1.) as usize;
-            // The edges come from the fade itself, not from the snapped `bounds`, so that they
-            // round to the device pixels that a row of equal elements would get.
-            let strip_width = width / step_count as f32;
+            // The layout of a row of equal elements adds up their widths in device pixels,
+            // rounds each edge from the left of the row and only then moves it to its place.
+            // The strips do the same, so that they cover the same pixels.
+            let scale_factor = window.scale_factor();
+            let strip_width = width.as_f32() * scale_factor / step_count as f32;
+            let mut offset = 0.;
+            let mut left = bounds.left();
             let strips = (0..step_count).map(|step| {
                 let progress = (step as f32 + 0.5) / step_count as f32;
-                let strip = Bounds::from_corners(
-                    point(columns.start + strip_width * step as f32, bounds.top()),
-                    point(
-                        columns.start + strip_width * (step + 1) as f32,
-                        bounds.bottom(),
-                    ),
-                );
+                offset += strip_width;
+                let right = bounds.left() + window.pixel_snap(px(offset / scale_factor));
+                let strip =
+                    Bounds::from_corners(point(left, bounds.top()), point(right, bounds.bottom()));
+                left = right;
                 let opacity = if opaque_at_end {
                     progress
                 } else {
                     1. - progress
                 };
-                (window.pixel_snap_bounds(strip), opacity)
+                (strip, opacity)
             });
             let strips: SmallVec<[_; 24]> = strips.collect();
             ui::paint_frame_image_strips(bounds, strips, background, window, cx);
