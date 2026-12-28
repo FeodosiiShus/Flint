@@ -698,6 +698,15 @@ impl ComposerArea {
                                     .truncate(),
                             ),
                         )
+                        .when(!prompt.description.is_empty(), |row| {
+                            let description = prompt.description.clone();
+                            row.tooltip(Tooltip::element(move |_, _| {
+                                div()
+                                    .debug_selector(|| "kiro-prompt-description".into())
+                                    .child(Label::new(description.clone()))
+                                    .into_any_element()
+                            }))
+                        })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.prefill_composer(&invocation, window, cx)
                         })),

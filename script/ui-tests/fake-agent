@@ -363,7 +363,9 @@ def main():
                     option["currentValue"] = params.get("value")
             send({"id": request_id, "result": {"configOptions": options.get(params.get("sessionId"), [])}})
         elif method == "session/list":
-            send({"id": request_id, "result": {"sessions": []}})
+            long = "Explain how the forecast is worded for every single day of a very long week"
+            listed = [{"sessionId": f"old-{number}", "cwd": params.get("cwd") or "/", "title": long, "updatedAt": "2026-01-01T00:00:00Z"} for number in range(8)]
+            send({"id": request_id, "result": {"sessions": listed}})
         elif method in ("session/set_mode", "session/set_model", "session/close", "session/set_title"):
             send({"id": request_id, "result": {}})
         else:

@@ -96,6 +96,7 @@ const SHORT_PLACEHOLDER: &str = "Send follow-up…";
 const COMPOSER_CONTROL_WIDTH: Rems = rems(1.75);
 pub(crate) const MIN_OPTION_WIDTH: Rems = rems(3.5);
 const TRAILING_CONTROLS: usize = 3;
+const SHORT_FOLDER_NAME: usize = 24;
 const TEXT_INSET: Pixels = px(15.);
 const CONTROL_INSET: Pixels = px(7.);
 const CONTROL_GAP: Pixels = px(4.);
@@ -244,7 +245,7 @@ pub(crate) struct ComposerArea {
     placeholder_shortened: bool,
     placeholder_shown: &'static str,
     pub(super) settled_plan: Vec<PlanItem>,
-    branch: Option<SharedString>,
+    pub(super) branch: Option<SharedString>,
     is_linked_worktree: bool,
     pub(super) terminal_sign_in_clicked: bool,
     /// Set while the agent works outside the session's checkout.
@@ -2305,7 +2306,15 @@ fn footer_parts_row(parts: Vec<FooterPart>, with_separators: bool) -> Div {
             .when(part.rank == FooterRank::Branch, |item| {
                 item.flex_shrink(1000.)
             })
-            .when(part.rank == FooterRank::Folder, |item| item.flex_shrink(1.))
+            // Even a subpixel taken from a short name would end it with dots, so only the
+            // branch gives way to it.
+            .when(part.rank == FooterRank::Folder, |item| {
+                if part.text.chars().count() > SHORT_FOLDER_NAME {
+                    item.flex_shrink(1.)
+                } else {
+                    item.flex_none()
+                }
+            })
             .when(is_pending, |item| item.invisible())
             .when(!is_pending && !is_place, |item| item.flex_none())
             .children(
