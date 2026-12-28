@@ -198,6 +198,10 @@ async fn an_opened_tree_of_a_narrow_log_is_wide_enough_to_read(cx: &mut gpui::Te
                 assert!(row.size.width >= px(96.), "{width}: {row:?}");
                 assert!(row.right() <= root.right(), "{width}: {row:?} in {root:?}");
             }
+            if !open {
+                let changes = scenario.center_of("git-log-changes-splitter-zone").await;
+                assert!(root.right() - changes.x >= px(36.), "{width}: {changes:?}");
+            }
             if open {
                 let splitter = scenario.center_of("git-log-branches-splitter-zone").await;
                 assert!(

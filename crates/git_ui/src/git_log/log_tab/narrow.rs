@@ -1,6 +1,7 @@
 use ui::prelude::*;
 use util::ResultExt as _;
 
+use super::super::branches_pane::CLOSED_PANE_WIDTH;
 use super::{
     COMMITS_MINIMUM_SIZE, GitLogTab, PropertiesSource,
     splitter::{DIVIDER_WIDTH, Splitter, SplitterKind, SplitterSize},
@@ -57,14 +58,15 @@ impl GitLogTab {
     /// more than the tab has.
     pub(super) fn commits_minimum(&self, changes_minimum: Pixels, cx: &App) -> Pixels {
         let pane = self.branches_pane.read(cx);
-        let wanted = if pane.is_shown_while_squeezed() {
-            BESIDE_TREE_COMMITS_MINIMUM_SIZE
+        let (wanted, beside) = if pane.is_shown_while_squeezed() {
+            (BESIDE_TREE_COMMITS_MINIMUM_SIZE, Pixels::ZERO)
         } else if pane.is_squeezed() {
-            NARROW_COMMITS_MINIMUM_SIZE
+            // The closed tree still takes its stripe.
+            (NARROW_COMMITS_MINIMUM_SIZE, CLOSED_PANE_WIDTH)
         } else {
             return COMMITS_MINIMUM_SIZE;
         };
-        wanted.min((self.width - changes_minimum - DIVIDER_WIDTH).max(Pixels::ZERO))
+        wanted.min((self.width - beside - changes_minimum - DIVIDER_WIDTH).max(Pixels::ZERO))
     }
 
     /// Whether the open tree leaves no room for the changes beside readable commits.
