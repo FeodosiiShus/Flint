@@ -525,7 +525,7 @@ async fn typing_after_clicking_a_step_line_reaches_the_message_field(cx: &mut Te
     let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     push_entries(&view, cx, vec![read_tool(0, ToolCallStatus::Completed)]);
     draw(cx);
-    click_at(cx, "thread-steps-0");
+    click_at(cx, "thread-tool-header-0");
     draw(cx);
     cx.simulate_input("hello");
     assert_eq!(composer_text(&view, cx), "hello");

@@ -5,11 +5,23 @@ use std::{
 };
 
 use collections::HashMap;
-use gpui::{EntityId, Pixels, ScrollHandle, SharedString, px};
+use gpui::{
+    Div, EntityId, IntoElement, ParentElement, Pixels, ScrollHandle, SharedString, Styled, div, px,
+};
 use language::Capability;
 use ui::{ActivityIndicatorKind, LabelSize};
 
 const TAB_SHRUNK_MIN_WIDTH: Pixels = px(120.);
+
+/// The flex item of the tab row. The wrapper of the tab's context menu would otherwise stay as
+/// wide as the whole name, whatever floor the tab itself has.
+pub(super) fn tab_slot(tab: impl IntoElement, shrink_floor: Option<Pixels>) -> Div {
+    match shrink_floor {
+        Some(floor) => div().min_w(floor),
+        None => div().flex_none(),
+    }
+    .child(tab)
+}
 
 #[derive(PartialEq)]
 pub(super) struct TabWidthKey {
