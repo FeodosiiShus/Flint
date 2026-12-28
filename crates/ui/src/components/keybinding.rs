@@ -177,6 +177,12 @@ impl KeyBinding {
         self
     }
 
+    /// For the element around the keys, which knows what they stand on.
+    pub(crate) fn default_color(mut self, color: Color) -> Self {
+        self.color.get_or_insert(color);
+        self
+    }
+
     /// Sets the color used to render the keybinding.
     pub fn color(mut self, color: Color) -> Self {
         self.color = Some(color);

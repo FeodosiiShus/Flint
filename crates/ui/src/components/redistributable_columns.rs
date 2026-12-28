@@ -105,6 +105,7 @@ pub struct RedistributableColumnsState {
     pub(crate) preview_widths: TableRow<DefiniteLength>,
     pub(crate) resize_behavior: TableRow<TableResizeBehavior>,
     pub(crate) cached_container_width: Pixels,
+    side_padding: Pixels,
 }
 
 impl RedistributableColumnsState {
@@ -124,6 +125,7 @@ impl RedistributableColumnsState {
             preview_widths: widths,
             resize_behavior: resize_behavior.into_table_row(cols),
             cached_container_width: Default::default(),
+            side_padding: px(0.),
         }
     }
 
@@ -181,12 +183,19 @@ impl RedistributableColumnsState {
         }
     }
 
+    /// For a caller whose rows stand this far inside the container of the resize lines.
+    /// A `Table` has no such padding.
+    pub fn with_side_padding(mut self, padding: Pixels) -> Self {
+        self.side_padding = padding;
+        self
+    }
+
     pub fn cached_container_width(&self) -> Pixels {
         self.cached_container_width
     }
 
     pub fn set_cached_container_width(&mut self, width: Pixels) {
-        self.cached_container_width = width;
+        self.cached_container_width = width - self.side_padding * 2.0;
     }
 
     pub fn commit_preview(&mut self) {
@@ -362,7 +371,8 @@ impl RedistributableColumnsState {
     ) {
         let drag_position = drag_event.event.position;
         let bounds = drag_event.bounds;
-        let content_width = bounds.right() - bounds.left();
+        let content_left = bounds.left() + self.side_padding;
+        let content_width = bounds.right() - bounds.left() - self.side_padding * 2.0;
         if content_width <= px(0.) {
             return;
         }
@@ -381,7 +391,7 @@ impl RedistributableColumnsState {
             .committed_widths
             .map_ref(|length| Self::get_fraction(length, available_width, rem_size));
 
-        let drag_fraction = (drag_position.x - bounds.left()) / content_width;
+        let drag_fraction = (drag_position.x - content_left) / content_width;
 
         let widths = Self::compute_drag_preview(
             widths,
@@ -698,6 +708,7 @@ pub fn render_redistributable_columns_resize_handles(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let side_padding = columns_state.read(cx).side_padding;
     let (column_widths, resize_behavior) = {
         let state = columns_state.read(cx);
         (
@@ -764,6 +775,7 @@ pub fn render_redistributable_columns_resize_handles(
         .absolute()
         .inset_0()
         .w_full()
+        .px(side_padding)
         .children(children)
         .into_any_element()
 }
