@@ -79,3 +79,24 @@ async fn kiros_panel_stays_whole_in_every_window_width(cx: &mut TestAppContext) 
     press_composer_menu(cx, "Context");
     assert_tabs_and_body_in_window(cx, "kiro-tab-", "kiro-panel-body");
 }
+
+#[gpui::test]
+async fn the_title_of_a_question_wraps_in_a_narrow_window(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let mut request = form(json!({"value": {"type": "string", "enum": ["Approve", "Deny"]}}));
+    request["message"] =
+        json!("Allow tool: publish_every_package_of_the_workspace_to_the_registry\nArguments:\n{}");
+    request["requestedSchema"]["required"] = json!(["value"]);
+    let (_launcher, _view, cx) = open_asking(request, &app_state, cx);
+    let height = |width: f32, cx: &mut VisualTestContext| {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        settle_motion(cx);
+        draw(cx);
+        assert_bounds(cx, "question-title").size.height
+    };
+    let wide = height(1200., cx);
+    assert!(
+        height(380., cx) > wide,
+        "the title is cut instead of wrapped"
+    );
+}
