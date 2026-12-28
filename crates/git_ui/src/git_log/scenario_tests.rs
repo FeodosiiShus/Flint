@@ -276,14 +276,6 @@ impl Scenario {
             .map(|(_, bounds)| bounds.center())
     }
 
-    pub(super) fn settle(&mut self) {
-        for _ in 0..3 {
-            self.cx.run_until_parked();
-            self.cx.update(|window, _| window.refresh());
-        }
-        self.cx.run_until_parked();
-    }
-
     pub(super) async fn center_of(&mut self, selector: &str) -> Point<Pixels> {
         let mut center = None;
         self.wait_for(selector, |scenario| {

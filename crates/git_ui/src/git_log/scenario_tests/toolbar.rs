@@ -2,6 +2,16 @@ use gpui::{ScrollDelta, ScrollWheelEvent, point, px, size};
 
 use super::*;
 
+impl Scenario {
+    pub(in crate::git_log) fn settle(&mut self) {
+        for _ in 0..3 {
+            self.cx.run_until_parked();
+            self.cx.update(|window, _| window.refresh());
+        }
+        self.cx.run_until_parked();
+    }
+}
+
 #[gpui::test]
 async fn every_filter_of_a_narrow_log_is_reached_by_scrolling(cx: &mut TestAppContext) {
     let (mut scenario, _history) = open_authored(cx).await;
