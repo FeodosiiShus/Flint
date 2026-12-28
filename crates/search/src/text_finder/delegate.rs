@@ -1226,6 +1226,32 @@ fn matched_line_window(
 /// Renders the matched source line with syntax highlighting, overlaying the
 /// search match with a highlighted background and bold weight.
 pub fn render_matched_line(search_match: &SearchMatch, cx: &App) -> StyledText {
+    matched_line(search_match, false, cx)
+}
+
+/// For a line that is cut at its end: starts shortly before the match, so that it stays visible.
+pub fn render_matched_line_from_match(search_match: &SearchMatch, cx: &App) -> StyledText {
+    matched_line(search_match, true, cx)
+}
+
+/// How many bytes to drop from the start of a line whose match begins at `match_start`.
+fn cut_before_match(line: &str, match_start: usize) -> usize {
+    const FAR: usize = 24;
+    const KEPT: usize = 12;
+    let Some(before) = line.get(..match_start) else {
+        return 0;
+    };
+    if before.chars().count() <= FAR {
+        return 0;
+    }
+    before
+        .char_indices()
+        .rev()
+        .nth(KEPT - 1)
+        .map_or(0, |(index, _)| index)
+}
+
+fn matched_line(search_match: &SearchMatch, from_match: bool, cx: &App) -> StyledText {
     let settings = ThemeSettings::get_global(cx);
     let text_style = TextStyle {
         color: cx.theme().colors().text,
@@ -1308,7 +1334,38 @@ pub fn render_matched_line(search_match: &SearchMatch, cx: &App) -> StyledText {
 
     let highlights = gpui::combine_highlights(syntax_highlights, [match_highlight]);
 
-    StyledText::new(line_text.to_string()).with_default_highlights(&text_style, highlights)
+    let cut = if from_match {
+        cut_before_match(line_text, match_start - visible_start_abs)
+    } else {
+        0
+    };
+    if cut == 0 {
+        return StyledText::new(line_text.to_string())
+            .with_default_highlights(&text_style, highlights);
+    }
+    let ellipsis = "…";
+    let highlights = highlights.filter_map(|(range, style)| {
+        (range.end > cut).then(|| {
+            let start = range.start.saturating_sub(cut) + ellipsis.len();
+            (start..range.end - cut + ellipsis.len(), style)
+        })
+    });
+    let text = format!("{ellipsis}{}", line_text.get(cut..).unwrap_or(line_text));
+    StyledText::new(text).with_default_highlights(&text_style, highlights)
+}
+
+#[cfg(test)]
+mod matched_line_tests {
+    use super::cut_before_match;
+
+    #[test]
+    fn a_far_match_moves_close_to_the_start() {
+        assert_eq!(cut_before_match("let day = 1;", 4), 0);
+        let line = "прогноз погоды на следующие дни: day";
+        let start = line.find("day").expect("the word is there");
+        let cut = cut_before_match(line, start);
+        assert_eq!(line[cut..start].chars().count(), 12);
+    }
 }
 
 impl Delegate {

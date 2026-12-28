@@ -1147,10 +1147,13 @@ async fn a_narrow_window_keeps_the_tabs_and_rows_inside(cx: &mut TestAppContext)
             "{selector} {part:?} leaves {surface:?}"
         );
     }
+    let name = bounds(cx, "search_everywhere_file_name");
     let directory = bounds(cx, "search_everywhere_directory");
+    assert!(directory.right() <= surface.right(), "{directory:?}");
     assert!(
-        directory.size.width >= gpui::px(24.) && directory.right() <= surface.right(),
-        "the folder of a long name keeps room for its ellipsis: {directory:?}"
+        directory.top() >= name.bottom()
+            || (directory.top() == name.top() && directory.size.width >= gpui::px(80.)),
+        "the folder is shown with room or not at all: {name:?} {directory:?}"
     );
 }
 
