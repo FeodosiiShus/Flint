@@ -217,6 +217,26 @@ fn rendered_text_string(rendered: &Rc<RefCell<Option<RenderedText>>>) -> String 
 }
 
 #[gpui::test]
+fn reading_table_cells_of_few_columns_leave_no_gaps(cx: &mut TestAppContext) {
+    let source = "| Agent | You need |\n|---|---:|\n| Claude Code | claude |\n";
+    let (_, _, cx) = render_in_window(source, reading_style(), px(720.), cx);
+    let bounds = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds(selector).expect("the table part is rendered")
+    };
+    let table = bounds("markdown_table", cx);
+    for (first, second) in [
+        ("markdown_table_header_cell_0", "markdown_table_header_cell_1"),
+        ("markdown_table_cell_0_0", "markdown_table_cell_0_1"),
+    ] {
+        let first = bounds(first, cx);
+        let second = bounds(second, cx);
+        assert_eq!(first.left(), table.left());
+        assert_eq!(first.right(), second.left(), "the columns touch");
+        assert_eq!(second.right(), table.right());
+    }
+}
+
+#[gpui::test]
 fn reading_table_spans_the_page_and_wraps_long_cells_at_120_px(cx: &mut TestAppContext) {
     let short_source = "| first column | b | c | d | e | f | g | h |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |\n";
     {

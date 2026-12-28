@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use db::kvp::KeyValueStore;
 use gpui::{
     Action, AnyView, ClickEvent, DragMoveEvent, EntityId, FocusHandle, KeyDownEvent, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Subscription, Task, WeakFocusHandle, deferred,
+    MouseMoveEvent, MouseUpEvent, Subscription, Task, WeakFocusHandle,
 };
 use settings::Settings as _;
 use ui::{IconButtonShape, ResizeHandle, Tooltip, prelude::*, strong_text};
@@ -590,26 +590,24 @@ impl Editor {
             .on_drag(DraggedPreviewDivider { editor_id }, |_, _, _, cx| {
                 cx.new(|_| gpui::Empty)
             });
-        let resize_handle = deferred(
-            div()
-                .absolute()
-                .map(|handle| {
-                    if vertical_split {
-                        handle
-                            .left_0()
-                            .w_full()
-                            .top(relative(split_proportion))
-                            .mt(-(ResizeHandle::GRAB_WIDTH / 2.))
-                    } else {
-                        handle
-                            .top_0()
-                            .h_full()
-                            .left(relative(split_proportion))
-                            .ml(-(ResizeHandle::GRAB_WIDTH / 2.))
-                    }
-                })
-                .child(divider),
-        );
+        let resize_handle = div()
+            .absolute()
+            .map(|handle| {
+                if vertical_split {
+                    handle
+                        .left_0()
+                        .w_full()
+                        .top(relative(split_proportion))
+                        .mt(-(ResizeHandle::GRAB_WIDTH / 2.))
+                } else {
+                    handle
+                        .top_0()
+                        .h_full()
+                        .left(relative(split_proportion))
+                        .ml(-(ResizeHandle::GRAB_WIDTH / 2.))
+                }
+            })
+            .child(divider);
 
         div()
             .id("text-editor-with-preview-split")
@@ -646,11 +644,11 @@ impl Editor {
                 split_pane("text-editor-with-preview-editor", split_proportion)
                     .child(editor_element),
             )
-            .child(resize_handle)
             .child(
                 split_pane("text-editor-with-preview-preview", 1. - split_proportion)
                     .child(preview_view),
             )
+            .child(resize_handle)
             .into_any_element()
     }
 
@@ -716,6 +714,8 @@ mod tests {
 
     use super::*;
     use crate::{EditorMode, MultiBuffer, editor_tests::init_test};
+
+    mod divider;
 
     struct TestPreview {
         focus_handle: FocusHandle,
