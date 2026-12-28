@@ -150,3 +150,31 @@ async fn the_tree_gives_way_to_a_file_in_a_narrow_panel(cx: &mut TestAppContext)
     );
     assert!(tree.size.width >= px(90.), "the tree is gone: {tree:?}");
 }
+
+#[gpui::test]
+async fn a_file_that_may_be_deleted_has_no_row_until_the_disk_answers(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.run_until_parked();
+    let listed = |inspector: &mut Inspector| {
+        inspector
+            .tree_rows()
+            .iter()
+            .any(|row| matches!(row, TreeRow::File { path, .. } if path.ends_with("b.txt")))
+    };
+    inspector.update(cx, |inspector, cx| {
+        assert!(listed(inspector), "the file is listed");
+        // The listing is from before the agent removed the file.
+        inspector
+            .changes
+            .push(changed_file("b.txt", Some("text\n"), ""));
+        inspector.sync_changes();
+        inspector.check_deleted_files(cx);
+        assert!(!listed(inspector), "it would show as modified");
+    });
+    cx.run_until_parked();
+    inspector.update(cx, |inspector, _| {
+        assert!(listed(inspector), "it is on the disk, so it has its row");
+    });
+}
