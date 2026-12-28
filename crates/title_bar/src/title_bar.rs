@@ -71,6 +71,8 @@ const PROJECT_TAB_MIN_WIDTH: Pixels = px(96.);
 const PROJECT_TAB_MAX_WIDTH: Pixels = px(220.);
 const PROJECT_TAB_GROUP: &str = "title_bar_project_tab";
 const ACCENT_SOFT_OPACITY: f32 = 0.14;
+/// Keeps about 60 px of a name beside its icon and chevron.
+const GIT_WIDGET_MIN_WIDTH: Pixels = px(110.);
 const VERSION_CONTROL_SLOT_MIN_WIDTH: Pixels = px(180.);
 const VERSION_CONTROL_SLOT_SHRINK: f32 = 1000.;
 /// Between the last button and the project tabs; with the sidebar shown, the tabs start this far
@@ -1343,7 +1345,9 @@ impl TitleBar {
                 .debug_selector(|| WORKTREE_AND_BRANCH_DEBUG_SELECTOR.into())
                 .min_w_0()
                 .gap(px(4.))
-                .children(worktree_button.map(|button| div().min_w_0().child(button)))
+                .children(
+                    worktree_button.map(|button| div().min_w(GIT_WIDGET_MIN_WIDTH).child(button)),
+                )
                 .when(show_separator, |this| {
                     this.child(
                         Label::new("/")
@@ -1351,7 +1355,9 @@ impl TitleBar {
                             .color(Color::Disabled),
                     )
                 })
-                .children(branch_picker.map(|picker| div().min_w_0().child(picker)))
+                .children(
+                    branch_picker.map(|picker| div().min_w(GIT_WIDGET_MIN_WIDTH).child(picker)),
+                )
                 .into_any_element(),
         )
     }
@@ -1495,6 +1501,7 @@ fn incoming_outgoing_tooltip(incoming: u32, outgoing: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     mod close_room;
+    mod narrow;
     mod project_tabs;
 
     use super::*;
