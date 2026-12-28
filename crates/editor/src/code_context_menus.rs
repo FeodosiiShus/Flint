@@ -36,8 +36,8 @@ use std::{
     rc::Rc,
 };
 use ui::{
-    Divider, GLASS_RADIUS_XSMALL, IconSize, ListItem, ListItemSpacing, ListSubHeader, Popover,
-    ScrollAxes, Scrollbars, WithScrollbar, prelude::*,
+    DENSE_ROW_HEIGHT, Divider, GLASS_RADIUS_XSMALL, IconSize, LIST_ROW_HEIGHT, ListItem,
+    ListItemSpacing, ListSubHeader, Popover, ScrollAxes, Scrollbars, WithScrollbar, prelude::*,
 };
 use util::ResultExt;
 
@@ -60,6 +60,13 @@ pub const COMPLETION_MENU_ANCHOR_OFFSET: Pixels = px(38.);
 pub const CODE_ACTION_MENU_MIN_WIDTH: Pixels = px(220.);
 pub const CODE_ACTION_MENU_MAX_WIDTH: Pixels = px(540.);
 const COMPLETION_MENU_POPOVER_PADDING: Pixels = px(5.);
+
+/// The height of a menu that may take `lines` lines of code, without a row cut in half: its rows
+/// are not as high as the lines.
+fn whole_rows_height(lines: u32, line_height: Pixels, row_height: Pixels) -> Pixels {
+    let rows = (lines as f32 * line_height / row_height).floor().max(1.);
+    rows * row_height
+}
 const COMPLETION_MENU_CONTENT_INSET: Pixels = px(12.);
 
 // Constants for the markdown cache. The purpose of this cache is to reduce flickering due to
@@ -1246,12 +1253,24 @@ impl CompletionsMenu {
                                                     })
                                                     .child(
                                                         div()
-                                                            .flex_none()
-                                                            .whitespace_nowrap()
+                                                            .debug_selector(|| {
+                                                                "completion-label".into()
+                                                            })
+                                                            .min_w_0()
+                                                            .truncate()
                                                             .child(main_label),
                                                     )
                                                     .when_some(suffix_label, |this, suffix| {
-                                                        this.child(div().truncate().child(suffix))
+                                                        this.child(
+                                                            div()
+                                                                .debug_selector(|| {
+                                                                    "completion-suffix".into()
+                                                                })
+                                                                .min_w_0()
+                                                                .flex_shrink(1000.)
+                                                                .truncate()
+                                                                .child(suffix),
+                                                        )
                                                     }),
                                             )
                                             .when_some(documentation_label, |this, doc| {
@@ -1270,7 +1289,11 @@ impl CompletionsMenu {
             }),
         )
         .occlude()
-        .max_h(max_height_in_lines as f32 * window.line_height())
+        .max_h(whole_rows_height(
+            max_height_in_lines,
+            window.line_height(),
+            DENSE_ROW_HEIGHT,
+        ))
         .track_scroll(&self.scroll_handle)
         .with_sizing_behavior(ListSizingBehavior::Infer)
         .map(|this| {
@@ -1284,13 +1307,16 @@ impl CompletionsMenu {
             .p(COMPLETION_MENU_POPOVER_PADDING)
             .popup_surface(cx)
             .child(
-                div().child(list).custom_scrollbars(
-                    Scrollbars::for_settings::<CompletionMenuScrollBarSetting>()
-                        .show_along(ScrollAxes::Vertical)
-                        .tracked_scroll_handle(&self.scroll_handle),
-                    window,
-                    cx,
-                ),
+                div()
+                    .debug_selector(|| "completion-list".into())
+                    .child(list)
+                    .custom_scrollbars(
+                        Scrollbars::for_settings::<CompletionMenuScrollBarSetting>()
+                            .show_along(ScrollAxes::Vertical)
+                            .tracked_scroll_handle(&self.scroll_handle),
+                        window,
+                        cx,
+                    ),
             )
             .into_any_element()
     }
@@ -1984,7 +2010,11 @@ impl CodeActionsMenu {
             }),
         )
         .occlude()
-        .max_h(max_height_in_lines as f32 * window.line_height())
+        .max_h(whole_rows_height(
+            max_height_in_lines,
+            window.line_height(),
+            LIST_ROW_HEIGHT,
+        ))
         .track_scroll(&self.scroll_handle)
         .with_width_from_item(
             self.actions

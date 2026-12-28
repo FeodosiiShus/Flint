@@ -4,6 +4,7 @@
 )]
 use std::{ops::Range, rc::Rc};
 
+use super::redistributable_columns::{ColumnLine, column_resize_handles};
 use crate::{
     ActiveTheme as _, AnyElement, App, Context, Div, DraggedColumn, ElementId, FluentBuilder as _,
     HeaderResizeInfo, InteractiveElement, IntoElement, LIST_ROW_HEIGHT, ParentElement, Pixels,
@@ -11,8 +12,7 @@ use crate::{
     SELECTED_ROW_RADIUS, ScrollAxes, ScrollableHandle, Scrollbars, SharedString,
     StatefulInteractiveElement, Styled, StyledExt as _, StyledTypography, TableResizeBehavior,
     Window, WithScrollbar, bind_redistributable_columns, div, h_flex, px,
-    redistribute_hidden_widths, render_column_resize_divider,
-    render_redistributable_columns_resize_handles, separator_color,
+    redistribute_hidden_widths, render_column_resize_divider, separator_color,
     table_row::{IntoTableRow as _, TableRow},
     window_fills,
 };
@@ -28,8 +28,7 @@ pub mod table_row;
 #[cfg(test)]
 mod tests;
 
-use super::redistributable_columns::TABLE_SIDE_PADDING;
-use cell_layout::{base_cell_style, render_cell};
+use cell_layout::{padded_cell, render_cell};
 
 /// Represents an unchecked table row, which is a vector of elements.
 /// Will be converted into `TableRow<T>` internally
@@ -375,7 +374,6 @@ pub struct Table {
     /// The number of columns in the table. Used to assert column numbers in `TableRow` collections
     cols: usize,
     disable_base_cell_style: bool,
-    row_padding: bool,
     pinned_cols: usize,
     /// Optional per-column visibility mask. When set, it overrides any filter derived from the
     /// column width config. Columns whose entry is `true` are hidden.
@@ -396,7 +394,6 @@ impl Table {
             use_ui_font: true,
             empty_table_callback: None,
             disable_base_cell_style: false,
-            row_padding: true,
             column_width_config: ColumnWidthConfig::auto(),
             pinned_cols: 0,
             column_filter: None,
@@ -419,11 +416,6 @@ impl Table {
     /// Doesn't remove overflow-hidden
     pub fn disable_base_style(mut self) -> Self {
         self.disable_base_cell_style = true;
-        self
-    }
-
-    pub fn no_row_padding(mut self) -> Self {
-        self.row_padding = false;
         self
     }
 
@@ -580,10 +572,8 @@ fn render_header_cell(
     share_fraction_widths: bool,
     cx: &App,
 ) -> Stateful<Div> {
-    base_cell_style(width, share_fraction_widths)
+    padded_cell(width, share_fraction_widths, header)
         .when(use_ui_font, |cell| cell.text_ui_sm(cx))
-        .px(TABLE_SIDE_PADDING)
-        .child(header)
         .id(ElementId::NamedInteger(
             shared_element_id.clone(),
             header_idx as u64,
@@ -626,7 +616,6 @@ pub fn render_table_row(
         .flex_row()
         .id(("table_row", row_index))
         .size_full()
-        .when(table_context.row_padding, |row| row.px(TABLE_SIDE_PADDING))
         .when_some(bg, |row, bg| row.bg(bg))
         .when(table_context.show_row_hover, |row| {
             let hover = window_fills(cx).hover;
@@ -732,7 +721,6 @@ pub fn render_table_header(
     let outer = h_flex()
         .h(LIST_ROW_HEIGHT)
         .w_full()
-        .px(TABLE_SIDE_PADDING)
         .text_color(cx.theme().colors().text_muted)
         .border_b_1()
         .border_color(separator_color(cx));
@@ -847,7 +835,6 @@ pub struct TableRenderContext {
     pub map_row: Option<Rc<dyn Fn((usize, Stateful<Div>), &mut Window, &mut App) -> AnyElement>>,
     pub use_ui_font: bool,
     pub disable_base_cell_style: bool,
-    pub row_padding: bool,
     pub pinned_cols: usize,
     /// Per-column visibility mask. When `Some`, columns whose entry is `true` are filtered
     /// out (hidden) and not rendered. Indices map to the table's original column positions.
@@ -872,7 +859,6 @@ impl TableRenderContext {
             map_row: table.map_row.clone(),
             use_ui_font: table.use_ui_font,
             disable_base_cell_style: table.disable_base_cell_style,
-            row_padding: table.row_padding,
             pinned_cols: table.pinned_cols,
             column_filter: table.column_filter.clone(),
             h_scroll_handle,
@@ -891,7 +877,6 @@ impl TableRenderContext {
             map_row: None,
             use_ui_font,
             disable_base_cell_style: false,
-            row_padding: true,
             pinned_cols: 0,
             column_filter: None,
             h_scroll_handle: None,
@@ -959,6 +944,7 @@ fn build_resize_dividers(
             entity_id,
             on_reset,
             None,
+            ColumnLine::OnHover,
             window,
             cx,
         ));
@@ -1132,9 +1118,10 @@ impl RenderOnce for Table {
                     ColumnWidthConfig::Redistributable { columns_state, .. } => (
                         Some(columns_state.clone()),
                         None,
-                        Some(render_redistributable_columns_resize_handles(
+                        Some(column_resize_handles(
                             columns_state,
                             self.column_filter.as_ref(),
+                            ColumnLine::OnHover,
                             window,
                             cx,
                         )),

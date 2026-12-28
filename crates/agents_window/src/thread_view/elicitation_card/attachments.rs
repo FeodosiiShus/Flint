@@ -178,15 +178,19 @@ impl ElicitationCard {
             let full = path.to_string_lossy().into_owned();
             h_flex()
                 .debug_selector(move || format!("attached-file-{field_index}-{index}"))
+                .min_w_0()
+                .max_w_full()
                 .gap(px(4.))
                 .child(
                     Chip::new(name.clone())
+                        .truncate()
                         .icon(IconName::File)
                         .label_size(LabelSize::Small)
                         .tooltip(Tooltip::text(full)),
                 )
                 .child(
                     div()
+                        .flex_none()
                         .debug_selector(move || {
                             format!("remove-attached-file-{field_index}-{index}")
                         })

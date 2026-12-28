@@ -148,9 +148,12 @@ impl OpenPathDelegate {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                Navigable::new(dialog)
-                    .entry(confirmation.cancel.clone())
-                    .entry(confirmation.replace.clone()),
+                // The wrapper of the keyboard navigation is as wide as it is let to be.
+                div().w(DialogWidth::Small.pixels()).max_w_full().child(
+                    Navigable::new(dialog)
+                        .entry(confirmation.cancel.clone())
+                        .entry(confirmation.replace.clone()),
+                ),
             )
             .into_any_element();
         Some(

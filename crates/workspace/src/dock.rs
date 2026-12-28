@@ -324,6 +324,8 @@ pub struct Dock {
     modal_layer: Entity<ModalLayer>,
     resize_dragged: bool,
     tabs_scroll_handle: ScrollHandle,
+    /// The open tab, the row's width and its overflow for which it was last scrolled to the tab.
+    pub(crate) revealed_tab: std::cell::Cell<Option<(usize, Pixels, Pixels)>>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -520,6 +522,7 @@ impl Dock {
                 modal_layer,
                 resize_dragged: false,
                 tabs_scroll_handle: ScrollHandle::new(),
+                revealed_tab: Default::default(),
             }
         });
 
@@ -1632,7 +1635,10 @@ impl Render for Dock {
                         this.child(panel)
                     }
                 });
+            // A zoomed side is drawn in the editor's island, with its row and nothing around it.
+            let zoomed = entry.panel.is_zoomed(window, cx);
             let search_field = (position == DockPosition::Left
+                && !zoomed
                 && SettingsStore::global(cx)
                     .merged_settings()
                     .title_bar
@@ -1640,7 +1646,7 @@ impl Render for Dock {
                     .and_then(|title_bar| title_bar.show_search_button)
                     .unwrap_or(true))
             .then(|| sidebar_search_field(cx));
-            let footer = (position == DockPosition::Left)
+            let footer = (position == DockPosition::Left && !zoomed)
                 .then(|| self.render_bottom_side_button(window, cx))
                 .flatten();
             let content_inset = if on_frame || !beside_the_editor {
@@ -1658,7 +1664,7 @@ impl Render for Dock {
                 .child(header)
                 .child(panel_content)
                 .children(footer);
-            let surface = if on_frame {
+            let surface = if on_frame || zoomed {
                 div()
                     .size_full()
                     .debug_selector(move || format!("tool_window_{position_key}"))

@@ -6,7 +6,9 @@ pub struct ReadingTable {
     pub header_fill: Hsla,
     pub header_text_color: Option<Hsla>,
     pub corner_radius: Pixels,
-    pub max_cell_width: Option<Pixels>,
+    /// Columns are as wide as their longest cell. In a narrower pane long text wraps, but not
+    /// narrower than this; then the table scrolls sideways.
+    pub min_wrap_width: Option<Pixels>,
 }
 
 #[derive(Clone)]

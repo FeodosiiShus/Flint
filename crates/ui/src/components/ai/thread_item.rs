@@ -70,6 +70,7 @@ pub struct ThreadItem {
     selected: bool,
     focused: bool,
     hovered: bool,
+    menu_open: bool,
     rounded: bool,
     corner_radius: Pixels,
     one_line: bool,
@@ -111,6 +112,7 @@ impl ThreadItem {
             selected: false,
             focused: false,
             hovered: false,
+            menu_open: false,
             rounded: true,
             corner_radius: GLASS_RADIUS_MEDIUM,
             one_line: false,
@@ -250,6 +252,12 @@ impl ThreadItem {
 
     pub fn archived(mut self, archived: bool) -> Self {
         self.archived = archived;
+        self
+    }
+
+    /// While the row's context menu is open it shows no tooltip, which would lie on the menu.
+    pub fn menu_open(mut self, menu_open: bool) -> Self {
+        self.menu_open = menu_open;
         self
     }
 
@@ -745,7 +753,7 @@ impl RenderOnce for ThreadItem {
                         ),
                 )
             })
-            .when(!has_title_slot, |this| {
+            .when(!has_title_slot && !self.menu_open, |this| {
                 let tooltip_diff_stat_id = tooltip_diff_stat_id.clone();
                 this.tooltip(tooltip::tooltip(tooltip_state, tooltip_diff_stat_id))
             })
@@ -943,7 +951,7 @@ impl ThreadItem {
             .child(icon)
             .child(title_area)
             .child(trailing)
-            .when(!has_title_slot, |this| {
+            .when(!has_title_slot && !self.menu_open, |this| {
                 this.tooltip(tooltip::tooltip(tooltip_state, tooltip_diff_stat_id))
             })
             .when_some(self.on_click, |this, on_click| this.on_click(on_click))

@@ -8,6 +8,10 @@ use ui::{Chip, GLASS_RADIUS_LARGE, Tooltip, prelude::*, raised_card, strong_text
 
 type ExtensionCardActions = [Option<Button>; 2];
 
+/// In bytes. Shorter names take less room than the minimum anyway.
+const LONG_NAME: usize = 16;
+const LONG_NAME_MIN_WIDTH: Pixels = px(96.);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LocalExtensionKind {
     Dev,
@@ -298,10 +302,20 @@ impl RenderOnce for ExtensionCard {
                             .overflow_hidden()
                             .gap(px(8.))
                             .child(
-                                Label::new(name)
-                                    .weight(FontWeight::SEMIBOLD)
-                                    .color(name_color)
-                                    .truncate(),
+                                // Before the version and the chips, a long name keeps a
+                                // readable part of itself in a narrow card.
+                                h_flex()
+                                    .debug_selector(|| "extension-card-name".into())
+                                    .min_w_0()
+                                    .when(name.len() > LONG_NAME, |this| {
+                                        this.min_w(LONG_NAME_MIN_WIDTH)
+                                    })
+                                    .child(
+                                        Label::new(name)
+                                            .weight(FontWeight::SEMIBOLD)
+                                            .color(name_color)
+                                            .truncate(),
+                                    ),
                             )
                             .child(
                                 Label::new(version_text)
@@ -381,5 +395,52 @@ impl RenderOnce for ExtensionCard {
                         )
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    struct NarrowCard;
+
+    impl Render for NarrowCard {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let button = Button::new("uninstall", "Uninstall").size(ButtonSize::Medium);
+            div().w(px(240.)).child(ExtensionCard {
+                details: ExtensionCardDetails {
+                    name: "A Theme With A Very Long Name".into(),
+                    version: "1234.5678.9012".into(),
+                    description: None,
+                    authors: "An Author".into(),
+                    repository_url: None,
+                    repository_icon: IconName::Link,
+                    provided_features: vec!["Themes"],
+                    source: ExtensionCardSource::Installed,
+                },
+                actions: [None, Some(button)],
+            })
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_name_stays_readable_in_a_narrow_card(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| NarrowCard);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        let name = cx
+            .debug_bounds("extension-card-name")
+            .expect("the name is drawn");
+        assert!(name.size.width >= px(96.), "{name:?}");
     }
 }

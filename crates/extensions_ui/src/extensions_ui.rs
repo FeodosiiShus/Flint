@@ -42,6 +42,8 @@ use zed_actions::ExtensionCategoryFilter;
 
 use crate::components::{ExtensionCard, extension_provides_label};
 
+const SEARCH_MIN_WIDTH: Pixels = px(200.);
+
 actions!(
     zed,
     [
@@ -495,8 +497,9 @@ impl ExtensionsPage {
 
         h_flex()
             .key_context(key_context)
+            .debug_selector(|| "extensions-search".into())
             .flex_1()
-            .min_w_0()
+            .min_w(SEARCH_MIN_WIDTH)
             .child(self.query_input.clone())
     }
 
@@ -758,8 +761,9 @@ impl Render for ExtensionsPage {
                     .h_full()
                     .child(
                         h_flex()
-                            .h(px(40.))
+                            .min_h(px(40.))
                             .flex_none()
+                            .flex_wrap()
                             .items_center()
                             .px(px(16.))
                             .gap(px(8.))
@@ -769,8 +773,7 @@ impl Render for ExtensionsPage {
                                     .text_size(HeadlineSize::Large.pixels(cx))
                                     .line_height(HeadlineSize::Large.line_height())
                                     .text_color(ui::strong_text(cx))
-                                    .min_w_0()
-                                    .truncate()
+                                    .flex_none()
                                     .child("Extensions"),
                             )
                             .child(div().flex_1())
@@ -786,42 +789,48 @@ impl Render for ExtensionsPage {
                     .child(
                         h_flex()
                             .flex_none()
+                            .flex_wrap()
                             .items_center()
                             .px(px(16.))
                             .py(px(6.))
                             .gap(px(8.))
                             .child(self.render_search())
                             .child(
-                                h_flex().flex_none().child(
-                                    ToggleButtonGroup::single_row(
-                                        "filter-buttons",
-                                        [
-                                            ToggleButtonSimple::new(
-                                                "All",
-                                                cx.listener(|this, _event, _, cx| {
-                                                    this.filter = ExtensionFilter::All;
-                                                    this.rebuild_displayed_extensions(cx);
-                                                    this.scroll_to_top(cx);
-                                                }),
-                                            ),
-                                            ToggleButtonSimple::new(
-                                                "Installed",
-                                                cx.listener(|this, _event, _, cx| {
-                                                    this.filter = ExtensionFilter::Installed;
-                                                    this.rebuild_displayed_extensions(cx);
-                                                    this.scroll_to_top(cx);
-                                                }),
-                                            ),
-                                        ],
-                                    )
-                                    .size(ToggleButtonGroupSize::Medium)
-                                    .label_size(LabelSize::Default)
-                                    .auto_width()
-                                    .selected_index(match self.filter {
-                                        ExtensionFilter::All => 0,
-                                        ExtensionFilter::Installed => 1,
-                                    }),
-                                ),
+                                h_flex()
+                                    .flex_none()
+                                    .debug_selector(|| "extensions-kind-filter".into())
+                                    .child(
+                                        ToggleButtonGroup::single_row(
+                                            "filter-buttons",
+                                            [
+                                                ToggleButtonSimple::new(
+                                                    "All",
+                                                    cx.listener(|this, _event, _, cx| {
+                                                        this.filter = ExtensionFilter::All;
+                                                        this.rebuild_displayed_extensions(cx);
+                                                        this.scroll_to_top(cx);
+                                                    }),
+                                                ),
+                                                ToggleButtonSimple::new(
+                                                    "Installed",
+                                                    cx.listener(|this, _event, _, cx| {
+                                                        this.filter = ExtensionFilter::Installed;
+                                                        this.rebuild_displayed_extensions(cx);
+                                                        this.scroll_to_top(cx);
+                                                    }),
+                                                ),
+                                            ],
+                                        )
+                                        .size(ToggleButtonGroupSize::Medium)
+                                        .label_size(LabelSize::Default)
+                                        .auto_width()
+                                        .selected_index(
+                                            match self.filter {
+                                                ExtensionFilter::All => 0,
+                                                ExtensionFilter::Installed => 1,
+                                            },
+                                        ),
+                                    ),
                             ),
                     )
                     .child(

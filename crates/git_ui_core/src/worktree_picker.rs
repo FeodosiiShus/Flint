@@ -1107,9 +1107,17 @@ impl PickerDelegate for WorktreePickerDelegate {
                                                     worktree.branch_name().map(|b| b.to_string()),
                                                     |this, branch| {
                                                         this.child(
-                                                            Label::new(branch)
-                                                                .size(LabelSize::Small)
-                                                                .color(Color::Placeholder),
+                                                            div()
+                                                                .debug_selector(|| {
+                                                                    "worktree-row-branch".into()
+                                                                })
+                                                                .min_w_0()
+                                                                .child(
+                                                                    Label::new(branch)
+                                                                        .size(LabelSize::Small)
+                                                                        .color(Color::Placeholder)
+                                                                        .truncate(),
+                                                                ),
                                                         )
                                                         .child(
                                                             Label::new("·")
@@ -2085,6 +2093,46 @@ mod tests {
             linked_worktree_commits(&repository, &mut cx).await,
             ["refs/heads/main"]
         );
+    }
+
+    struct NarrowHost(Entity<WorktreePicker>);
+
+    impl Render for NarrowHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(360.)).h(px(600.)).child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    async fn test_long_branch_names_end_inside_a_narrow_picker(cx: &mut TestAppContext) {
+        const BRANCH: &str =
+            "feature/a-very-long-branch-name-that-must-be-truncated-somewhere-in-the-picker";
+        let (_fs, worktree_picker, _repository, _) = picker_for_branches(
+            &[BRANCH, "main"],
+            |fs| {
+                fs.with_git_state(path!("/root/project/.git").as_ref(), true, |state| {
+                    state.current_branch_name = Some(BRANCH.to_string());
+                })
+                .expect("the repository exists");
+            },
+            cx,
+        )
+        .await;
+        let (_host, cx) = cx.add_window_view(|_, _| NarrowHost(worktree_picker));
+        cx.run_until_parked();
+
+        let (_, row) = cx
+            .debug_bounds_with_prefix("worktree-create-row: ")
+            .first()
+            .cloned()
+            .expect("a create row is painted");
+        for selector in ["worktree-create-label", "worktree-row-branch"] {
+            let bounds = cx.debug_bounds(selector).expect("the label is painted");
+            assert!(
+                bounds.right() <= row.right(),
+                "{selector}: {bounds:?} in {row:?}"
+            );
+        }
     }
 
     #[gpui::test]

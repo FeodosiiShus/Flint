@@ -429,7 +429,8 @@ impl PushDialog {
             push_target_branch(&branch, upstream.as_ref(), &protected_branch_patterns(cx));
 
         let remote_branch_input = cx.new(|cx| {
-            let field = InputField::new(window, cx, "");
+            // The standard 192 px do not fit beside a long branch name in a narrow window.
+            let field = InputField::new(window, cx, "").label_min_width(gpui::px(120.));
             field.set_text(&initial_remote_branch, window, cx);
             field
         });

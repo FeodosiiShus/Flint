@@ -66,6 +66,9 @@ pub(crate) const INSPECTOR_MIN_WIDTH: f32 = 360.;
 const INSPECTOR_WIDTH_FRACTION: f32 = 0.44;
 const TREE_WIDTH: f32 = 200.;
 const TREE_MAX_FRACTION: f32 = 0.5;
+/// The tree gives way down to this width, so that a file beside it keeps room to be read.
+const TREE_MIN_WIDTH: f32 = 100.;
+const CONTENT_MIN_WIDTH: f32 = 240.;
 /// In a panel at least this wide the tree always shows.
 const TREE_VISIBLE_MIN_WIDTH: f32 = 560.;
 /// Files larger than this are not shown; they are rarely source code.
@@ -250,6 +253,10 @@ pub struct Inspector {
     selected_row: Option<PathBuf>,
     /// The changed files that are not on disk any more.
     deleted_files: HashSet<PathBuf>,
+    /// Files without text that the disk was never asked about, so maybe deleted. The tree has no
+    /// row for them until it answers, or a deleted file would show as modified for a moment.
+    unchecked_files: HashSet<PathBuf>,
+    checked_files: HashSet<PathBuf>,
     deleted_files_check: Task<()>,
     disk_refresh: Option<Task<()>>,
     disk_sync: DiskSync,
@@ -333,6 +340,8 @@ impl Inspector {
             filter_is_outdated: false,
             selected_row: None,
             deleted_files: HashSet::default(),
+            unchecked_files: HashSet::default(),
+            checked_files: HashSet::default(),
             deleted_files_check: Task::ready(()),
             disk_refresh: None,
             disk_sync: DiskSync::new(window, cx),
@@ -507,20 +516,30 @@ impl Inspector {
             .collect::<Vec<_>>();
         if without_text.is_empty() {
             self.deleted_files.clear();
+            self.unchecked_files.clear();
+            self.checked_files.clear();
             self.deleted_files_check = Task::ready(());
             return;
         }
+        self.unchecked_files = without_text
+            .iter()
+            .filter(|path| !self.checked_files.contains(*path))
+            .cloned()
+            .collect();
+        self.tree_rows = None;
         let fs = self.fs.clone();
         self.deleted_files_check = cx.spawn(async move |this, cx| {
             let mut deleted_files = HashSet::default();
-            for path in without_text {
-                if matches!(fs.metadata(&path).await, Ok(None)) {
-                    deleted_files.insert(path);
+            for path in &without_text {
+                if matches!(fs.metadata(path).await, Ok(None)) {
+                    deleted_files.insert(path.clone());
                 }
             }
             this.update(cx, |this, cx| {
-                if this.deleted_files != deleted_files {
+                this.checked_files = without_text.into_iter().collect();
+                if this.deleted_files != deleted_files || !this.unchecked_files.is_empty() {
                     this.deleted_files = deleted_files;
+                    this.unchecked_files.clear();
                     this.tree_rows = None;
                     cx.notify();
                 }
@@ -990,10 +1009,20 @@ impl Inspector {
         element: impl IntoElement + 'static,
         cx: &Context<Self>,
     ) -> AnyElement {
+        Self::with_menu_id("menu", path, is_directory, move |_| element, cx)
+    }
+
+    fn with_menu_id<E: IntoElement + 'static>(
+        kind: &str,
+        path: &Path,
+        is_directory: bool,
+        element: impl FnOnce(bool) -> E + 'static,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let inspector = cx.weak_entity();
         let menu_path = path.to_path_buf();
-        right_click_menu(SharedString::from(format!("menu-{}", path.display())))
-            .trigger(move |_, _, _| element)
+        right_click_menu(SharedString::from(format!("{kind}-{}", path.display())))
+            .trigger(move |menu_open, _, _| element(menu_open))
             .maybe_menu(move |window, cx| {
                 inspector
                     .update(cx, |this, cx| {
@@ -1252,7 +1281,7 @@ impl Inspector {
                 if expanded {
                     self.collect_tree_rows(&entry.path, depth + 1, rows);
                 }
-            } else {
+            } else if !self.unchecked_files.contains(&entry.path) {
                 rows.push(TreeRow::File {
                     path: entry.path.clone(),
                     depth,
@@ -1539,7 +1568,9 @@ impl Render for Inspector {
             None => self.render_changes(cx),
         };
         let tab_strip = self.render_tab_strip(window, cx);
-        let tree_width = px(TREE_WIDTH).min(width * TREE_MAX_FRACTION);
+        let tree_width = px(TREE_WIDTH)
+            .min(width * TREE_MAX_FRACTION)
+            .min((width - px(CONTENT_MIN_WIDTH)).max(px(TREE_MIN_WIDTH)));
         let tree = show_tree.then(|| self.render_tree(tree_width, window, cx));
         let panel = v_flex()
             .size_full()

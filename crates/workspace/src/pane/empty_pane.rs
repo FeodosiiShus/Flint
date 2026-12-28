@@ -13,17 +13,20 @@ fn hint(
         .debug_selector(move || selector.into())
         .h(px(28.))
         .flex_none()
+        .min_w_0()
         .gap(px(24.))
         .child(
             h_flex()
                 .w(px(160.))
-                .flex_none()
+                .min_w_0()
                 .justify_end()
-                .child(Label::new(label).color(Color::Placeholder)),
+                .child(Label::new(label).color(Color::Placeholder).truncate()),
         )
         .child(
+            // A minimum, so that the block is centred with a long key too.
             h_flex()
-                .w(px(40.))
+                .debug_selector(move || format!("{selector}_key"))
+                .min_w(px(40.))
                 .flex_none()
                 .child(KeyBinding::for_action(action, cx)),
         )
@@ -31,7 +34,9 @@ fn hint(
 
 pub(super) fn empty_pane_hints(cx: &App) -> impl IntoElement {
     v_flex()
-        .flex_none()
+        .min_w_0()
+        .max_w_full()
+        .px(px(8.))
         .child(hint(
             "empty_pane_hint_search",
             "Search everywhere",

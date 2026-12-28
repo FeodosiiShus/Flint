@@ -4,7 +4,7 @@ use crate::tests::init_test;
 use crate::{MultiWorkspace, Workspace};
 use fs::FakeFs;
 use gpui::{
-    Context, EventEmitter, FocusHandle, Focusable, Modifiers, MouseButton, MouseDownEvent,
+    AnyView, Context, EventEmitter, FocusHandle, Focusable, Modifiers, MouseButton, MouseDownEvent,
     MouseUpEvent, Pixels, Render, TestAppContext, UpdateGlobal as _, VisualTestContext, actions,
     point, size,
 };
@@ -44,6 +44,14 @@ fn toggle_numbered_panel(
     }
 }
 
+struct HeaderContent;
+
+impl Render for HeaderContent {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().flex_none().w(px(160.)).h_full()
+    }
+}
+
 struct NumberedPanel {
     focus_handle: FocusHandle,
     position: DockPosition,
@@ -51,6 +59,18 @@ struct NumberedPanel {
     name: &'static str,
     button: bool,
     count: usize,
+    zoomed: bool,
+    header_content: Option<Entity<HeaderContent>>,
+}
+
+impl NumberedPanel {
+    fn toggle_zoom(&mut self, _: &crate::ToggleZoom, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(if self.zoomed {
+            PanelEvent::ZoomOut
+        } else {
+            PanelEvent::ZoomIn
+        });
+    }
 }
 
 impl EventEmitter<PanelEvent> for NumberedPanel {}
@@ -62,8 +82,9 @@ impl Focusable for NumberedPanel {
 }
 
 impl Render for NumberedPanel {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .on_action(cx.listener(Self::toggle_zoom))
             .id("numbered-panel")
             .size_full()
             .track_focus(&self.focus_handle)
@@ -119,6 +140,19 @@ impl Panel for NumberedPanel {
         self.priority
     }
 
+    fn header_content(&self, _: &Window, _: &App) -> Option<AnyView> {
+        self.header_content.clone().map(Into::into)
+    }
+
+    fn is_zoomed(&self, _: &Window, _: &App) -> bool {
+        self.zoomed
+    }
+
+    fn set_zoomed(&mut self, zoomed: bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoomed = zoomed;
+        cx.notify();
+    }
+
     fn header_actions(&self, _: &Window, _: &App) -> Vec<PanelHeaderAction> {
         vec![PanelHeaderAction::new(
             "run",
@@ -160,6 +194,8 @@ async fn setup<'a>(
                     name,
                     button: true,
                     count: 0,
+                    zoomed: false,
+                    header_content: None,
                 });
                 workspace.add_panel(panel.clone(), window, cx);
                 panel
@@ -474,6 +510,134 @@ async fn a_right_click_on_a_tab_shows_where_its_window_can_go(cx: &mut TestAppCo
         None,
         "that is the row's menu"
     );
+}
+
+#[gpui::test]
+async fn the_menu_of_a_tool_window_tab_is_not_covered_by_its_tooltip(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(&DESIGN_PANELS, cx).await;
+    open(&setup, DockPosition::Left, cx);
+    let tab = bounds(cx, "tool_window_tab_left_0").center();
+    cx.simulate_mouse_move(tab, None, Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    bounds(cx, "SURFACE-Tooltip");
+
+    right_click(cx, "tool_window_tab_left_0");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+
+    assert_eq!(cx.debug_bounds("SURFACE-Tooltip"), None);
+}
+
+#[gpui::test]
+async fn a_zoomed_tool_window_keeps_its_row_and_zoom_out_brings_the_layout_back(
+    cx: &mut TestAppContext,
+) {
+    let (setup, cx) = setup(&DESIGN_PANELS, cx).await;
+    open(&setup, DockPosition::Left, cx);
+    cx.dispatch_action(ToggleNumberedPanel(4));
+    cx.run_until_parked();
+    let before = bounds(cx, "tool_window_bottom");
+
+    cx.dispatch_action(crate::ToggleZoom);
+    cx.run_until_parked();
+
+    let island = bounds(cx, "zoomed_island");
+    let tab = bounds(cx, "tool_window_tab_bottom_0");
+    assert!(island.contains(&tab.center()), "{tab:?} {island:?}");
+    assert!(tab.top() < island.top() + px(48.), "{tab:?} {island:?}");
+
+    click(cx, "tool_window_zoom_out_bottom");
+
+    assert_eq!(cx.debug_bounds("zoomed_island"), None);
+    assert_eq!(bounds(cx, "tool_window_bottom"), before);
+    bounds(cx, "tool_window_tab_left_0");
+}
+
+#[gpui::test]
+async fn a_narrow_row_keeps_its_content_and_puts_nothing_under_the_more_button(
+    cx: &mut TestAppContext,
+) {
+    let (setup, cx) = setup(&DESIGN_PANELS, cx).await;
+    open(&setup, DockPosition::Left, cx);
+    let header_content = cx.new(|_| HeaderContent);
+    setup.panels[5].update(cx, |panel, cx| {
+        panel.header_content = Some(header_content);
+        cx.notify();
+    });
+    cx.dispatch_action(ToggleNumberedPanel(6));
+    cx.run_until_parked();
+
+    for width in [560., 1512.] {
+        cx.simulate_resize(size(px(width), px(800.)));
+        cx.run_until_parked();
+
+        let words = bounds(cx, "tool_window_words_bottom");
+        let content = bounds(cx, "tool_window_header_content_bottom");
+        assert!(content.size.width >= px(120.), "{width}: {content:?}");
+        assert!(content.right() <= px(width), "{width}: {content:?}");
+        let open_word = bounds(cx, "tool_window_tab_bottom_3");
+        assert!(
+            // The focus outline of a word stands a little around it.
+            words.left() <= open_word.left() && open_word.right() <= words.right() + px(4.),
+            "{width}: the open window is named: {open_word:?} {words:?}"
+        );
+        if let Some(more) = cx.debug_bounds("tool_window_more_bottom") {
+            assert!(words.right() <= more.left(), "{width}: {words:?} {more:?}");
+            assert!(
+                more.right() <= content.left(),
+                "{width}: {more:?} {content:?}"
+            );
+        } else {
+            assert!(width > 1000., "a narrow row offers the rest behind `⋯`");
+        }
+    }
+}
+
+#[gpui::test]
+async fn the_more_button_takes_room_only_while_the_words_do_not_fit(cx: &mut TestAppContext) {
+    let panels = [
+        (DockPosition::Left, "Project Panel"),
+        (DockPosition::Left, "Changes"),
+    ];
+    let (setup, cx) = setup(&panels, cx).await;
+    open(&setup, DockPosition::Left, cx);
+    cx.simulate_resize(size(px(1512.), px(800.)));
+
+    for count in [2, 12] {
+        setup.panels[1].update(cx, |panel, cx| {
+            panel.count = count;
+            cx.notify();
+        });
+        for width in [200., 260., 320., 560., 260.] {
+            setup.workspace.update_in(cx, |workspace, window, cx| {
+                workspace.resize_left_dock(px(width), window, cx);
+            });
+            cx.run_until_parked();
+            let case = format!("width {width}, count {count}");
+
+            let header = bounds(cx, "tool_window_header_left");
+            let words = bounds(cx, "tool_window_words_left");
+            let last_word = bounds(cx, "tool_window_tab_left_1");
+            let more = cx.debug_bounds("tool_window_more_left");
+            assert_eq!(more.is_some(), width < 260., "{case}: {words:?}");
+            match more {
+                Some(more) => assert!(words.right() <= more.left(), "{case}: {more:?}"),
+                None => assert!(
+                    last_word.right() <= words.right() + px(4.),
+                    "{case}: the count is whole: {last_word:?} {words:?}"
+                ),
+            }
+
+            cx.simulate_mouse_move(header.center(), None, Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(bounds(cx, "tool_window_words_left"), words, "{case}");
+            assert_eq!(bounds(cx, "tool_window_tab_left_1"), last_word, "{case}");
+            assert_eq!(cx.debug_bounds("tool_window_more_left"), more, "{case}");
+        }
+    }
 }
 
 #[gpui::test]

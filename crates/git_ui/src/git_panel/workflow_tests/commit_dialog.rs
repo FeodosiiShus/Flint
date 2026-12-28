@@ -312,6 +312,30 @@ async fn the_message_follows_the_git_commit_font_size(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_branch_button_of_the_commit_dialog_is_as_wide_as_its_name(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "file.txt", "one\n", "first");
+    write(&root, "file.txt", "two\n");
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.open_commit_modal().await;
+    harness.cx.run_until_parked();
+
+    let branch = harness
+        .cx
+        .debug_bounds("commit-modal-branch")
+        .expect("the branch button is painted");
+    let options = harness
+        .cx
+        .debug_bounds("commit-modal-options")
+        .expect("the options button is painted");
+    assert!(
+        branch.size.width < (options.left() - branch.left()) / 2.,
+        "{branch:?} fills the row up to {options:?}"
+    );
+}
+
+#[gpui::test]
 async fn the_commit_dialog_fits_into_a_narrow_window(cx: &mut TestAppContext) {
     let (directory, root) = new_repository(cx);
     commit_file(&root, "file.txt", "one\n", "first");

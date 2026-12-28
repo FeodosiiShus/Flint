@@ -2716,7 +2716,14 @@ impl Element for MarkdownElement {
                             builder.table.start_row();
                         }
                         MarkdownTag::TableCell => {
-                            push_table_cell(self, &mut builder, range, markdown_end, cx);
+                            push_table_cell(
+                                self,
+                                &mut builder,
+                                range,
+                                markdown_end,
+                                &parsed_markdown.source,
+                                cx,
+                            );
                         }
                         _ => log::debug!("unsupported markdown tag {:?}", tag),
                     }
@@ -8174,7 +8181,7 @@ mod tests {
                     header_fill,
                     header_text_color: None,
                     corner_radius: px(8.),
-                    max_cell_width: Some(px(120.)),
+                    min_wrap_width: Some(px(120.)),
                 },
                 block_quote: ReadingBlockQuote {
                     quote_fill,

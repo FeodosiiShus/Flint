@@ -1,9 +1,11 @@
+use std::path::Path;
 use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::Result;
 use db::kvp::KeyValueStore;
+use file_icons::FileIcons;
 use futures::channel::oneshot;
 use futures::future::{self, Either};
 use git::Oid;
@@ -537,6 +539,14 @@ impl Focusable for SmartOperationDialog {
     }
 }
 
+fn file_icon(name: &str, cx: &App) -> Icon {
+    FileIcons::get_icon(Path::new(name), cx)
+        .map(Icon::from_path)
+        .unwrap_or_else(|| Icon::new(IconName::File))
+        .size(IconSize::Medium)
+        .color(Color::Muted)
+}
+
 impl Render for SmartOperationDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let operation = self.operation;
@@ -581,6 +591,7 @@ impl Render for SmartOperationDialog {
                             .child(
                                 v_flex()
                                     .w_full()
+                                    .max_h(px(204.))
                                     .debug_selector(|| "smart-operation-files".into())
                                     .rounded(GLASS_RADIUS_MEDIUM)
                                     .bg(flat_card_fill(cx))
@@ -590,7 +601,7 @@ impl Render for SmartOperationDialog {
                                             "smart-operation-files",
                                             self.files.len(),
                                             cx.processor(
-                                                |this, range: std::ops::Range<usize>, _window, _cx| {
+                                                |this, range: std::ops::Range<usize>, _window, cx| {
                                                     range
                                                         .filter_map(|index| {
                                                             this.files.get(index).map(|file| {
@@ -601,11 +612,9 @@ impl Render for SmartOperationDialog {
                                                                 .spacing(ListItemSpacing::Dense)
                                                                 .selectable(false)
                                                                 .horizontal_padding(px(8.), px(8.))
-                                                                .start_slot(
-                                                                    Icon::new(IconName::File)
-                                                                        .size(IconSize::Medium)
-                                                                        .color(Color::Muted),
-                                                                )
+                                                                .start_slot(file_icon(
+                                                                    &file.name, cx,
+                                                                ))
                                                                 .child(
                                                                     h_flex()
                                                                         .w_full()

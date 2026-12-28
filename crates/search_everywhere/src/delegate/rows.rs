@@ -2,8 +2,8 @@ use std::path::Path;
 
 use file_icons::FileIcons;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, FocusHandle, MouseButton, Pixels, Role, SharedString,
-    Window, canvas, px,
+    AnyElement, ClickEvent, Context, Div, FocusHandle, FontWeight, MouseButton, Pixels, Role,
+    SharedString, Window, canvas, px,
 };
 use picker::Picker;
 use picker::highlighted_match_with_paths::search_match_style;
@@ -19,8 +19,11 @@ use zed_actions::search_everywhere::{Tab, ToggleNonProjectItems};
 use super::*;
 use super::{labels, toggles};
 
-const NARROW_HEADER_WIDTH: Pixels = px(600.);
+// Under the 599 px of the results beside a preview, where tabs and box share one row.
+const NARROW_HEADER_WIDTH: Pixels = px(560.);
 const SIDE_PANEL_FIRST_TABS: usize = 5;
+const DIRECTORY_MIN_WIDTH: Pixels = px(80.);
+const FILE_LINE_HEIGHT: Pixels = px(20.);
 
 impl SearchEverywhereDelegate {
     fn header_is_narrow(&self, window: &Window) -> bool {
@@ -88,6 +91,17 @@ impl SearchEverywhereDelegate {
             .collect()
     }
 
+    /// Takes all the free room, or the wrapping row shrinks to one tab per line.
+    fn render_wrapping_tabs(&self, tabs: &[Tab], cx: &mut Context<Picker<Self>>) -> Div {
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .mr(TABS_FREE_MIN_WIDTH)
+            .flex_wrap()
+            .gap_x(SIDE_TAB_GAP)
+            .children(self.render_tabs(tabs, cx))
+    }
+
     pub(super) fn render_header(
         &self,
         window: &mut Window,
@@ -119,14 +133,7 @@ impl SearchEverywhereDelegate {
                         .flex_none()
                         .min_h(CHECKBOX_ROW_HEIGHT)
                         .px(inset)
-                        .child(
-                            h_flex()
-                                .min_w_0()
-                                .flex_wrap()
-                                .gap_x(SIDE_TAB_GAP)
-                                .children(self.render_tabs(&TABS, cx)),
-                        )
-                        .child(h_flex().flex_1().min_w(TABS_FREE_MIN_WIDTH))
+                        .child(self.render_wrapping_tabs(&TABS, cx))
                         .children(scope),
                 )
                 .child(
@@ -187,14 +194,7 @@ impl SearchEverywhereDelegate {
                     .flex_none()
                     .min_h(CHECKBOX_ROW_HEIGHT)
                     .px(inset)
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .flex_wrap()
-                            .gap_x(SIDE_TAB_GAP)
-                            .children(self.render_tabs(first_tabs, cx)),
-                    )
-                    .child(h_flex().flex_1().min_w(TABS_FREE_MIN_WIDTH))
+                    .child(self.render_wrapping_tabs(first_tabs, cx))
                     .children(scope),
             )
             .child(
@@ -315,22 +315,46 @@ impl SearchEverywhereDelegate {
                     .size(IconSize::Medium)
             }))
             .child(
-                div().min_w_0().max_w_full().child(
-                    HighlightedLabel::new(file_name, file_name_positions)
-                        .color(name_color)
-                        .single_line()
-                        .truncate()
-                        .highlight_style(highlight_style),
-                ),
-            )
-            .child(
-                HighlightedLabel::new(directory, directory_positions)
-                    .single_line()
-                    .size(LabelSize::Small)
-                    .color(Color::Placeholder)
+                // The name takes its room first. A folder that is left less than its minimum
+                // moves to a second line, which this one line high box does not show.
+                h_flex()
                     .flex_1()
-                    .truncate_start()
-                    .highlight_style(highlight_style),
+                    .min_w_0()
+                    .h(FILE_LINE_HEIGHT)
+                    .flex_wrap()
+                    .content_start()
+                    .gap_x(ROW_GAP)
+                    .overflow_hidden()
+                    .child(
+                        h_flex()
+                            .debug_selector(|| "search_everywhere_file_name".into())
+                            .h(FILE_LINE_HEIGHT)
+                            .flex_none()
+                            .max_w_full()
+                            .child(
+                                HighlightedLabel::new(file_name, file_name_positions)
+                                    .color(name_color)
+                                    .single_line()
+                                    .truncate()
+                                    .highlight_style(highlight_style),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .debug_selector(|| "search_everywhere_directory".into())
+                            .h(FILE_LINE_HEIGHT)
+                            .flex_1()
+                            .min_w(DIRECTORY_MIN_WIDTH)
+                            .child(
+                                HighlightedLabel::new(directory, directory_positions)
+                                    .single_line()
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder)
+                                    .flex_1()
+                                    .truncate_start()
+                                    .highlight_style(highlight_style),
+                            ),
+                    ),
             )
     }
 
@@ -591,7 +615,14 @@ impl SearchEverywhereDelegate {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .child(search::text_finder::render_matched_line(search_match, cx)),
+                        // The room for the ellipsis is measured in the font of this box.
+                        .font_buffer(cx)
+                        .text_buffer(cx)
+                        .font_weight(FontWeight::BOLD)
+                        .child(search::text_finder::render_matched_line_from_match(
+                            search_match,
+                            cx,
+                        )),
                 )
                 .child(crate::text::render_location(location))
                 .into_any_element(),

@@ -224,7 +224,12 @@ impl Render for PushDialog {
                                             .size(IconSize::Medium)
                                             .color(Color::Muted),
                                     )
-                                    .child(Label::new(self.branch.clone()).truncate())
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .max_w(relative(0.4))
+                                            .child(Label::new(self.branch.clone()).truncate()),
+                                    )
                                     .child(
                                         Icon::new(IconName::ArrowRight)
                                             .size(IconSize::Small)
@@ -234,8 +239,9 @@ impl Render for PushDialog {
                                     .child(Label::new("/").color(Color::Placeholder))
                                     .child(
                                         div()
+                                            .debug_selector(|| "push-remote-branch".into())
                                             .flex_1()
-                                            .min_w_0()
+                                            .min_w(px(120.))
                                             .child(self.remote_branch_input.clone()),
                                     ),
                             )

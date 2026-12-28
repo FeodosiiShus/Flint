@@ -124,6 +124,18 @@ pub(super) fn accent_soft(cx: &App) -> Hsla {
 }
 
 impl ProjectPanel {
+    /// Whether what is dragged would land in the root, so the space under the tree shows it.
+    pub(super) fn drops_on_blank_area(&self) -> bool {
+        self.drag_target_entry
+            .as_ref()
+            .is_some_and(|target| match target {
+                DragTarget::Background => true,
+                DragTarget::Entry {
+                    highlight_entry_id, ..
+                } => self.state.last_worktree_root_id == Some(*highlight_entry_id),
+            })
+    }
+
     pub(super) fn row_block_neighbours(
         &self,
         entry_id: ProjectEntryId,

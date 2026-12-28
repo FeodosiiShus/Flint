@@ -168,27 +168,43 @@ impl NewWorktreeForm {
     fn render_location_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let preview = self.worktree_path(cx);
         let problem = self.shown_location_problem(cx);
-        let folder_field = div().w(px(200.)).flex_none().child(self.tab_stop(
-            FormField::Folder,
-            div().w_full().child(self.folder_name_input.clone()),
-            cx,
-        ));
+        let folder_field = div()
+            .debug_selector(|| "new-worktree-folder".into())
+            .w(px(200.))
+            .flex_none()
+            .child(self.tab_stop(
+                FormField::Folder,
+                div().w_full().child(self.folder_name_input.clone()),
+                cx,
+            ));
         let location_field = h_flex()
             .flex_1()
-            .min_w_0()
+            .min_w(px(260.))
             .gap(px(8.))
             .items_end()
-            .child(self.tab_stop(
-                FormField::Location,
-                div().flex_1().min_w_0().child(self.location_input.clone()),
-                cx,
-            ))
             .child(
-                Button::new("new-worktree-browse", "Browse…")
-                    .size(ButtonSize::Medium)
-                    .style(ButtonStyle::Secondary)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.browse_for_location(window, cx)),
+                div()
+                    .debug_selector(|| "new-worktree-location".into())
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(self.tab_stop(
+                        FormField::Location,
+                        div().w_full().child(self.location_input.clone()),
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "new-worktree-browse".into())
+                    .flex_none()
+                    .child(
+                        Button::new("new-worktree-browse", "Browse…")
+                            .size(ButtonSize::Medium)
+                            .style(ButtonStyle::Secondary)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.browse_for_location(window, cx)
+                            })),
                     ),
             );
         let status = match (problem, preview) {
@@ -220,6 +236,7 @@ impl NewWorktreeForm {
             .child(
                 h_flex()
                     .w_full()
+                    .flex_wrap()
                     .gap(px(12.))
                     .items_end()
                     .child(folder_field)
@@ -279,18 +296,21 @@ impl Render for NewWorktreeForm {
             .child(
                 h_flex()
                     .w_full()
+                    .flex_wrap()
                     .gap(px(12.))
                     .items_end()
                     .child(
                         v_flex()
+                            .debug_selector(|| "new-worktree-repository-field".into())
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(220.))
                             .gap(px(4.))
                             .child(Label::new("Repository"))
                             .child(self.render_repository_menu(cx)),
                     )
                     .child(
                         v_flex()
+                            .debug_selector(|| "new-worktree-mode-field".into())
                             .flex_none()
                             .gap(px(4.))
                             .child(Label::new("Branch"))

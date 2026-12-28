@@ -74,6 +74,8 @@ use workspace::{
 const COMMIT_CIRCLE_RADIUS: Pixels = px(4.0);
 const COMMIT_CIRCLE_STROKE_WIDTH: Pixels = px(1.5);
 const LANE_WIDTH: Pixels = px(12.0);
+/// How far the headings and rows of the log stand inside their container.
+const GRAPH_SIDE_PADDING: Pixels = px(8.);
 const LEFT_PADDING: Pixels = px(8.0);
 const LINE_WIDTH: Pixels = px(1.5);
 const COPIED_STATE_DURATION: Duration = Duration::from_secs(2);
@@ -1602,6 +1604,7 @@ impl GitGraph {
                         TableResizeBehavior::Resizable,
                     ],
                 )
+                .with_side_padding(GRAPH_SIDE_PADDING)
             })
         } else {
             cx.new(|_cx| {
@@ -1622,6 +1625,7 @@ impl GitGraph {
                         TableResizeBehavior::Resizable,
                     ],
                 )
+                .with_side_padding(GRAPH_SIDE_PADDING)
             })
         };
         let column_visibility = TableRow::from_element(
@@ -3654,7 +3658,6 @@ impl Render for GitGraph {
                             let commits_table = Table::new(4)
                                 .interactable(&self.table_interaction_state)
                                 .hide_row_hover()
-                                .no_row_padding()
                                 .width_config(table_width_config)
                                 .column_filter(table_filter)
                                 .map_row(move |(index, row), _window, _cx| {
@@ -3733,7 +3736,7 @@ impl Render for GitGraph {
                                         div().size_full().pt(ROW_TOP_PADDING).child(
                                             h_flex()
                                                 .size_full()
-                                                .px(px(8.))
+                                                .px(GRAPH_SIDE_PADDING)
                                                 .when(!is_path_history && graph_visible, |this| {
                                                     this.child(
                                                         div()

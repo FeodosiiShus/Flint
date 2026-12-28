@@ -184,10 +184,10 @@ fn fractions_of_redistributable_columns_share_what_fixed_widths_leave(cx: &mut T
                     .header((0..6).map(cell).collect::<Vec<_>>())
                     .into_any_element()
             });
-            let remaining = width - 16. - FIXED[0] - FIXED[1] - FIXED[2];
+            let remaining = width - FIXED[0] - FIXED[1] - FIXED[2];
             let fraction = remaining / 3.;
             let expected = [fraction, fraction, FIXED[0], fraction, FIXED[1], FIXED[2]];
-            let mut column_left = 8.;
+            let mut column_left = 0.;
             for (index, expected_width) in expected.into_iter().enumerate() {
                 let selector = match index {
                     0 => "CELL-0",
@@ -209,8 +209,8 @@ fn fractions_of_redistributable_columns_share_what_fixed_widths_leave(cx: &mut T
             }
             assert_eq!(
                 bounds_of(view, "CELL-5").right(),
-                px(width - 16.),
-                "the last column ends at the right edge of the row"
+                px(width - 8.),
+                "the last column ends one cell padding before the edge of the table"
             );
         }
     }

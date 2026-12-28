@@ -2,6 +2,7 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1614 lines")
 )]
+mod drag_to_blank_area;
 mod git_status_indicator;
 
 use super::*;

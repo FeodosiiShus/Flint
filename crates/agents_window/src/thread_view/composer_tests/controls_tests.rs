@@ -4,6 +4,7 @@
     expect(file_too_long, reason = "at most 6375 lines")
 )]
 
+mod narrow_options;
 mod question_answers;
 mod review_focus;
 mod search_sources;

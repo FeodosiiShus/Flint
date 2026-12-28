@@ -264,6 +264,7 @@ fn render_breadcrumbs_row(
         }
 
         let mut row = h_flex()
+            .debug_selector(|| "file-head-names".into())
             .w_full()
             .min_w_0()
             .h(BREADCRUMBS_ROW_HEIGHT)
@@ -388,12 +389,20 @@ pub fn render_breadcrumb_text(
                 .map(|editor_entity| editor_entity.focus_handle(cx));
             h_flex()
                 .id("breadcrumb_container")
-                .flex_grow_1()
+                // In a file head the names take only what the file name leaves free.
+                .map(|this| {
+                    if multibuffer_header {
+                        this.flex_1()
+                    } else {
+                        this.flex_grow_1()
+                    }
+                })
                 .min_w_0()
                 .child(
                     ButtonLike::new("toggle outline view")
                         .when(multibuffer_header, |this| {
-                            this.style(ButtonStyle::Transparent)
+                            // The row of names has no width of its own to give the button.
+                            this.style(ButtonStyle::Transparent).full_width()
                         })
                         .when(!multibuffer_header, |this| {
                             this.chrome_region(ui::ChromeRegion::Toolbar)
@@ -558,6 +567,87 @@ mod tests {
                     segments, None, false, false, window, cx,
                 ))
         }
+    }
+
+    #[gpui::test]
+    async fn file_head_shows_the_names_behind_its_line(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let fs = project::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            util::path!("/demo"),
+            serde_json::json!({ "src": { "main.rs": format!("fn outer() {{\n{}}}\n", "    let value = 1;\n".repeat(100)) } }),
+        )
+        .await;
+        let project = project::Project::test(fs, [util::path!("/demo").as_ref()], cx).await;
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(util::path!("/demo/src/main.rs"), cx)
+            })
+            .await
+            .expect("the file opens");
+        buffer.update(cx, |buffer, cx| {
+            buffer.set_language(Some(language::rust_lang()), cx)
+        });
+        let multibuffer = cx.new(|cx| {
+            let mut multibuffer = crate::MultiBuffer::new(language::Capability::ReadWrite);
+            multibuffer.set_excerpts_for_path(
+                multi_buffer::PathKey::sorted(0),
+                buffer,
+                [rope::Point::new(0, 0)..rope::Point::new(101, 1)],
+                0,
+                cx,
+            );
+            multibuffer
+        });
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            Editor::new(
+                crate::EditorMode::full(),
+                multibuffer,
+                Some(project),
+                window,
+                cx,
+            )
+        });
+        editor.update_in(cx, |editor, window, cx| {
+            window.focus(&editor.focus_handle(cx), cx);
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([rope::Point::new(1, 4)..rope::Point::new(1, 4)]);
+            });
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        editor.update_in(cx, |editor, window, cx| {
+            editor.set_scroll_position(gpui::point(0., 20.), window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+
+        let name = cx
+            .debug_bounds("breadcrumb_crumb")
+            .expect("the name at the cursor is in the file head");
+        let row = cx
+            .debug_bounds("file-head-names")
+            .expect("the row of names is in the file head");
+        assert!(
+            row.size.width >= name.size.width && name.size.width > px(20.),
+            "the name has no room: {name:?} in {row:?}"
+        );
+
+        let file_name = cx
+            .debug_bounds("file-head-file-name")
+            .expect("the file name is in the file head");
+        cx.simulate_resize(gpui::size(px(280.), px(400.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let narrow_file_name = cx
+            .debug_bounds("file-head-file-name")
+            .expect("the file name is in the narrow file head");
+        assert_eq!(
+            narrow_file_name.size.width, file_name.size.width,
+            "the names at the cursor push the file name away"
+        );
     }
 
     #[gpui::test]

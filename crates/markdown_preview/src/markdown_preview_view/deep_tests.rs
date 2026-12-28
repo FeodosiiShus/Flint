@@ -1092,7 +1092,7 @@ async fn preview_style_uses_reading_measures(cx: &mut TestAppContext) {
     assert_eq!(reading.list_item_spacing, px(6.));
     assert_eq!(reading.list_marker_width, px(24.));
     assert_eq!(reading.table.corner_radius, px(8.));
-    assert_eq!(reading.table.max_cell_width, Some(px(120.)));
+    assert_eq!(reading.table.min_wrap_width, Some(px(120.)));
     assert_eq!(reading.block_quote.padding, px(12.));
     assert_eq!(reading.block_quote.margin, px(16.));
     assert_eq!(reading.image_spacing, px(16.));

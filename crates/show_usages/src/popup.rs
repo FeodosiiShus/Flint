@@ -1249,6 +1249,7 @@ impl ShowUsagesPopup {
                     .debug_selector(|| "show-usages-title".into())
                     .min_w_0()
                     .truncate()
+                    .map(room_for_bold_ellipsis)
                     .text_size(style.label_font_size)
                     .child(self.title_line(style).into_styled_text()),
             )
@@ -1660,6 +1661,7 @@ impl ShowUsagesPopup {
                             .flex_1()
                             .min_w_0()
                             .truncate()
+                            .map(room_for_bold_ellipsis)
                             .child(code.into_styled_text()),
                     )
                     .when(row.is_origin, |this| {
@@ -1910,6 +1912,12 @@ fn file_icon_slot(file_path: &str, style: &RowStyle, cx: &App) -> Option<Div> {
             .color(Color::Muted)
     });
     Some(h_flex().flex_none().w(style.icon_width).children(icon))
+}
+
+/// The room for the ellipsis is measured in the font of the element, not in those of the runs,
+/// which keep their own: measured bold, a cut line with bold parts keeps its whole ellipsis.
+fn room_for_bold_ellipsis(element: Div) -> Div {
+    element.font_weight(FontWeight::BOLD)
 }
 
 fn special_cell(line: StyledLine, font_size: Pixels) -> AnyElement {

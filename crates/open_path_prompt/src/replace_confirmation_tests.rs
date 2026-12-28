@@ -85,6 +85,11 @@ async fn clicks_in_the_lower_half_of_the_replace_question_hit_its_buttons(cx: &m
     let dialogs = cx.debug_bounds_with_prefix("SURFACE-Dialog");
     assert_eq!(dialogs.len(), 1, "{dialogs:?}");
     let dialog = dialogs[0].1;
+    let viewport = cx.update(|window, _| window.viewport_size());
+    assert!(
+        (dialog.center().x - viewport.width / 2.).abs() <= px(1.),
+        "the question stands in the middle of the window: {dialog:?}"
+    );
     let cancel = cx
         .debug_bounds("open-path-replace-cancel")
         .expect("Cancel is drawn");

@@ -34,6 +34,7 @@ mod theme_preview;
 mod toast_layer;
 mod tool_window_bar;
 mod tool_window_header;
+mod tool_window_words;
 mod toolbar;
 pub mod welcome;
 pub mod workspace_error;
@@ -8800,6 +8801,11 @@ impl Render for Workspace {
             .collect::<Vec<_>>();
         let bottom_dock_layout = WorkspaceSettings::get_global(cx).bottom_dock_layout;
         let zoomed_view = self.zoomed.as_ref().and_then(|view| view.upgrade());
+        // A zoomed side keeps the row of its tool windows, so the whole dock takes the place.
+        let zoomed_view = zoomed_view.map(|view| match self.zoomed_position {
+            Some(position) => self.dock_at_position(position).clone().into(),
+            None => view,
+        });
 
         let pane_render_context = PaneRenderContext {
             follower_states: &self.follower_states,
@@ -16146,8 +16152,8 @@ mod tests {
         cx.run_until_parked();
         pane.read_with(cx, |pane, _| {
             assert!(
-                !pane.shows_tab_bar_in_tool_window_header(),
-                "a zoomed pane, whose header is hidden, keeps its own tab bar"
+                pane.shows_tab_bar_in_tool_window_header(),
+                "a zoomed window keeps its row, so its tabs stay there"
             );
         });
     }

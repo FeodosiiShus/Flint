@@ -430,17 +430,25 @@ impl PickerDelegate for ProjectSymbolsDelegate {
                 .toggle_state(selected)
                 .child(
                     v_flex()
+                        .w_full()
                         .min_w_0()
-                        .child(LabelLike::new().child(symbol_label_with_color(
-                            symbol,
-                            &string_match.positions,
-                            if selected {
-                                ui::strong_text(cx)
-                            } else {
-                                cx.theme().colors().text
-                            },
-                            cx,
-                        )))
+                        .child(
+                            // A name on two lines would not fit the height of the row.
+                            div()
+                                .debug_selector(move || format!("project_symbol_name-{ix}"))
+                                .w_full()
+                                .truncate()
+                                .child(LabelLike::new().child(symbol_label_with_color(
+                                    symbol,
+                                    &string_match.positions,
+                                    if selected {
+                                        ui::strong_text(cx)
+                                    } else {
+                                        cx.theme().colors().text
+                                    },
+                                    cx,
+                                ))),
+                        )
                         .child(
                             Label::new(format!("{path}:{line_number}"))
                                 .size(LabelSize::Small)
@@ -720,6 +728,74 @@ mod tests {
         symbols.update_in(cx, |p, window, cx| {
             assert!(p.delegate.render_match(0, false, window, cx).is_some());
         });
+    }
+
+    #[gpui::test]
+    async fn a_long_name_stays_on_one_line_of_its_row(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(path!("/dir"), json!({ "test.rs": "" }))
+            .await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let language_registry = project.read_with(cx, |project, _| project.languages().clone());
+        language_registry.add(Arc::new(Language::new(
+            LanguageConfig {
+                name: "Rust".into(),
+                matcher: (LanguageMatcher {
+                    path_suffixes: vec!["rs".to_string()],
+                    ..Default::default()
+                })
+                .into(),
+                ..Default::default()
+            },
+            None,
+        )));
+        let mut fake_servers = language_registry.register_fake_lsp(
+            "Rust",
+            FakeLspAdapter {
+                capabilities: lsp::ServerCapabilities {
+                    workspace_symbol_provider: Some(OneOf::Left(true)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let _buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer_with_lsp(path!("/dir/test.rs"), cx)
+            })
+            .await
+            .expect("the file opens");
+        let fake_server = fake_servers.next().await.expect("the server starts");
+        fake_server.set_request_handler::<lsp::WorkspaceSymbolRequest, _, _>(|_, _| async {
+            let name = "a_name_of_a_function_that_never_ends_".repeat(6);
+            Ok(Some(lsp::WorkspaceSymbolResponse::Flat(vec![symbol(
+                &name,
+                path!("/dir/test.rs"),
+            )])))
+        });
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        workspace.update_in(cx, |workspace, window, cx| {
+            let project = workspace.project().clone();
+            let weak = cx.weak_entity();
+            workspace.toggle_modal(window, cx, |window, cx| {
+                Picker::uniform_list(ProjectSymbolsDelegate::new(weak, project), window, cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("never");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        let name = cx
+            .debug_bounds("project_symbol_name-0")
+            .expect("the name is drawn");
+        assert!(name.size.height < gpui::px(30.), "{name:?}");
     }
 
     fn init_test(cx: &mut TestAppContext) {

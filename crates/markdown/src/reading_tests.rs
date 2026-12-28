@@ -121,7 +121,7 @@ fn reading_style() -> MarkdownStyle {
                 header_fill: color,
                 header_text_color: None,
                 corner_radius: px(8.),
-                max_cell_width: Some(px(120.)),
+                min_wrap_width: Some(px(120.)),
             },
             block_quote: ReadingBlockQuote {
                 quote_fill: color,
@@ -217,7 +217,31 @@ fn rendered_text_string(rendered: &Rc<RefCell<Option<RenderedText>>>) -> String 
 }
 
 #[gpui::test]
-fn reading_table_spans_the_page_and_wraps_long_cells_at_120_px(cx: &mut TestAppContext) {
+fn reading_table_cells_of_few_columns_leave_no_gaps(cx: &mut TestAppContext) {
+    let source = "| Agent | You need |\n|---|---:|\n| Claude Code | claude |\n";
+    let (_, _, cx) = render_in_window(source, reading_style(), px(720.), cx);
+    let bounds = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.debug_bounds(selector)
+            .expect("the table part is rendered")
+    };
+    let table = bounds("markdown_table", cx);
+    for (first, second) in [
+        (
+            "markdown_table_header_cell_0",
+            "markdown_table_header_cell_1",
+        ),
+        ("markdown_table_cell_0_0", "markdown_table_cell_0_1"),
+    ] {
+        let first = bounds(first, cx);
+        let second = bounds(second, cx);
+        assert_eq!(first.left(), table.left());
+        assert_eq!(first.right(), second.left(), "the columns touch");
+        assert_eq!(second.right(), table.right());
+    }
+}
+
+#[gpui::test]
+fn reading_table_spans_the_page_and_keeps_wrapped_columns_120_px_wide(cx: &mut TestAppContext) {
     let short_source = "| first column | b | c | d | e | f | g | h |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |\n";
     {
         let (_, _, cx) = render_in_window(short_source, reading_style(), px(720.), cx);
@@ -267,10 +291,37 @@ fn reading_table_spans_the_page_and_wraps_long_cells_at_120_px(cx: &mut TestAppC
     let content = cx
         .debug_bounds("markdown_table_content_0_0")
         .expect("the cell content is rendered");
-    assert!(
-        content.size.width <= px(120.),
-        "long cell text wraps at 120 px"
+    assert_eq!(
+        content.size.width,
+        px(120.),
+        "a narrow pane wraps long text down to 120 px"
     );
+}
+
+#[gpui::test]
+fn reading_table_text_uses_the_width_of_its_column(cx: &mut TestAppContext) {
+    let source = format!(
+        "| a | b | c |\n| --- | --- | --- |\n| {} | {} | yes |\n",
+        "long word ".repeat(40),
+        "long word ".repeat(40),
+    );
+    for pane in [1512., 560.] {
+        let (_, _, cx) = render_in_window(&source, reading_style(), px(pane), cx);
+        let bounds = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds(selector)
+                .expect("the table part is rendered")
+        };
+        let table = bounds("markdown_table", cx);
+        assert_eq!(table.size.width, px(pane), "the table fits the pane");
+        let cell = bounds("markdown_table_cell_0_0", cx);
+        let content = bounds("markdown_table_content_0_0", cx);
+        assert!(content.size.width > px(150.), "{content:?} in {pane}");
+        assert!(
+            cell.size.width - content.size.width <= px(32.),
+            "the text fills its cell: {content:?} in {cell:?}"
+        );
+        assert!(bounds("markdown_table_cell_0_2", cx).right() <= table.right());
+    }
 }
 
 #[gpui::test]
@@ -425,4 +476,20 @@ fn inline_code_padding_between_cyrillic_text_maps_to_code_boundaries(cx: &mut Te
             assert_eq!(copied, "код", "copy for {padding:?}");
         }
     }
+}
+
+#[gpui::test]
+fn reading_table_columns_do_not_depend_on_the_bytes_of_a_letter(cx: &mut TestAppContext) {
+    let widths = |word: &str, cx: &mut TestAppContext| {
+        let source = format!(
+            "| a | b |\n| --- | --- |\n| {word} | {} |\n",
+            "long word ".repeat(40)
+        );
+        let (_, _, cx) = render_in_window(&source, reading_style(), px(300.), cx);
+        cx.debug_bounds("markdown_table_cell_0_0")
+            .expect("the cell is rendered")
+            .size
+            .width
+    };
+    assert_eq!(widths("abcdefghij", cx), widths("абвгдежзик", cx));
 }

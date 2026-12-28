@@ -865,6 +865,26 @@ async fn a_failed_listing_shows_the_sessions_models_and_says_why(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn a_long_problem_stays_in_the_hub_at_every_width(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = omp_agent();
+    let cli = HubCli::new(None);
+    let (_view, cx) = open(Harness::Omp, &launcher, &cli, &app_state, cx);
+    run_command("/model", cx);
+    for width in [560., 720., 1512.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        draw_next_frames(cx);
+        let problem = cx
+            .debug_bounds("model-hub-error")
+            .expect("the problem is shown");
+        assert!(
+            problem.left() >= px(0.) && problem.right() <= px(width),
+            "cut off at {width}: {problem:?}"
+        );
+    }
+}
+
+#[gpui::test]
 async fn other_choosers_open_from_their_commands(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = omp_agent();

@@ -1615,19 +1615,38 @@ pub(crate) mod window {
             );
             cx.notify();
         });
-        cx.simulate_resize(gpui::size(px(640.), px(760.)));
-        draw_agents_window(&mut cx);
+        for width in [640., 560.] {
+            cx.simulate_resize(gpui::size(px(width), px(760.)));
+            draw_agents_window(&mut cx);
 
-        let card = cx
-            .debug_bounds("start-session-card")
-            .expect("the card is painted");
-        for selector in ["agent-folder", "start-agent-session"] {
-            let bounds = cx.debug_bounds(selector).expect("it is painted");
-            assert!(
-                bounds.right() <= card.right(),
-                "{selector} {bounds:?} {card:?}"
-            );
+            let card = cx
+                .debug_bounds("start-session-card")
+                .expect("the card is painted");
+            let mode = cx
+                .debug_bounds("start-page-mode-picker")
+                .expect("the mode is painted");
+            assert!(mode.size.width >= px(40.), "the mode is readable: {mode:?}");
+            for selector in ["agent-folder", "start-agent-session"] {
+                let bounds = cx.debug_bounds(selector).expect("it is painted");
+                assert!(
+                    bounds.right() <= card.right(),
+                    "{selector} {bounds:?} {card:?}"
+                );
+            }
         }
+    }
+
+    #[gpui::test]
+    async fn what_is_typed_after_choosing_an_agent_goes_to_the_task(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (view, mut cx) = open(app_state, Vec::new(), launcher, cx);
+        cx.run_until_parked();
+        click_painted("harness-pill-codex", &mut cx);
+        cx.simulate_input("fix it");
+        view.read_with(&cx, |this, cx| {
+            assert_eq!(this.prompt_editor.read(cx).text(cx), "fix it");
+        });
     }
 
     #[gpui::test]
@@ -5709,6 +5728,8 @@ pub(crate) mod window {
 /// Drives the window with the shortcuts of the shipped keymap, so a binding
 /// that another one shadows fails here.
 mod keyboard {
+    mod arrows_in_the_message;
+    mod enter_in_a_new_worktree;
     use super::super::*;
     use super::TestServices;
     use crate::acp::tests::{FakeAgentHandle, FakeLauncher, method};

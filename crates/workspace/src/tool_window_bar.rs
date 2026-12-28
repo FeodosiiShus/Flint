@@ -2,16 +2,17 @@
 //! tabs, and at the two ends of the left sidebar the search field and the button for the bottom
 //! side.
 
-use crate::dock::{Dock, PanelHandle};
+use std::{cell::Cell, rc::Rc, sync::Arc};
+
+use crate::dock::{Dock, PanelHandle, add_panel_context_entries};
 use crate::tool_window_header::tool_window_title;
 use gpui::{
     Action, Anchor, AnyElement, App, Bounds, Element, ElementId, Entity, GlobalElementId, Hsla,
-    InspectorElementId, IntoElement, LayoutId, ParentElement, ScrollHandle, SharedString, Styled,
-    Window, div, hsla,
+    InspectorElementId, IntoElement, LayoutId, ParentElement, SharedString, Styled, Window, div,
+    hsla,
 };
 use ui::{
-    BackgroundImageArea, BackgroundImageTarget, ButtonLike, ContextMenu, KeyBinding, PopoverMenu,
-    SideTab, SidebarButton, Tooltip, background_image_layer, prelude::*,
+    ButtonLike, ContextMenu, KeyBinding, PopoverMenu, SideTab, SidebarButton, Tooltip, prelude::*,
 };
 
 /// `ToolWindow.Stripe.separatorColor` (`toolbar-border`): `transparent-white-30`, `#FFFFFF21`,
@@ -119,17 +120,20 @@ fn tool_window_tab(
                 let action = click_panel.toggle_action(window, cx);
                 window.dispatch_action(action, cx);
             }
-        })
-        .tooltip(move |window, cx| {
-            let action = tooltip_panel.toggle_action(window, cx);
-            Tooltip::for_action(name, &*action, cx)
         });
 
     ui::right_click_menu(("tool-window-menu", panel_id))
         .menu(move |window, cx| {
             crate::dock::panel_context_menu(panel.clone(), dock_entity.clone(), window, cx)
         })
-        .trigger(move |_is_menu_open, _window, _cx| tab)
+        .trigger(move |is_menu_open, _window, _cx| {
+            tab.when(!is_menu_open, |tab| {
+                tab.tooltip(move |window, cx| {
+                    let action = tooltip_panel.toggle_action(window, cx);
+                    Tooltip::for_action(name, &*action, cx)
+                })
+            })
+        })
         .into_any_element()
 }
 
@@ -140,7 +144,7 @@ pub(crate) fn tool_window_tabs(
     dock_entity: &Entity<Dock>,
     window: &mut Window,
     cx: &mut App,
-) -> (Vec<AnyElement>, bool) {
+) -> (Vec<AnyElement>, bool, Option<usize>) {
     let mut panels = dock
         .panel_handles()
         .cloned()
@@ -149,11 +153,15 @@ pub(crate) fn tool_window_tabs(
     panels.sort_by_key(|(_, panel)| tab_rank(panel.as_ref(), window, cx));
     let mut tabs = Vec::new();
     let mut has_hidden = false;
+    let mut shown_tab = None;
     for (index, panel) in panels {
         let shown = dock.is_open() && dock.active_panel_index() == Some(index);
         if panel.icon(window, cx).is_none() && !shown {
             has_hidden |= panel.enabled(cx);
             continue;
+        }
+        if shown {
+            shown_tab = Some(tabs.len());
         }
         tabs.push(tool_window_tab(
             dock,
@@ -164,7 +172,7 @@ pub(crate) fn tool_window_tabs(
             cx,
         ));
     }
-    (tabs, has_hidden)
+    (tabs, has_hidden, shown_tab)
 }
 
 pub(crate) fn more_tool_windows_menu(
@@ -204,27 +212,29 @@ pub(crate) fn more_tool_windows_menu(
     menu
 }
 
-/// `⋯` after the tabs. It stands there while a tool window of the side is hidden. While the
-/// tabs only don't fit, it lies over their end, so that nothing moves to make room for it.
+/// `⋯` after the tabs, in a room of its own. It is drawn while a tool window of the side is
+/// hidden or the tabs don't fit.
 pub(crate) fn more_tool_windows_button(
     dock: Entity<Dock>,
     position_key: &'static str,
-    on_frame: bool,
-    has_hidden: bool,
-    tabs_scroll_handle: ScrollHandle,
-    cx: &App,
+    // The shown window, if its `⋯` of options is the only button of the row, and whether the
+    // words are cut: then this `⋯` stands for both, so that two don't stand side by side.
+    lone_options: Option<Arc<dyn PanelHandle>>,
+    cut: Rc<Cell<bool>>,
 ) -> impl IntoElement {
-    let background = if on_frame {
-        cx.theme().colors().background
-    } else {
-        cx.theme().colors().editor_background
-    };
     let menu_dock = dock;
     let button = PopoverMenu::new(("tool-window-more", menu_dock.entity_id()))
         .menu(move |window, cx| {
             let dock = menu_dock.clone();
+            let options = lone_options.clone().filter(|_| cut.get());
             Some(ContextMenu::build(window, cx, move |menu, window, cx| {
-                more_tool_windows_menu(menu, &dock, window, cx)
+                let menu = more_tool_windows_menu(menu, &dock, window, cx);
+                match options {
+                    Some(panel) => {
+                        add_panel_context_entries(menu.separator(), panel, dock, window, cx)
+                    }
+                    None => menu,
+                }
             }))
         })
         .trigger_with_tooltip(
@@ -236,36 +246,17 @@ pub(crate) fn more_tool_windows_button(
             Tooltip::text(MORE_TOOL_WINDOWS_TOOLTIP),
         )
         .anchor(Anchor::TopRight);
-    let slot = div()
+    div()
         .flex_none()
         .debug_selector(move || format!("tool_window_more_{position_key}"))
-        .when(!has_hidden, |this| {
-            this.absolute()
-                .right_0()
-                .occlude()
-                .bg(background)
-                .when(!on_frame, |this| {
-                    this.child(background_image_layer(
-                        BackgroundImageTarget::EditorAndTools,
-                        BackgroundImageArea::Window,
-                        background,
-                        true,
-                        gpui::Corners::default(),
-                    ))
-                })
-        })
-        .child(button);
-    ShownIf {
-        shown: Box::new(move || has_hidden || tabs_scroll_handle.max_offset().x > px(0.5)),
-        child: slot.into_any_element(),
-    }
+        .child(button)
 }
 
 /// Lays `child` out always and draws it only if `shown` says so once everything before it has
 /// been laid out, so that it can depend on what didn't fit without moving anything.
-struct ShownIf {
-    shown: Box<dyn Fn() -> bool>,
-    child: AnyElement,
+pub(crate) struct ShownIf {
+    pub(crate) shown: Box<dyn Fn() -> bool>,
+    pub(crate) child: AnyElement,
 }
 
 impl IntoElement for ShownIf {

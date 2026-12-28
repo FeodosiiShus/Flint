@@ -208,7 +208,14 @@ impl ChangesPanel {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.repository = self.project.read(cx).active_repository(cx);
+        let repository = self.project.read(cx).active_repository(cx);
+        let replaced = self.repository.as_ref().is_some_and(|previous| {
+            repository.as_ref().map(Entity::entity_id) != Some(previous.entity_id())
+        });
+        if replaced {
+            self.scan_error = None;
+        }
+        self.repository = repository;
         self.loading = self.scan_error.is_none()
             && self
                 .repository

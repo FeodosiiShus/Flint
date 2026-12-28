@@ -21,6 +21,6 @@ fn a_remote_address_may_not_contain_spaces() {
 }
 
 #[test]
-fn an_address_without_a_separator_is_still_refused() {
-    assert_eq!(clone_address_problem("example"), Some(NOT_AN_ADDRESS));
+fn a_folder_name_without_a_separator_is_an_address() {
+    assert!(clone_address_problem("myrepo").is_none());
 }

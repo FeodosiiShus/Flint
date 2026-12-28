@@ -117,6 +117,9 @@ fn render_open_folder(
         )
         .into_any_element();
 
+    let full_path: SharedString = path.to_string_lossy().into_owned().into();
+    let full_path_label = full_path.clone();
+
     let item = ListItem::new(ix)
         .toggle_state(selected)
         .inset(true)
@@ -130,21 +133,30 @@ fn render_open_folder(
                 .min_w_0()
                 .gap(px(8.))
                 .items_center()
+                .tooltip(Tooltip::text(full_path))
                 .child(
                     v_flex()
+                        .flex_1()
                         .min_w_0()
                         .child(
                             h_flex()
                                 .min_w_0()
                                 .gap(px(6.))
                                 .child(
-                                    HighlightedLabel::new(name, positions)
-                                        .color(if selected {
-                                            Color::Custom(ui::strong_text(cx))
-                                        } else {
-                                            Color::Default
-                                        })
-                                        .highlight_style(search_match_style(cx)),
+                                    div()
+                                        .min_w_0()
+                                        .debug_selector(move || format!("open_folder_name_{index}"))
+                                        .child(
+                                            HighlightedLabel::new(name, positions)
+                                                .single_line()
+                                                .truncate()
+                                                .color(if selected {
+                                                    Color::Custom(ui::strong_text(cx))
+                                                } else {
+                                                    Color::Default
+                                                })
+                                                .highlight_style(search_match_style(cx)),
+                                        ),
                                 )
                                 .when_some(branch, |this, branch| {
                                     this.child(
@@ -165,9 +177,16 @@ fn render_open_folder(
                                 }),
                         )
                         .child(
-                            Label::new(path.to_string_lossy().to_string())
-                                .size(LabelSize::Small)
-                                .color(Color::Placeholder),
+                            div()
+                                .min_w_0()
+                                .debug_selector(move || format!("open_folder_path_{index}"))
+                                .child(
+                                    Label::new(full_path_label)
+                                        .single_line()
+                                        .truncate()
+                                        .size(LabelSize::Small)
+                                        .color(Color::Placeholder),
+                                ),
                         ),
                 ),
         );

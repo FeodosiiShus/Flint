@@ -2098,10 +2098,13 @@ impl PickerDelegate for BranchListDelegate {
                         .spacing(ListItemSpacing::Dense)
                         .toggle_state(selected)
                         .start_slot(Icon::new(icon).size(IconSize::Medium).color(Color::Muted))
-                        .child(HighlightedLabel::new(
-                            entry.name.clone(),
-                            branch_match.positions.clone(),
-                        ))
+                        .child(
+                            HighlightedLabel::new(
+                                entry.name.clone(),
+                                branch_match.positions.clone(),
+                            )
+                            .truncate(),
+                        )
                         .when_some(badge, |this, badge| {
                             this.end_slot(
                                 Label::new(badge)
@@ -6053,8 +6056,61 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn browse_stays_beside_the_location_field_in_a_narrow_dialog(cx: &mut TestAppContext) {
+        let (_backend, form, cx) = manual_form(&["/work/a-repository-with-a-long-folder-name"], cx);
+        cx.simulate_resize(gpui::size(px(470.), px(900.)));
+        form.update_in(cx, |form, window, cx| {
+            form.location_input.update(cx, |input, cx| {
+                input.set_text("/a/very/long/location/for/all/of/the/worktrees", window, cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let location = cx
+            .debug_bounds("new-worktree-location")
+            .expect("the location field is painted");
+        let browse = cx
+            .debug_bounds("new-worktree-browse")
+            .expect("the browse button is painted");
+        assert!(
+            location.right() <= browse.left(),
+            "{location:?} vs {browse:?}"
+        );
+        assert!(browse.right() <= px(470.), "{browse:?}");
+        assert!(browse.size.width >= px(60.), "{browse:?}");
+    }
+
+    #[gpui::test]
+    async fn field_pairs_stack_when_the_form_is_too_narrow_for_them(cx: &mut TestAppContext) {
+        let (_backend, _form, cx) = manual_form(&["/work/repository"], cx);
+        for (width, stacked) in [(360., true), (1512., false)] {
+            cx.simulate_resize(gpui::size(px(width), px(900.)));
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            for (first, second) in [
+                ("new-worktree-repository-field", "new-worktree-mode-field"),
+                ("new-worktree-folder", "new-worktree-location"),
+            ] {
+                let first = cx.debug_bounds(first).expect("the first field is painted");
+                let second = cx
+                    .debug_bounds(second)
+                    .expect("the second field is painted");
+                assert_eq!(
+                    second.top() >= first.bottom(),
+                    stacked,
+                    "{first:?} and {second:?} at {width}"
+                );
+                assert!(second.right() <= px(width), "{second:?} at {width}");
+            }
+        }
+    }
+
+    #[gpui::test]
     async fn a_long_load_error_wraps_instead_of_being_cut_to_one_line(cx: &mut TestAppContext) {
         let (backend, _form, cx) = manual_form(&["/work/broken"], cx);
+        cx.simulate_resize(gpui::size(px(560.), px(900.)));
         cx.run_until_parked();
         let (_, sender) = backend.pending.borrow_mut().remove(0);
         sender

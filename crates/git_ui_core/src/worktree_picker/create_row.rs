@@ -53,7 +53,17 @@ pub(super) fn create_new_list_item(
                 })
                 .size(IconSize::Medium),
         )
-        .child(Label::new(label).when(is_disabled, |this| this.color(Color::Disabled)))
+        .child(
+            v_flex()
+                .debug_selector(|| "worktree-create-label".into())
+                .w_full()
+                .min_w_0()
+                .child(
+                    Label::new(label)
+                        .truncate()
+                        .when(is_disabled, |this| this.color(Color::Disabled)),
+                ),
+        )
         .tooltip(Tooltip::element(move |_, _| {
             let text = tooltip.clone();
             let selector = tooltip.clone();

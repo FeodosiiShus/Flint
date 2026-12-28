@@ -119,7 +119,7 @@ impl RenderOnce for ButtonLink {
         let mut button = ButtonLike::new(id);
         // Room for the focus ring around the words, which stay where they are.
         button.base = button.base.mx(-FOCUS_PADDING);
-        button
+        let link = button
             .horizontal_padding(FOCUS_PADDING, FOCUS_PADDING)
             .height(HEIGHT.into())
             .size(ButtonSize::None)
@@ -155,7 +155,15 @@ impl RenderOnce for ButtonLink {
             .when_some(self.link, |this, link| {
                 this.on_click(move |_, _, cx| cx.open_url(&link))
             })
-            .when_some(self.on_click, |this, on_click| this.on_click(on_click))
+            .when_some(self.on_click, |this, on_click| this.on_click(on_click));
+        div()
+            // In a row, the negative margin of the focus ring leaves a link that is a flex item
+            // of that row, or of a row in it, no width. A column measures it right.
+            .debug_selector(|| "BUTTON_LINK".into())
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(link)
             .into_any_element()
     }
 }
