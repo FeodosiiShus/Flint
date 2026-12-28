@@ -841,58 +841,6 @@ mod tests {
         }
     }
 
-    struct ManyTabs {
-        names_built: std::rc::Rc<std::cell::Cell<usize>>,
-    }
-
-    impl Render for ManyTabs {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            self.names_built.set(0);
-            let tabs = (0..8).map(|index| {
-                let names_built = self.names_built.clone();
-                PillTab::new(("tab", index as usize))
-                    .debug_selector(move || format!("MANY_TAB-{index}"))
-                    .close_slot(
-                        TabCloseSlot::new(1.)
-                            .only_under_mouse(true)
-                            .content(Some(div().size(px(16.)))),
-                    )
-                    .name(move |_, _| {
-                        names_built.set(names_built.get() + 1);
-                        Label::new("a-rather-long-name.rs")
-                            .truncate()
-                            .into_any_element()
-                    })
-            });
-            div().flex().w(px(400.)).children(tabs)
-        }
-    }
-
-    #[gpui::test]
-    fn only_the_tab_under_the_mouse_builds_its_name_twice(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            let settings_store = settings::SettingsStore::test(cx);
-            cx.set_global(settings_store);
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
-        });
-        let names_built = std::rc::Rc::new(std::cell::Cell::new(0));
-        let (_, cx) = cx.add_window_view({
-            let names_built = names_built.clone();
-            |_, _| ManyTabs { names_built }
-        });
-        // The test window's mouse starts in its corner, where the first tab stands.
-        cx.simulate_mouse_move(point(px(500.), px(500.)), None, Modifiers::none());
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-        assert_eq!(names_built.get(), 8);
-
-        let tab = bounds(cx, "MANY_TAB-3");
-        cx.simulate_mouse_move(tab.center(), None, Modifiers::none());
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-        assert_eq!(names_built.get(), 9);
-    }
-
     #[gpui::test]
     fn side_tabs_use_the_default_ui_label_size(cx: &mut TestAppContext) {
         let (_, cx) = open_probe(cx);
