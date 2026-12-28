@@ -465,8 +465,8 @@ pub struct InlineDiagnosticsSettings {
     /// The amount of padding between the end of the source line and the start
     /// of the inline diagnostic in units of columns.
     ///
-    /// Default: 4
-    pub padding: u32,
+    /// Default: unset, which gives 20 px
+    pub padding: Option<u32>,
     /// The minimum column to display inline diagnostics. This setting can be
     /// used to horizontally align inline diagnostics at some position. Lines
     /// longer than this value will still push diagnostics further to the right.
@@ -615,7 +615,7 @@ impl Settings for ProjectSettings {
                 inline: InlineDiagnosticsSettings {
                     enabled: inline_diagnostics.enabled.unwrap(),
                     update_debounce_ms: inline_diagnostics.update_debounce_ms.unwrap().0,
-                    padding: inline_diagnostics.padding.unwrap(),
+                    padding: inline_diagnostics.padding,
                     min_column: inline_diagnostics.min_column.unwrap(),
                     max_severity: inline_diagnostics.max_severity.map(Into::into),
                 },

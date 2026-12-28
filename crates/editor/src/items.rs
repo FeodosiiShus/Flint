@@ -2,9 +2,14 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 4008 lines")
 )]
+mod entry_colors;
 mod missing_file;
 mod tab_icon;
 
+pub use entry_colors::{
+    entry_diagnostic_aware_icon_decoration_and_color, entry_diagnostic_aware_icon_name_and_color,
+    entry_git_aware_label_color,
+};
 use missing_file::{UnsavedEditsWithoutFile, refuse_removed_file};
 
 use crate::{
@@ -21,7 +26,6 @@ use collections::{HashMap, HashSet};
 use file_icons::FileIcons;
 use fs::{ContentDigest, MTime};
 use futures::{channel::oneshot, future::try_join_all};
-use git::status::GitSummary;
 use gpui::{
     AnyElement, App, AsyncWindowContext, Context, Entity, EntityId, EventEmitter, Font,
     IntoElement, ParentElement, Pixels, SharedString, Styled, Task, WeakEntity, Window, point,
@@ -32,7 +36,6 @@ use language::{
     language_settings::{FormatOnSave, LanguageSettings},
     proto::serialize_anchor as serialize_text_anchor,
 };
-use lsp::DiagnosticSeverity;
 use multi_buffer::{BufferOffset, MultiBufferOffset, PathKey};
 use project::{
     File, Project, ProjectItem as _, ProjectPath,
@@ -58,7 +61,7 @@ use std::{
     time::Duration,
 };
 use text::{BufferId, BufferSnapshot, OffsetRangeExt, Selection, ToPoint as _};
-use ui::{IconDecorationKind, prelude::*};
+use ui::prelude::*;
 use util::{
     ResultExt, TryFutureExt, debug_panic,
     paths::{PathExt, UrlExt as _},
@@ -812,8 +815,9 @@ impl Item for Editor {
 
         h_flex()
             .gap_1()
+            .min_w_0()
             .when(params.truncate_title_middle, |this| {
-                this.w_full().min_w_0().overflow_hidden()
+                this.w_full().overflow_hidden()
             })
             .child(
                 Label::new(match params.max_title_len {
@@ -828,6 +832,7 @@ impl Item for Editor {
                 .when(params.truncate_title_middle, |this| {
                     this.truncate_middle().flex_1()
                 })
+                .when(!params.truncate_title_middle, |this| this.truncate())
                 .when(params.preview, |this| this.italic())
                 .when(was_deleted, |this| this.strikethrough()),
             )
@@ -839,6 +844,7 @@ impl Item for Editor {
                         .when(params.truncate_title_middle, |this| {
                             this.truncate_start().flex_shrink()
                         })
+                        .when(!params.truncate_title_middle, |this| this.truncate())
                         .color(Color::Muted),
                 )
             })
@@ -2329,56 +2335,6 @@ pub fn entry_label_color(selected: bool) -> Color {
         Color::Default
     } else {
         Color::Muted
-    }
-}
-
-pub fn entry_diagnostic_aware_icon_name_and_color(
-    diagnostic_severity: Option<DiagnosticSeverity>,
-    cx: &App,
-) -> Option<(IconName, Color)> {
-    match diagnostic_severity {
-        Some(DiagnosticSeverity::ERROR) => {
-            Some((IconName::Close, Color::Custom(ui::danger_color(cx))))
-        }
-        Some(DiagnosticSeverity::WARNING) => Some((IconName::Triangle, ui::waiting_color(cx))),
-        _ => None,
-    }
-}
-
-pub fn entry_diagnostic_aware_icon_decoration_and_color(
-    diagnostic_severity: Option<DiagnosticSeverity>,
-    cx: &App,
-) -> Option<(IconDecorationKind, Color)> {
-    match diagnostic_severity {
-        Some(DiagnosticSeverity::ERROR) => {
-            Some((IconDecorationKind::X, Color::Custom(ui::danger_color(cx))))
-        }
-        Some(DiagnosticSeverity::WARNING) => {
-            Some((IconDecorationKind::Triangle, ui::waiting_color(cx)))
-        }
-        _ => None,
-    }
-}
-
-pub fn entry_git_aware_label_color(
-    git_status: GitSummary,
-    ignored: bool,
-    selected: bool,
-    cx: &App,
-) -> Color {
-    let tracked = git_status.index + git_status.worktree;
-    if git_status.conflict > 0 {
-        ui::waiting_color(cx)
-    } else if tracked.deleted > 0 {
-        Color::Deleted
-    } else if tracked.modified > 0 {
-        Color::Modified
-    } else if tracked.added > 0 || git_status.untracked > 0 {
-        Color::Created
-    } else if ignored {
-        Color::Ignored
-    } else {
-        entry_label_color(selected)
     }
 }
 

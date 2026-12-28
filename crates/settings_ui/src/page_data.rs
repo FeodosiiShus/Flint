@@ -4573,7 +4573,7 @@ fn window_and_layout_page() -> SettingsPage {
         ]
     }
 
-    fn pane_modifiers_section() -> [SettingsPageItem; 4] {
+    fn pane_modifiers_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader("Pane Modifiers"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -4595,19 +4595,6 @@ fn window_and_layout_page() -> SettingsPage {
                             .active_pane_modifiers
                             .get_or_insert_default()
                             .inactive_opacity = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Zoomed Padding",
-                description: "Show padding for zoomed panes.",
-                field: Box::new(SettingField {
-                    json_path: Some("zoomed_padding"),
-                    pick: |settings_content| settings_content.workspace.zoomed_padding.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.zoomed_padding = value;
                     },
                 }),
                 metadata: None,

@@ -6053,6 +6053,32 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn a_long_load_error_wraps_instead_of_being_cut_to_one_line(cx: &mut TestAppContext) {
+        let (backend, _form, cx) = manual_form(&["/work/broken"], cx);
+        cx.run_until_parked();
+        let (_, sender) = backend.pending.borrow_mut().remove(0);
+        sender
+            .send(Err(anyhow::anyhow!(
+                "fatal: unable to access 'https://example.com/very-long-team-name/very-long-repository-name.git/': Could not resolve host: example.com; repository not found or credentials were not accepted for the requested remote"
+            )))
+            .expect("the form waits for the load");
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let status = cx
+            .debug_bounds("worktree-branches-status")
+            .expect("the status is painted");
+        let well = cx
+            .debug_bounds("worktree-branch-list")
+            .expect("the branch well is painted");
+        assert!(
+            status.size.height > px(28.),
+            "a long error wraps: {status:?}"
+        );
+        assert!(status.bottom() <= well.bottom(), "{status:?} vs {well:?}");
+    }
+
+    #[gpui::test]
     async fn large_branch_lists_filter_off_the_main_thread_after_typing_pauses(
         cx: &mut TestAppContext,
     ) {

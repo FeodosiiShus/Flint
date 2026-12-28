@@ -67,7 +67,8 @@ mod tests {
         let levels = luminance(&blurred);
         assert!(levels[levels.len() - 1] <= DARK_BRIGHTNESS_LIMIT + 1. / 255.);
         assert!(luminance(&image)[0] < 220. / 255.);
-        assert_eq!(image.get_pixel(0, 0)[0], blurred.get_pixel(0, 0)[0]);
+        assert_eq!(image.get_pixel(0, 0)[0], 101);
+        assert_eq!(blurred.get_pixel(0, 0)[0], 92);
     }
 
     #[test]

@@ -63,6 +63,10 @@ fn bounds_of(cx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixel
         .unwrap_or_else(|| panic!("{selector} is painted"))
 }
 
+fn snapped_to_device_pixel(value: f32) -> f32 {
+    (value * SCALE).round() / SCALE
+}
+
 fn has_line(quad: &Quad) -> bool {
     let widths = &quad.border_widths;
     let is_wide = [widths.top, widths.right, widths.bottom, widths.left]
@@ -183,6 +187,7 @@ fn fractions_of_redistributable_columns_share_what_fixed_widths_leave(cx: &mut T
             let remaining = width - 16. - FIXED[0] - FIXED[1] - FIXED[2];
             let fraction = remaining / 3.;
             let expected = [fraction, fraction, FIXED[0], fraction, FIXED[1], FIXED[2]];
+            let mut column_left = 8.;
             for (index, expected_width) in expected.into_iter().enumerate() {
                 let selector = match index {
                     0 => "CELL-0",
@@ -192,12 +197,15 @@ fn fractions_of_redistributable_columns_share_what_fixed_widths_leave(cx: &mut T
                     4 => "CELL-4",
                     _ => "CELL-5",
                 };
+                let content_left = snapped_to_device_pixel(column_left + 8.);
+                let content_right = snapped_to_device_pixel(column_left + expected_width - 8.);
                 let measured = bounds_of(view, selector).size.width;
-                let expected = px(expected_width - 16.);
+                let expected = px(content_right - content_left);
                 assert!(
                     (measured - expected).abs() <= px(0.05),
                     "column {index} at {width} px: {measured:?}, expected {expected:?}"
                 );
+                column_left += expected_width;
             }
             assert_eq!(
                 bounds_of(view, "CELL-5").right(),

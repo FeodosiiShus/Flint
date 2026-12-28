@@ -124,13 +124,6 @@ impl ButtonBuilder for ToggleButtonWithIcon {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum ToggleButtonGroupStyle {
-    Transparent,
-    Filled,
-    Outlined,
-}
-
-#[derive(Clone, Copy, PartialEq)]
 pub enum ToggleButtonGroupSize {
     Default,
     Medium,
@@ -145,7 +138,6 @@ where
 {
     group_name: SharedString,
     rows: [[T; COLS]; ROWS],
-    style: ToggleButtonGroupStyle,
     size: ToggleButtonGroupSize,
     label_size: LabelSize,
     group_width: Option<DefiniteLength>,
@@ -159,7 +151,6 @@ impl<T: ButtonBuilder, const COLS: usize> ToggleButtonGroup<T, COLS> {
         Self {
             group_name: group_name.into(),
             rows: [buttons],
-            style: ToggleButtonGroupStyle::Transparent,
             size: ToggleButtonGroupSize::Default,
             label_size: LabelSize::Small,
             group_width: None,
@@ -179,7 +170,6 @@ impl<T: ButtonBuilder, const COLS: usize> ToggleButtonGroup<T, COLS, 2> {
         Self {
             group_name: group_name.into(),
             rows: [first_row, second_row],
-            style: ToggleButtonGroupStyle::Transparent,
             size: ToggleButtonGroupSize::Default,
             label_size: LabelSize::Small,
             group_width: None,
@@ -191,11 +181,6 @@ impl<T: ButtonBuilder, const COLS: usize> ToggleButtonGroup<T, COLS, 2> {
 }
 
 impl<T: ButtonBuilder, const COLS: usize, const ROWS: usize> ToggleButtonGroup<T, COLS, ROWS> {
-    pub fn style(mut self, style: ToggleButtonGroupStyle) -> Self {
-        self.style = style;
-        self
-    }
-
     pub fn size(mut self, size: ToggleButtonGroupSize) -> Self {
         self.size = size;
         self
@@ -285,12 +270,7 @@ struct ToggleGroupRender {
     columns: usize,
 }
 
-fn render_toggle_group<R, E>(
-    render: ToggleGroupRender,
-    _style: ToggleButtonGroupStyle,
-    rows: R,
-    cx: &App,
-) -> AnyElement
+fn render_toggle_group<R, E>(render: ToggleGroupRender, rows: R, cx: &App) -> AnyElement
 where
     R: IntoIterator<Item = E>,
     E: IntoIterator<Item = ButtonConfiguration>,
@@ -390,7 +370,6 @@ impl<T: ButtonBuilder, const COLS: usize, const ROWS: usize> RenderOnce
                 metrics: toggle_group_metrics(self.size, window.rem_size()),
                 columns: COLS,
             },
-            self.style,
             rows,
             cx,
         )
@@ -401,7 +380,6 @@ impl<T: ButtonBuilder, const COLS: usize, const ROWS: usize> RenderOnce
 pub struct DynamicToggleButtonGroup {
     group_name: SharedString,
     buttons: Vec<ToggleButtonSimple>,
-    style: ToggleButtonGroupStyle,
     size: ToggleButtonGroupSize,
     label_size: LabelSize,
     group_width: Option<DefiniteLength>,
@@ -415,7 +393,6 @@ impl DynamicToggleButtonGroup {
         Self {
             group_name: group_name.into(),
             buttons,
-            style: ToggleButtonGroupStyle::Transparent,
             size: ToggleButtonGroupSize::Default,
             label_size: LabelSize::Small,
             group_width: None,
@@ -423,11 +400,6 @@ impl DynamicToggleButtonGroup {
             selected_index: 0,
             tab_index: None,
         }
-    }
-
-    pub fn style(mut self, style: ToggleButtonGroupStyle) -> Self {
-        self.style = style;
-        self
     }
 
     pub fn size(mut self, size: ToggleButtonGroupSize) -> Self {
@@ -488,7 +460,6 @@ impl RenderOnce for DynamicToggleButtonGroup {
                 metrics: toggle_group_metrics(self.size, window.rem_size()),
                 columns,
             },
-            self.style,
             rows,
             cx,
         )

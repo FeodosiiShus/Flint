@@ -2589,6 +2589,85 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_split_hairline_is_not_painted_over(cx: &mut gpui::TestAppContext) {
+        use gpui::Point;
+        use gpui::prelude::IntoElement as _;
+
+        let (editor, cx) = init_test(cx, SoftWrap::None, DiffViewStyle::Split).await;
+        let base_text = "one\ntwo\nthree";
+        let current_text = "one\nTWO\nthree";
+        let (buffer, diff) = buffer_with_diff(base_text, current_text, cx);
+        let buffer_snapshot = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
+        diff.update(cx, |diff, cx| {
+            diff.recalculate_diff_sync(&buffer_snapshot, cx);
+        });
+        let diff_snapshot = diff.read_with(cx, |diff, cx| diff.snapshot(cx));
+        let ranges = diff_snapshot
+            .hunks(&buffer_snapshot)
+            .map(|hunk| hunk.range)
+            .collect::<Vec<_>>();
+        editor.update(cx, |editor, cx| {
+            editor.update_excerpts_for_path(PathKey::sorted(0), buffer, ranges, 1, diff, cx);
+        });
+        cx.run_until_parked();
+        assert!(editor.update(cx, |editor, _| editor.is_split()));
+
+        let draw_size = gpui::size(px(800.), px(400.));
+        cx.simulate_resize(draw_size);
+        cx.draw(Point::default(), draw_size, |_, _| {
+            editor.clone().into_any_element()
+        });
+        cx.update(|window, cx| {
+            let scale = window.scale_factor();
+            let unscaled = |bounds: gpui::Bounds<gpui::ScaledPixels>| {
+                gpui::Bounds::new(
+                    gpui::point(
+                        px(bounds.origin.x.as_f32() / scale),
+                        px(bounds.origin.y.as_f32() / scale),
+                    ),
+                    gpui::size(
+                        px(bounds.size.width.as_f32() / scale),
+                        px(bounds.size.height.as_f32() / scale),
+                    ),
+                )
+            };
+            let separator = ui::separator_color(cx);
+            let quads = window.painted_quads();
+            let line_index = quads
+                .iter()
+                .position(|quad| {
+                    let bounds = unscaled(quad.bounds);
+                    quad.background == gpui::Background::from(separator)
+                        && bounds.size.width <= px(2.)
+                        && bounds.size.height > px(100.)
+                        && bounds.origin.x > px(300.)
+                        && bounds.origin.x < px(500.)
+                })
+                .expect("the split line is painted");
+            let line = unscaled(quads[line_index].bounds);
+            let x = line.origin.x + line.size.width * 0.75;
+            let y = line.origin.y + line.size.height * 0.8;
+            for quad in &quads[line_index + 1..] {
+                if !quad
+                    .background
+                    .as_solid()
+                    .is_some_and(|color| color.a >= 1.)
+                {
+                    continue;
+                }
+                let bounds = unscaled(quad.bounds);
+                let covers_x = x >= bounds.origin.x && x < bounds.origin.x + bounds.size.width;
+                let covers_y = y >= bounds.origin.y && y < bounds.origin.y + bounds.size.height;
+                assert!(
+                    !(covers_x && covers_y),
+                    "the split line is painted over by {:?}",
+                    quad.background
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
     async fn test_expand_excerpt_with_hunk_before_excerpt_start(cx: &mut gpui::TestAppContext) {
         use rope::Point;
 

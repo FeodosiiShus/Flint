@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use collections::HashSet;
 use editor::{Editor, EditorEvent, MultiBufferOffset};
 use futures::channel::oneshot;
@@ -252,7 +254,7 @@ pub fn validate_branch_name(
 pub fn open(
     context: &BranchContext,
     options: NewBranchDialogOptions,
-    on_submit: impl FnOnce(NewBranchRequest, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>)
+    on_submit: impl Fn(NewBranchRequest, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>)
     + 'static,
     window: &mut Window,
     cx: &mut App,
@@ -264,7 +266,7 @@ pub fn open(
 }
 
 type SubmitHandler =
-    Box<dyn FnOnce(NewBranchRequest, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>)>;
+    Rc<dyn Fn(NewBranchRequest, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>)>;
 
 struct NewBranchDialog {
     title: SharedString,
@@ -275,7 +277,7 @@ struct NewBranchDialog {
     editor: Entity<Editor>,
     checkout: bool,
     overwrite: bool,
-    on_submit: Option<SubmitHandler>,
+    on_submit: SubmitHandler,
     candidates: Vec<String>,
     suggestions: Vec<RefSuggestion>,
     highlighted: Option<usize>,
@@ -289,12 +291,8 @@ impl NewBranchDialog {
     fn new(
         options: NewBranchDialogOptions,
         existing: ExistingBranches,
-        on_submit: impl FnOnce(
-            NewBranchRequest,
-            &mut Window,
-            &mut App,
-            oneshot::Sender<anyhow::Result<()>>,
-        ) + 'static,
+        on_submit: impl Fn(NewBranchRequest, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>)
+        + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -324,7 +322,7 @@ impl NewBranchDialog {
             editor,
             checkout: true,
             overwrite: false,
-            on_submit: Some(Box::new(on_submit)),
+            on_submit: Rc::new(on_submit),
             candidates,
             suggestions: Vec::new(),
             highlighted: None,
@@ -476,9 +474,7 @@ impl NewBranchDialog {
             checkout: self.checkout || !self.show_checkout_option,
             name,
         };
-        let Some(on_submit) = self.on_submit.take() else {
-            return;
-        };
+        let on_submit = self.on_submit.clone();
         self.working = true;
         self.git_error = None;
         self.input.update(cx, |input, cx| {

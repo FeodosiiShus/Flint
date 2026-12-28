@@ -188,6 +188,7 @@ fn test_highlighted_display_rows_in_range(cx: &mut TestAppContext) {
     );
 }
 
+mod prompt_block_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod property_test;
 mod typing_tests;
@@ -1205,7 +1206,7 @@ impl Render for BreadcrumbStripProbe {
             highlights: Vec::new(),
         }];
         ui::prelude::div().child(render_breadcrumb_text(
-            segments, None, None, &self.0, false, window, cx,
+            segments, None, &self.0, false, window, cx,
         ))
     }
 }
@@ -38070,95 +38071,6 @@ async fn test_bookmark_toggling_unnamed_with_multiple_selections(cx: &mut TestAp
     ctx.assert_prompt_block_count(0);
     ctx.assert_bookmarked_file_count(0);
     ctx.assert_bookmark_rows(vec![]);
-}
-
-#[gpui::test]
-async fn test_bookmark_toggling_with_label_with_multiple_selections(cx: &mut TestAppContext) {
-    let mut ctx =
-        BookmarkTestContext::new("First line\nSecond line\nThird line\nFourth line", cx).await;
-
-    ctx.select_rows(&[0, 1, 2]);
-    ctx.toggle_bookmark_with_label();
-
-    ctx.assert_prompt_block_count(3);
-    ctx.assert_bookmarked_file_count(0);
-
-    ctx.confirm_bookmark_prompt_at_block_index(0, "first label");
-    ctx.assert_prompt_block_count(2);
-    ctx.confirm_bookmark_prompt_at_block_index(0, "second label");
-    ctx.assert_prompt_block_count(1);
-    ctx.confirm_bookmark_prompt_at_block_index(0, "third label");
-    ctx.assert_prompt_block_count(0);
-
-    ctx.assert_bookmarked_file_count(1);
-    ctx.assert_bookmark_labels(vec![
-        (0, "first label"),
-        (1, "second label"),
-        (2, "third label"),
-    ]);
-
-    ctx.select_rows(&[0, 1, 2, 3]);
-    ctx.toggle_bookmark_with_label();
-
-    ctx.assert_prompt_block_count(1);
-    ctx.assert_bookmark_labels(vec![
-        (0, "first label"),
-        (1, "second label"),
-        (2, "third label"),
-    ]);
-
-    ctx.confirm_bookmark_prompt_at_block_index(0, "fourth label");
-
-    ctx.assert_prompt_block_count(0);
-    ctx.assert_bookmark_labels(vec![
-        (0, "first label"),
-        (1, "second label"),
-        (2, "third label"),
-        (3, "fourth label"),
-    ]);
-
-    ctx.select_rows(&[0, 1, 2, 3]);
-    ctx.toggle_bookmark_with_label();
-
-    ctx.assert_prompt_block_count(0);
-    ctx.assert_bookmarked_file_count(0);
-    ctx.assert_bookmark_rows(vec![]);
-}
-
-#[gpui::test]
-async fn test_long_prompt_field_grows_and_shrinks_its_block(cx: &mut TestAppContext) {
-    let mut ctx =
-        BookmarkTestContext::new("First line\nSecond line\nThird line\nFourth line", cx).await;
-    let long_question = "Should this commit also update the documentation, the changelog, and every example that mentions the old behaviour of the inline prompt field?";
-    ctx.toggle_bookmark_with_label();
-    ctx.draw_window();
-    let initial_height = ctx.prompt_blocks()[0].1;
-
-    ctx.cx.simulate_input(long_question);
-    ctx.draw_window();
-    let grown_height = ctx.prompt_blocks()[0].1;
-    assert!(
-        grown_height > initial_height,
-        "a long question wraps and grows the block: {initial_height} -> {grown_height}"
-    );
-
-    for _ in 0..long_question.chars().count() {
-        ctx.cx.simulate_keystrokes("backspace");
-    }
-    ctx.draw_window();
-    assert_eq!(
-        ctx.prompt_blocks()[0].1,
-        initial_height,
-        "clearing the field shrinks the block back"
-    );
-
-    ctx.cx.simulate_input(long_question);
-    ctx.draw_window();
-    assert_eq!(ctx.prompt_blocks()[0].1, grown_height);
-    ctx.cx.dispatch_action(menu::Confirm);
-    ctx.cx.run_until_parked();
-    ctx.assert_bookmark_labels(vec![(0, long_question)]);
-    ctx.assert_prompt_block_count(0);
 }
 
 #[gpui::test]

@@ -48,6 +48,7 @@ use serde::Deserialize;
 use settings::{Settings, SettingsStore};
 use std::{
     any::Any,
+    cell::{Cell, RefCell},
     cmp, fmt, mem,
     num::NonZeroUsize,
     path::PathBuf,
@@ -62,10 +63,11 @@ pub use tab_colors::is_test_file_path;
 use tab_colors::{file_tab_cross_color, island_tab_file_color};
 use theme_settings::ThemeSettings;
 use ui::{
-    ActivityIndicator, BackgroundImageArea, BackgroundImageTarget, CloseButton, CloseButtonSize,
-    ContextMenu, DecoratedIcon, IconButtonShape, IconDecoration, IconDecorationKind, PillTab,
-    PopoverMenu, PopoverMenuHandle, TabBar, TabCloseSlot, Tooltip, background_image_layer,
-    has_any_background_image, has_background_image, prelude::*, right_click_menu,
+    ActivityIndicator, ActivityIndicatorKind, BackgroundImageArea, BackgroundImageTarget,
+    CloseButton, CloseButtonSize, ContextMenu, DecoratedIcon, IconButtonShape, IconDecoration,
+    IconDecorationKind, PillTab, PopoverMenu, PopoverMenuHandle, TabBar, TabCloseSlot, Tooltip,
+    background_image_layer, has_any_background_image, has_background_image, prelude::*,
+    right_click_menu,
 };
 use util::{
     ResultExt, debug_panic, markdown::MarkdownInlineCode, maybe, paths::PathStyle,
@@ -340,6 +342,7 @@ actions!(
 const MAX_NAVIGATION_HISTORY_LEN: usize = 1024;
 const HIDDEN_TAB_VISIBILITY_TOLERANCE: Pixels = px(1.);
 const MINIMUM_UNPINNED_TABS_WIDTH: Pixels = px(120.);
+const TAB_SHRUNK_MIN_WIDTH: Pixels = px(120.);
 const TAB_BAR_DROP_TARGET_WIDTH: Pixels = px(28.);
 const END_BUTTON_GAP: Pixels = px(4.);
 const PINNED_TABS_SHRINK_FACTOR: f32 = 1000.;
@@ -352,6 +355,22 @@ const TAB_DIRTY_DOT_DIAMETER: Pixels = px(8.);
 const TAB_CLOSE_SLOT_GROUP: &str = "file_tab_close_slot";
 const TAB_CLOSE_HOVER_ALPHA: f32 = 0.13;
 const DROP_FILL_OPACITY: f32 = 0.14;
+#[derive(PartialEq)]
+struct TabWidthKey {
+    title: SharedString,
+    detail: usize,
+    preview: bool,
+    indicator: bool,
+    capability: Capability,
+    activity: Option<ActivityIndicatorKind>,
+    has_icon: bool,
+    label_size: LabelSize,
+}
+
+struct TabWidthMeasurement {
+    key: TabWidthKey,
+    width: Rc<Cell<Option<Pixels>>>,
+}
 
 pub enum Event {
     AddItem {
@@ -447,6 +466,8 @@ pub struct Pane {
     project: WeakEntity<Project>,
     pub drag_split_direction: Option<SplitDirection>,
     drop_line: Option<drop_line::DropLine>,
+    tab_widths: Rc<RefCell<HashMap<EntityId, TabWidthMeasurement>>>,
+    pending_tab_widths: Rc<RefCell<Vec<(usize, EntityId)>>>,
     can_drop_predicate: Option<Arc<dyn Fn(&dyn Any, &mut Window, &mut App) -> bool>>,
     can_split_predicate:
         Option<Arc<dyn Fn(&mut Self, &dyn Any, &mut Window, &mut Context<Self>) -> bool>>,
@@ -637,6 +658,8 @@ impl Pane {
             suppress_scroll: false,
             drag_split_direction: None,
             drop_line: None,
+            tab_widths: Rc::new(RefCell::new(HashMap::default())),
+            pending_tab_widths: Rc::new(RefCell::new(Vec::new())),
             workspace,
             project: project.downgrade(),
             can_drop_predicate,
@@ -3196,6 +3219,45 @@ impl Pane {
             (!capability.editable())
                 .then(|| read_only_toggle(capability == Capability::Read).into_any_element())
         });
+        let icon_present = icon.is_some();
+        let shrink_floor = if !is_active && !is_pinned {
+            let key = TabWidthKey {
+                title: item.tab_content_text(detail, cx),
+                detail,
+                preview: is_preview,
+                indicator: dirty_dot_color.is_some(),
+                capability,
+                activity: item.tab_activity(cx),
+                has_icon: icon_present,
+                label_size,
+            };
+            let cell = {
+                let mut widths = self.tab_widths.borrow_mut();
+                if widths.get(&item_id).is_none_or(|entry| entry.key != key) {
+                    widths.insert(
+                        item_id,
+                        TabWidthMeasurement {
+                            key,
+                            width: Rc::new(Cell::new(None)),
+                        },
+                    );
+                }
+                widths.get(&item_id).map(|entry| entry.width.clone())
+            };
+            match cell {
+                Some(cell) => match cell.get() {
+                    Some(width) => Some(width.min(TAB_SHRUNK_MIN_WIDTH)),
+                    None => {
+                        let index = ix.saturating_sub(self.pinned_tab_count);
+                        self.pending_tab_widths.borrow_mut().push((index, item_id));
+                        None
+                    }
+                },
+                None => None,
+            }
+        } else {
+            None
+        };
         let cross_only_under_mouse = close_button.is_some()
             && matches!(show_close_button, ShowCloseButton::Hover)
             && !is_active
@@ -3241,48 +3303,22 @@ impl Pane {
                 .content(Some(content))
         });
 
-        let label = item.tab_content(
-            TabContentParams {
-                detail: Some(detail),
-                selected: is_active,
-                preview: is_preview,
-                deemphasized: !pane_active,
-                max_title_len: is_pinned.then_some(12),
-                truncate_title_middle: false,
-                label_color: Some(label_color),
-                label_size: Some(label_size),
-            },
-            window,
-            cx,
-        );
-        let pane_tab_content = h_flex()
-            .id(("pane-tab-content", ix))
-            .debug_selector(move || format!("TAB_CONTENT-{ix}"))
-            .gap(TAB_ICON_LABEL_GAP)
-            .children(icon)
-            .child(label)
-            .when(capability == Capability::Read && has_icon, |this| {
-                this.child(read_only_toggle(true))
-            })
-            .map(|this| match tab_tooltip_content {
-                Some(TabTooltipContent::Text(text)) => {
-                    if capability.editable() {
-                        this.tooltip(Tooltip::text(text))
-                    } else {
-                        this.tooltip(move |_, cx| {
-                            let text = text.clone();
-                            Tooltip::with_meta(text, None, "Read-Only Tab", cx)
-                        })
-                    }
-                }
-                Some(TabTooltipContent::Custom(element_fn)) => {
-                    this.tooltip(move |window, cx| element_fn(window, cx))
-                }
-                None => this,
-            });
+        let content_params = TabContentParams {
+            detail: Some(detail),
+            selected: is_active,
+            preview: is_preview,
+            deemphasized: !pane_active,
+            max_title_len: is_pinned.then_some(12),
+            truncate_title_middle: false,
+            label_color: Some(label_color),
+            label_size: Some(label_size),
+        };
+        let content_item = item.boxed_clone();
+        let trailing_read_only = (capability == Capability::Read && has_icon)
+            .then(|| read_only_toggle(true).into_any_element());
 
         let tab = PillTab::new(ix)
-            .when(!is_active && !is_pinned, |tab| tab.shrinkable())
+            .when_some(shrink_floor, |tab, floor| tab.min_shrunk_width(floor))
             .debug_selector(move || format!("TAB-{ix}"))
             .toggle_state(is_active)
             .tint(file_color)
@@ -3343,22 +3379,44 @@ impl Pane {
             .on_drop(
                 cx.listener(move |this, dragged_tab: &DraggedTab, window, cx| {
                     this.drag_split_direction = None;
+                    this.drop_line = None;
                     this.handle_tab_drop(dragged_tab, ix, false, window, cx)
                 }),
             )
             .on_drop(
                 cx.listener(move |this, selection: &DraggedSelection, window, cx| {
                     this.drag_split_direction = None;
+                    this.drop_line = None;
                     this.handle_dragged_selection_drop(selection, Some(ix), window, cx)
                 }),
             )
             .on_drop(cx.listener(move |this, paths, window, cx| {
                 this.drag_split_direction = None;
+                this.drop_line = None;
                 this.handle_external_paths_drop(paths, window, cx)
             }))
             .children(self.render_drop_line(ix, cx))
-            .child(pane_tab_content)
-            .when_some(close_slot, |tab, slot| tab.close_slot(slot));
+            .children(icon)
+            .name(move |window, cx| content_item.tab_content(content_params, window, cx))
+            .name_debug_selector(move || format!("TAB_CONTENT-{ix}"))
+            .when_some(trailing_read_only, |tab, toggle| tab.end_slot(toggle))
+            .when_some(close_slot, |tab, slot| tab.close_slot(slot))
+            .map(|tab| match tab_tooltip_content {
+                Some(TabTooltipContent::Text(text)) => {
+                    if capability.editable() {
+                        tab.tooltip(Tooltip::text(text))
+                    } else {
+                        tab.tooltip(move |_, cx| {
+                            let text = text.clone();
+                            Tooltip::with_meta(text, None, "Read-Only Tab", cx)
+                        })
+                    }
+                }
+                Some(TabTooltipContent::Custom(element_fn)) => {
+                    tab.tooltip(move |window, cx| element_fn(window, cx))
+                }
+                None => tab,
+            });
 
         let pane = cx.weak_entity();
         let menu_context = item.item_focus_handle(cx);
@@ -3383,6 +3441,7 @@ impl Pane {
         if self.workspace.upgrade().is_none() {
             return gpui::Empty.into_any();
         }
+        self.pending_tab_widths.borrow_mut().clear();
 
         let focus_handle = self.focus_handle.clone();
         let navigate_backward = ui::tab_row_button(
@@ -3455,6 +3514,12 @@ impl Pane {
                 tab_count
             );
             self.pinned_tab_count = tab_count;
+        }
+        if self.tab_widths.borrow().len() > self.items.len() {
+            let items = &self.items;
+            self.tab_widths
+                .borrow_mut()
+                .retain(|id, _| items.iter().any(|item| item.item_id() == *id));
         }
         let unpinned_tabs = tab_items.split_off(self.pinned_tab_count);
         let pinned_tabs = tab_items;
@@ -3669,8 +3734,27 @@ impl Pane {
         let active_tab_is_pinned = self.is_tab_pinned(self.active_item_index);
         let rendered_active_tab_width = self.active_tab_width();
         let reveals_active_tab = !self.suppress_scroll;
+        let tab_widths = self.tab_widths.clone();
+        let pending_tab_widths = self.pending_tab_widths.clone();
         canvas(
             move |_, _, cx| {
+                let pending = mem::take(&mut *pending_tab_widths.borrow_mut());
+                let mut measured = false;
+                if !pending.is_empty() {
+                    let widths = tab_widths.borrow();
+                    for (index, id) in pending {
+                        let Some(width) = unpinned_scroll_handle
+                            .bounds_for_item(index)
+                            .map(|bounds| bounds.size.width)
+                        else {
+                            continue;
+                        };
+                        if let Some(entry) = widths.get(&id) {
+                            entry.width.set(Some(width));
+                            measured = true;
+                        }
+                    }
+                }
                 let hidden_tabs_changed = rendered_hidden_tabs.is_some_and(|rendered| {
                     rendered
                         != (has_hidden_tabs(&pinned_scroll_handle, pinned_tab_count)
@@ -3691,7 +3775,7 @@ impl Pane {
                 if active_tab_cut {
                     active_scroll_handle.scroll_to_item(active_tab_index);
                 }
-                if hidden_tabs_changed || active_tab_resized || active_tab_cut {
+                if hidden_tabs_changed || active_tab_resized || active_tab_cut || measured {
                     cx.defer(move |cx| cx.notify(pane_id));
                 }
             },
@@ -4398,6 +4482,9 @@ impl Render for Pane {
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
     #[expect(clippy::unwrap_used, reason = "Has to return an error")]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.drop_line = None;
+        }
         let mut key_context = KeyContext::new_with_defaults();
         key_context.add("Pane");
         if self.active_item().is_none() {
@@ -4647,7 +4734,9 @@ impl Render for Pane {
                                     },
                                 ));
                             if has_worktrees || !self.should_display_welcome_page {
-                                placeholder.child(empty_pane_hints(cx))
+                                placeholder.when(self.in_center_group, |this| {
+                                    this.child(empty_pane_hints(cx))
+                                })
                             } else {
                                 if self.welcome_page.is_none() {
                                     let workspace = self.workspace.clone();

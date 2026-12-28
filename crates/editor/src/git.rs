@@ -55,21 +55,12 @@ impl DiffHunkRenderer for DefaultDiffHunkRenderer {
         status: &DiffHunkStatus,
         hunk_range: Range<Anchor>,
         is_created_file: bool,
-        line_height: Pixels,
+        _line_height: Pixels,
         editor: &Entity<Editor>,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        render_diff_hunk_controls(
-            row,
-            status,
-            hunk_range,
-            is_created_file,
-            line_height,
-            editor,
-            window,
-            cx,
-        )
+        render_diff_hunk_controls(row, status, hunk_range, is_created_file, editor, window, cx)
     }
 }
 
@@ -1713,7 +1704,6 @@ pub fn render_diff_hunk_controls(
     status: &DiffHunkStatus,
     hunk_range: Range<Anchor>,
     is_created_file: bool,
-    _line_height: Pixels,
     editor: &Entity<Editor>,
     _window: &mut Window,
     cx: &mut App,

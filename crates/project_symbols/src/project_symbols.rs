@@ -292,6 +292,11 @@ impl PickerDelegate for ProjectSymbolsDelegate {
     fn name() -> &'static str {
         "project symbols"
     }
+
+    fn shows_footer_when_preview_hidden(&self) -> bool {
+        false
+    }
+
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
         "Search project symbols...".into()
     }

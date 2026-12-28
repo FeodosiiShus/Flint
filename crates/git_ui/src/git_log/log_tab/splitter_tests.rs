@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use gpui::{Modifiers, MouseButton, MouseUpEvent, TestAppContext, point, px};
 
 use super::super::scenario_tests::open_branched;
@@ -22,6 +24,9 @@ async fn dragging_a_splitter_moves_it_and_double_clicking_centres_it(cx: &mut Te
     scenario
         .cx
         .simulate_mouse_down(zone, MouseButton::Left, Modifiers::none());
+    scenario
+        .cx
+        .simulate_mouse_move(target, Some(MouseButton::Left), Modifiers::none());
     scenario
         .cx
         .simulate_mouse_move(target, Some(MouseButton::Left), Modifiers::none());
@@ -55,5 +60,62 @@ async fn dragging_a_splitter_moves_it_and_double_clicking_centres_it(cx: &mut Te
         (centred.x - expected).abs() < px(2.),
         "double clicking centres the splitter at {expected:?}, it is at {:?}",
         centred.x
+    );
+}
+
+#[gpui::test]
+async fn a_narrow_log_tab_keeps_the_commits_and_splitters_inside_it(cx: &mut TestAppContext) {
+    let (mut scenario, _history) = open_branched(cx).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let commit_row = loop {
+        scenario.cx.run_until_parked();
+        let row = scenario
+            .cx
+            .debug_bounds_with_prefix("COMMIT_ROW-")
+            .into_iter()
+            .next()
+            .map(|(name, _)| name);
+        if let Some(row) = row {
+            break row;
+        }
+        assert!(Instant::now() < deadline, "the commits load");
+        scenario
+            .cx
+            .executor()
+            .timer(Duration::from_millis(20))
+            .await;
+    };
+
+    scenario.cx.simulate_resize(gpui::size(px(480.), px(600.)));
+    scenario.cx.update(|window, _| window.refresh());
+    scenario.cx.run_until_parked();
+    let root = scenario
+        .cx
+        .debug_bounds("git-log-tab")
+        .expect("the log tab is rendered");
+    let branches_splitter = scenario.center_of("git-log-branches-splitter-zone").await;
+    assert!(
+        branches_splitter.x > root.left() && branches_splitter.x < root.right(),
+        "the branches splitter stays inside the tab: {branches_splitter:?} in {root:?}"
+    );
+    let changes_splitter = scenario.center_of("git-log-changes-splitter-zone").await;
+    assert!(
+        changes_splitter.x > root.left() && changes_splitter.x < root.right(),
+        "the changes splitter stays inside the tab: {changes_splitter:?} in {root:?}"
+    );
+    let row = scenario
+        .cx
+        .debug_bounds_with_prefix("COMMIT_ROW-")
+        .into_iter()
+        .find(|(name, _)| name == &commit_row)
+        .map(|(_, bounds)| bounds)
+        .expect("the commit row is painted");
+    assert!(
+        row.size.width >= px(120.),
+        "the commits keep room in a narrow tab: {row:?}"
+    );
+    assert!(
+        row.left() >= root.left() && row.right() <= root.right(),
+        "the commit row stays inside the tab: {row:?} in {root:?}"
     );
 }

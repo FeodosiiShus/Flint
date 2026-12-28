@@ -14,6 +14,9 @@ mod diagnostic_renderer;
 mod diagnostics_tests;
 
 #[cfg(test)]
+mod diagnostics_fold_tests;
+
+#[cfg(test)]
 mod project_diagnostics_panel_tests;
 
 #[cfg(test)]

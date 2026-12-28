@@ -824,11 +824,9 @@ async fn a_commit_is_refused_while_a_conflict_is_unresolved(cx: &mut TestAppCont
     harness.cx.dispatch_action(git::Commit);
     harness.cx.run_until_parked();
 
-    let (prompt, _) = harness.cx.pending_prompt().expect("the commit is refused");
-    assert_eq!(
-        prompt,
-        "There are still conflicts. You must stage these before committing"
-    );
+    let (title, detail) = harness.cx.pending_prompt().expect("the commit is refused");
+    assert_eq!(title, "There are still conflicts");
+    assert_eq!(detail, "You must stage these before committing");
     assert_eq!(head(&root), before);
     assert_eq!(status(&root), ["UU file.txt"]);
 }

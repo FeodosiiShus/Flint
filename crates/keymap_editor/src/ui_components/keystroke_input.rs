@@ -67,8 +67,6 @@ pub struct KeystrokeInput {
     /// stop recording because of the sequence of three escapes making it
     /// impossible to search for anything ending in `esc`
     clear_close_keystrokes_timer: Option<Task<()>>,
-    #[cfg(test)]
-    recording: bool,
     pub actions_slot: Option<AnyElement>,
 }
 
@@ -98,8 +96,6 @@ impl KeystrokeInput {
             close_keystrokes_start: None,
             previous_modifiers: Modifiers::default(),
             clear_close_keystrokes_timer: None,
-            #[cfg(test)]
-            recording: false,
             actions_slot: None,
         }
     }
@@ -399,10 +395,6 @@ impl KeystrokeInput {
         window.focus(&self.inner_focus_handle, cx);
         self.clear_keystrokes(&ClearKeystrokes, window, cx);
         self.previous_modifiers = window.modifiers();
-        #[cfg(test)]
-        {
-            self.recording = true;
-        }
         cx.stop_propagation();
     }
 
@@ -423,10 +415,6 @@ impl KeystrokeInput {
             self.keystrokes_changed(cx);
         }
         self.end_close_keystrokes_capture();
-        #[cfg(test)]
-        {
-            self.recording = false;
-        }
         cx.notify();
     }
 
@@ -442,18 +430,14 @@ impl KeystrokeInput {
     }
 
     fn is_recording(&self, window: &Window) -> bool {
-        #[cfg(test)]
-        {
-            if true {
-                // in tests, we just need a simple bool that is toggled on start and stop recording
-                return self.recording;
-            }
-        }
-        // however, in the real world, checking if the inner focus handle is focused
-        // is a much more reliable check, as the intercept keystroke handlers are installed
-        // on focus of the inner focus handle, thereby ensuring our recording state does
-        // not get de-synced
+        // Checking if the inner focus handle is focused is reliable, as the
+        // intercept keystroke handlers are installed on focus of the inner focus
+        // handle, thereby ensuring our recording state does not get de-synced
         self.inner_focus_handle.is_focused(window)
+    }
+
+    pub(crate) fn inner_focus_handle(&self) -> FocusHandle {
+        self.inner_focus_handle.clone()
     }
 
     pub fn actions_slot(mut self, action: impl IntoElement) -> Self {
@@ -1335,6 +1319,14 @@ mod tests {
             .with_search_mode(true)
             .send_events(&["+fn", "f1", "-fn"])
             .expect_keystrokes(&["fn-f1"]);
+    }
+
+    #[gpui::test]
+    async fn test_recording_follows_focus(cx: &mut TestAppContext) {
+        let mut helper = init_test(cx).await;
+        helper.expect_is_recording(true);
+        helper.cx.update(|window, cx| window.blur(cx));
+        helper.expect_is_recording(false);
     }
 
     #[gpui::test]

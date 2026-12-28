@@ -106,11 +106,11 @@ fn compact_gutter_with_five_digit_numbers_widens_further() {
 fn default_gutter_with_single_digit_numbers_uses_default_gaps() {
     let areas = gutter(UiDensity::Default, 1).layout();
     assert_eq!(areas.line_numbers_x, px(24.));
-    assert_eq!(areas.line_numbers_end, px(46.));
+    assert_eq!(areas.line_numbers_end, px(38.));
     assert_eq!(areas.icon_area_x, px(4.));
-    assert_eq!(areas.fold_area_x, px(47.));
-    assert_eq!(areas.vcs_marker_x, Some(px(54.)));
-    assert_eq!(areas.width, px(62.));
+    assert_eq!(areas.fold_area_x, px(39.));
+    assert_eq!(areas.vcs_marker_x, Some(px(46.)));
+    assert_eq!(areas.width, px(54.));
 }
 
 #[test]

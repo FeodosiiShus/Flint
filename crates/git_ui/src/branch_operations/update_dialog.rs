@@ -6,7 +6,7 @@ use menu::{Cancel, Confirm};
 use ui::{
     Button, ButtonSize, ButtonStyle, Checkbox, ChoiceCard, DIALOG_METRICS, DialogWidth,
     DynamicToggleButtonGroup, Modal, ModalFooter, ModalHeader, ToggleButtonGroupSize,
-    ToggleButtonGroupStyle, ToggleButtonSimple, prelude::*,
+    ToggleButtonSimple, prelude::*,
 };
 use ui_input::InputField;
 use workspace::ModalView;
@@ -341,7 +341,6 @@ impl Render for FixTrackedBranchDialog {
                     })
                     .collect(),
             )
-            .style(ToggleButtonGroupStyle::Outlined)
             .size(ToggleButtonGroupSize::Medium)
             .label_size(LabelSize::Default)
             .auto_width()

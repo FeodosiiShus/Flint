@@ -2451,7 +2451,7 @@ impl Focusable for KeybindingEditorModal {
         if let Some(action_editor) = &self.action_editor {
             return action_editor.focus_handle(cx);
         }
-        self.keybind_editor.focus_handle(cx)
+        self.keybind_editor.read(cx).inner_focus_handle()
     }
 }
 
@@ -3966,6 +3966,45 @@ mod tests {
                 "query: {query:?}, binding: {binding:?}"
             );
         }
+    }
+
+    #[gpui::test]
+    async fn opening_keybinding_modal_listens_for_keystrokes(cx: &mut TestAppContext) {
+        let keymap_content = r#"[{"bindings": {"alt-cmd-shift-c": "zed::OpenKeymap"}}]"#;
+        let (_fs, keymap_editor, mut cx) = setup_keymap_editor(cx, keymap_content).await;
+        let workspace = keymap_editor.read_with(&cx, |editor, _| editor.workspace.clone());
+        let row = keymap_editor.read_with(&cx, |editor, _| {
+            visible_rows_for_action(editor, "zed::OpenKeymap")[0]
+        });
+
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        keymap_editor.update_in(&mut cx, |editor, window, cx| {
+            editor.selected_index = Some(row);
+            editor.open_edit_keybinding_modal(false, window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let modal = workspace
+            .upgrade()
+            .expect("workspace exists")
+            .read_with(&cx, |workspace, cx| {
+                workspace.active_modal::<KeybindingEditorModal>(cx)
+            })
+            .expect("keybinding editor modal should be open");
+
+        cx.simulate_keystrokes("ctrl-k");
+        modal.read_with(&cx, |modal, cx| {
+            let keystrokes = modal.keybind_editor.read_with(cx, |input, _| {
+                input
+                    .keystrokes()
+                    .iter()
+                    .map(|keystroke| keystroke.inner().unparse())
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(keystrokes, vec!["ctrl-k".to_string()]);
+        });
     }
 
     #[gpui::test]

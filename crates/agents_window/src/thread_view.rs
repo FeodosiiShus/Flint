@@ -55,6 +55,7 @@ mod review_panel;
 use review_panel::PanelPlacement;
 use review_panel::{PlacedReview, load_review_share};
 mod row_menu;
+mod scroll_wheel;
 mod session_controls;
 mod side_panel;
 mod steps;

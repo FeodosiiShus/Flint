@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Context, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
-    Task, TestAppContext, VisualTestContext, Window, point, px, size,
+    AnyElement, App, Context, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
+    Point, Render, Task, TestAppContext, VisualTestContext, Window, point, px, size,
 };
 use ui::{ListItem, prelude::*};
 
@@ -95,6 +95,7 @@ impl PickerDelegate for TestDelegate {
 
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
+        cx.set_global(db::AppDatabase::test_new());
         let store = settings::SettingsStore::test(cx);
         cx.set_global(store);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
@@ -109,13 +110,68 @@ fn draw(cx: &mut VisualTestContext) {
     });
 }
 
+struct PickerHost {
+    picker: Entity<Picker<TestDelegate>>,
+}
+
+impl Render for PickerHost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex().items_center().child(self.picker.clone())
+    }
+}
+
+fn build_hosted_picker(
+    cx: &mut TestAppContext,
+    build: impl FnOnce(&mut Window, &mut Context<Picker<TestDelegate>>) -> Picker<TestDelegate>
+    + 'static,
+) -> (Entity<Picker<TestDelegate>>, &mut VisualTestContext) {
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let picker = cx.new(|cx| build(window, cx));
+        PickerHost { picker }
+    });
+    let picker = host.read_with(cx, |host, _| host.picker.clone());
+    (picker, cx)
+}
+
 fn build_picker(
     cx: &mut TestAppContext,
     count: usize,
-) -> (gpui::Entity<Picker<TestDelegate>>, &mut VisualTestContext) {
-    cx.add_window_view(|window, cx| {
+) -> (Entity<Picker<TestDelegate>>, &mut VisualTestContext) {
+    build_hosted_picker(cx, move |window, cx| {
         let preview = Arc::new(TestPreview) as Arc<dyn PreviewBackend>;
         Picker::uniform_list_with_preview(TestDelegate::new(count), preview, window, cx)
+    })
+}
+
+fn wait_for_picker_writes(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    let store = cx.update(|_, cx| db::kvp::KeyValueStore::global(cx));
+    gpui::block_on(
+        store
+            .scoped("preview_tests_barrier")
+            .write("barrier".into(), String::new()),
+    )
+    .expect("the barrier is written");
+}
+
+fn stored_shape(cx: &mut VisualTestContext, layout: PreviewLayout) -> Centered {
+    wait_for_picker_writes(cx);
+    cx.update(|_, cx| {
+        match crate::persistence::try_load_shape(TestDelegate::name(), layout, cx)
+            .expect("the picker shape is readable")
+            .expect("the picker shape is stored")
+        {
+            Shape::HorizontallyCentered(centered) => centered,
+            Shape::Resizing(_) => panic!("the stored picker shape is centered"),
+        }
+    })
+}
+
+fn stored_last_layout(cx: &mut VisualTestContext) -> Option<PreviewLayout> {
+    wait_for_picker_writes(cx);
+    cx.update(|_, cx| {
+        crate::persistence::load_last_preview_layout(TestDelegate::name(), cx)
+            .expect("the last preview layout is readable")
     })
 }
 
@@ -180,13 +236,13 @@ async fn dragging_the_below_divider_moves_the_preview_by_the_drag_with_a_footer(
         Some(MouseButton::Left),
         Modifiers::none(),
     );
-    let end = start + point(px(0.), px(43.));
+    let end = start + point(px(0.), px(40.));
     cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
     cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
     draw(cx);
 
     let after = cx.debug_bounds("picker_preview").expect("preview is drawn");
-    let moved = before.top() - after.top();
+    let moved = after.top() - before.top();
     assert!(
         (moved - px(40.)).abs() <= px(1.),
         "the divider follows the drag: {before:?} became {after:?}"
@@ -198,7 +254,7 @@ async fn dragging_the_below_divider_moves_the_preview_by_the_drag_with_a_footer(
 #[gpui::test]
 async fn shell_preview_layouts_keep_their_own_shapes(cx: &mut TestAppContext) {
     init_test(cx);
-    let (picker, cx) = cx.add_window_view(|window, cx| {
+    let (picker, cx) = build_hosted_picker(cx, |window, cx| {
         let preview = Arc::new(TestPreview) as Arc<dyn PreviewBackend>;
         Picker::uniform_list_with_preview(TestDelegate::new(40), preview, window, cx)
             .shell_style()
@@ -207,7 +263,7 @@ async fn shell_preview_layouts_keep_their_own_shapes(cx: &mut TestAppContext) {
     });
     set_layout(&picker, PreviewLayout::Hidden, cx);
     draw(cx);
-    assert_eq!(surface_bounds(cx).size, size(px(560.), px(420.)));
+    assert_eq!(surface_bounds(cx).size, size(px(560.), px(451.)));
 
     set_layout(&picker, PreviewLayout::Right, cx);
     draw(cx);
@@ -228,7 +284,7 @@ async fn shell_preview_layouts_keep_their_own_shapes(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn a_narrow_window_puts_the_preview_below(cx: &mut TestAppContext) {
     init_test(cx);
-    let (picker, cx) = cx.add_window_view(|window, cx| {
+    let (picker, cx) = build_hosted_picker(cx, |window, cx| {
         let preview = Arc::new(TestPreview) as Arc<dyn PreviewBackend>;
         Picker::uniform_list_with_preview(TestDelegate::new(8), preview, window, cx).shell_style()
     });
@@ -246,6 +302,101 @@ async fn a_narrow_window_puts_the_preview_below(cx: &mut TestAppContext) {
     assert_eq!(preview.left(), surface.left() + px(1.));
     assert_eq!(preview.size.width, px(638.));
     assert!(preview.top() > surface.top() + px(40.));
+}
+
+#[gpui::test]
+async fn a_hidden_preview_has_a_footer_button_that_opens_it(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (picker, cx) = build_picker(cx, 8);
+    set_layout(&picker, PreviewLayout::Hidden, cx);
+    draw(cx);
+
+    let surface = surface_bounds(cx);
+    let preview_button = point(surface.left() + px(25.), surface.bottom() - px(18.));
+    cx.simulate_click(preview_button, Modifiers::none());
+    draw(cx);
+
+    let layout = picker.read_with(cx, |picker, _| picker.preview_layout());
+    assert_eq!(layout, Some(PreviewLayout::Right));
+    assert!(cx.debug_bounds("picker_preview").is_some());
+}
+
+#[gpui::test]
+async fn resizing_the_forced_below_layout_keeps_the_stored_wide_shape(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (picker, cx) = build_picker(cx, 8);
+    set_layout(&picker, PreviewLayout::Right, cx);
+    draw(cx);
+    let wide_before = surface_bounds(cx);
+    assert_eq!(wide_before.size, size(px(960.), px(420.)));
+
+    let edge = point(wide_before.right() - px(1.), wide_before.center().y);
+    cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        edge + point(px(40.), px(0.)),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_up(
+        edge + point(px(40.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    draw(cx);
+    let wide = surface_bounds(cx);
+    assert_eq!(wide.size, size(px(1000.), px(420.)));
+    let stored_wide = stored_shape(cx, PreviewLayout::Right);
+    assert_eq!(stored_last_layout(cx), Some(PreviewLayout::Right));
+
+    cx.simulate_resize(size(px(1000.), px(800.)));
+    draw(cx);
+    let narrow = surface_bounds(cx);
+    assert_eq!(narrow.size.width, px(540.));
+    let edge = point(narrow.right() - px(1.), narrow.center().y);
+    cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        edge + point(px(60.), px(0.)),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_up(
+        edge + point(px(60.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    draw(cx);
+    assert_eq!(surface_bounds(cx).size.width, px(600.));
+    draw(cx);
+    assert_eq!(
+        surface_bounds(cx).size.width,
+        px(600.),
+        "the narrow resize does not jump back"
+    );
+
+    let stored_after = stored_shape(cx, PreviewLayout::Right);
+    assert_eq!(stored_after.width, stored_wide.width);
+    assert_eq!(stored_after.height, stored_wide.height);
+    assert_eq!(stored_after.preview_size, stored_wide.preview_size);
+    assert_eq!(stored_last_layout(cx), Some(PreviewLayout::Right));
+
+    cx.simulate_resize(size(px(1920.), px(800.)));
+    draw(cx);
+    assert_eq!(
+        surface_bounds(cx).size,
+        wide.size,
+        "the wide layout keeps the size the user stored"
+    );
+}
+
+#[gpui::test]
+async fn max_height_below_the_default_minimum_limits_a_plain_picker(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (_picker, cx) = build_hosted_picker(cx, |window, cx| {
+        Picker::uniform_list(TestDelegate::new(40), window, cx)
+            .max_height(RelativeHeight::pixels(px(264.)))
+    });
+    draw(cx);
+    assert_eq!(surface_bounds(cx).size.height, px(306.));
 }
 
 #[derive(Clone, Copy)]

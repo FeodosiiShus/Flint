@@ -1,6 +1,7 @@
 use gpui::{AnyElement, App, IntoElement, RenderOnce, ScrollHandle, SharedString, Window};
 use ui::{ScrollAxes, Scrollbars, WithScrollbar as _, prelude::*};
 
+use super::super::scroll_wheel;
 use super::{OUTPUT_PANEL_PADDING_Y, OUTPUT_VISIBLE_LINES};
 use crate::text_style::AgentText;
 
@@ -35,8 +36,9 @@ impl RenderOnce for OutputScrollArea {
         );
         state.update(cx, |state, _| {
             if state.version != version {
+                let at_end = state.handle.offset().y <= -state.handle.max_offset().y + px(1.);
                 state.version = version;
-                if running {
+                if running && at_end {
                     state.handle.scroll_to_bottom();
                 }
             }
@@ -57,6 +59,7 @@ impl RenderOnce for OutputScrollArea {
                     .max_h(max_height)
                     .overflow_y_scroll()
                     .track_scroll(&handle)
+                    .on_scroll_wheel(scroll_wheel::stop_at_end(handle.clone()))
                     .child(content),
             )
             .custom_scrollbars(

@@ -1349,6 +1349,7 @@ impl Timeline {
                         &self.thread.read(cx).directory,
                         Some(&prepared.summary.label),
                         tool_running(tool),
+                        true,
                         Some(&cx.weak_entity()),
                         window,
                         cx,

@@ -2,7 +2,11 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1915 lines")
 )]
-use crate::Editor;
+mod renderer;
+
+pub use renderer::BlameRenderer;
+pub(crate) use renderer::GlobalBlameRenderer;
+
 use anyhow::{Context as _, Result};
 use collections::HashMap;
 
@@ -10,15 +14,10 @@ use git::{
     GitHostingProviderRegistry, Oid,
     blame::{Blame, BlameEntry},
     commit::ParsedCommitMessage,
-    repository::RepoPath,
 };
-use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, Pixels, ScrollHandle, SharedString,
-    Subscription, Task, TextStyle, WeakEntity, Window,
-};
+use gpui::{App, AppContext as _, Context, Entity, SharedString, Subscription, Task, WeakEntity};
 use itertools::Itertools;
 use language::{Bias, Buffer, BufferSnapshot, Edit};
-use markdown::Markdown;
 use multi_buffer::{MultiBuffer, RowInfo};
 use project::{
     Project, ProjectItem as _,
@@ -28,7 +27,6 @@ use smallvec::SmallVec;
 use std::{sync::Arc, time::Duration};
 use sum_tree::SumTree;
 use text::BufferId;
-use workspace::Workspace;
 
 #[derive(Clone, Debug, Default)]
 pub struct GitBlameEntry {
@@ -109,134 +107,6 @@ pub struct GitBlame {
     _regenerate_subscriptions: Vec<Subscription>,
     kind: GitBlameKind,
 }
-
-pub trait BlameRenderer {
-    fn max_author_length(&self) -> usize;
-
-    fn blame_entry_non_text_width(&self, _: &Window, _: &App) -> Pixels {
-        Pixels::ZERO
-    }
-
-    fn render_blame_entry(
-        &self,
-        _: &TextStyle,
-        _: BlameEntry,
-        _: Option<ParsedCommitMessage>,
-        _: Vec<SharedString>,
-        _: Entity<Repository>,
-        _: WeakEntity<Workspace>,
-        _: Entity<Editor>,
-        _: usize,
-        _: bool,
-        _: bool,
-        _: bool,
-        window: &mut Window,
-        _: &mut App,
-    ) -> Option<AnyElement>;
-
-    fn render_inline_blame_entry(
-        &self,
-        _: &TextStyle,
-        _: BlameEntry,
-        _: &mut App,
-    ) -> Option<AnyElement>;
-
-    fn render_blame_entry_popover(
-        &self,
-        _: BlameEntry,
-        _: ScrollHandle,
-        _: Option<ParsedCommitMessage>,
-        _: Vec<SharedString>,
-        _: Entity<Markdown>,
-        _: Entity<Repository>,
-        _: WeakEntity<Workspace>,
-        _: &mut Window,
-        _: &mut App,
-    ) -> Option<AnyElement>;
-
-    fn open_blame_commit(
-        &self,
-        _: BlameEntry,
-        _: Entity<Repository>,
-        _: WeakEntity<Workspace>,
-        _: &mut Window,
-        _: &mut App,
-    );
-
-    fn open_blame_revision(
-        &self,
-        _: RepoPath,
-        _: Oid,
-        _: Entity<Repository>,
-        _: WeakEntity<Workspace>,
-        _: &mut Window,
-        _: &mut App,
-    ) {
-    }
-}
-
-impl BlameRenderer for () {
-    fn max_author_length(&self) -> usize {
-        0
-    }
-
-    fn render_blame_entry(
-        &self,
-        _: &TextStyle,
-        _: BlameEntry,
-        _: Option<ParsedCommitMessage>,
-        _: Vec<SharedString>,
-        _: Entity<Repository>,
-        _: WeakEntity<Workspace>,
-        _: Entity<Editor>,
-        _: usize,
-        _: bool,
-        _: bool,
-        _: bool,
-        _: &mut Window,
-        _: &mut App,
-    ) -> Option<AnyElement> {
-        None
-    }
-
-    fn render_inline_blame_entry(
-        &self,
-        _: &TextStyle,
-        _: BlameEntry,
-        _: &mut App,
-    ) -> Option<AnyElement> {
-        None
-    }
-
-    fn render_blame_entry_popover(
-        &self,
-        _: BlameEntry,
-        _: ScrollHandle,
-        _: Option<ParsedCommitMessage>,
-        _: Vec<SharedString>,
-        _: Entity<Markdown>,
-        _: Entity<Repository>,
-        _: WeakEntity<Workspace>,
-        _: &mut Window,
-        _: &mut App,
-    ) -> Option<AnyElement> {
-        None
-    }
-
-    fn open_blame_commit(
-        &self,
-        _: BlameEntry,
-        _: Entity<Repository>,
-        _: WeakEntity<Workspace>,
-        _: &mut Window,
-        _: &mut App,
-    ) {
-    }
-}
-
-pub(crate) struct GlobalBlameRenderer(pub Arc<dyn BlameRenderer>);
-
-impl gpui::Global for GlobalBlameRenderer {}
 
 impl GitBlame {
     pub fn new(

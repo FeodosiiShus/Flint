@@ -72,6 +72,14 @@ impl CommitModal {
         self.batch_commit = true;
     }
 
+    fn answer_completion(&mut self, result: anyhow::Result<()>) {
+        if let Some(completion) = self.completion.take()
+            && completion.send(result).is_err()
+        {
+            log::debug!("batch commit completion receiver was dropped");
+        }
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.working {
             return;
@@ -87,14 +95,10 @@ impl CommitModal {
             panel.commit_changes_with_completion(options, staged_only, window, cx)
         });
         let Some(receiver) = result else {
-            if let Some(completion) = self.completion.take()
-                && completion
-                    .send(Err(anyhow::anyhow!("commit was not started")))
-                    .is_err()
-            {
-                log::debug!("batch commit completion receiver was dropped");
+            if self.batch_commit {
+                self.answer_completion(Err(anyhow::anyhow!("commit was not started")));
+                cx.emit(DismissEvent);
             }
-            cx.emit(DismissEvent);
             return;
         };
         self.working = true;
@@ -102,7 +106,6 @@ impl CommitModal {
         self.commit_error_output = None;
         self.message_field
             .update(cx, |field, cx| field.set_disabled(true, cx));
-        let completion = self.completion.take();
         cx.spawn(async move |this, cx| {
             let result = receiver
                 .await
@@ -112,15 +115,13 @@ impl CommitModal {
                     .unwrap_or_else(|| format!("{error:#}"))
             });
             let error_output = result.as_ref().err().map(|error| format!("{error:#}"));
-            if let Some(completion) = completion
-                && completion.send(result).is_err()
-            {
-                log::debug!("batch commit completion receiver was dropped");
-            }
             this.update(cx, |this, cx| {
                 this.working = false;
                 match error_message {
-                    None => cx.emit(DismissEvent),
+                    None => {
+                        this.answer_completion(Ok(()));
+                        cx.emit(DismissEvent);
+                    }
                     Some(message) => {
                         this.commit_error = Some(message.into());
                         this.commit_error_output = error_output.map(SharedString::from);
@@ -307,6 +308,7 @@ impl CommitModal {
         FieldTextStyle {
             code_font: false,
             font_size: Some(ThemeSettings::get_global(cx).git_commit_buffer_font_size(cx)),
+            syntax: true,
         }
     }
 
@@ -383,7 +385,7 @@ impl CommitModal {
 
     fn is_squeezed(window: &Window) -> bool {
         let margin = SurfaceKind::Dialog.standard().viewport_margin;
-        window.viewport_size().width < DialogWidth::Medium.pixels(window.rem_size()) + margin * 2.
+        window.viewport_size().width < DialogWidth::Medium.pixels() + margin * 2.
     }
 
     fn render_git_commit_menu(
@@ -692,7 +694,7 @@ impl CommitModal {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
-        if self.git_panel.read(cx).amend_pending() {
+        if !self.working && self.git_panel.read(cx).amend_pending() {
             self.git_panel
                 .update(cx, |git_panel, cx| git_panel.set_amend_pending(false, cx));
         }

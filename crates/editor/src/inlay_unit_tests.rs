@@ -163,14 +163,14 @@ fn inlay_hint_pill_len_is_byte_length() {
 
 #[test]
 fn inlay_hint_pill_width_adds_padding_and_margins() {
-    assert_eq!(InlayHintPill::new("abc", px(0.0)).width(), px(16.0));
-    assert_eq!(InlayHintPill::new("abc", px(10.0)).width(), px(26.0));
-    assert_eq!(InlayHintPill::new("abc", px(24.0)).width(), px(40.0));
+    assert_eq!(InlayHintPill::new("abc", px(0.0)).width(), px(12.0));
+    assert_eq!(InlayHintPill::new("abc", px(10.0)).width(), px(22.0));
+    assert_eq!(InlayHintPill::new("abc", px(24.0)).width(), px(36.0));
 }
 
 #[test]
 fn inlay_hint_pill_width_ignores_leading_and_trailing_spaces() {
-    assert_eq!(InlayHintPill::new(" title: ", px(24.0)).width(), px(40.0));
+    assert_eq!(InlayHintPill::new(" title: ", px(24.0)).width(), px(36.0));
 }
 
 #[test]
@@ -185,9 +185,9 @@ fn inlay_hint_pill_x_for_index_maps_plain_text() {
     let pill = InlayHintPill::new("ab", px(8.0));
     let advance: fn(usize) -> Pixels = |index| px(4.0) * index;
     assert_eq!(pill.x_for_index(0, advance), Pixels::ZERO);
-    assert_eq!(pill.x_for_index(1, advance), px(10.0));
-    assert_eq!(pill.x_for_index(2, advance), px(14.0));
-    assert_eq!(pill.x_for_index(3, advance), px(14.0));
+    assert_eq!(pill.x_for_index(1, advance), px(8.0));
+    assert_eq!(pill.x_for_index(2, advance), px(12.0));
+    assert_eq!(pill.x_for_index(3, advance), px(12.0));
 }
 
 #[test]
@@ -195,10 +195,10 @@ fn inlay_hint_pill_x_for_index_maps_padded_text() {
     let pill = InlayHintPill::new(" ab ", px(8.0));
     let advance: fn(usize) -> Pixels = |index| px(4.0) * index;
     assert_eq!(pill.x_for_index(0, advance), Pixels::ZERO);
-    assert_eq!(pill.x_for_index(1, advance), px(6.0));
-    assert_eq!(pill.x_for_index(2, advance), px(10.0));
-    assert_eq!(pill.x_for_index(3, advance), px(14.0));
-    assert_eq!(pill.x_for_index(4, advance), px(14.0));
+    assert_eq!(pill.x_for_index(1, advance), px(4.0));
+    assert_eq!(pill.x_for_index(2, advance), px(8.0));
+    assert_eq!(pill.x_for_index(3, advance), px(12.0));
+    assert_eq!(pill.x_for_index(4, advance), px(12.0));
 }
 
 #[test]
@@ -214,8 +214,8 @@ fn inlay_hint_pill_x_for_index_is_zero_for_whitespace_only() {
 fn inlay_hint_pill_closest_index_prefers_glyph_positions() {
     let pill = InlayHintPill::new("ab", px(8.0));
     let glyphs = [(0, px(0.0)), (1, px(4.0))];
-    assert_eq!(pill.closest_index_for_x(px(5.0), glyphs), 0);
-    assert_eq!(pill.closest_index_for_x(px(6.0), glyphs), 1);
+    assert_eq!(pill.closest_index_for_x(px(4.0), glyphs), 0);
+    assert_eq!(pill.closest_index_for_x(px(5.0), glyphs), 1);
 }
 
 #[test]

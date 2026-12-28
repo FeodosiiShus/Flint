@@ -17,13 +17,12 @@ impl ComposerArea {
                     .debug_selector(|| "omp-tree-error".into())
                     .w_full()
                     .min_w_0()
-                    .h(px(28.))
+                    .min_h(px(28.))
                     .px(px(8.))
                     .child(
                         Label::new(error)
                             .size(LabelSize::Small)
-                            .color(Color::Custom(ui::danger_color(cx)))
-                            .truncate(),
+                            .color(Color::Custom(ui::danger_color(cx))),
                     )
                     .into_any_element(),
             );

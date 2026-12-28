@@ -200,7 +200,6 @@ impl EditorElement {
                     excerpt,
                     false,
                     selected,
-                    true,
                     jump_data,
                     window,
                     cx,
@@ -611,7 +610,6 @@ pub(crate) fn render_buffer_header(
     for_excerpt: &ExcerptBoundaryInfo,
     is_folded: bool,
     is_selected: bool,
-    _is_sticky: bool,
     jump_data: JumpData,
     window: &mut Window,
     cx: &mut App,
@@ -893,7 +891,6 @@ pub(crate) fn render_buffer_header(
                                         .when_some(breadcrumbs, |then, breadcrumbs| {
                                             then.child(render_breadcrumb_text(
                                                 breadcrumbs,
-                                                None,
                                                 None,
                                                 editor_handle,
                                                 true,

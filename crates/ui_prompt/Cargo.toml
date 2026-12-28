@@ -23,9 +23,11 @@ settings.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
 ui.workspace = true
+util.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+markdown = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 ui = { workspace = true, features = ["test-support"] }

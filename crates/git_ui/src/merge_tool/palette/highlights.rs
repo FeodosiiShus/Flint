@@ -5,17 +5,13 @@ use editor::{
 };
 use gpui::{App, Context, Hsla};
 use language::Point;
-use theme::Theme;
 
-use super::{ChangeKind, change_colors};
+use super::{ChangeKind, change_colors, word_color};
 
 const ROW_OPTIONS: RowHighlightOptions = RowHighlightOptions {
     autoscroll: false,
     include_gutter: false,
 };
-
-const STATE_FULL: u8 = 0;
-const STATE_FADED: u8 = 1;
 
 const INLINE_KEYS: [HighlightKey; 4] = [
     HighlightKey::MergeInlineInserted,
@@ -41,46 +37,35 @@ impl PaneChange {
     }
 }
 
-struct RowSlot<const KIND: u8, const STATE: u8>;
+struct RowSlot<const KIND: u8>;
 
-fn slot_color<const KIND: u8, const STATE: u8>(cx: &App) -> Hsla {
-    let _ = STATE;
+fn slot_color<const KIND: u8>(cx: &App) -> Hsla {
     change_colors(cx, ChangeKind::from_index(KIND), false).faded
 }
 
-fn highlight_slot<const KIND: u8, const STATE: u8>(
+fn highlight_slot<const KIND: u8>(
     editor: &mut Editor,
     range: Range<Anchor>,
     cx: &mut Context<Editor>,
 ) {
-    editor.highlight_rows::<RowSlot<KIND, STATE>>(
-        range,
-        slot_color::<KIND, STATE>,
-        ROW_OPTIONS,
-        cx,
-    );
+    editor.highlight_rows::<RowSlot<KIND>>(range, slot_color::<KIND>, ROW_OPTIONS, cx);
 }
 
-fn clear_slot<const KIND: u8, const STATE: u8>(editor: &mut Editor) {
-    editor.clear_row_highlights::<RowSlot<KIND, STATE>>();
+fn clear_slot<const KIND: u8>(editor: &mut Editor) {
+    editor.clear_row_highlights::<RowSlot<KIND>>();
 }
 
 fn highlight_row_range(
     editor: &mut Editor,
     kind: ChangeKind,
-    word_diff_ready: bool,
     range: Range<Anchor>,
     cx: &mut Context<Editor>,
 ) {
-    match (kind, word_diff_ready) {
-        (ChangeKind::Inserted, false) => highlight_slot::<0, STATE_FULL>(editor, range, cx),
-        (ChangeKind::Inserted, true) => highlight_slot::<0, STATE_FADED>(editor, range, cx),
-        (ChangeKind::Deleted, false) => highlight_slot::<1, STATE_FULL>(editor, range, cx),
-        (ChangeKind::Deleted, true) => highlight_slot::<1, STATE_FADED>(editor, range, cx),
-        (ChangeKind::Modified, false) => highlight_slot::<2, STATE_FULL>(editor, range, cx),
-        (ChangeKind::Modified, true) => highlight_slot::<2, STATE_FADED>(editor, range, cx),
-        (ChangeKind::Conflict, false) => highlight_slot::<3, STATE_FULL>(editor, range, cx),
-        (ChangeKind::Conflict, true) => highlight_slot::<3, STATE_FADED>(editor, range, cx),
+    match kind {
+        ChangeKind::Inserted => highlight_slot::<0>(editor, range, cx),
+        ChangeKind::Deleted => highlight_slot::<1>(editor, range, cx),
+        ChangeKind::Modified => highlight_slot::<2>(editor, range, cx),
+        ChangeKind::Conflict => highlight_slot::<3>(editor, range, cx),
     }
 }
 
@@ -110,14 +95,10 @@ fn inline_anchor_range(
 }
 
 pub(crate) fn clear_pane_highlights(editor: &mut Editor, cx: &mut Context<Editor>) {
-    clear_slot::<0, STATE_FULL>(editor);
-    clear_slot::<0, STATE_FADED>(editor);
-    clear_slot::<1, STATE_FULL>(editor);
-    clear_slot::<1, STATE_FADED>(editor);
-    clear_slot::<2, STATE_FULL>(editor);
-    clear_slot::<2, STATE_FADED>(editor);
-    clear_slot::<3, STATE_FULL>(editor);
-    clear_slot::<3, STATE_FADED>(editor);
+    clear_slot::<0>(editor);
+    clear_slot::<1>(editor);
+    clear_slot::<2>(editor);
+    clear_slot::<3>(editor);
     for key in INLINE_KEYS {
         editor.clear_background_highlights(key, cx);
     }
@@ -137,7 +118,7 @@ pub(crate) fn apply_pane_highlights(
         }
         if !change.is_empty_range() {
             let range = line_anchor_range(&snapshot, &change.lines);
-            highlight_row_range(editor, change.kind, change.word_diff_ready, range, cx);
+            highlight_row_range(editor, change.kind, range, cx);
         }
         if change.word_diff_ready {
             let base = snapshot.point_to_offset(line_start_point(&snapshot, change.lines.start));
@@ -157,18 +138,9 @@ pub(crate) fn apply_pane_highlights(
         editor.highlight_background(
             INLINE_KEYS[kind.index()],
             ranges,
-            move |_, theme| inline_color(theme, kind),
+            move |_, theme| word_color(theme, kind),
             cx,
         );
-    }
-}
-
-fn inline_color(theme: &Theme, kind: ChangeKind) -> Hsla {
-    let colors = theme.colors();
-    match kind {
-        ChangeKind::Inserted => colors.version_control_word_added,
-        ChangeKind::Deleted | ChangeKind::Conflict => colors.version_control_word_deleted,
-        ChangeKind::Modified => colors.version_control_modified.opacity(0.35),
     }
 }
 
@@ -269,11 +241,11 @@ mod tests {
 
         editor.update_in(cx, |editor, window, cx| {
             assert_eq!(
-                highlighted_row_ranges::<RowSlot<2, STATE_FULL>>(editor, cx),
+                highlighted_row_ranges::<RowSlot<2>>(editor, cx),
                 vec![Point::new(1, 0)..Point::new(3, 0)]
             );
             let modified_colors: Vec<Hsla> = editor
-                .highlighted_rows::<RowSlot<2, STATE_FULL>>(cx)
+                .highlighted_rows::<RowSlot<2>>(cx)
                 .map(|(_, color)| color)
                 .collect();
             assert_eq!(
@@ -281,14 +253,11 @@ mod tests {
                 vec![change_colors(cx, ChangeKind::Modified, false).faded]
             );
             assert_eq!(
-                highlighted_row_ranges::<RowSlot<0, STATE_FADED>>(editor, cx),
+                highlighted_row_ranges::<RowSlot<0>>(editor, cx),
                 vec![Point::new(4, 0)..Point::new(5, 0)]
             );
-            assert!(highlighted_row_ranges::<RowSlot<0, STATE_FULL>>(editor, cx).is_empty());
-            assert!(highlighted_row_ranges::<RowSlot<3, STATE_FULL>>(editor, cx).is_empty());
-            assert!(highlighted_row_ranges::<RowSlot<3, STATE_FADED>>(editor, cx).is_empty());
-            assert!(highlighted_row_ranges::<RowSlot<1, STATE_FULL>>(editor, cx).is_empty());
-            assert!(highlighted_row_ranges::<RowSlot<1, STATE_FADED>>(editor, cx).is_empty());
+            assert!(highlighted_row_ranges::<RowSlot<3>>(editor, cx).is_empty());
+            assert!(highlighted_row_ranges::<RowSlot<1>>(editor, cx).is_empty());
             assert_eq!(
                 inline_highlights(editor, window, cx),
                 vec![(
@@ -321,9 +290,9 @@ mod tests {
         editor.update(cx, |editor, cx| apply_pane_highlights(editor, &second, cx));
 
         editor.update_in(cx, |editor, window, cx| {
-            assert!(highlighted_row_ranges::<RowSlot<2, STATE_FADED>>(editor, cx).is_empty());
+            assert!(highlighted_row_ranges::<RowSlot<2>>(editor, cx).is_empty());
             assert_eq!(
-                highlighted_row_ranges::<RowSlot<1, STATE_FULL>>(editor, cx),
+                highlighted_row_ranges::<RowSlot<1>>(editor, cx),
                 vec![Point::new(2, 0)..Point::new(4, 0)]
             );
             assert!(!editor.has_background_highlights(HighlightKey::MergeInlineModified));
@@ -345,7 +314,7 @@ mod tests {
 
         editor.update_in(cx, |editor, _window, cx| {
             assert_eq!(
-                highlighted_row_ranges::<RowSlot<2, STATE_FULL>>(editor, cx),
+                highlighted_row_ranges::<RowSlot<2>>(editor, cx),
                 vec![Point::new(4, 0)..Point::new(5, 4)]
             );
         });

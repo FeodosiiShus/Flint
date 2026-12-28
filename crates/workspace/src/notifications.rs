@@ -5,8 +5,7 @@ use anyhow::Context as _;
 use gpui::{
     AnyEntity, AnyView, App, AppContext as _, AsyncApp, AsyncWindowContext, ClickEvent, Context,
     DismissEvent, EdgesRefinement, Entity, EventEmitter, FocusHandle, Focusable, PromptLevel,
-    Render, ScrollHandle, StyleRefinement, Task, TextStyleRefinement, UnderlineStyle, WeakEntity,
-    px,
+    Render, StyleRefinement, Task, TextStyleRefinement, UnderlineStyle, WeakEntity, px,
 };
 use markdown::{CopyButtonVisibility, Markdown, MarkdownElement, MarkdownStyle};
 use parking_lot::Mutex;
@@ -308,7 +307,6 @@ impl Workspace {
 pub struct LanguageServerPrompt {
     focus_handle: FocusHandle,
     request: Option<project::LanguageServerPromptRequest>,
-    scroll_handle: ScrollHandle,
     markdown: Entity<Markdown>,
     dismiss_task: Option<Task<()>>,
 }
@@ -328,7 +326,6 @@ impl LanguageServerPrompt {
         Self {
             focus_handle: cx.focus_handle(),
             request: Some(request),
-            scroll_handle: ScrollHandle::new(),
             markdown,
             dismiss_task: None,
         }
@@ -442,9 +439,6 @@ impl Render for LanguageServerPrompt {
         div()
             .id("language_server_prompt_notification")
             .occlude()
-            .max_h(vh(0.8, window))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll_handle)
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             .child(balloon)
     }

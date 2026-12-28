@@ -1558,6 +1558,7 @@ impl ProjectSearchView {
                 .text_style(ui_input::FieldTextStyle {
                     code_font: true,
                     font_size: None,
+                    syntax: true,
                 });
             if let Some(text) = replacement_text {
                 input.set_text(&text, window, cx);
@@ -1600,6 +1601,7 @@ impl ProjectSearchView {
                 .text_style(ui_input::FieldTextStyle {
                     code_font: true,
                     font_size: None,
+                    syntax: true,
                 })
         });
         let included_files_editor = input_field_editor(included_input.read(cx));
@@ -1618,6 +1620,7 @@ impl ProjectSearchView {
                 .text_style(ui_input::FieldTextStyle {
                     code_font: true,
                     font_size: None,
+                    syntax: true,
                 })
         });
         let excluded_files_editor = input_field_editor(excluded_input.read(cx));
@@ -2127,8 +2130,6 @@ impl ProjectSearchView {
                     Ok(included_files) => {
                         let should_unmark_error =
                             self.panels_with_errors.remove(&InputPanel::Include);
-                        self.included_input
-                            .update(cx, |input, cx| input.set_error(None::<String>, cx));
                         if should_unmark_error.is_some() {
                             cx.notify();
                         }
@@ -2138,8 +2139,6 @@ impl ProjectSearchView {
                         let should_mark_error = self
                             .panels_with_errors
                             .insert(InputPanel::Include, e.to_string());
-                        self.included_input
-                            .update(cx, |input, cx| input.set_error(None::<String>, cx));
                         if should_mark_error.is_none() {
                             cx.notify();
                         }
@@ -2155,8 +2154,6 @@ impl ProjectSearchView {
                     Ok(excluded_files) => {
                         let should_unmark_error =
                             self.panels_with_errors.remove(&InputPanel::Exclude);
-                        self.excluded_input
-                            .update(cx, |input, cx| input.set_error(None::<String>, cx));
                         if should_unmark_error.is_some() {
                             cx.notify();
                         }
@@ -2167,8 +2164,6 @@ impl ProjectSearchView {
                         let should_mark_error = self
                             .panels_with_errors
                             .insert(InputPanel::Exclude, e.to_string());
-                        self.excluded_input
-                            .update(cx, |input, cx| input.set_error(None::<String>, cx));
                         if should_mark_error.is_none() {
                             cx.notify();
                         }
@@ -2997,7 +2992,7 @@ impl Render for ProjectSearchBar {
                     && project_search.search_state.no_results_so_far()
                     && project_search.match_ranges.is_empty() =>
             {
-                Some(Color::Error)
+                Some(Color::Custom(ui::danger_color(cx)))
             }
             _ => None,
         };

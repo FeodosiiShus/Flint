@@ -110,9 +110,8 @@ pub(crate) fn push_table(
                 .id(("table", range.start))
                 .debug_selector(|| "markdown_table".into())
                 .w_full()
-                .min_w(px(120. * column_count as f32))
                 .grid()
-                .grid_cols_max_content(column_count as u16)
+                .grid_cols_max_content_auto(column_count as u16)
                 .flex_none()
                 .relative()
                 .rounded(table_style.corner_radius)
@@ -215,7 +214,18 @@ pub(crate) fn push_table_cell(
         .when(
             col_index > 0 && element.style.table_column_gap > px(0.),
             |this| this.pl(cell_padding_x + element.style.table_column_gap),
-        );
+        )
+        .line_height(element.style.paragraph_line_height);
+    if is_header {
+        cell_div = cell_div
+            .when_some(element.style.table_header_font_size, |this, font_size| {
+                this.text_size(font_size)
+            })
+            .when_some(
+                element.style.table_header_line_height,
+                |this, line_height| this.line_height(line_height),
+            );
+    }
 
     let max_cell_width = element
         .style

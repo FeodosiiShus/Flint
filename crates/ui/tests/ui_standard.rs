@@ -259,7 +259,7 @@ fn dialogs_take_the_standard_width_and_shrink_to_fit_small_windows(cx: &mut Test
         let wide = bounds_of(cx, SurfaceKind::Dialog.debug_selector());
         assert_px(
             wide.size.width,
-            DialogWidth::Large.pixels(px(rem_size)),
+            DialogWidth::Large.pixels(),
             &format!("Large dialog at rem {rem_size}"),
         );
         assert!(

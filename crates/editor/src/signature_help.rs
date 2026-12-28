@@ -495,12 +495,17 @@ impl SignatureHelpPopover {
             .p(POPOVER_CONTENT_PADDING)
             .child(
                 div()
-                    .id("signature_help_container")
+                    .relative()
                     .max_w(content_max_width)
-                    .max_h(content_max_height)
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll_handle)
-                    .child(content)
+                    .child(
+                        div()
+                            .id("signature_help_container")
+                            .max_w(content_max_width)
+                            .max_h(content_max_height)
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            .child(content),
+                    )
                     .vertical_scrollbar_for(&self.scroll_handle, window, cx),
             )
             .into_any_element()

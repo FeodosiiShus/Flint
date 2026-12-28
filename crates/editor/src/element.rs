@@ -1704,6 +1704,7 @@ impl EditorElement {
         start_row: DisplayRow,
         end_row: DisplayRow,
         line_height: Pixels,
+        em_width: Pixels,
         text_right: Pixels,
         window: &mut Window,
         cx: &mut App,
@@ -1757,6 +1758,7 @@ impl EditorElement {
             return HashMap::default();
         }
 
+        let padding = inline_diagnostics_padding(cx, em_width);
         let min_x = column_pixels(
             &self.style,
             ProjectSettings::get_global(cx)
@@ -1802,7 +1804,7 @@ impl EditorElement {
                     code_vision.get(&row).map(|layout| layout.right),
                 );
 
-                let padded_line = line_end + CODE_VISION_GAP;
+                let padded_line = line_end + padding;
                 let min_start = Pixels::from(
                     ScrollPixelOffset::from(content_origin.x + min_x) - scroll_pixel_position.x,
                 );
@@ -1876,7 +1878,7 @@ impl EditorElement {
             return HashMap::default();
         }
 
-        let style = CodeVisionStyle::new(&self.style, line_height, window, cx);
+        let style = CodeVisionStyle::new(line_height, cx);
         let editor = self.editor.downgrade();
         window.with_content_mask(
             Some(ContentMask {
@@ -2208,11 +2210,14 @@ impl EditorElement {
             .enumerate()
             .flat_map(|(ix, blame_entry)| {
                 let Some((buffer_id, blame_entry)) = blame_entry else {
-                    previous_sha = None;
+                    record_blame_block_start(&mut previous_sha, None, &buffer_rows[ix]);
                     return None;
                 };
-                let is_first_of_block = previous_sha != Some(blame_entry.sha);
-                previous_sha = Some(blame_entry.sha);
+                let is_first_of_block = record_blame_block_start(
+                    &mut previous_sha,
+                    Some(&blame_entry),
+                    &buffer_rows[ix],
+                );
                 let is_highlighted = highlighted_sha == Some(blame_entry.sha);
                 let is_hovered = hovered_sha == Some(blame_entry.sha);
                 let mut element = render_blame_entry(
@@ -2548,15 +2553,8 @@ impl EditorElement {
                     start_anchor,
                 } = row_info.expand_info?;
                 let display_row = DisplayRow(start_row.0 + ix as u32);
-                let near_boundary = snapshot
-                    .display_snapshot
-                    .blocks_in_range(
-                        DisplayRow(display_row.0.saturating_sub(1))..DisplayRow(display_row.0 + 2),
-                    )
-                    .any(|(_, block)| matches!(block, Block::ExcerptBoundary { .. }));
-                if near_boundary {
-                    return None;
-                }
+                let direction =
+                    remaining_expand_direction(direction, display_row, &snapshot.display_snapshot)?;
 
                 let icon_name = match direction {
                     ExpandExcerptDirection::Up => IconName::ExpandUp,
@@ -3165,7 +3163,6 @@ impl EditorElement {
                         first_excerpt,
                         true,
                         selected,
-                        false,
                         jump_data,
                         window,
                         cx,
@@ -3182,29 +3179,40 @@ impl EditorElement {
                 let block_ix = block_row_start.0.saturating_sub(rows.start.0) as usize;
                 let prev = block_ix.checked_sub(1).and_then(|ix| row_infos.get(ix));
                 let next = row_infos.get(block_ix + *height as usize);
-                let up = next
+                let previous_row = block_row_start
+                    .0
+                    .checked_sub(1)
+                    .and_then(|row| snapshot.row_infos(DisplayRow(row)).next());
+                let following_row = snapshot
+                    .row_infos(DisplayRow(block_row_start.0 + *height))
+                    .next();
+                let up = following_row
                     .and_then(|row| row.expand_info)
                     .filter(|info| info.direction.should_expand_up());
-                let down = prev
+                let down = previous_row
                     .and_then(|row| row.expand_info)
                     .filter(|info| info.direction.should_expand_down());
-                let expand = match (up, down) {
-                    (Some(up), Some(_)) => Some((
-                        IconName::ExpandVertical,
-                        ExpandExcerptDirection::UpAndDown,
-                        up.start_anchor,
-                    )),
-                    (Some(up), None) => Some((
-                        IconName::ExpandUp,
-                        ExpandExcerptDirection::Up,
-                        up.start_anchor,
-                    )),
-                    (None, Some(down)) => Some((
-                        IconName::ExpandDown,
-                        ExpandExcerptDirection::Down,
-                        down.start_anchor,
-                    )),
-                    (None, None) => None,
+                let expand = if self.editor.read(cx).disable_expand_excerpt_buttons {
+                    None
+                } else {
+                    match (up, down) {
+                        (Some(up), Some(down)) => Some((
+                            IconName::ExpandVertical,
+                            Some((down.start_anchor, ExpandExcerptDirection::Down)),
+                            Some((up.start_anchor, ExpandExcerptDirection::Up)),
+                        )),
+                        (Some(up), None) => Some((
+                            IconName::ExpandUp,
+                            None,
+                            Some((up.start_anchor, ExpandExcerptDirection::Up)),
+                        )),
+                        (None, Some(down)) => Some((
+                            IconName::ExpandDown,
+                            Some((down.start_anchor, ExpandExcerptDirection::Down)),
+                            None,
+                        )),
+                        (None, None) => None,
+                    }
                 };
                 let gutter = &editor_margins.gutter;
                 let line_left = gutter.full_width();
@@ -3246,7 +3254,7 @@ impl EditorElement {
                             .child(format!("{hidden_rows} unchanged lines")),
                     );
                 }
-                if let Some((icon, direction, anchor)) = expand {
+                if let Some((icon, down, up)) = expand {
                     let editor = self.editor.clone();
                     let side = px(22.);
                     let x = line_number_button_x(gutter.width - gutter.right_padding, side);
@@ -3263,7 +3271,12 @@ impl EditorElement {
                                 ))
                                 .on_click(move |_, window, cx| {
                                     editor.update(cx, |editor, cx| {
-                                        editor.expand_excerpt(anchor, direction, window, cx);
+                                        if let Some((anchor, direction)) = down {
+                                            editor.expand_excerpt(anchor, direction, window, cx);
+                                        }
+                                        if let Some((anchor, direction)) = up {
+                                            editor.expand_excerpt(anchor, direction, window, cx);
+                                        }
                                     });
                                 }),
                         ),
@@ -3293,7 +3306,6 @@ impl EditorElement {
                                 excerpt,
                                 false,
                                 selected,
-                                false,
                                 jump_data,
                                 window,
                                 cx,
@@ -7138,7 +7150,8 @@ impl LineWithInvisibles {
                                 highlighted_chunk.style,
                                 &text_style,
                             );
-                            run.color = hint_style.text_color;
+                            run.color =
+                                inlay_hint_run_color(hint_style.text_color, run.underline, cx);
                             pending_inlay_hint
                                 .piece
                                 .push(inlay_hint_id, line_chunk, run);
@@ -8994,6 +9007,7 @@ impl Element for EditorElement {
                             start_row,
                             end_row,
                             line_height,
+                            em_width,
                             text_hitbox.bounds.right(),
                             window,
                             cx,
@@ -9642,6 +9656,72 @@ impl Element for EditorElement {
     }
 }
 
+const MAX_EXCERPT_BOUNDARY_HEIGHT: u32 = 8;
+
+fn adjacent_excerpt_boundary_directions(
+    snapshot: &DisplaySnapshot,
+    display_row: DisplayRow,
+) -> (bool, bool) {
+    let before_start = DisplayRow(display_row.0.saturating_sub(MAX_EXCERPT_BOUNDARY_HEIGHT));
+    let covered_up = snapshot
+        .blocks_in_range(before_start..display_row)
+        .any(|(row, block)| {
+            matches!(block, Block::ExcerptBoundary { .. })
+                && row.0 + block.height() == display_row.0
+        });
+    let after_start = DisplayRow(display_row.0 + 1);
+    let covered_down = snapshot
+        .blocks_in_range(after_start..DisplayRow(after_start.0 + MAX_EXCERPT_BOUNDARY_HEIGHT))
+        .any(|(row, block)| {
+            matches!(block, Block::ExcerptBoundary { .. }) && row.0 == after_start.0
+        });
+    (covered_up, covered_down)
+}
+
+fn remaining_expand_direction(
+    direction: ExpandExcerptDirection,
+    display_row: DisplayRow,
+    snapshot: &DisplaySnapshot,
+) -> Option<ExpandExcerptDirection> {
+    let (covered_up, covered_down) = adjacent_excerpt_boundary_directions(snapshot, display_row);
+    let up = direction.should_expand_up() && !covered_up;
+    let down = direction.should_expand_down() && !covered_down;
+    match (up, down) {
+        (true, true) => Some(ExpandExcerptDirection::UpAndDown),
+        (true, false) => Some(ExpandExcerptDirection::Up),
+        (false, true) => Some(ExpandExcerptDirection::Down),
+        (false, false) => None,
+    }
+}
+
+fn inlay_hint_run_color(
+    hint_text_color: Hsla,
+    underline: Option<UnderlineStyle>,
+    cx: &App,
+) -> Hsla {
+    if underline.is_some() {
+        cx.theme().colors().text
+    } else {
+        hint_text_color
+    }
+}
+
+fn record_blame_block_start(
+    previous_sha: &mut Option<Oid>,
+    blame_entry: Option<&BlameEntry>,
+    row_info: &RowInfo,
+) -> bool {
+    let Some(blame_entry) = blame_entry else {
+        if row_info.wrapped_buffer_row.is_none() {
+            *previous_sha = None;
+        }
+        return false;
+    };
+    let is_first_of_block = *previous_sha != Some(blame_entry.sha);
+    *previous_sha = Some(blame_entry.sha);
+    is_first_of_block
+}
+
 fn line_end_x(
     line_layout: &LineWithInvisibles,
     crease_trailer: Option<&CreaseTrailerLayout>,
@@ -9654,6 +9734,14 @@ fn line_end_x(
             ScrollPixelOffset::from(content_origin.x + line_layout.width) - scroll_pixel_position.x,
         ),
     }
+}
+
+fn inline_diagnostics_padding(cx: &App, em_width: Pixels) -> Pixels {
+    ProjectSettings::get_global(cx)
+        .diagnostics
+        .inline
+        .padding
+        .map_or(CODE_VISION_GAP, |columns| columns as f32 * em_width)
 }
 
 fn after_code_vision(line_end: Pixels, code_vision_right: Option<Pixels>) -> Pixels {
@@ -10916,7 +11004,8 @@ mod tests {
     };
     use buffer_diff::BufferDiff;
     use gpui::{
-        Render, TestAppContext, Underline, UpdateGlobal, VisualTestContext, WindowHandle, font,
+        Render, TestAppContext, Underline, UnderlineStyle, UpdateGlobal, VisualTestContext,
+        WindowHandle, font,
     };
     use language::{
         Buffer, Capability, Diagnostic, DiagnosticEntry, DiagnosticSet, SelectionGoal,
@@ -10928,6 +11017,47 @@ mod tests {
     use std::num::NonZeroU32;
     use text::PointUtf16;
     use util::test::sample_text;
+
+    #[gpui::test]
+    fn hovered_inlay_hint_run_takes_text_colour(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        cx.update(|cx| {
+            let colors = cx.theme().colors();
+            let underline = Some(UnderlineStyle {
+                thickness: px(1.),
+                ..UnderlineStyle::default()
+            });
+            assert_eq!(
+                inlay_hint_run_color(colors.text_muted, underline, cx),
+                colors.text
+            );
+            assert_eq!(
+                inlay_hint_run_color(colors.text_muted, None, cx),
+                colors.text_muted
+            );
+        });
+    }
+
+    #[test]
+    fn wrapped_blame_rows_keep_the_previous_commit() {
+        let sha = "0d0d0d".parse::<Oid>().unwrap();
+        let mut previous_sha = Some(sha);
+        assert!(!record_blame_block_start(
+            &mut previous_sha,
+            None,
+            &RowInfo {
+                wrapped_buffer_row: Some(3),
+                ..Default::default()
+            }
+        ));
+        assert_eq!(previous_sha, Some(sha));
+        assert!(!record_blame_block_start(
+            &mut previous_sha,
+            None,
+            &RowInfo::default()
+        ));
+        assert_eq!(previous_sha, None);
+    }
 
     enum PrimaryNavigationOverlay {}
 
@@ -13745,5 +13875,25 @@ mod tests {
                 assert!(editor.scrollbar_marker_state.dirty);
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn inline_diagnostics_padding_defaults_to_20_px_and_reads_the_setting(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let em_width = px(8.);
+        cx.update(|cx| {
+            assert_eq!(inline_diagnostics_padding(cx, em_width), px(20.));
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .diagnostics
+                        .get_or_insert_default()
+                        .inline
+                        .get_or_insert_default()
+                        .padding = Some(12);
+                });
+            });
+            assert_eq!(inline_diagnostics_padding(cx, em_width), px(96.));
+        });
     }
 }

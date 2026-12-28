@@ -425,7 +425,7 @@ impl ListItem {
             })
     }
 
-    fn with_padding(&self, row: Stateful<Div>, _cx: &App) -> Stateful<Div> {
+    fn with_padding(&self, row: Stateful<Div>) -> Stateful<Div> {
         let indent = self.indent_level as f32 * self.indent_step_size;
         let popup_row = PopupRowMetrics::for_style(self.popup_row_style);
         match self.horizontal_padding {
@@ -546,7 +546,7 @@ impl RenderOnce for ListItem {
             .relative()
             .gap(gap);
         let row = self.with_accessibility(row);
-        let row = self.with_padding(row, cx);
+        let row = self.with_padding(row);
         let row = self.with_focus(row, cx);
         let row = if self.inset {
             self.with_fills(row, cx)

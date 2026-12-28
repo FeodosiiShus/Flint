@@ -17,8 +17,8 @@ use gpui::{
 use picker::{Picker, PickerDelegate, PickerEditorPosition};
 use project::{Project, git_store::RepositoryEvent, repo_identity_path_if_local};
 use ui::{
-    Divider, HighlightedLabel, IconButton, ListItem, ListItemSpacing, ListSubHeader, Spinner,
-    Tooltip, prelude::*,
+    CloseButton, CloseButtonSize, Divider, HighlightedLabel, IconButton, ListItem, ListItemSpacing,
+    ListSubHeader, Spinner, Tooltip, prelude::*,
 };
 use util::{ResultExt as _, paths::PathExt};
 use workspace::{ModalView, MultiWorkspace, RemovalIntent, Workspace, dock::DockPosition};
@@ -1219,9 +1219,9 @@ impl PickerDelegate for WorktreePickerDelegate {
                                     .when(can_remove_from_window, |this| {
                                         let worktree_path = worktree.path.clone();
                                         this.child(
-                                            IconButton::new(
+                                            CloseButton::new(
                                                 ("remove-worktree-from-window", ix),
-                                                IconName::Close,
+                                                CloseButtonSize::Inline,
                                             )
                                             .tooltip(Tooltip::text("Remove Worktree from Window"))
                                             .on_click(

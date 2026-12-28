@@ -315,12 +315,6 @@
   //  3. Use grayscale text rendering:
   //         "text_rendering_mode": "grayscale"
   "text_rendering_mode": "platform_default",
-  // Whether to show padding for zoomed panels.
-  // When enabled, zoomed center panels (e.g. code editor) will have padding all around,
-  // while zoomed bottom/left/right panels will have padding to the top/right/left (respectively).
-  //
-  // Default: true
-  "zoomed_padding": true,
   // Window title template.
   // Available variables are ${projectName}, ${fileName}, ${filePath},
   // ${relativePath}, ${fileStem},
@@ -1109,7 +1103,11 @@
   //    Switching like in 2 saves right away and then formats the buffers that
   //    were saved this way (default):
   //     "autosave": { "after_delay": {"milliseconds": 500} },
-  "autosave": { "after_delay": { "milliseconds": 500 } },
+  "autosave": {
+    "after_delay": {
+      "milliseconds": 500,
+    },
+  },
   // Save all edited buffers once nothing has been typed or clicked for a while,
   // like IntelliJ's "Save files if the IDE is idle". Key presses, mouse clicks,
   // focus and window changes count as input; moving or scrolling the mouse
@@ -1389,9 +1387,6 @@
       // The delay in milliseconds to show inline diagnostics after the
       // last diagnostic update.
       "update_debounce_ms": 150,
-      // The amount of padding between the end of the source line and the start
-      // of the inline diagnostic in units of em widths.
-      "padding": 4,
       // The minimum column to display inline diagnostics. This setting can be
       // used to horizontally align inline diagnostics at some column. Lines
       // longer than this value will still push diagnostics further to the right.

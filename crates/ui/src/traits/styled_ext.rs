@@ -163,7 +163,7 @@ pub trait StyledSurface: Styled + InteractiveElement + Sized {
         let margin = SurfaceKind::Dialog.standard().viewport_margin;
         let fitted = SurfaceKind::Dialog.fit_to_viewport(
             gpui::size(
-                width.pixels(window.rem_size()),
+                width.pixels(),
                 (viewport.height - DIALOG_TOP_OFFSET - margin).max(px(0.)),
             ),
             viewport,

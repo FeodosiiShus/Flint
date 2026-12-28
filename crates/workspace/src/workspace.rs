@@ -24,6 +24,7 @@ pub mod path_list {
 pub mod focus_follows_mouse;
 pub mod path_link;
 mod persistence;
+pub mod prompt_detail;
 mod restored_window;
 pub mod searchable;
 pub mod security_modal;
@@ -97,8 +98,7 @@ use notifications::{
 };
 pub use pane::*;
 pub use pane_group::{
-    ActivePaneDecorator, HANDLE_HITBOX_SIZE, Member, PaneAxis, PaneGroup, PaneRenderContext,
-    SplitDirection,
+    ActivePaneDecorator, Member, PaneAxis, PaneGroup, PaneRenderContext, SplitDirection,
 };
 pub use persistence::{
     RecentWorkspace, WorkspaceDb, delete_unloaded_items,
@@ -1993,12 +1993,13 @@ impl Workspace {
                 }));
                 cx.notify();
             }),
-            cx.observe_window_appearance(window, |_, window, cx| {
+            cx.observe_window_appearance(window, |this, window, cx| {
                 let window_appearance = window.appearance();
 
                 *SystemAppearance::global_mut(cx) = SystemAppearance(window_appearance.into());
 
                 theme_settings::reload_theme(cx);
+                this.refresh_background_images(false, window, cx);
                 theme_settings::reload_icon_theme(cx);
             }),
             cx.on_release({
@@ -5857,9 +5858,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.active_pane = pane.clone();
+        let old_active_pane = std::mem::replace(&mut self.active_pane, pane.clone());
         self.active_item_path_changed(true, window, cx);
         self.last_active_center_pane = Some(pane.downgrade());
+        if old_active_pane != *pane {
+            old_active_pane.update(cx, |_, cx| cx.notify());
+            pane.update(cx, |_, cx| cx.notify());
+        }
     }
 
     fn handle_panel_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -9279,11 +9284,11 @@ impl Render for Workspace {
                                         );
 
                                     overlay
-                                }))
-                                .children(notifications),
+                                })),
                             cx,
                         ),
-                    ),
+                    )
+                    .children(notifications),
             )
     }
 }
@@ -15103,14 +15108,6 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (workspace, [_, bottom_panel, _], cx) = tool_window_bar_test_workspace(cx).await;
-        cx.update(|_, cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store.update_user_settings(cx, |settings| {
-                    settings.workspace.zoomed_padding = Some(false);
-                });
-            });
-        });
-        cx.run_until_parked();
         open_dock_with_center_focus(&workspace, DockPosition::Left, cx);
         open_dock_with_center_focus(&workspace, DockPosition::Bottom, cx);
 
@@ -20873,3 +20870,6 @@ mod tests {
 #[cfg(test)]
 #[path = "workspace_chrome_deep_tests.rs"]
 mod workspace_chrome_deep_tests;
+#[cfg(test)]
+#[path = "workspace_pane_focus_tests.rs"]
+mod workspace_pane_focus_tests;

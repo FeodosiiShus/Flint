@@ -46,6 +46,8 @@ async fn double_clicking_a_project_tab_does_not_zoom_the_window(cx: &mut TestApp
 #[gpui::test]
 async fn the_project_tabs_fade_only_cut_tabs(cx: &mut TestAppContext) {
     let (workspace, title_bar, cx) = open_project_title_bar(cx, Some("main")).await;
+    cx.simulate_resize(size(px(900.), px(600.)));
+    cx.run_until_parked();
     draw_title_bar(cx);
     assert!(
         cx.debug_bounds("PROJECT_TABS_FADE_LEFT").is_none()

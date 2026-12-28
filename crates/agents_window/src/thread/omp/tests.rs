@@ -8200,6 +8200,16 @@ async fn omp_matrix_compaction_notices_follow_notifications(cx: &mut TestAppCont
                 "Compacting stopped.",
             ]
         );
+        assert!(
+            thread.entries.iter().all(|entry| !matches!(
+                entry,
+                ThreadEntry::Notice {
+                    kind: crate::thread::NoticeKind::Compacting,
+                    ..
+                }
+            )),
+            "no compacting notice keeps spinning after it ended"
+        );
     });
 }
 

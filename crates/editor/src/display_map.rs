@@ -1019,10 +1019,7 @@ impl DisplayMap {
                     render: Arc::new({
                         let collapsed_text = collapsed_text.clone();
                         move |fold_id, _fold_range, cx: &mut gpui::App| {
-                            use gpui::{Element as _, ParentElement as _};
-                            FoldPlaceholder::fold_element(fold_id, cx)
-                                .child(collapsed_text.clone())
-                                .into_any()
+                            FoldPlaceholder::fold_element_with(fold_id, collapsed_text.clone(), cx)
                         }
                     }),
                     constrain_width: false,
@@ -3414,23 +3411,23 @@ pub mod tests {
         );
         assert_eq!(
             row.x_for_index(5),
-            px(26.),
-            "hint characters sit after the 6 px padding"
+            px(24.),
+            "hint characters sit after the 4 px padding"
         );
         assert_eq!(
             row.x_for_index(10),
-            px(46.),
+            px(44.),
             "the LSP padding space has no width"
         );
         assert_eq!(
             row.x_for_index(11),
-            px(56.),
+            px(52.),
             "the text after the hint starts after the pill and both margins"
         );
         assert_eq!(row.x_for_index(14), row.width);
         assert_eq!(row.closest_index_for_x(px(17.)), 4);
         assert_eq!(
-            row.closest_index_for_x(px(54.)),
+            row.closest_index_for_x(px(50.)),
             11,
             "the margins after the pill belong to the end of the hint"
         );

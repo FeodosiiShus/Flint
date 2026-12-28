@@ -1825,6 +1825,7 @@ impl Timeline {
                         format!("report-{index}"),
                         &PreparedOutput::new(text.clone().into(), MAX_SHOWN_LINES),
                         false,
+                        true,
                         cx,
                     ))
                     .into_any_element()
@@ -1866,7 +1867,7 @@ impl Timeline {
     fn render_starting(&self, harness: Harness, cx: &App) -> AnyElement {
         let thread = self.thread.read(cx);
         let label: SharedString = if !thread.has_agent_command() && shell_environment::is_slow(cx) {
-            "Waiting for your shell to start…".into()
+            SharedString::new_static("Waiting for your shell to start…")
         } else {
             format!("Starting {}…", harness.name()).into()
         };

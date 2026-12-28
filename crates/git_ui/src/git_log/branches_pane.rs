@@ -690,6 +690,9 @@ impl BranchesPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if window.default_prevented() {
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         let modified = event.modifiers.shift || event.modifiers.secondary();
         if event.click_count >= 2 && !modified {
@@ -2064,7 +2067,7 @@ impl Render for BranchesPane {
 mod tests {
     use std::cell::RefCell;
 
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use settings::SettingsStore;
 
     use super::*;
@@ -2128,6 +2131,60 @@ mod tests {
                 BranchesPaneEvent::SingleClickActionChanged(BranchesSingleClickAction::None),
             ]
         );
+    }
+
+    #[gpui::test]
+    async fn clicking_a_folder_chevron_toggles_it_without_selecting_the_row(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let fs = project::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            util::path!("/project"),
+            serde_json::json!({ ".git": {}, "file.txt": "content" }),
+        )
+        .await;
+        let dot_git = std::path::Path::new(util::path!("/project")).join(".git");
+        fs.set_head_for_repo(&dot_git, &[("file.txt", "content".to_string())], "deadbeef");
+        fs.insert_branches(&dot_git, &["main", "feature"]);
+        let project = project::Project::test(
+            fs.clone(),
+            [std::path::Path::new(util::path!("/project"))],
+            cx,
+        )
+        .await;
+        cx.run_until_parked();
+        let repository = project
+            .read_with(cx, |project, cx| project.active_repository(cx))
+            .expect("the project has a repository");
+        let window = cx.add_window(|window, cx| {
+            BranchesPane::new(
+                WeakEntity::new_invalid(),
+                Some(repository),
+                true,
+                BranchesSingleClickAction::None,
+                window,
+                cx,
+            )
+        });
+        let pane = window.root(cx).expect("the window has a branches pane");
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let row = cx
+            .debug_bounds("BRANCH_ROW-Local")
+            .expect("the Local group row is rendered");
+        cx.simulate_click(
+            gpui::point(row.left() + px(16.), row.center().y),
+            Modifiers::none(),
+        );
+        cx.run_until_parked();
+        pane.read_with(&cx, |pane, _| {
+            assert!(pane.selection.is_empty(), "the chevron selects no row");
+            assert!(
+                !pane.expanded_nodes.iter().any(|id| id.as_ref() == "LOCAL"),
+                "the chevron collapses the Local group"
+            );
+        });
     }
 
     #[gpui::test]

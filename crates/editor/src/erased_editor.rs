@@ -85,14 +85,16 @@ impl ui_input::ErasedEditor for ErasedEditorImpl {
             color: text_color,
             ..Default::default()
         };
-        let editor_style = EditorStyle {
+        let mut editor_style = EditorStyle {
             background: cx.theme().system().transparent,
             local_player: cx.theme().players().local(),
-            syntax: cx.theme().syntax().clone(),
             text: text_style,
             placeholder_inset: px(2.),
             ..Default::default()
         };
+        if style.syntax {
+            editor_style.syntax = cx.theme().syntax().clone();
+        }
         EditorElement::new(&self.0, editor_style).into_any()
     }
 

@@ -8,9 +8,9 @@ use std::rc::Rc;
 
 use anyhow::{Context as _, Result, anyhow};
 use gpui::{
-    AnyView, AnyWindowHandle, Bounds, Entity, FocusHandle, Focusable, Global, MouseButton, Size,
-    Stateful, Subscription, TitlebarOptions, WeakEntity, WindowBounds, WindowControlArea,
-    WindowHandle, WindowId, WindowKind, WindowOptions, point, size,
+    AnyView, AnyWindowHandle, Bounds, Entity, FocusHandle, Focusable, MouseButton, Size, Stateful,
+    Subscription, TitlebarOptions, WeakEntity, WindowBounds, WindowControlArea, WindowHandle,
+    WindowId, WindowKind, WindowOptions, point, size,
 };
 use release_channel::ReleaseChannel;
 use ui::prelude::*;
@@ -25,7 +25,6 @@ use self::bounds::{
 
 pub(crate) const DIALOG_WINDOW_KEY_CONTEXT: &str = "DialogWindow";
 
-const ESTIMATED_TITLE_BAR_HEIGHT: f32 = 28.;
 const SIZE_TOLERANCE: f32 = 0.5;
 const TRAFFIC_LIGHT_X: f32 = 9.;
 const TRAFFIC_LIGHT_Y: f32 = 12.;
@@ -224,7 +223,6 @@ fn open_dialog_window_now<V: DialogWindowContent>(
         .context("the owner window of the dialog window is not available")?;
     let project_scope = owner.project_scope(cx);
     let saved = load_saved_bounds(spec.bounds_key, project_scope.as_deref(), cx);
-    let title_bar_height = title_bar_height(cx);
     let minimum = FrameSize {
         width: spec.min_size.width.as_f32(),
         height: spec.min_size.height.as_f32(),
@@ -236,7 +234,7 @@ fn open_dialog_window_now<V: DialogWindowContent>(
         &owner_placement,
         &screens,
     );
-    let options = window_options(&spec, &planned, title_bar_height, cx);
+    let options = window_options(&spec, &planned, cx);
     let tracked = TrackedBounds::new(spec.bounds_key, project_scope, &planned);
 
     owner
@@ -264,12 +262,7 @@ fn open_dialog_window_now<V: DialogWindowContent>(
     }
 }
 
-fn window_options(
-    spec: &DialogWindowSpec,
-    planned: &PlannedBounds,
-    _title_bar_height: f32,
-    cx: &App,
-) -> WindowOptions {
+fn window_options(spec: &DialogWindowSpec, planned: &PlannedBounds, cx: &App) -> WindowOptions {
     let content_size = size(px(planned.frame.width), px(planned.frame.height));
     WindowOptions {
         titlebar: Some(TitlebarOptions {
@@ -303,8 +296,13 @@ pub(crate) fn attach_window_drag(row: Stateful<Div>) -> Stateful<Div> {
     let out = dragging.clone();
     let moved = dragging;
     row.window_control_area(WindowControlArea::Drag)
-        .on_mouse_down(MouseButton::Left, move |_, window, _| {
-            down.set(!window.default_prevented());
+        .on_mouse_down(MouseButton::Left, move |event, window, _| {
+            if event.click_count == 2 {
+                down.set(false);
+                window.titlebar_double_click();
+            } else {
+                down.set(!window.default_prevented());
+            }
         })
         .on_mouse_up(MouseButton::Left, move |_, _, _| up.set(false))
         .on_mouse_down_out(move |_, _, _| out.set(false))
@@ -315,18 +313,7 @@ pub(crate) fn attach_window_drag(row: Stateful<Div>) -> Stateful<Div> {
         })
 }
 
-struct MeasuredTitleBar {
-    height: f32,
-}
-
-impl Global for MeasuredTitleBar {}
-
-fn title_bar_height(cx: &App) -> f32 {
-    cx.try_global::<MeasuredTitleBar>()
-        .map_or(ESTIMATED_TITLE_BAR_HEIGHT, |measured| measured.height)
-}
-
-fn align_frame_size(window: &mut Window, desired: FrameSize, cx: &mut App) -> bool {
+fn align_frame_size(window: &mut Window, desired: FrameSize, cx: &App) -> bool {
     if window.display(cx).is_none() {
         return false;
     }
@@ -334,9 +321,6 @@ fn align_frame_size(window: &mut Window, desired: FrameSize, cx: &mut App) -> bo
     let content = window.viewport_size();
     let chrome_width = (frame.width - content.width).as_f32().max(0.);
     let chrome_height = (frame.height - content.height).as_f32().max(0.);
-    cx.set_global(MeasuredTitleBar {
-        height: chrome_height,
-    });
     let target_width = (desired.width - chrome_width).max(1.);
     let target_height = (desired.height - chrome_height).max(1.);
     let needs_resize = (content.width.as_f32() - target_width).abs() >= SIZE_TOLERANCE

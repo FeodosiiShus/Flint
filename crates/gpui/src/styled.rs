@@ -800,6 +800,15 @@ pub trait Styled: Sized {
         self
     }
 
+    #[doc(hidden)]
+    fn grid_cols_max_content_auto(mut self, cols: u16) -> Self {
+        self.style().grid_cols = Some(GridTemplate {
+            repeat: cols,
+            min_size: GridTemplateMinSize::MaxContentAuto,
+        });
+        self
+    }
+
     /// Sets the grid rows of this element.
     fn grid_rows(mut self, rows: u16) -> Self {
         self.style().grid_rows = Some(GridTemplate {

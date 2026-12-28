@@ -209,7 +209,7 @@ impl SystemWindowTabs {
         });
 
         let pill = PillTab::new(("window_tab", ix))
-            .shrinkable()
+            .fill()
             .toggle_state(is_active)
             .when_some(close_slot, |pill, slot| pill.close_slot(slot))
             .on_drag(

@@ -190,7 +190,7 @@ impl Splitter {
                 .flex_grow(proportion)
                 .flex_shrink_1(),
             SplitterSize::Pixels(width) if self.kind.fixes_first_pane() => {
-                div().flex_none().w(width)
+                div().flex_basis(width).flex_shrink_1()
             }
             SplitterSize::Pixels(_) => div().flex_1(),
         }
@@ -255,7 +255,7 @@ impl Splitter {
                 .flex_grow(1. - proportion)
                 .flex_shrink_1(),
             SplitterSize::Pixels(width) if !self.kind.fixes_first_pane() => {
-                div().flex_none().w(width)
+                div().flex_basis(width).flex_shrink_1()
             }
             SplitterSize::Pixels(_) => div().flex_1(),
         }

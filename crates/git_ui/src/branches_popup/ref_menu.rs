@@ -2,13 +2,15 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1601 lines")
 )]
+mod entries;
+
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use git::repository::{Branch, UpstreamTracking, Worktree};
 use git_ui_core::worktree_dialog::{BranchMode, NewWorktreePrefill};
 use gpui::{Action, App, SharedString, Window};
-use ui::{ContextMenu, ContextMenuEntry, DocumentationSide, prelude::*};
+use ui::ContextMenu;
 
 use crate::branch_operations::{
     BranchContext, checkout, compare, integrate, manage, quoted_ref_label,
@@ -554,36 +556,10 @@ fn shortcut_action(menu_item: &MenuItem, handles_delete_shortcut: bool) -> Optio
     }
 }
 
-fn add_item(menu: ContextMenu, menu_item: MenuItem, runner: &Rc<MenuRunner>) -> ContextMenu {
-    let shortcut = shortcut_action(&menu_item, runner.handles_delete_shortcut);
-    let mut entry = ContextMenuEntry::new(menu_item.label.clone());
-    if matches!(menu_item.action, MenuAction::Delete) {
-        entry = entry.danger();
-    }
-    if let Some(shortcut) = shortcut {
-        entry = entry.action(shortcut);
-    }
-    if menu_item.enabled {
-        let runner = runner.clone();
-        let target = menu_item.target_or(&runner.target).clone();
-        let action = menu_item.action;
-        entry =
-            entry.handler(move |window, cx| runner.run(action.clone(), target.clone(), window, cx));
-    } else {
-        entry = entry.disabled(true);
-        if let Some(tooltip) = menu_item.tooltip {
-            entry = entry.documentation_aside(DocumentationSide::Right, move |_| {
-                Label::new(tooltip.clone()).into_any_element()
-            });
-        }
-    }
-    menu.item(entry)
-}
-
 fn add_plan(menu: ContextMenu, plan: Vec<MenuItemPlan>, runner: &Rc<MenuRunner>) -> ContextMenu {
     plan.into_iter().fold(menu, |menu, planned| match planned {
         MenuItemPlan::Separator => menu.separator(),
-        MenuItemPlan::Item(menu_item) => add_item(menu, menu_item, runner),
+        MenuItemPlan::Item(menu_item) => entries::add_item(menu, menu_item, runner),
         MenuItemPlan::Submenu { label, items } => {
             let runner = runner.clone();
             menu.submenu(label, move |submenu, _, _| {

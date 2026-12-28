@@ -11,7 +11,7 @@ use git::repository::{CommitDetails, GitFailure, GitFailureKind};
 use git::stash::StashEntry;
 use gpui::{
     Action as _, App, AsyncApp, AsyncWindowContext, Context, DismissEvent, Entity, EventEmitter,
-    FocusHandle, Focusable, SharedString, Task, Window, uniform_list,
+    FocusHandle, Focusable, ListSizingBehavior, SharedString, Task, Window, uniform_list,
 };
 use menu::{Cancel, Confirm};
 use project::git_store::{MissingStash, Repository, RepositoryEvent};
@@ -581,6 +581,7 @@ impl Render for SmartOperationDialog {
                             .child(
                                 v_flex()
                                     .w_full()
+                                    .debug_selector(|| "smart-operation-files".into())
                                     .rounded(GLASS_RADIUS_MEDIUM)
                                     .bg(flat_card_fill(cx))
                                     .overflow_hidden()
@@ -634,6 +635,7 @@ impl Render for SmartOperationDialog {
                                                 },
                                             ),
                                         )
+                                        .with_sizing_behavior(ListSizingBehavior::Infer)
                                         .w_full()
                                         .max_h(px(204.))
                                         .px(px(4.))
@@ -701,6 +703,38 @@ mod tests {
             dialog.confirm(&Confirm, window, cx)
         });
         assert_eq!(receiver.try_recv().ok().flatten(), Some(SmartChoice::Smart));
+    }
+
+    #[gpui::test]
+    fn the_files_list_takes_the_height_of_its_rows_up_to_its_cap(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        for (count, expected_height) in [(1usize, 36.), (5, 148.), (200, 204.)] {
+            let files = (0..count).map(|index| format!("file{index}.rs")).collect();
+            let (sender, _receiver) = oneshot::channel();
+            let (_dialog, cx) = cx.add_window_view(move |_, cx| {
+                SmartOperationDialog::new(
+                    SmartOperation::Checkout,
+                    files,
+                    false,
+                    "Flint",
+                    sender,
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+            let bounds = cx
+                .debug_bounds("smart-operation-files")
+                .expect("the files list is painted");
+            assert_eq!(
+                f32::from(bounds.size.height),
+                expected_height,
+                "{count} files"
+            );
+        }
     }
 
     #[test]

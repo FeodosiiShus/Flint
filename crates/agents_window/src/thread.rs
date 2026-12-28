@@ -2803,6 +2803,7 @@ impl AgentThread {
             self.options_have_changed = true;
         }
         let failed = response.is_err();
+        self.end_compacting_notices();
         self.followed_changes.fall_behind();
         self.last_turn_failed = failed;
         let prompt_entry = self.sent_messages.first().and_then(|sent| sent.entry);
@@ -4284,6 +4285,7 @@ impl AgentThread {
         match method {
             "_omp/compaction/start" => self.push_compacting_notice(),
             "_omp/compaction/end" => {
+                self.end_compacting_notices();
                 if let Some(error) = text("errorMessage") {
                     self.push_notice(format!("Compacting failed: {error}"), true);
                 } else if params.get("aborted").and_then(Value::as_bool) == Some(true) {

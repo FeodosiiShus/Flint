@@ -47,6 +47,7 @@ mod lsp_ext;
 mod mouse_context_menu;
 pub mod movement;
 mod persistence;
+mod prompt_editor;
 mod rust_analyzer_ext;
 pub mod scroll;
 mod selections_collection;
@@ -86,6 +87,8 @@ mod input;
 mod invisibles_unit_tests;
 mod markdown_actions;
 mod navigation;
+#[cfg(test)]
+mod review_repair_tests;
 mod rewrap;
 #[cfg(test)]
 mod scroll_unit_tests;
@@ -219,7 +222,6 @@ use multi_buffer::{
     ExcerptBoundaryInfo, ExpandExcerptDirection, MultiBufferDiffHunk, MultiBufferPoint,
     MultiBufferRow,
 };
-use parking_lot::Mutex;
 use persistence::EditorDb;
 use project::{
     BreakpointWithPosition, CodeAction, Completion, CompletionDisplayOptions, CompletionIntent,
@@ -276,9 +278,9 @@ pub use text_editor_with_preview::{EditorPreview, PreviewLayout};
 use theme::{AccentColors, ActiveTheme, GlobalTheme, PlayerColor, Theme};
 use theme_settings::{ThemeSettings, observe_buffer_font_size_adjustment};
 use ui::{
-    CloseButton, CloseButtonSize, ContextMenu, GLASS_RADIUS_XSMALL, IconButtonShape, Indicator,
-    KeyBinding, Spinner, Tooltip, keyboard_focus_ring, prelude::*, scrollbars::ScrollbarAutoHide,
-    tooltip_container, utils::WithRemSize,
+    ActivityIndicator, ActivityIndicatorKind, ContextMenu, GLASS_RADIUS_XSMALL, IconButtonShape,
+    IconSize, Indicator, KeyBinding, Tooltip, keyboard_focus_ring, prelude::*,
+    scrollbars::ScrollbarAutoHide, tooltip_container,
 };
 use ui_input::ErasedEditor;
 use util::{RangeExt, ResultExt, TryFutureExt, maybe, post_inc};
@@ -1022,6 +1024,7 @@ pub struct Editor {
     gutter_hover_button: (Option<GutterHoverButton>, Option<Task<()>>),
     hovered_diff_hunk_row: Option<DisplayRow>,
     hovered_blame_sha: Option<Oid>,
+    hovered_blame_row: Option<usize>,
     pull_diagnostics_task: Task<()>,
     in_project_search: bool,
     previous_search_ranges: Option<Arc<[Range<Anchor>]>>,
@@ -1907,23 +1910,27 @@ impl Editor {
             constrain_width: false,
             render: Arc::new(move |fold_id, fold_range, cx| {
                 let editor = editor.clone();
-                FoldPlaceholder::fold_element(fold_id, cx)
-                    .cursor_pointer()
-                    .child("...")
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(move |_, _window, cx| {
-                        editor
-                            .update(cx, |editor, cx| {
-                                editor.unfold_ranges(
-                                    &[fold_range.start..fold_range.end],
-                                    true,
-                                    false,
-                                    cx,
-                                );
-                                cx.stop_propagation();
-                            })
-                            .ok();
-                    })
+                div()
+                    .px(px(2.))
+                    .child(
+                        FoldPlaceholder::fold_element(fold_id, cx)
+                            .cursor_pointer()
+                            .child("...")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, _window, cx| {
+                                editor
+                                    .update(cx, |editor, cx| {
+                                        editor.unfold_ranges(
+                                            &[fold_range.start..fold_range.end],
+                                            true,
+                                            false,
+                                            cx,
+                                        );
+                                        cx.stop_propagation();
+                                    })
+                                    .ok();
+                            }),
+                    )
                     .into_any()
             }),
             merge_adjacent: true,
@@ -2377,6 +2384,7 @@ impl Editor {
             gutter_hover_button: (None, None),
             hovered_diff_hunk_row: None,
             hovered_blame_sha: None,
+            hovered_blame_row: None,
             _subscriptions: vec![
                 cx.observe_pending_input(window, Self::observe_pending_input),
                 cx.observe(&multi_buffer, Self::on_buffer_changed),
@@ -5975,7 +5983,7 @@ impl Editor {
     ) {
         let weak_editor = cx.weak_entity();
         let bp_prompt = cx.new(|cx| {
-            let mut prompt_editor = PromptEditor::new(
+            let mut prompt_editor = prompt_editor::PromptEditor::new(
                 weak_editor,
                 placeholder_text,
                 base_text,
@@ -8049,8 +8057,10 @@ impl Editor {
                                         .pl(cx.anchor_x)
                                         .child(
                                             div()
+                                                .debug_selector(|| "rename-field".into())
                                                 .relative()
-                                                .h(px(22.))
+                                                .ml(px(-6.))
+                                                .h(cx.line_height)
                                                 .px(px(6.))
                                                 .rounded(GLASS_RADIUS_XSMALL)
                                                 .bg(cx.theme().colors().elevated_surface_background)
@@ -8158,7 +8168,10 @@ impl Editor {
                         .pl(px(4.))
                         .gap(px(6.))
                         .items_center()
-                        .child(Spinner::new("rename-pending"))
+                        .child(
+                            ActivityIndicator::new(ActivityIndicatorKind::Running)
+                                .size(IconSize::Small),
+                        )
                         .child(
                             div().line_height(px(18.)).child(
                                 Label::new("Renaming…")
@@ -8670,9 +8683,19 @@ impl Editor {
         self.hovered_blame_sha
     }
 
-    pub fn set_hovered_blame_sha(&mut self, sha: Option<Oid>, cx: &mut Context<Self>) {
-        if sha != self.hovered_blame_sha {
+    pub fn hovered_blame_row(&self) -> Option<usize> {
+        self.hovered_blame_row
+    }
+
+    pub fn set_hovered_blame(
+        &mut self,
+        sha: Option<Oid>,
+        row: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if sha != self.hovered_blame_sha || row != self.hovered_blame_row {
             self.hovered_blame_sha = sha;
+            self.hovered_blame_row = row;
             cx.notify();
         }
     }
@@ -12567,257 +12590,6 @@ enum BreakpointPromptEditAction {
 }
 
 type PromptEditorCallback = Box<dyn FnOnce(String, &mut Editor, &mut Context<Editor>) + 'static>;
-
-struct PromptEditor {
-    pub(crate) prompt: Entity<Editor>,
-    editor: WeakEntity<Editor>,
-    confirm_callback: Option<PromptEditorCallback>,
-    cancel_callback: Option<PromptEditorCallback>,
-    block_ids: HashSet<CustomBlockId>,
-    block_height: Option<u32>,
-    field_font: inline_input::FieldBetweenLinesFont,
-    editor_margins: Arc<Mutex<EditorMargins>>,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl PromptEditor {
-    const MAX_LINES: u8 = 4;
-
-    fn new(
-        editor: WeakEntity<Editor>,
-        placeholder_text: &str,
-        base_text: &str,
-        field_font: inline_input::FieldBetweenLinesFont,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let buffer = cx.new(|cx| Buffer::local(base_text, cx));
-        let buffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
-
-        let prompt = cx.new(|cx| {
-            let mut prompt = Editor::new(
-                EditorMode::AutoHeight {
-                    min_lines: 1,
-                    max_lines: Some(Self::MAX_LINES as usize),
-                },
-                buffer,
-                None,
-                window,
-                cx,
-            );
-            prompt.set_soft_wrap_mode(language::language_settings::SoftWrap::EditorWidth, cx);
-            prompt.set_show_cursor_when_unfocused(false, cx);
-            prompt.set_placeholder_text(placeholder_text, window, cx);
-
-            prompt
-        });
-
-        let subscriptions = vec![cx.subscribe_in(&prompt, window, Self::on_prompt_event)];
-        Self {
-            prompt,
-            editor,
-            confirm_callback: None,
-            cancel_callback: None,
-            block_height: None,
-            field_font,
-            editor_margins: Arc::new(Mutex::new(EditorMargins::default())),
-            block_ids: Default::default(),
-            _subscriptions: subscriptions,
-        }
-    }
-
-    fn on_prompt_event(
-        &mut self,
-        prompt: &Entity<Editor>,
-        event: &EditorEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !matches!(event, EditorEvent::BufferEdited) {
-            return;
-        }
-        let prompt_lines =
-            prompt.update(cx, |prompt, cx| prompt.max_point(cx).row().0 as usize + 1);
-        let rem_size = window.rem_size();
-        let Some(editor) = self.editor.upgrade() else {
-            return;
-        };
-        let height = editor.update(cx, |editor, cx| {
-            let line_height = editor.style(cx).text.line_height_in_pixels(rem_size);
-            inline_input::field_between_lines_rows(prompt_lines, Pixels::ZERO, line_height)
-        });
-        if self.block_height != Some(height) {
-            self.block_height = Some(height);
-            let heights =
-                HashMap::from_iter(self.block_ids.iter().map(|block_id| (*block_id, height)));
-            editor.update(cx, |editor, cx| editor.resize_blocks(heights, None, cx));
-        }
-        cx.notify();
-    }
-
-    fn on_confirm(mut self, confirm: PromptEditorCallback) -> Self {
-        self.confirm_callback = Some(confirm);
-        self
-    }
-
-    fn on_cancel(mut self, cancel: PromptEditorCallback) -> Self {
-        self.cancel_callback = Some(cancel);
-        self
-    }
-
-    pub(crate) fn add_block_ids(&mut self, block_ids: Vec<CustomBlockId>) {
-        self.block_ids.extend(block_ids)
-    }
-
-    fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = self.editor.upgrade() {
-            let message = self
-                .prompt
-                .read(cx)
-                .buffer
-                .read(cx)
-                .as_singleton()
-                .expect("A multi buffer in prompt isn't possible")
-                .read(cx)
-                .as_rope()
-                .to_string();
-
-            editor.update(cx, |editor, cx| {
-                if let Some(confirm) = self.confirm_callback.take() {
-                    confirm(message, editor, cx);
-                }
-
-                editor.remove_blocks(self.block_ids.clone(), None, cx);
-                cx.focus_self(window);
-            });
-        }
-    }
-
-    fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor
-            .update(cx, |editor, cx| {
-                let message = self
-                    .prompt
-                    .read(cx)
-                    .buffer
-                    .read(cx)
-                    .as_singleton()
-                    .expect("A multi buffer in prompt isn't possible")
-                    .read(cx)
-                    .as_rope()
-                    .to_string();
-
-                if let Some(cancel) = self.cancel_callback.take() {
-                    cancel(message, editor, cx);
-                }
-
-                editor.remove_blocks(self.block_ids.clone(), None, cx);
-                window.focus(&editor.focus_handle, cx);
-            })
-            .log_err();
-    }
-
-    fn render_prompt_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let text_color = if self.prompt.read(cx).read_only(cx) {
-            cx.theme().colors().text_disabled
-        } else {
-            ui::strong_text(cx)
-        };
-        let editor_style = EditorStyle {
-            local_player: cx.theme().players().local(),
-            syntax: cx.theme().syntax().clone(),
-            status: cx.theme().status().clone(),
-            scrollbar_width: EditorElement::SCROLLBAR_WIDTH,
-            ..Default::default()
-        };
-        let field_font = if self.prompt.read(cx).is_empty(cx) {
-            inline_input::FieldBetweenLinesFont::Ui
-        } else {
-            self.field_font
-        };
-        EditorElement::new(
-            &self.prompt,
-            inline_input::field_between_lines_style(cx, &editor_style, text_color, field_font),
-        )
-    }
-
-    fn render_close_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let focus_handle = self.prompt.focus_handle(cx);
-        CloseButton::new("cancel", CloseButtonSize::Header)
-            .tooltip(move |_window, cx| {
-                Tooltip::for_action_in("Cancel", &menu::Cancel, &focus_handle, cx)
-            })
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.cancel(&menu::Cancel, window, cx);
-            }))
-    }
-
-    fn render_confirm_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let focus_handle = self.prompt.focus_handle(cx);
-        IconButton::new("confirm", IconName::Return)
-            .icon_color(Color::Muted)
-            .shape(IconButtonShape::Square)
-            .tooltip(move |_window, cx| {
-                Tooltip::for_action_in("Confirm", &menu::Confirm, &focus_handle, cx)
-            })
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.confirm(&menu::Confirm, window, cx);
-            }))
-    }
-}
-
-impl Render for PromptEditor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui_font_size = ThemeSettings::get_global(cx).ui_font_size(cx);
-        let editor_margins = *self.editor_margins.lock();
-        let gutter_dimensions = editor_margins.gutter;
-        let left_gutter_width = gutter_dimensions.full_width() + (gutter_dimensions.margin / 2.0);
-        let right_padding = editor_margins.right + px(16.);
-        let focused = self.prompt.focus_handle(cx).contains_focused(window, cx);
-        let focus_ring = focused.then(|| {
-            inline_input::field_between_lines_focus_ring(
-                ("prompt-editor-focus", cx.entity_id()),
-                cx,
-            )
-        });
-        h_flex()
-            .key_context("Editor")
-            .w_full()
-            .pl(left_gutter_width)
-            .pr(right_padding)
-            .py(px(6.))
-            .gap(px(8.))
-            .on_action(cx.listener(Self::confirm))
-            .on_action(cx.listener(Self::cancel))
-            .child(
-                inline_input::field_between_lines_card(cx)
-                    .flex_1()
-                    .min_w_0()
-                    .when_some(focus_ring, |this, ring| this.child(ring))
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .child(self.render_prompt_editor(cx)),
-                    ),
-            )
-            .child(
-                WithRemSize::new(ui_font_size)
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(self.render_confirm_button(cx))
-                    .child(self.render_close_button(cx)),
-            )
-    }
-}
-
-impl Focusable for PromptEditor {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.prompt.focus_handle(cx)
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LineHighlight {

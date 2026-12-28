@@ -904,7 +904,7 @@ pub struct InlineDiagnosticsSettingsContent {
     /// The amount of padding between the end of the source line and the start
     /// of the inline diagnostic in units of columns.
     ///
-    /// Default: 4
+    /// Default: unset, which gives 20 px
     pub padding: Option<u32>,
     /// The minimum column to display inline diagnostics. This setting can be
     /// used to horizontally align inline diagnostics at some position. Lines

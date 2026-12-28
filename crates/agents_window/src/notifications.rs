@@ -6,7 +6,7 @@ use settings::Settings as _;
 use workspace::WorkspaceSettings;
 
 use super::*;
-use crate::thread::ThreadEntry;
+use crate::thread::{NoticeKind, ThreadEntry};
 
 const MAX_DETAIL_CHARS: usize = 120;
 
@@ -96,7 +96,10 @@ impl SessionNotifications {
                     .iter()
                     .rev()
                     .find_map(|entry| match entry {
-                        ThreadEntry::Notice { text, kind } if kind.is_error() => Some(short(text)),
+                        ThreadEntry::Notice {
+                            text,
+                            kind: NoticeKind::Error | NoticeKind::LimitReached,
+                        } => Some(short(text)),
                         _ => None,
                     });
                 match reason {

@@ -318,10 +318,19 @@ impl GitToolWindowHeader {
             .items_center()
             .child(
                 PillTab::new(("git-tool-window-tab", index))
-                    .shrinkable()
+                    .debug_selector(move || format!("GIT_TAB-{index}"))
+                    .fill()
                     .toggle_state(tab.selected)
                     .when_some(close_slot, |pill, slot| pill.close_slot(slot))
-                    .child(Label::new(tab.title.clone()).color(label_color).truncate())
+                    .name({
+                        let title = tab.title.clone();
+                        move |_, _| {
+                            Label::new(title.clone())
+                                .color(label_color)
+                                .truncate()
+                                .into_any_element()
+                        }
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_up(
                         MouseButton::Left,

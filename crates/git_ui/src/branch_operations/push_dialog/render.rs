@@ -4,8 +4,7 @@ use gpui::{AnyElement, EventEmitter, IntoElement, Render};
 use ui::{
     Banner, Button, ButtonSize, ButtonStyle, Checkbox, DIALOG_METRICS, DialogWidth,
     DynamicToggleButtonGroup, GatedSurface as _, Modal, ModalFooter, ModalHeader, Severity,
-    Spinner, ToggleButtonGroupSize, ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip,
-    prelude::*, waiting_color,
+    Spinner, ToggleButtonGroupSize, ToggleButtonSimple, Tooltip, prelude::*, waiting_color,
 };
 use workspace::ModalView;
 
@@ -56,7 +55,6 @@ impl PushDialog {
                 })
                 .collect(),
         )
-        .style(ToggleButtonGroupStyle::Outlined)
         .size(ToggleButtonGroupSize::Medium)
         .label_size(LabelSize::Default)
         .auto_width()
@@ -64,7 +62,7 @@ impl PushDialog {
         .into_any_element()
     }
 
-    fn render_outgoing(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_outgoing(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.outgoing {
             OutgoingCommits::Loading => h_flex()
                 .h(px(20.))
@@ -105,14 +103,7 @@ impl PushDialog {
                             .size(LabelSize::Small)
                             .color(Color::Muted),
                     )
-                    .child(render_commit_list(
-                        "push-commits",
-                        commits,
-                        "",
-                        8,
-                        window,
-                        cx,
-                    ))
+                    .child(render_commit_list("push-commits", commits, "", 8, cx))
                     .into_any_element()
             }
         }
@@ -204,7 +195,7 @@ impl Render for PushDialog {
         let force_prohibited = can_push && self.force_push_prohibited(cx);
         let force_target = self.force_push_target(cx).unwrap_or_default();
         let remote_selector = self.render_remote_selector(cx);
-        let outgoing = self.render_outgoing(window, cx);
+        let outgoing = self.render_outgoing(cx);
 
         v_flex()
             .key_context("PushDialog")

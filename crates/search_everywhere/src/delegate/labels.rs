@@ -1,18 +1,5 @@
 use fuzzy_nucleo::PathMatch;
-use gpui::{App, Hsla};
-use ui::prelude::*;
 use util::paths::PathStyle;
-
-const DARK_LINK_LIGHTENING: f32 = 0.25;
-
-pub(super) fn link_color(cx: &App) -> Hsla {
-    let accent = cx.theme().colors().text_accent;
-    if cx.theme().appearance().is_light() {
-        accent
-    } else {
-        accent.blend(gpui::white().opacity(DARK_LINK_LIGHTENING))
-    }
-}
 
 pub(super) fn path_match_positions(
     path_match: &PathMatch,

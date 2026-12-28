@@ -1,4 +1,4 @@
-use gpui::{App, ElementId, MouseButton, Role, SharedString, Stateful, Toggled};
+use gpui::{App, ElementId, FocusHandle, MouseButton, Role, SharedString, Stateful, Toggled};
 use ui::{
     GLASS_RADIUS_MEDIUM, PRESSED_FILL_OPACITY, ToggleMarkKind, keyboard_focus_ring, light_fill,
     prelude::*, toggle_mark,
@@ -28,6 +28,7 @@ pub(super) fn option_row(
     selected: bool,
     title: SharedString,
     description: Option<SharedString>,
+    focus: Option<&FocusHandle>,
     cx: &App,
 ) -> Stateful<Div> {
     let fills = ui::window_fills(cx);
@@ -57,6 +58,7 @@ pub(super) fn option_row(
             Toggled::False
         })
         .tab_index(0isize)
+        .when_some(focus, |row, focus| row.track_focus(focus))
         .w_full()
         .min_w_0()
         .min_h(px(28.))

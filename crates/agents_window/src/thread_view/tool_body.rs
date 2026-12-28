@@ -554,6 +554,7 @@ pub(super) fn render_sections(
     directory: &Path,
     title: Option<&str>,
     running: bool,
+    scroll_outputs: bool,
     timeline: Option<&WeakEntity<Timeline>>,
     window: &Window,
     cx: &App,
@@ -584,7 +585,9 @@ pub(super) fn render_sections(
                     .child(render_file_name(&id, path, directory, *counts, cx))
                     .child(render_diff_card(id, diff, window, cx))
                     .into_any_element(),
-                ToolSection::Output(output) => render_output(id, output, running, cx),
+                ToolSection::Output(output) => {
+                    render_output(id, output, running, scroll_outputs, cx)
+                }
                 ToolSection::Command {
                     selector,
                     command,
@@ -596,6 +599,7 @@ pub(super) fn render_sections(
                     !is_said_by(title, command),
                     output.as_ref(),
                     running,
+                    scroll_outputs,
                     cx,
                 ),
                 ToolSection::Lines { selector, lines } => render_lines(id, selector, lines, cx),

@@ -1269,7 +1269,8 @@ fn clone_address_problem(address: &str) -> Option<&'static str> {
     let has_separator = ["://", "@", ":", "/", "\\"]
         .iter()
         .any(|separator| address.contains(separator));
-    let has_whitespace = address.chars().any(char::is_whitespace);
+    let has_remote_prefix = address.contains("://") || address.contains('@');
+    let has_whitespace = has_remote_prefix && address.chars().any(char::is_whitespace);
     (!has_separator || has_whitespace).then_some("This isn\u{2019}t the address of a repository.")
 }
 
@@ -1504,3 +1505,7 @@ mod view_commit_tests {
         assert!(weak_project.upgrade().is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "clone_address_tests.rs"]
+mod clone_address_tests;

@@ -34,6 +34,7 @@ actions!(git_log, [FocusTextFilter, ShowDetails]);
 const KEY_CONTEXT: &str = "GitLog";
 const DIVIDER_RESET_CLICK_COUNT: usize = 2;
 const DETAILS_MINIMUM_SIZE: Pixels = px(20.);
+const COMMITS_MINIMUM_SIZE: Pixels = px(200.);
 const TOOLBAR_MINIMUM_SIZE_FACTOR: f32 = 1.5;
 const NO_REPOSITORY_TEXT: &str = "To track changes to code:";
 const CREATE_REPOSITORY_TEXT: &str = "Create Git repository\u{2026}";
@@ -188,7 +189,7 @@ impl GitLogTab {
             tab_properties_save: Task::ready(()),
             _subscriptions: subscriptions,
         };
-        let toolbar_height = this.filter_toolbar.read(cx).height(window, cx);
+        let toolbar_height = this.filter_toolbar.read(cx).height();
         this.sync_toolbar_height(toolbar_height, cx);
         this.reset_repository_state(cx);
         this.update_log_filter(cx);
@@ -844,7 +845,7 @@ impl GitLogTab {
         let changes_splitter = Splitter {
             kind: SplitterKind::Changes,
             size: SplitterKind::Changes.size(&self.app_properties),
-            first_minimum: Pixels::ZERO,
+            first_minimum: COMMITS_MINIMUM_SIZE,
             second_minimum: changes_side_minimum,
         };
         self.render_splitter(changes_splitter, table_side, changes_side, cx)
@@ -926,7 +927,7 @@ impl Drop for GitLogTab {
 }
 
 impl Render for GitLogTab {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div()
             .id(("git-log-tab", cx.entity_id().as_u64()))
             .debug_selector(|| "git-log-tab".into())
@@ -941,7 +942,7 @@ impl Render for GitLogTab {
                 .into_any_element();
         }
 
-        let toolbar_height = self.filter_toolbar.read(cx).height(window, cx);
+        let toolbar_height = self.filter_toolbar.read(cx).height();
         self.sync_toolbar_height(toolbar_height, cx);
         let main_frame = self.render_main_frame(toolbar_height, cx);
         let content = if self.branches_pane.read(cx).is_expanded() {
@@ -949,7 +950,7 @@ impl Render for GitLogTab {
                 kind: SplitterKind::Branches,
                 size: SplitterKind::Branches.size(&self.app_properties),
                 first_minimum: Pixels::ZERO,
-                second_minimum: Pixels::ZERO,
+                second_minimum: COMMITS_MINIMUM_SIZE,
             };
             self.render_splitter(
                 branches_splitter,

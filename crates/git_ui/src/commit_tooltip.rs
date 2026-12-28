@@ -410,13 +410,7 @@ impl Render for CommitTooltip {
             .commit
             .boundary
             .then(|| {
-                shallow_boundary_notice(
-                    self.repository.clone(),
-                    self.workspace.clone(),
-                    px(8.),
-                    window,
-                    cx,
-                )
+                shallow_boundary_notice(self.repository.clone(), self.workspace.clone(), px(8.), cx)
             })
             .flatten();
 
@@ -519,7 +513,6 @@ pub(crate) fn shallow_boundary_notice(
     repository: Entity<Repository>,
     workspace: WeakEntity<Workspace>,
     gap: Pixels,
-    _window: &Window,
     cx: &App,
 ) -> Option<impl IntoElement + use<>> {
     let unshallow_state = repository.read(cx).unshallow_state();

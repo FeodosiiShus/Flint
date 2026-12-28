@@ -64,7 +64,7 @@ fn base_color(theme: &Theme, kind: ChangeKind) -> Hsla {
     }
 }
 
-fn word_color(theme: &Theme, kind: ChangeKind) -> Hsla {
+pub(crate) fn word_color(theme: &Theme, kind: ChangeKind) -> Hsla {
     let colors = theme.colors();
     match kind {
         ChangeKind::Inserted => colors.version_control_word_added,

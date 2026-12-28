@@ -524,21 +524,13 @@ concentric_case!(concentric_fractional_result_rounds_never, 7.5, 2.25, 5.25);
 concentric_case!(concentric_large_radius_small_inset, 100., 1., 99.);
 
 #[test]
-fn dialog_widths_are_fixed_pixels_at_every_rem_size() {
+fn dialog_widths_are_fixed_pixels() {
     for (width, expected) in [
         (DialogWidth::Small, 480.),
         (DialogWidth::Medium, 540.),
         (DialogWidth::Large, 720.),
     ] {
-        for rem in [
-            8., 10., 11., 12., 13., 13.5, 14., 15., 15.5, 16., 17., 18., 20., 24., 32.,
-        ] {
-            assert_eq!(
-                width.pixels(px(rem)),
-                px(expected),
-                "{width:?} at rem {rem}"
-            );
-        }
+        assert_eq!(width.pixels(), px(expected), "{width:?}");
     }
 }
 
@@ -566,7 +558,7 @@ close_metrics_case!(
     inline_close_button_metrics,
     CloseButtonSize::Inline,
     16.,
-    16.,
+    14.,
     8.
 );
 
@@ -628,7 +620,7 @@ fn dialog_metrics_spacing_is_positive_and_ordered() {
 #[test]
 fn popup_content_width_is_wider_than_most_desktop_dialogs() {
     assert_eq!(POPUP_MAX_CONTENT_WIDTH, px(560.));
-    assert!(POPUP_MAX_CONTENT_WIDTH > DialogWidth::Small.pixels(px(15.)));
+    assert!(POPUP_MAX_CONTENT_WIDTH > DialogWidth::Small.pixels());
 }
 
 #[test]

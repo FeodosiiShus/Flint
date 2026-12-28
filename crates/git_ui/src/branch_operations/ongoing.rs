@@ -668,7 +668,7 @@ async fn resolve_rebase_from_notification(
         Some(ALL_CONFLICTS_RESOLVED_MESSAGE),
         &[
             PromptButton::cancel(CANCEL_LABEL),
-            PromptButton::new(CONTINUE_REBASE_LABEL),
+            PromptButton::ok(CONTINUE_REBASE_LABEL),
         ],
     );
     if matches!(answer.await, Ok(1)) {

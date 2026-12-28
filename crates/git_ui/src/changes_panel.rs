@@ -149,23 +149,29 @@ impl ChangesPanel {
                 move |this: &mut Self, _git_store, event: &GitStoreEvent, _window, cx| match event {
                     GitStoreEvent::RepositoryUpdated(
                         _,
-                        RepositoryEvent::StatusesChanged | RepositoryEvent::HeadChanged,
+                        RepositoryEvent::StatusesChanged
+                        | RepositoryEvent::HeadChanged
+                        | RepositoryEvent::ScanCompleted,
                         true,
                     )
                     | GitStoreEvent::RepositoryAdded
                     | GitStoreEvent::RepositoryRemoved(_)
                     | GitStoreEvent::ActiveRepositoryChanged(_) => this.refresh(cx),
+                    GitStoreEvent::RepositoryUpdated(
+                        _,
+                        RepositoryEvent::ScanError(error),
+                        true,
+                    ) => {
+                        this.scan_error = error.clone().map(SharedString::from);
+                        this.refresh(cx);
+                    }
                     GitStoreEvent::RepositoryUpdated(_, _, _)
                     | GitStoreEvent::GlobalConfigurationUpdated
                     | GitStoreEvent::JobsUpdated
                     | GitStoreEvent::ConflictsUpdated
                     | GitStoreEvent::DiffBaseChanged(_)
-                    | GitStoreEvent::ConsoleUpdated => {}
-                    GitStoreEvent::IndexWriteError(error) => {
-                        this.scan_error = Some(error.to_string().into());
-                        this.loading = false;
-                        cx.notify();
-                    }
+                    | GitStoreEvent::ConsoleUpdated
+                    | GitStoreEvent::IndexWriteError(_) => {}
                 },
             );
             let active_item_subscription = cx.subscribe_in(
@@ -471,6 +477,7 @@ impl Render for ChangesPanel {
                 .into_any_element()
         } else if self.loading {
             v_flex()
+                .debug_selector(|| "git-changes-loading-view".into())
                 .flex_1()
                 .size_full()
                 .items_center()

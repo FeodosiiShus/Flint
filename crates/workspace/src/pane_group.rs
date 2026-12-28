@@ -21,7 +21,6 @@ use settings::Settings;
 use std::sync::Arc;
 use ui::prelude::*;
 
-pub const HANDLE_HITBOX_SIZE: f32 = 6.0;
 const HORIZONTAL_MIN_SIZE: f32 = 160.;
 const VERTICAL_MIN_SIZE: f32 = 80.;
 

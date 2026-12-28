@@ -118,7 +118,6 @@ impl Item for BreadcrumbTestItem {
 
 fn render_callback(
     segments: Vec<HighlightedText>,
-    font: Option<Font>,
     prefix: Option<AnyElement>,
     item: &dyn ItemHandle,
     flag: bool,
@@ -131,7 +130,7 @@ fn render_callback(
         item.callback_segment_count.set(segments.len());
         *item.callback_first_segment.borrow_mut() =
             segments.first().map(|segment| segment.text.to_string());
-        item.callback_font_present.set(font.is_some());
+        item.callback_font_present.set(item.font.is_some());
         item.callback_prefix_present.set(prefix.is_some());
         item.callback_flag.set(flag);
     }

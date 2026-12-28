@@ -2415,7 +2415,7 @@ fn incoming_and_outgoing_counters_use_theme_colors(cx: &mut TestAppContext) {
     init_test(cx);
     cx.update(|cx| {
         let (incoming, outgoing) = delegate::commit_counter_colors(cx);
-        assert_eq!(incoming, cx.theme().colors().text_accent);
+        assert_eq!(incoming, ui::link_color(cx));
         assert_eq!(outgoing, cx.theme().status().created);
     });
 }

@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use editor::EditorEvent;
 use futures::channel::oneshot;
 use gpui::{
@@ -33,7 +35,7 @@ pub fn normalize_revision_input(text: &str) -> Option<String> {
 
 pub fn open(
     context: &BranchContext,
-    on_submit: impl FnOnce(String, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>) + 'static,
+    on_submit: impl Fn(String, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -43,12 +45,11 @@ pub fn open(
     });
 }
 
-type SubmitHandler =
-    Box<dyn FnOnce(String, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>)>;
+type SubmitHandler = Rc<dyn Fn(String, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>)>;
 
 struct CheckoutRevisionDialog {
     input: Entity<InputField>,
-    on_submit: Option<SubmitHandler>,
+    on_submit: SubmitHandler,
     local_branches: Vec<String>,
     remote_branches: Vec<String>,
     tags: Vec<String>,
@@ -64,8 +65,7 @@ struct CheckoutRevisionDialog {
 impl CheckoutRevisionDialog {
     fn new(
         repository: Entity<Repository>,
-        on_submit: impl FnOnce(String, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>)
-        + 'static,
+        on_submit: impl Fn(String, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -108,7 +108,7 @@ impl CheckoutRevisionDialog {
         });
         let mut dialog = Self {
             input,
-            on_submit: Some(Box::new(on_submit)),
+            on_submit: Rc::new(on_submit),
             local_branches,
             remote_branches,
             tags: Vec::new(),
@@ -233,9 +233,7 @@ impl CheckoutRevisionDialog {
         let Some(revision) = self.revision(cx) else {
             return;
         };
-        let Some(on_submit) = self.on_submit.take() else {
-            return;
-        };
+        let on_submit = self.on_submit.clone();
         let (sender, receiver) = oneshot::channel();
         self.working = true;
         self.input.update(cx, |input, cx| {
@@ -341,7 +339,99 @@ impl Render for CheckoutRevisionDialog {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::path::Path;
+    use std::rc::Rc;
+
+    use gpui::{DismissEvent, Focusable, TestAppContext, VisualTestContext};
+    use project::{FakeFs, Project};
+    use serde_json::json;
+    use settings::SettingsStore;
+    use util::path;
+
     use super::*;
+
+    async fn open_dialog(
+        cx: &mut TestAppContext,
+        on_submit: impl Fn(String, &mut Window, &mut App, oneshot::Sender<anyhow::Result<()>>) + 'static,
+    ) -> (Entity<CheckoutRevisionDialog>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            let settings_store = SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            cx.set_global(db::AppDatabase::test_new());
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            Path::new(path!("/checkout-revision-dialog")),
+            json!({ ".git": {}, "file.txt": "content" }),
+        )
+        .await;
+        let dot_git = Path::new(path!("/checkout-revision-dialog/.git"));
+        fs.set_head_for_repo(&dot_git, &[("file.txt", "content".to_string())], "deadbeef");
+        fs.insert_branches(&dot_git, &["main"]);
+        let project = Project::test(
+            fs.clone(),
+            [Path::new(path!("/checkout-revision-dialog"))],
+            cx,
+        )
+        .await;
+        cx.run_until_parked();
+        let repository = project.read_with(cx, |project, cx| {
+            project
+                .active_repository(cx)
+                .expect("the project has a repository")
+        });
+        cx.add_window_view(move |window, cx| {
+            CheckoutRevisionDialog::new(repository, on_submit, window, cx)
+        })
+    }
+
+    #[gpui::test]
+    async fn after_a_git_error_another_revision_submits_again(cx: &mut TestAppContext) {
+        let attempts = Rc::new(RefCell::new(Vec::new()));
+        let attempts_for_handler = attempts.clone();
+        let (dialog, cx) = open_dialog(cx, move |revision, _, _, sender| {
+            let mut attempts = attempts_for_handler.borrow_mut();
+            attempts.push(revision);
+            if attempts.len() == 1 {
+                sender
+                    .send(Err(anyhow::anyhow!("fatal: not a git repository")))
+                    .ok();
+            } else {
+                sender.send(Ok(())).ok();
+            }
+        })
+        .await;
+        cx.run_until_parked();
+        let dismissed = Rc::new(Cell::new(false));
+        let _subscription = cx.update(|_, cx| {
+            let dismissed = dismissed.clone();
+            cx.subscribe(&dialog, move |_, _: &DismissEvent, _| dismissed.set(true))
+        });
+        dialog.update_in(cx, |dialog, window, cx| {
+            window.focus(&dialog.focus_handle(cx), cx);
+        });
+        cx.simulate_input("deadbeef");
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        assert_eq!(attempts.borrow().len(), 1);
+        assert!(!dismissed.get(), "the failure keeps the dialog open");
+
+        dialog.update_in(cx, |dialog, window, cx| {
+            window.focus(&dialog.focus_handle(cx), cx);
+        });
+        cx.simulate_input("2");
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+
+        assert_eq!(
+            attempts.borrow().clone(),
+            vec!["deadbeef".to_string(), "deadbeef2".to_string()]
+        );
+        assert!(dismissed.get(), "the successful checkout closes the dialog");
+    }
 
     #[test]
     fn revision_input_is_trimmed() {

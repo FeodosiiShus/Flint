@@ -155,6 +155,8 @@ pub enum GridTemplateMinSize {
     MinContent,
     /// The column or row size can be determined by the max content
     MaxContent,
+    #[doc(hidden)]
+    MaxContentAuto,
 }
 
 /// A simplified representation of the grid-template-* value

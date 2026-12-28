@@ -1,7 +1,9 @@
 use agent_client_protocol_schema::v1::{ToolCallStatus, ToolKind};
 use gpui::{AnyElement, App, Context, Pixels, RenderOnce, ScrollHandle, SharedString, Window};
 use theme::ActiveTheme as _;
-use ui::{DiffStat, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, Tooltip, prelude::*};
+use ui::{
+    DiffStat, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, Tooltip, WithScrollbar as _, prelude::*,
+};
 use util::paths::PathWithPosition;
 
 use super::{
@@ -11,10 +13,15 @@ use super::{
     permission_prompts::{
         PermissionPrompts, command_box, is_in_transcript, question_header, question_title,
     },
+    scroll_wheel,
     timeline::{CardPart, EntryKey, Timeline, tool_detail},
     tool_body::{PreparedTool, ToolLook, ToolSummary, render_sections, tool_running},
 };
-use crate::{design, thread::ToolEntry};
+use crate::{
+    design,
+    text_style::{AgentText, StyledAgentText as _},
+    thread::ToolEntry,
+};
 
 const PLAN_MAX_HEIGHT: Pixels = px(360.);
 const BODY_MAX_HEIGHT: Pixels = px(240.);
@@ -34,7 +41,6 @@ impl RenderOnce for VerticalScroll {
             |_, _| ScrollHandle::new(),
         );
         let handle = handle.read(cx).clone();
-        let stopper = handle.clone();
         div()
             .id(SharedString::from(format!("scroll-area-{}", self.id)))
             .w_full()
@@ -42,11 +48,8 @@ impl RenderOnce for VerticalScroll {
             .max_h(self.max_height)
             .overflow_y_scroll()
             .track_scroll(&handle)
-            .on_scroll_wheel(move |_, _, cx| {
-                if stopper.max_offset().y > px(0.) {
-                    cx.stop_propagation();
-                }
-            })
+            .on_scroll_wheel(scroll_wheel::stop_at_end(handle.clone()))
+            .vertical_scrollbar_for(&handle, window, cx)
             .child(self.content)
     }
 }
@@ -169,6 +172,7 @@ impl Timeline {
                         &thread.directory,
                         None,
                         running,
+                        !needs_answer,
                         Some(&cx.weak_entity()),
                         window,
                         cx,
@@ -296,6 +300,7 @@ impl Timeline {
                     &self.thread.read(cx).directory,
                     title,
                     running,
+                    true,
                     Some(&cx.weak_entity()),
                     window,
                     cx,
@@ -381,21 +386,24 @@ impl Timeline {
                     .debug_selector(move || format!("thread-tool-detail-{index}"))
                     .child(tool_detail(detail))
             });
-        let label = if is_rail && summary.command {
-            Label::new(summary.label.clone())
-                .size(LabelSize::Default)
-                .buffer_font(cx)
-                .truncate()
+        let text_style = if is_rail && summary.command {
+            AgentText::Code
         } else {
-            Label::new(summary.label.clone())
-                .size(LabelSize::Default)
-                .truncate()
+            AgentText::Body
         };
+        let label = div()
+            .min_w_0()
+            .truncate()
+            .agent_text(text_style, cx)
+            .child(summary.label.clone());
         let label = match &summary.location {
             Some(location) => self.render_location(index, location, label, cx),
             None => div().min_w_0().child(label).into_any_element(),
         };
         let background_time = self.render_background_time(index, tool, cx);
+        let hovers_background = started_subagent.is_some() || (summary.expandable && !is_rail);
+        let hover_text = colors.text;
+        let hover_background = colors.ghost_element_hover;
         let line = h_flex()
             .id(SharedString::from(format!("tool-{}", tool.id)))
             .debug_selector(move || format!("thread-tool-header-{index}"))
@@ -403,7 +411,14 @@ impl Timeline {
             .min_w_0()
             .gap(px(8.))
             .text_color(colors.text_muted)
-            .hover(|style| style.text_color(colors.text))
+            .hover(move |style| {
+                let style = style.text_color(hover_text);
+                if hovers_background {
+                    style.bg(hover_background)
+                } else {
+                    style
+                }
+            })
             .map(|this| {
                 if is_rail {
                     this.min_h(px(28.))
@@ -413,16 +428,12 @@ impl Timeline {
             })
             .when(summary.expandable, |this| {
                 this.cursor_pointer()
-                    .when(!is_rail, |this| {
-                        this.hover(|style| style.bg(colors.ghost_element_hover))
-                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle(&key, opened, cx);
                     }))
             })
             .when_some(started_subagent.clone(), |this, subagent| {
                 this.cursor_pointer()
-                    .hover(|style| style.bg(colors.ghost_element_hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_subagent(subagent.clone(), window, cx);
                     }))

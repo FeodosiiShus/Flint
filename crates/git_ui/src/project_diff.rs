@@ -758,8 +758,8 @@ impl Render for ProjectDiffToolbar {
         let is_multibuffer_empty = project_diff.read(cx).multibuffer(cx).read(cx).is_empty();
         let stage_all_button_width = px(84.);
         let is_narrow = self.width.is_narrow();
-        let more_actions =
-            project_diff_more_actions(cx.entity().downgrade(), button_states.unstage_all);
+        let unstage_all = button_states.unstage_all && !button_states.stage_all;
+        let more_actions = project_diff_more_actions(cx.entity().downgrade(), unstage_all);
         h_flex()
             .gap(px(16.))
             .justify_between()

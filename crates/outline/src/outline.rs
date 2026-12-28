@@ -272,6 +272,10 @@ impl PickerDelegate for OutlineViewDelegate {
         "outline view"
     }
 
+    fn shows_footer_when_preview_hidden(&self) -> bool {
+        false
+    }
+
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
         "Search buffer symbols...".into()
     }

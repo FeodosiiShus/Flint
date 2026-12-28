@@ -316,10 +316,9 @@ async fn every_surface_of_the_app_follows_the_ui_standard(cx: &mut TestAppContex
             &format!("the push dialog {configuration}"),
         );
         let dialog = bounds_of(&mut project, SurfaceKind::Dialog.debug_selector());
-        let rem_size = project.cx.update(|window, _| window.rem_size());
         assert_eq!(
             dialog.size.width,
-            DialogWidth::Large.pixels(rem_size),
+            DialogWidth::Large.pixels(),
             "the push dialog has the Large standard width {configuration}"
         );
         assert!(
@@ -1301,16 +1300,9 @@ fn close_button_hover_alpha_matches_the_new_ui() {
 
 #[test]
 fn dialog_width_small_medium_large_pixels() {
-    assert_eq!(ui::DialogWidth::Small.pixels(px(16.)), px(480.));
-    assert_eq!(ui::DialogWidth::Medium.pixels(px(16.)), px(540.));
-    assert_eq!(ui::DialogWidth::Large.pixels(px(16.)), px(720.));
-}
-
-#[test]
-fn dialog_widths_stay_fixed_for_fractional_rem_sizes() {
-    assert_eq!(ui::DialogWidth::Small.pixels(px(13.3)), px(480.));
-    assert_eq!(ui::DialogWidth::Medium.pixels(px(13.3)), px(540.));
-    assert_eq!(ui::DialogWidth::Large.pixels(px(13.3)), px(720.));
+    assert_eq!(ui::DialogWidth::Small.pixels(), px(480.));
+    assert_eq!(ui::DialogWidth::Medium.pixels(), px(540.));
+    assert_eq!(ui::DialogWidth::Large.pixels(), px(720.));
 }
 
 #[test]

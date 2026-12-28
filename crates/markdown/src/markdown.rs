@@ -8,6 +8,7 @@
     expect(file_too_long, reason = "at most 8363 lines")
 )]
 mod block_quote;
+mod code_block_fold;
 mod code_buttons;
 mod code_chips;
 mod heading;
@@ -401,6 +402,26 @@ impl Markdown {
         }
     }
 
+    pub fn expand_code_block_at(&mut self, source_index: usize, cx: &mut Context<Self>) {
+        let block = self
+            .parsed_markdown
+            .events()
+            .iter()
+            .find_map(|(range, event)| match event {
+                MarkdownEvent::Start(MarkdownTag::CodeBlock { metadata, .. })
+                    if metadata.content_range.contains(&source_index) =>
+                {
+                    Some(range.start)
+                }
+                _ => None,
+            });
+        if let Some(block) = block
+            && self.expanded_code_blocks.insert(block)
+        {
+            cx.notify();
+        }
+    }
+
     fn code_block_scroll_handle(&mut self, id: usize) -> Option<ScrollHandle> {
         (!self.is_code_block_wrapped(id)).then(|| {
             self.code_block_scroll_handles
@@ -506,6 +527,13 @@ impl Markdown {
             return;
         }
         self.is_streaming = is_streaming;
+        if !is_streaming {
+            for (range, event) in self.parsed_markdown.events().iter() {
+                if matches!(event, MarkdownEvent::Start(MarkdownTag::CodeBlock { .. })) {
+                    self.expanded_code_blocks.insert(range.start);
+                }
+            }
+        }
         if streaming::complete(self.source()) != self.source().as_ref() {
             self.pending_parse = None;
             self.parse(cx);
@@ -1620,6 +1648,8 @@ impl MarkdownElement {
         {
             heading_text_style.font_size = Some(AbsoluteLength::Pixels(metrics.font_size));
             heading_text_style.line_height = Some(metrics.line_height.into());
+            heading.style().text.font_size = Some(AbsoluteLength::Pixels(metrics.font_size));
+            heading.style().text.line_height = Some(metrics.line_height.into());
         }
         if let Some(before) = self.style.heading_gap_before {
             heading.style().margin.top = Some(Length::Definite(before.into()));
@@ -2317,7 +2347,7 @@ impl Element for MarkdownElement {
                             );
                         }
                         MarkdownTag::CodeBlock { kind, metadata } => {
-                            builder.folded_code_block_lines = None;
+                            builder.remaining_folded_code_block_lines = None;
                             builder.code_block_fold_state = None;
                             let language = parsed_markdown.code_block_language(kind);
 
@@ -2436,7 +2466,7 @@ impl Element for MarkdownElement {
                                                 markdown.is_code_block_expanded(range.start);
                                             let folded = !expanded;
                                             if folded {
-                                                builder.folded_code_block_lines =
+                                                builder.remaining_folded_code_block_lines =
                                                     Some(fold.visible_lines);
                                             }
                                             builder.code_block_fold_state =
@@ -2784,7 +2814,7 @@ impl Element for MarkdownElement {
                             });
                         }
 
-                        builder.folded_code_block_lines = None;
+                        builder.remaining_folded_code_block_lines = None;
                         if let Some(state) = builder.code_block_fold_state.take() {
                             let row = render_code_block_fold_row(
                                 range.start,
@@ -2852,16 +2882,13 @@ impl Element for MarkdownElement {
                     _ => log::debug!("unsupported markdown tag end: {:?}", tag),
                 },
                 MarkdownEvent::Text => {
-                    let text = &parsed_markdown.source[range.clone()];
-                    if let Some(visible_lines) = builder.folded_code_block_lines {
-                        let end = first_lines_end(text, visible_lines);
-                        builder.push_text(&text[..end], range.start..range.start + end);
-                    } else {
-                        builder.push_text(text, range.clone());
-                    }
+                    builder.push_folded_code_block_text(
+                        &parsed_markdown.source[range.clone()],
+                        range.clone(),
+                    );
                 }
                 MarkdownEvent::SubstitutedText(text) => {
-                    builder.push_text(text, range.clone());
+                    builder.push_folded_code_block_text(text, range.clone());
                 }
                 MarkdownEvent::Code => {
                     self.push_markdown_code_span(
@@ -3200,7 +3227,7 @@ struct MarkdownElementBuilder {
     reading_image_spacing: Option<Pixels>,
     pending_image_top_margin: Option<Pixels>,
     hovered_link_range: Option<Range<usize>>,
-    folded_code_block_lines: Option<usize>,
+    remaining_folded_code_block_lines: Option<usize>,
     code_block_fold_state: Option<CodeBlockFoldState>,
 }
 
@@ -3349,7 +3376,7 @@ impl MarkdownElementBuilder {
             reading_image_spacing: None,
             pending_image_top_margin: None,
             hovered_link_range: None,
-            folded_code_block_lines: None,
+            remaining_folded_code_block_lines: None,
             code_block_fold_state: None,
         }
     }
@@ -8147,7 +8174,7 @@ mod tests {
                     header_fill,
                     header_text_color: None,
                     corner_radius: px(8.),
-                    max_cell_width: None,
+                    max_cell_width: Some(px(120.)),
                 },
                 block_quote: ReadingBlockQuote {
                     quote_fill,

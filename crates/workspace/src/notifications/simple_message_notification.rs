@@ -5,7 +5,10 @@ use gpui::{
     AnyElement, DismissEvent, EventEmitter, FocusHandle, Focusable, ParentElement, Render,
     SharedString, Styled, Task,
 };
-use ui::{BALLOON_MAX_VISIBLE_ACTIONS, Balloon, CopyButton, Tooltip, prelude::*, severity_icon};
+use ui::{
+    BALLOON_MAX_VISIBLE_ACTIONS, Balloon, CopyButton, Tooltip, danger_color, prelude::*,
+    severity_icon, waiting_color,
+};
 
 use crate::SuppressNotification;
 use crate::workspace_error::{ErrorAction, ErrorActionHandler, ErrorSeverity, WorkspaceError};
@@ -367,8 +370,10 @@ impl MessageNotification {
         let secondary_action = error.secondary_action();
 
         let (icon, color) = match severity {
-            ErrorSeverity::Warning => (IconName::Warning, Color::Warning),
-            ErrorSeverity::Error | ErrorSeverity::Critical => (IconName::XCircle, Color::Error),
+            ErrorSeverity::Warning => (IconName::Warning, waiting_color(cx)),
+            ErrorSeverity::Error | ErrorSeverity::Critical => {
+                (IconName::XCircle, Color::Custom(danger_color(cx)))
+            }
         };
         Self::new(primary_message.clone(), cx)
             .content_icon(icon, color)
@@ -537,7 +542,7 @@ impl MessageNotification {
         };
         let icon = match self.content_icon.zip(self.content_icon_color) {
             Some((icon, color)) => Icon::new(icon).color(color),
-            None => severity_icon(Severity::Info),
+            None => severity_icon(Severity::Info, cx),
         };
         let message = v_flex().gap(px(4.)).child(main_content).when_some(
             self.secondary_content.clone(),

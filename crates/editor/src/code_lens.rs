@@ -27,7 +27,7 @@ use theme_settings::ThemeSettings;
 use ui::prelude::*;
 
 use crate::{
-    DisplayPoint, DisplayRow, Editor, EditorStyle, GitBlame, LSP_REQUEST_DEBOUNCE_TIMEOUT,
+    DisplayPoint, DisplayRow, Editor, GitBlame, LSP_REQUEST_DEBOUNCE_TIMEOUT,
     actions::ToggleCodeLens,
     display_map::{DisplaySnapshot, ToDisplayPoint as _},
     hover_links::{HoverLink, ShowUsagesOfLocations, UsageLocations, UsageLocationsKind},
@@ -196,12 +196,7 @@ pub(crate) struct CodeVisionStyle {
 }
 
 impl CodeVisionStyle {
-    pub(crate) fn new(
-        _editor_style: &EditorStyle,
-        line_height: Pixels,
-        _window: &Window,
-        cx: &App,
-    ) -> Self {
+    pub(crate) fn new(line_height: Pixels, cx: &App) -> Self {
         let colors = cx.theme().colors();
         Self {
             font: ThemeSettings::get_global(cx).ui_font.clone(),

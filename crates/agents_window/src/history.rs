@@ -292,12 +292,18 @@ impl HistoryView {
                 .map(|(_, id)| id);
         }
         // While a search runs, what was said about the previous one stays.
-        if !self.items.is_empty() {
+        if self.has_rows() {
             self.says_nothing_found = false;
         } else if self.text_search.is_none() {
             self.says_nothing_found = true;
         }
         cx.notify();
+    }
+
+    fn has_rows(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| !matches!(item, HistoryItem::ReadingConversations))
     }
 
     pub(crate) fn refresh_timestamps(&mut self, now: DateTime<Utc>, cx: &mut Context<Self>) {
@@ -745,7 +751,7 @@ impl Render for HistoryView {
             .tooltip(Tooltip::text("Clear Search"))
             .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx)));
         let shows_message =
-            self.items.is_empty() && (!self.has_filter_query(cx) || self.says_nothing_found);
+            !self.has_rows() && (!self.has_filter_query(cx) || self.says_nothing_found);
         let message = shows_message.then(|| {
             if self.has_filter_query(cx) {
                 "No sessions match your search."
@@ -828,7 +834,7 @@ impl HistoryView {
     }
 
     fn says_nothing_found(&self) -> bool {
-        self.items.is_empty() && self.says_nothing_found
+        !self.has_rows() && self.says_nothing_found
     }
 }
 

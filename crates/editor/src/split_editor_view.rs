@@ -180,8 +180,8 @@ impl RenderOnce for SplitEditorView {
                         let lhs_needs = lhs_editor_for_order.read(cx).has_autoscroll_request();
                         let rhs_needs = rhs_editor_for_order.read(cx).has_autoscroll_request();
                         match (lhs_needs, rhs_needs) {
-                            (false, true) => smallvec![2, 1, 0],
-                            _ => smallvec![0, 1, 2],
+                            (false, true) => smallvec![1, 0],
+                            _ => smallvec![0, 1],
                         }
                     })
                     .id("split-editor-view")
@@ -211,7 +211,6 @@ impl RenderOnce for SplitEditorView {
                             .overflow_hidden()
                             .child(lhs),
                     )
-                    .child(resize_handle)
                     .child(
                         div()
                             .id("split-editor-right")
@@ -223,6 +222,7 @@ impl RenderOnce for SplitEditorView {
                             .child(rhs),
                     ),
             )
+            .child(resize_handle)
             .child(buffer_headers)
     }
 }
@@ -567,7 +567,6 @@ impl SplitBufferHeadersElement {
                     excerpt,
                     false,
                     selected,
-                    true,
                     jump_data,
                     window,
                     cx,
@@ -650,7 +649,6 @@ impl SplitBufferHeadersElement {
                 excerpt,
                 is_folded,
                 selected,
-                false,
                 jump_data,
                 window,
                 cx,

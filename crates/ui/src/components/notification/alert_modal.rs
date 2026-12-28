@@ -1,8 +1,6 @@
 use crate::component_prelude::*;
 use crate::prelude::*;
-use crate::{
-    Checkbox, DIALOG_METRICS, DialogWidth, ListBulletItem, ModalFooter, ModalHeader, ToggleState,
-};
+use crate::{Checkbox, DIALOG_METRICS, DialogWidth, ModalFooter, ModalHeader, ToggleState};
 use gpui::Action;
 use gpui::FocusHandle;
 use gpui::IntoElement;
@@ -200,8 +198,8 @@ impl Component for AlertModal {
             .icon(Icon::new(IconName::Warning).color(Color::Warning))
             .title("Unknown folder")
             .child("Projects you don't know can run commands when they open.")
-            .child(ListBulletItem::new("Settings of the project"))
-            .child(ListBulletItem::new("Language servers"))
+            .child(Label::new("Settings of the project"))
+            .child(Label::new("Language servers"))
             .primary_action("Trust")
             .dismiss_label("Open without them");
         let button = |label: &'static str, style| {

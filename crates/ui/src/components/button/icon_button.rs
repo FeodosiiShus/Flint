@@ -288,16 +288,21 @@ impl RenderOnce for IconButton {
             .filter(|_| is_selected)
             .unwrap_or(self.base.style);
         let rest_color = self.icon_color.unwrap_or_else(|| style.text_color(cx));
-        let selected_color = self.selected_icon_color.unwrap_or_else(|| {
-            if matches!(
-                style,
-                ButtonStyle::Ghost | ButtonStyle::Subtle | ButtonStyle::OutlinedCustom(_)
-            ) {
-                Color::Custom(strong_text(cx))
-            } else {
-                style.text_color(cx)
-            }
-        });
+        let selected_color = self
+            .selected_icon_color
+            .or(self
+                .icon_color
+                .filter(|color| !matches!(color, Color::Muted | Color::Default)))
+            .unwrap_or_else(|| {
+                if matches!(
+                    style,
+                    ButtonStyle::Ghost | ButtonStyle::Subtle | ButtonStyle::OutlinedCustom(_)
+                ) {
+                    Color::Custom(strong_text(cx))
+                } else {
+                    style.text_color(cx)
+                }
+            });
 
         let icon_color = if is_disabled {
             Color::Custom(cx.theme().colors().icon_disabled)
@@ -524,5 +529,61 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, _| SizeProbe);
         assert_box(cx, "ICON-Dash", 30.);
         assert_box(cx, "ICON-ChevronDown", 30.);
+    }
+
+    #[test]
+    fn a_selected_icon_button_keeps_its_own_icon_colour() {
+        struct Probe;
+
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                h_flex().size(px(40.)).child(
+                    IconButton::new("selected-amber", IconName::StarFilled)
+                        .icon_color(crate::waiting_color(cx))
+                        .toggle_state(true),
+                )
+            }
+        }
+
+        let mut cx = TestAppContext::build_with_headless_renderer(
+            gpui::TestDispatcher::new(0),
+            None,
+            std::sync::Arc::new(gpui::NoopTextSystem::new()),
+            std::sync::Arc::new(()),
+            gpui_platform::current_headless_renderer,
+        );
+        init_theme(&mut cx);
+        let (_, cx) = cx.add_window_view(|_, _| Probe);
+        cx.run_until_parked();
+        let bounds = bounds(cx, "ICON-StarFilled");
+        let (image, scale, target) = cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let image = window
+                .render_to_image()
+                .expect("the headless renderer captures the window");
+            let Color::Custom(amber) = crate::waiting_color(cx) else {
+                panic!("the waiting colour is amber");
+            };
+            let amber = gpui::Rgba::from(amber);
+            (image, window.scale_factor(), [amber.r, amber.g, amber.b])
+        });
+        let left = (f32::from(bounds.left()) * scale).max(0.) as u32;
+        let top = (f32::from(bounds.top()) * scale).max(0.) as u32;
+        let right = (f32::from(bounds.right()) * scale).ceil() as u32;
+        let bottom = (f32::from(bounds.bottom()) * scale).ceil() as u32;
+        let painted = (top..bottom.min(image.height())).any(|y| {
+            (left..right.min(image.width())).any(|x| {
+                let [red, green, blue, _] = image.get_pixel(x, y).0;
+                [red, green, blue]
+                    .into_iter()
+                    .zip(target)
+                    .all(|(channel, expected)| (f32::from(channel) / 255. - expected).abs() < 0.04)
+            })
+        });
+        assert!(
+            painted,
+            "the selected icon keeps the amber of its icon colour"
+        );
     }
 }

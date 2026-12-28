@@ -6,11 +6,9 @@ use super::ButtonLike;
 
 /// The line between the two parts, shorter than they are.
 const LINE_HEIGHT: Pixels = px(16.);
-const ON_ACCENT_MUTED: f32 = 0.62;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum SplitButtonStyle {
-    Primary,
     Filled,
     Outlined,
     Transparent,
@@ -67,18 +65,16 @@ impl RenderOnce for SplitButton {
             SplitButtonKind::ButtonLike(button) => button.into_any_element(),
             SplitButtonKind::IconButton(icon) => icon.into_any_element(),
         };
-        let line_color = if self.style == SplitButtonStyle::Primary {
-            gpui::white().opacity(ON_ACCENT_MUTED)
-        } else {
-            separator_color(cx)
-        };
-        let line = div().flex_none().w_px().h(LINE_HEIGHT).bg(line_color);
+        let line = div()
+            .flex_none()
+            .w_px()
+            .h(LINE_HEIGHT)
+            .bg(separator_color(cx));
 
         h_flex()
             .rounded(GLASS_RADIUS_MEDIUM)
             .overflow_hidden()
             .map(|this| match self.style {
-                SplitButtonStyle::Primary => this.bg(cx.theme().colors().text_accent),
                 SplitButtonStyle::Transparent => this,
                 SplitButtonStyle::Filled | SplitButtonStyle::Outlined => {
                     this.bg(light_fill(OPEN_FILL_OPACITY, cx))

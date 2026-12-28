@@ -24,6 +24,7 @@ use ui::{
     danger_color, flat_card_fill, link_color, prelude::*, raised_fill, scrim_color, strong_text,
     waiting_color,
 };
+use util::markdown::{MarkdownEscaped, strip_markdown_detail};
 use workspace::WorkspaceSettings;
 
 pub fn init(cx: &mut App) {
@@ -53,6 +54,10 @@ fn zed_prompt_renderer(
     window: &mut Window,
     cx: &mut App,
 ) -> RenderablePromptHandle {
+    let message_source = MarkdownEscaped(message).to_string();
+    let detail_source = detail
+        .map(prompt_detail_source)
+        .filter(|text| !text.is_empty());
     let renderer = cx.new({
         |cx| {
             let actions: Vec<PromptButton> = actions.to_vec();
@@ -61,14 +66,16 @@ fn zed_prompt_renderer(
             let action_focus_handles = actions.iter().map(|_| cx.focus_handle()).collect();
             ZedPromptRenderer {
                 level,
-                message: cx.new(|cx| Markdown::new(SharedString::new(message), None, None, cx)),
+                message: cx.new(|cx| {
+                    Markdown::new(SharedString::new(message_source.as_str()), None, None, cx)
+                }),
                 actions,
                 buttons,
                 focus: cx.focus_handle(),
                 action_focus_handles,
                 active_action_id,
-                detail: detail.filter(|text| !text.is_empty()).map(|text| {
-                    cx.new(|cx| Markdown::new(SharedString::new(text), None, None, cx))
+                detail: detail_source.map(|source| {
+                    cx.new(|cx| Markdown::new(SharedString::new(source.as_str()), None, None, cx))
                 }),
                 detail_scroll: ScrollHandle::new(),
             }
@@ -87,6 +94,13 @@ fn zed_prompt_renderer(
         window.focus(&focus, cx);
     }
     renderable
+}
+
+fn prompt_detail_source(text: &str) -> String {
+    match strip_markdown_detail(text) {
+        Some(markdown) => markdown.to_string(),
+        None => MarkdownEscaped(text).to_string(),
+    }
 }
 
 pub struct ZedPromptRenderer {
@@ -595,6 +609,7 @@ fn markdown_style(main_message: bool, window: &Window, cx: &App) -> MarkdownStyl
 
     MarkdownStyle {
         base_text_style,
+        soft_break_as_hard_break: true,
         selection_background_color: colors.element_selection_background,
         paragraph_line_height: px(20.).into(),
         paragraph_spacing: if main_message { px(0.) } else { px(12.) },

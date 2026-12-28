@@ -1,4 +1,5 @@
 use super::TableRenderContext;
+use crate::TABLE_SIDE_PADDING;
 use crate::prelude::*;
 use gpui::{App, DefiniteLength, Length};
 
@@ -40,7 +41,7 @@ pub(super) fn render_cell(
             .child(cell)
     } else {
         base_cell_style_text(width, ctx.share_fraction_widths, ctx.use_ui_font, cx)
-            .px(px(8.))
+            .px(TABLE_SIDE_PADDING)
             .py_0p5()
             .child(cell)
     }

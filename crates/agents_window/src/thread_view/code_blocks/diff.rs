@@ -533,6 +533,19 @@ impl DiffGutter {
                     .into_any_element(),
             );
         }
+        if row.line.is_none() {
+            return Some(
+                h_flex()
+                    .w_full()
+                    .h(height)
+                    .flex_none()
+                    .line_height(self.row_height)
+                    .text_color(colors.text_muted)
+                    .child(div().w(DIFF_GUTTER_WIDTH).flex_none())
+                    .child(div().debug_selector(|| "diff-ellipsis".into()).child("⋯"))
+                    .into_any_element(),
+            );
+        }
         let (number, sign, sign_color) = match row.line.and_then(|line| self.diff.lines.get(line)) {
             Some(DiffLine::Hunk(_)) => (row.number, "", colors.text_muted),
             Some(DiffLine::Context(_)) => (row.number, " ", colors.text),

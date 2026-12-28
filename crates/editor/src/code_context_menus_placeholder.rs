@@ -1,5 +1,5 @@
 use super::*;
-use ui::{IconSize, Spinner};
+use ui::{ActivityIndicator, ActivityIndicatorKind, IconSize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompletionMenuPlaceholder {
@@ -46,7 +46,7 @@ impl CompletionsMenu {
                 .flex()
                 .justify_center()
                 .items_center()
-                .child(Spinner::new("completion-loading").size(IconSize::Small))
+                .child(ActivityIndicator::new(ActivityIndicatorKind::Running).size(IconSize::Small))
                 .into_any_element()
         });
         let row = ListItem::new(0usize)

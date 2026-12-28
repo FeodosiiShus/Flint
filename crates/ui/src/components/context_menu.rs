@@ -25,7 +25,9 @@ use web_time::Instant;
 mod parts;
 mod preview;
 
-use parts::{empty_menu_row, entry_label, menu_header, menu_row_content, menu_separator};
+use parts::{
+    empty_menu_row, entry_label, menu_header, menu_row_content, menu_separator, menu_submenu_icon,
+};
 
 const MENU_WINDOW_MARGIN: Pixels = px(8.);
 
@@ -1740,17 +1742,14 @@ impl ContextMenu {
                         menu_row_content(
                             reserve_icon_column,
                             icon.map(|icon_name| {
-                                Icon::new(icon_name)
-                                    .size(IconSize::Small)
-                                    .color(icon_color.unwrap_or(Color::Muted))
-                                    .into_any_element()
+                                menu_submenu_icon(icon_name, icon_color.unwrap_or(Color::Muted))
                             }),
                         )
                         .child(
                             h_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .gap_2()
+                                .gap(px(8.))
                                 .justify_between()
                                 .child(entry_label(ix, label, Color::Default, true))
                                 .child(

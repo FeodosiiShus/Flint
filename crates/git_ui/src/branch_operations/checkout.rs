@@ -178,8 +178,14 @@ pub fn new_branch_from(
         &context,
         options,
         move |request, window, cx, completion| {
-            let request = CreateBranchRequest::from_dialog(request, start_point, true);
-            create_branch_from(submit_context, request, window, cx, Some(completion));
+            let request = CreateBranchRequest::from_dialog(request, start_point.clone(), true);
+            create_branch_from(
+                submit_context.clone(),
+                request,
+                window,
+                cx,
+                Some(completion),
+            );
         },
         window,
         cx,
@@ -207,7 +213,13 @@ pub fn new_branch(context: BranchContext, window: &mut Window, cx: &mut App) {
         move |request, window, cx, completion| {
             let request =
                 CreateBranchRequest::from_dialog(request, HEAD_REFERENCE.to_string(), true);
-            create_branch_from(submit_context, request, window, cx, Some(completion));
+            create_branch_from(
+                submit_context.clone(),
+                request,
+                window,
+                cx,
+                Some(completion),
+            );
         },
         window,
         cx,
@@ -220,7 +232,7 @@ pub fn checkout_tag_or_revision(context: BranchContext, window: &mut Window, cx:
         &context,
         move |revision, window, cx, completion| {
             spawn_step(
-                submit_context,
+                submit_context.clone(),
                 StepRun::detach(&revision).with_completion(Some(completion)),
                 window,
                 cx,
@@ -600,8 +612,14 @@ fn checkout_remote(context: BranchContext, target: RefTarget, window: &mut Windo
             &context,
             options,
             move |request, window, cx, completion| {
-                let request = CreateBranchRequest::from_dialog(request, remote, false);
-                create_branch_from(submit_context, request, window, cx, Some(completion));
+                let request = CreateBranchRequest::from_dialog(request, remote.clone(), false);
+                create_branch_from(
+                    submit_context.clone(),
+                    request,
+                    window,
+                    cx,
+                    Some(completion),
+                );
             },
             window,
             cx,
@@ -644,8 +662,8 @@ fn checkout_and_rebase_remote(
             options,
             move |request, window, cx, completion| {
                 rebase_remote_into_local(
-                    submit_context,
-                    remote,
+                    submit_context.clone(),
+                    remote.clone(),
                     request.name,
                     request.overwrite,
                     window,
@@ -1019,7 +1037,7 @@ async fn resolve_worktree_conflict(
         Some(message.as_str()),
         &[
             PromptButton::cancel(CANCEL_LABEL),
-            PromptButton::new(OPEN_EXISTING_WORKTREE_LABEL),
+            PromptButton::ok(OPEN_EXISTING_WORKTREE_LABEL),
             PromptButton::new(CHECKOUT_ANYWAY_LABEL),
         ],
     );

@@ -2,18 +2,20 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1330 lines")
 )]
+mod popup;
+
 use gpui::{
-    Anchor, AnyElement, App, AvailableSpace, Context, Entity, Focusable as _, Hitbox, Pixels,
-    Point, Render, SharedString, Size, WeakEntity, Window, anchored, point, px,
+    Anchor, AnyElement, App, AvailableSpace, Entity, Focusable as _, Hitbox, Pixels, Point,
+    SharedString, Size, Window, anchored, deferred, point, px,
 };
+use popup::InspectionPopup;
 use project::ProjectItem as _;
 use settings::Settings as _;
 use smallvec::SmallVec;
 use ui::{
-    ButtonLike, GLASS_RADIUS_SMALL, IconButton, IconButtonShape, ListItem, ListItemSpacing,
-    Popover, Spinner, TOOLBAR_ICON_SIDE, Tooltip, exact_icon_size, prelude::*,
+    ActivityIndicator, ActivityIndicatorKind, ButtonLike, GLASS_RADIUS_SMALL, IconButton,
+    IconButtonShape, TOOLBAR_ICON_SIDE, Tooltip, exact_icon_size, prelude::*,
 };
-use util::ResultExt as _;
 
 use super::{EditorElement, EditorLayout};
 use crate::{
@@ -27,7 +29,6 @@ const WIDGET_RIGHT_MARGIN: Pixels = px(12.);
 const WIDGET_GROUP: &str = "inspection-widget";
 const SEVERITY_GROUP_GAP: Pixels = px(8.);
 const ICON_COUNT_GAP: Pixels = px(4.);
-const POPUP_CONTENT_WIDTH: Pixels = px(296.);
 
 const STATUS_OFF: &str = "OFF";
 const NO_PROBLEMS_FOUND: &str = "No problems found";
@@ -116,13 +117,6 @@ fn inspection_widget_model(
         };
     }
 
-    if working {
-        return InspectionWidgetModel {
-            status: StatusContent::Working,
-            shows_navigation: false,
-        };
-    }
-
     let full_highlighting = level == HighlightLevel::AllProblems;
     let severities = severity_groups(counts)
         .map(|(group, count)| SeverityItem {
@@ -132,24 +126,31 @@ fn inspection_widget_model(
         })
         .collect::<SmallVec<[SeverityItem; 3]>>();
 
-    if severities.is_empty() {
-        let icon = if full_highlighting {
-            IconName::InspectionsOk
-        } else {
-            IconName::InspectionsOkEmpty
-        };
-        InspectionWidgetModel {
-            status: StatusContent::Icon {
-                icon,
-                color: Color::Success,
-            },
-            shows_navigation: false,
-        }
-    } else {
-        InspectionWidgetModel {
+    if !severities.is_empty() {
+        return InspectionWidgetModel {
             status: StatusContent::Severities(severities),
             shows_navigation: true,
-        }
+        };
+    }
+
+    if working {
+        return InspectionWidgetModel {
+            status: StatusContent::Working,
+            shows_navigation: false,
+        };
+    }
+
+    let icon = if full_highlighting {
+        IconName::InspectionsOk
+    } else {
+        IconName::InspectionsOkEmpty
+    };
+    InspectionWidgetModel {
+        status: StatusContent::Icon {
+            icon,
+            color: Color::Success,
+        },
+        shows_navigation: false,
     }
 }
 
@@ -185,171 +186,6 @@ fn inspection_popup_text(level: HighlightLevel, counts: DiagnosticCounts) -> Ins
 
 fn highlight_link_text(level: HighlightLevel) -> String {
     format!("{HIGHLIGHT_LABEL} {}", level.name())
-}
-
-struct InspectionPopup {
-    editor: WeakEntity<Editor>,
-    levels_expanded: bool,
-    dismissed: bool,
-    status_hovered: bool,
-    popup_hovered: bool,
-}
-
-impl InspectionPopup {
-    fn new(editor: WeakEntity<Editor>) -> Self {
-        Self {
-            editor,
-            levels_expanded: false,
-            dismissed: false,
-            status_hovered: false,
-            popup_hovered: false,
-        }
-    }
-
-    fn visible(&self) -> bool {
-        !self.dismissed && (self.status_hovered || self.popup_hovered)
-    }
-
-    fn reopen(&mut self) {
-        self.levels_expanded = false;
-        self.dismissed = false;
-    }
-
-    fn set_status_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        let was_visible = self.visible();
-        self.status_hovered = hovered;
-        if hovered && !was_visible {
-            self.reopen();
-        }
-        cx.notify();
-    }
-
-    fn set_popup_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        if self.popup_hovered != hovered {
-            self.popup_hovered = hovered;
-            cx.notify();
-        }
-    }
-
-    fn dismiss(&mut self, cx: &mut Context<Self>) {
-        self.dismissed = true;
-        cx.notify();
-    }
-
-    fn toggle_levels(&mut self, cx: &mut Context<Self>) {
-        self.levels_expanded = !self.levels_expanded;
-        cx.notify();
-    }
-
-    fn apply_level(&mut self, level: HighlightLevel, window: &mut Window, cx: &mut Context<Self>) {
-        self.levels_expanded = false;
-        self.editor
-            .update(cx, |editor, cx| {
-                editor.set_highlight_level(level, window, cx)
-            })
-            .log_err();
-        cx.notify();
-    }
-
-    fn render_level_choices(
-        &self,
-        current_level: HighlightLevel,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        v_flex().children(
-            HighlightLevel::ALL
-                .into_iter()
-                .enumerate()
-                .map(|(index, level)| {
-                    ListItem::new(("inspection-popup-level", index))
-                        .spacing(ListItemSpacing::Sparse)
-                        .rounded()
-                        .horizontal_padding(px(8.), px(8.))
-                        .start_slot(h_flex().w(px(16.)).flex_none().when(
-                            level == current_level,
-                            |this| {
-                                this.child(
-                                    Icon::new(IconName::Check)
-                                        .size(IconSize::Small)
-                                        .color(Color::Accent),
-                                )
-                            },
-                        ))
-                        .child(
-                            v_flex().child(Label::new(level.name())).child(
-                                Label::new(level.description())
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted),
-                            ),
-                        )
-                        .on_click(cx.listener(move |popup, _, window, cx| {
-                            popup.apply_level(level, window, cx);
-                        }))
-                }),
-        )
-    }
-}
-
-impl Render for InspectionPopup {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.visible() {
-            return div().into_any_element();
-        }
-        let Some(editor) = self.editor.upgrade() else {
-            return div().into_any_element();
-        };
-        let (level, counts) = {
-            let editor = editor.read(cx);
-            (editor.highlight_level(), editor.diagnostic_counts(cx))
-        };
-        let InspectionPopupText { title, details } = inspection_popup_text(level, counts);
-        let has_title = title.is_some();
-        let summary = v_flex()
-            .when_some(title, |this, title| this.child(Label::new(title)))
-            .when_some(details, |this, details| {
-                this.child(if has_title {
-                    Label::new(details)
-                        .size(LabelSize::Small)
-                        .color(Color::Placeholder)
-                } else {
-                    Label::new(details)
-                })
-            });
-
-        Popover::new()
-            .child(
-                v_flex()
-                    .font_ui(cx)
-                    .min_w(POPUP_CONTENT_WIDTH)
-                    .gap(px(8.))
-                    .child(summary)
-                    .child(
-                        ButtonLike::new("inspection-popup-highlight-level")
-                            .style(ButtonStyle::Transparent)
-                            .hug_content()
-                            .height(px(20.).into())
-                            .aria_label(highlight_link_text(level))
-                            .child(
-                                h_flex()
-                                    .gap(px(4.))
-                                    .child(
-                                        Label::new(highlight_link_text(level))
-                                            .color(Color::Custom(ui::link_color(cx))),
-                                    )
-                                    .child(
-                                        Icon::new(IconName::ChevronDown)
-                                            .size(IconSize::XSmall)
-                                            .color(Color::Custom(ui::link_color(cx))),
-                                    ),
-                            )
-                            .on_click(cx.listener(|popup, _, _, cx| popup.toggle_levels(cx))),
-                    )
-                    .when(self.levels_expanded, |this| {
-                        this.child(self.render_level_choices(level, cx))
-                    }),
-            )
-            .into_any_element()
-    }
 }
 
 fn status_count_font_size(cx: &App) -> Pixels {
@@ -390,16 +226,13 @@ fn render_status_content(
             }))
             .into_any_element(),
         StatusContent::Working => div()
+            .debug_selector(|| "inspection-widget-working".into())
             .flex_none()
             .size(px(16.))
             .flex()
             .items_center()
             .justify_center()
-            .child(
-                Spinner::new("inspection-widget-working")
-                    .color(Color::Muted)
-                    .size(exact_icon_size(px(14.), rem_size)),
-            )
+            .child(ActivityIndicator::new(ActivityIndicatorKind::Running).size(IconSize::Small))
             .into_any_element(),
     }
 }
@@ -527,6 +360,7 @@ fn render_inspection_widget(
                 .child(
                     div()
                         .id("inspection-status-area")
+                        .debug_selector(|| "inspection-status-area".into())
                         .block_mouse_except_scroll()
                         .on_hover({
                             let popup = popup.clone();
@@ -539,7 +373,7 @@ fn render_inspection_widget(
                 ),
         )
         .when(popup.read(cx).visible(), |this| {
-            this.child(
+            this.child(deferred(
                 anchored()
                     .anchor(Anchor::TopRight)
                     .position(popup_anchor)
@@ -547,6 +381,8 @@ fn render_inspection_widget(
                     .child(
                         div()
                             .id("inspection-popup-area")
+                            .debug_selector(|| "inspection-popup-area".into())
+                            .occlude()
                             .pt(px(4.))
                             .on_hover({
                                 let popup = popup.clone();
@@ -558,7 +394,7 @@ fn render_inspection_widget(
                             })
                             .child(popup.clone()),
                     ),
-            )
+            ))
         })
         .into_any_element()
 }
@@ -586,11 +422,14 @@ impl EditorElement {
         let project = editor.project()?;
         let buffer = editor.buffer().read(cx).as_singleton()?;
         buffer.read(cx).project_path(cx)?;
+        let buffer_id = buffer.read(cx).remote_id();
+        let lsp_store = project.read(cx).lsp_store();
+        let lsp_store = lsp_store.read(cx);
+        let buffer_servers = lsp_store.language_server_ids_for_opened_buffer(buffer_id);
         let working = project
             .read(cx)
             .language_servers_running_disk_based_diagnostics(cx)
-            .next()
-            .is_some();
+            .any(|server_id| buffer_servers.is_some_and(|servers| servers.contains(&server_id)));
         let model = inspection_widget_model(
             editor.highlight_level(),
             editor.diagnostic_counts(cx),
@@ -664,7 +503,7 @@ mod tests {
         editor_tests::init_test,
         test::editor_test_context::EditorTestContext,
     };
-    use gpui::{TestAppContext, UpdateGlobal as _};
+    use gpui::{Context, Render, TestAppContext, UpdateGlobal as _};
     use indoc::indoc;
     use language::DiagnosticSourceKind;
     use lsp::LanguageServerId;
@@ -768,6 +607,33 @@ mod tests {
             "errors, warnings and weak warnings are shown in IntelliJ order, each tinted with its severity colour"
         );
         assert!(model.shows_navigation);
+    }
+
+    #[gpui::test]
+    fn inspection_widget_keeps_counts_while_a_language_server_works(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let (with_counts, error, clean) = cx.update(|cx| {
+            (
+                inspection_widget_model(HighlightLevel::AllProblems, counts(2, 0, 0), true, cx),
+                Color::Custom(ui::danger_color(cx)),
+                inspection_widget_model(HighlightLevel::AllProblems, counts(0, 0, 0), true, cx),
+            )
+        });
+        assert_eq!(
+            with_counts.status,
+            StatusContent::Severities(SmallVec::from_vec(vec![severity(
+                IconName::InspectionsErrorEmpty,
+                error,
+                2
+            )])),
+            "known problems stay visible while checks run"
+        );
+        assert!(with_counts.shows_navigation);
+        assert_eq!(
+            clean.status,
+            StatusContent::Working,
+            "without problems the widget shows that checks run"
+        );
     }
 
     #[gpui::test]
@@ -1124,6 +990,72 @@ mod tests {
             "a second group adds the 8 px group gap, the 16 px icon and the 4 px gap, got {}",
             two_groups - one_group - count_width
         );
+    }
+
+    struct WorkingProbe;
+
+    impl Render for WorkingProbe {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            render_status_content(
+                &StatusContent::Working,
+                status_count_font_size(cx),
+                window.rem_size(),
+                cx,
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn working_indicator_does_not_redraw_its_view(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc, time::Duration};
+
+        init_test(cx, |_| {});
+        let (probe, cx) = cx.add_window_view(|_, _| WorkingProbe);
+        let draws = Rc::new(Cell::new(0));
+        let _subscription = cx.update(|_, cx| {
+            let draws = draws.clone();
+            cx.observe(&probe, move |_, _| draws.set(draws.get() + 1))
+        });
+        for _ in 0..8 {
+            cx.background_executor
+                .advance_clock(Duration::from_millis(25));
+            cx.run_until_parked();
+        }
+        assert_eq!(draws.get(), 0);
+    }
+
+    #[gpui::test]
+    async fn inspection_widget_popup_takes_the_press_away_from_the_text(cx: &mut TestAppContext) {
+        let mut cx = editor_with_every_severity(cx).await;
+        cx.cx.simulate_resize(gpui::size(px(320.), px(180.)));
+        cx.cx.run_until_parked();
+        let status = cx
+            .debug_bounds("inspection-status-area")
+            .expect("the status area is painted");
+        cx.simulate_mouse_move(status.center(), None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let popup = cx
+            .debug_bounds("inspection-popup-area")
+            .expect("the popup opens under the mouse");
+        cx.assert_editor_state(indoc! {"
+            ˇone
+            two
+            three
+            four
+            five
+        "});
+        cx.simulate_click(
+            gpui::point(popup.left() + px(16.), popup.top() + px(16.)),
+            gpui::Modifiers::none(),
+        );
+        cx.run_until_parked();
+        cx.assert_editor_state(indoc! {"
+            ˇone
+            two
+            three
+            four
+            five
+        "});
     }
 
     #[gpui::test]

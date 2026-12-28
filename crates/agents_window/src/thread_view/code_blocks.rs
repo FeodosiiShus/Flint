@@ -238,6 +238,9 @@ fn paired_rows(lines: &[DiffLine], numbers: &[Option<usize>], side: DiffSide) ->
             }
         }
     }
+    for (index, row) in rows.iter_mut().enumerate() {
+        row.gap_index = index;
+    }
     rows
 }
 
@@ -298,8 +301,7 @@ impl PreparedDiff {
         let mut gaps = 0u32;
         prefix_gaps.push(0);
         let mut longest_line = 0usize;
-        for (index, row) in rows.iter_mut().enumerate() {
-            row.gap_index = index;
+        for row in rows.iter_mut() {
             if row.skipped > 0 {
                 gaps += 1;
             }
@@ -685,6 +687,7 @@ pub(super) fn render_output(
     id: impl Into<SharedString>,
     output: &PreparedOutput,
     running: bool,
+    scroll: bool,
     cx: &App,
 ) -> AnyElement {
     let id = id.into();
@@ -696,18 +699,33 @@ pub(super) fn render_output(
         .into_any_element();
     copyable(
         id,
-        output_panel(cx)
-            .debug_selector(|| "thread-output".into())
-            .child(OutputScrollArea {
-                id: scroll_id,
-                version,
-                running,
-                content,
-            }),
+        scrolled_panel(scroll_id, version, running, content, scroll, cx)
+            .debug_selector(|| "thread-output".into()),
         move |_| full.to_string(),
         cx,
     )
     .into_any_element()
+}
+
+fn scrolled_panel(
+    id: SharedString,
+    version: usize,
+    running: bool,
+    content: AnyElement,
+    scroll: bool,
+    cx: &App,
+) -> Div {
+    let panel = output_panel(cx);
+    if scroll {
+        panel.child(OutputScrollArea {
+            id,
+            version,
+            running,
+            content,
+        })
+    } else {
+        panel.child(content)
+    }
 }
 
 /// A command and what it printed, as a terminal shows them.
@@ -718,6 +736,7 @@ pub(super) fn render_command(
     show_command: bool,
     output: Option<&PreparedOutput>,
     running: bool,
+    scroll: bool,
     cx: &App,
 ) -> AnyElement {
     let id = id.into();
@@ -749,14 +768,8 @@ pub(super) fn render_command(
         .into_any_element();
     copyable(
         id,
-        output_panel(cx)
-            .debug_selector(|| selector.into())
-            .child(OutputScrollArea {
-                id: scroll_id,
-                version,
-                running,
-                content,
-            }),
+        scrolled_panel(scroll_id, version, running, content, scroll, cx)
+            .debug_selector(|| selector.into()),
         move |_| copied.to_string(),
         cx,
     )

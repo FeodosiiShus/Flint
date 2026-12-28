@@ -106,9 +106,17 @@ async fn select_all_matches_is_disabled_without_a_match(cx: &mut TestAppContext)
         .expect("Select All Matches is drawn");
     cx.simulate_click(select_all.center(), Modifiers::none());
     cx.run_until_parked();
-    assert!(
-        cx.read(|cx| search_bar.read(cx).query_editor_focused()),
-        "with matches the button is enabled and takes the query focus"
+    let selection_count = cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            editor
+                .selections
+                .display_ranges(&editor.display_snapshot(cx))
+                .len()
+        })
+    });
+    assert_eq!(
+        selection_count, 2,
+        "with matches the button is enabled and selects every match"
     );
 }
 

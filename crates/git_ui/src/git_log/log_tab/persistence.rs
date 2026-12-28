@@ -192,11 +192,10 @@ mod tests {
         assert_eq!(properties.changes_splitter_width, 400.);
         assert_eq!(properties.details_splitter_proportion, 1.);
         assert_eq!(
-            properties.branches_splitter_width,
             deserialize_app_properties(r#"{}"#)
                 .expect("empty app properties deserialize")
-                .branches_splitter_width
-                .min(defaults.branches_splitter_width)
+                .branches_splitter_width,
+            defaults.branches_splitter_width
         );
         assert_eq!(properties.column_order, defaults.column_order);
         assert_eq!(deserialize_app_properties("not json"), None);

@@ -212,7 +212,7 @@ impl Render for BufferSearchBar {
                 if let Some(match_ix) = self.active_match_index {
                     Some(format!("{}/{}", match_ix + 1, matches_count))
                 } else {
-                    color_override = Some(Color::Error);
+                    color_override = Some(Color::Custom(ui::danger_color(cx)));
                     None
                 }
             })
@@ -322,9 +322,10 @@ impl Render for BufferSearchBar {
         let (row_replace_button, group_buttons) =
             layout::split_buttons(narrow_layout, replace_button, action_buttons);
 
+        let has_group_buttons = !group_buttons.is_empty();
         let matches_column = h_flex()
             .gap(px(8.))
-            .when(!group_buttons.is_empty(), |this| {
+            .when(has_group_buttons, |this| {
                 this.child(h_flex().gap(px(2.)).children(group_buttons))
             })
             .when(!find_in_results, |this| {
@@ -375,6 +376,8 @@ impl Render for BufferSearchBar {
         );
         let (search_line, matches_row) = layout::search_rows(
             narrow_layout,
+            find_in_results,
+            !find_in_results || has_group_buttons,
             collapse_expand_button,
             query_field,
             matches_column,
@@ -433,7 +436,11 @@ impl Render for BufferSearchBar {
 
         let query_error_line = layout::query_error_line(
             self.query_error.as_ref(),
-            if has_collapse_button { px(38.) } else { px(8.) },
+            if has_collapse_button || find_in_results {
+                px(38.)
+            } else {
+                px(8.)
+            },
             cx.entity_id(),
             cx,
         );
@@ -760,6 +767,7 @@ impl BufferSearchBar {
                 .text_style(ui_input::FieldTextStyle {
                     code_font: true,
                     font_size: None,
+                    syntax: true,
                 })
         });
         let replacement_editor = input_field_editor(replacement_input.read(cx));
@@ -1607,6 +1615,7 @@ impl BufferSearchBar {
                             Err(e) => {
                                 self.query_error = Some(e.to_string());
                                 self.clear_active_searchable_item_matches(window, cx);
+                                done_tx.send(()).ok();
                                 cx.notify();
                                 return done_rx;
                             }
@@ -1626,6 +1635,7 @@ impl BufferSearchBar {
                             Err(e) => {
                                 self.query_error = Some(e.to_string());
                                 self.clear_active_searchable_item_matches(window, cx);
+                                done_tx.send(()).ok();
                                 cx.notify();
                                 return done_rx;
                             }

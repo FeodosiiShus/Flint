@@ -27,6 +27,7 @@ impl Timeline {
         }
         if let Some(markdown) = self.searchable_markdown(row, cx) {
             markdown.update(cx, |markdown, cx| {
+                markdown.expand_code_block_at(source_index, cx);
                 markdown.request_scroll_to_source_index_at_top(source_index, cx)
             });
         }

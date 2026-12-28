@@ -4063,7 +4063,7 @@ pub(crate) mod window {
                     }
                 };
                 assert!(
-                    nearly_equal(inspector.right(), width - metrics.column_gap),
+                    nearly_equal(inspector.right(), width - metrics.gap),
                     "{case}: {inspector:?}"
                 );
                 for island in islands {
@@ -7632,7 +7632,7 @@ pub(crate) mod shell {
             None,
             "the open menu is not covered by the tooltip of its button"
         );
-        window.click("MENU_ITEM-/code/web");
+        window.click("MENU_ITEM-web");
         assert_eq!(folder(&window), Some(PathBuf::from("/code/web")));
 
         window.click("agent-folder");
@@ -7660,7 +7660,7 @@ pub(crate) mod shell {
         window.expect_bounds("start-session-error");
 
         window.click("agent-folder");
-        window.click("MENU_ITEM-/code/app");
+        window.click("MENU_ITEM-app");
         assert_eq!(window.bounds("start-session-error"), None);
         assert_eq!(window.active(), None, "Start is pressed again to start");
     }
@@ -7782,13 +7782,11 @@ pub(crate) mod shell {
             .map(|(label, _)| label.as_str().to_string())
             .collect::<Vec<_>>();
         assert!(
-            labels
-                .iter()
-                .any(|label| label.contains("/code/trees/topic")),
+            labels.iter().any(|label| label == "MENU_ITEM-topic"),
             "the other worktree is listed: {labels:?}"
         );
         assert!(
-            !labels.iter().any(|label| label.contains("/code/app")),
+            !labels.iter().any(|label| label == "MENU_ITEM-main"),
             "the folder itself is not listed as an existing worktree: {labels:?}"
         );
     }

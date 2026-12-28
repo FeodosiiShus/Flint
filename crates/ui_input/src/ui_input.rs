@@ -21,10 +21,21 @@ use gpui::{FocusHandle, Hsla, Pixels, Subscription};
 pub use input_field::*;
 use ui::{AnyElement, App, Window};
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct FieldTextStyle {
     pub code_font: bool,
     pub font_size: Option<Pixels>,
+    pub syntax: bool,
+}
+
+impl Default for FieldTextStyle {
+    fn default() -> Self {
+        Self {
+            code_font: false,
+            font_size: None,
+            syntax: true,
+        }
+    }
 }
 
 pub trait ErasedEditor: 'static {

@@ -78,6 +78,7 @@ impl Delegate {
                     ListItem::new(ix)
                         .rounded()
                         .horizontal_padding(px(8.), px(8.))
+                        .selectable(is_collapsed)
                         .toggle_state(selected)
                         .start_slot(
                             h_flex()

@@ -3,8 +3,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Element, ElementId, GlobalElementId, Hitbox, IntoElement, Pixels, Point, Render,
-    SharedString, TestAppContext, VisualTestContext, Window, point, px,
+    App, Bounds, Element, ElementId, GlobalElementId, Hitbox, IntoElement, Modifiers, Pixels,
+    Point, Render, SharedString, TestAppContext, VisualTestContext, Window, point, px, size,
 };
 
 use super::*;
@@ -121,7 +121,7 @@ fn reading_style() -> MarkdownStyle {
                 header_fill: color,
                 header_text_color: None,
                 corner_radius: px(8.),
-                max_cell_width: None,
+                max_cell_width: Some(px(120.)),
             },
             block_quote: ReadingBlockQuote {
                 quote_fill: color,
@@ -173,6 +173,142 @@ fn render_with_padding<'a>(
         .take()
         .expect("markdown should be rendered");
     (markdown, rendered_text, window_cx)
+}
+
+fn render_in_window<'a>(
+    source: &str,
+    style: MarkdownStyle,
+    width: Pixels,
+    cx: &'a mut TestAppContext,
+) -> (
+    Entity<Markdown>,
+    Rc<RefCell<Option<RenderedText>>>,
+    &'a mut VisualTestContext,
+) {
+    ensure_theme_initialized(cx);
+    let markdown = cx.new(|cx| Markdown::new(source.to_string().into(), None, None, cx));
+    cx.run_until_parked();
+    let rendered = Rc::new(RefCell::new(None));
+    let (_, cx) = cx.add_window_view({
+        let rendered = rendered.clone();
+        let markdown = markdown.clone();
+        move |_, _| ReadingTestView {
+            markdown,
+            style,
+            padding: "".into(),
+            rendered,
+        }
+    });
+    cx.simulate_resize(size(width, px(600.)));
+    cx.run_until_parked();
+    (markdown, rendered, cx)
+}
+
+fn rendered_text_string(rendered: &Rc<RefCell<Option<RenderedText>>>) -> String {
+    rendered
+        .borrow()
+        .as_ref()
+        .expect("markdown should be rendered")
+        .lines
+        .iter()
+        .map(|line| line.layout.text())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[gpui::test]
+fn reading_table_spans_the_page_and_wraps_long_cells_at_120_px(cx: &mut TestAppContext) {
+    let short_source = "| first column | b | c | d | e | f | g | h |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |\n";
+    {
+        let (_, _, cx) = render_in_window(short_source, reading_style(), px(720.), cx);
+        let table = cx
+            .debug_bounds("markdown_table")
+            .expect("the table is rendered");
+        assert_eq!(
+            table.size.width,
+            px(720.),
+            "eight short columns fill the page"
+        );
+        let first = cx
+            .debug_bounds("markdown_table_header_cell_0")
+            .expect("the first header cell is rendered");
+        let last = cx
+            .debug_bounds("markdown_table_header_cell_7")
+            .expect("the last header cell is rendered");
+        let last_row_cell = cx
+            .debug_bounds("markdown_table_cell_0_7")
+            .expect("the last row cell is rendered");
+        assert_eq!(last.right(), table.right(), "the head reaches the outline");
+        assert_eq!(
+            last_row_cell.right(),
+            table.right(),
+            "the row line reaches the outline"
+        );
+        assert!(
+            first.size.width > last.size.width,
+            "columns keep the widths of their contents"
+        );
+    }
+
+    let long_source = format!(
+        "| a | b | c |\n| --- | --- | --- |\n| {} | {} | {} |\n",
+        "long word ".repeat(40),
+        "long word ".repeat(40),
+        "long word ".repeat(40)
+    );
+    let (_, _, cx) = render_in_window(&long_source, reading_style(), px(300.), cx);
+    let table = cx
+        .debug_bounds("markdown_table")
+        .expect("the table is rendered");
+    assert!(
+        table.size.width > px(300.),
+        "long cells push the table past the pane"
+    );
+    let content = cx
+        .debug_bounds("markdown_table_content_0_0")
+        .expect("the cell content is rendered");
+    assert!(
+        content.size.width <= px(120.),
+        "long cell text wraps at 120 px"
+    );
+}
+
+#[gpui::test]
+fn folded_code_block_in_a_list_hides_lines_past_the_visible_count(cx: &mut TestAppContext) {
+    let code = (0..12)
+        .map(|index| format!("   let line_{index} = {index};"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let source = format!("1. Run this:\n   ```rust\n{code}\n   ```\n");
+    let style = MarkdownStyle {
+        code_block_fold: Some(CodeBlockFold {
+            fold_above_lines: 5,
+            visible_lines: 3,
+        }),
+        ..MarkdownStyle::default()
+    };
+    let (_, rendered, cx) = render_in_window(&source, style, px(600.), cx);
+    let folds = cx.debug_bounds_with_prefix("markdown-code-block-fold-");
+    assert_eq!(folds.len(), 1, "the code block shows its fold row");
+    let text = rendered_text_string(&rendered);
+    assert!(text.contains("let line_0"), "the first line is visible");
+    assert!(text.contains("let line_2"), "the third line is visible");
+    assert!(
+        !text.contains("let line_3"),
+        "lines past the visible lines are hidden"
+    );
+    assert!(
+        !text.contains("let line_11"),
+        "the last line is hidden while folded"
+    );
+
+    cx.simulate_click(folds[0].1.center(), Modifiers::default());
+    cx.run_until_parked();
+    let text = rendered_text_string(&rendered);
+    assert!(
+        text.contains("let line_11"),
+        "opening the fold shows the remaining lines"
+    );
 }
 
 fn padding_point(line: &RenderedLine, range: &Range<usize>) -> Point<Pixels> {

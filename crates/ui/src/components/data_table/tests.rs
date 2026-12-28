@@ -361,7 +361,6 @@ mod drag_with_hidden_columns {
             None,
             1,
             0.8,
-            0.0,
         );
 
         let result = result.as_slice();
@@ -393,7 +392,6 @@ mod drag_with_hidden_columns {
             Some(&hidden_mask),
             1,
             0.7,
-            0.0,
         );
 
         let rendered = redistributed(result.as_slice(), &hidden);
@@ -421,7 +419,6 @@ mod drag_with_hidden_columns {
             Some(&hidden_mask),
             0,
             0.7,
-            0.0,
         );
 
         let result = result.as_slice();

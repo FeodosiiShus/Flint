@@ -1080,8 +1080,8 @@ async fn the_window_has_the_sizes_of_the_design(cx: &mut TestAppContext) {
     draw(cx);
     assert_eq!(
         entries(&picker, cx).len(),
-        2,
-        "a query that matches one section has no header"
+        3,
+        "a query that matches one section has two files and the text finder row, with no header"
     );
 
     let surface = bounds(cx, "picker_shell_surface");
@@ -1286,7 +1286,7 @@ async fn test_text_results_show_where_same_named_files_are(cx: &mut TestAppConte
 
 fn add_active_editor(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<Editor> {
     let editor = cx.new_window_entity(|window, cx| {
-        let mut editor = Editor::single_line(window, cx);
+        let mut editor = Editor::multi_line(window, cx);
         editor.set_text("abc", window, cx);
         editor
     });

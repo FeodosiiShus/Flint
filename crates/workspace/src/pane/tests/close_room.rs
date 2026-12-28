@@ -78,6 +78,16 @@ fn move_away(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+fn settle_tab_widths(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+    }
+}
+
 /// The cross of the last drawn tab, which is the one [`CLOSE_BUTTON-close tab`] names.
 fn cross(cx: &mut VisualTestContext) -> Bounds<Pixels> {
     drawn(cx, "CLOSE_BUTTON-close tab".to_string())
@@ -204,6 +214,74 @@ async fn the_dot_and_the_cross_share_one_place(cx: &mut TestAppContext) {
     assert_eq!(
         close.center().x - open.left(),
         dot.center().x - unsaved.left()
+    );
+}
+
+#[gpui::test]
+async fn clicking_a_short_file_tab_keeps_its_width(cx: &mut TestAppContext) {
+    let (pane, cx) = open_pane(cx).await;
+    add_named_item(&pane, "same.rs", true, cx);
+    add_named_item(&pane, "other.rs", false, cx);
+    pane.update_in(cx, |pane, window, cx| {
+        pane.activate_item(1, false, false, window, cx)
+    });
+    settle_tab_widths(cx);
+    move_away(cx);
+
+    let rest = drawn(cx, "TAB-0".to_string());
+    assert!(
+        rest.size.width < px(120.),
+        "a short file tab keeps its natural width: {rest:?}"
+    );
+    cx.simulate_mouse_move(rest.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        drawn(cx, "TAB-0".to_string()),
+        rest,
+        "hovering moves nothing"
+    );
+
+    cx.simulate_click(rest.center(), Modifiers::none());
+    settle_tab_widths(cx);
+    move_away(cx);
+    assert_eq!(
+        drawn(cx, "TAB-0".to_string()).size.width,
+        rest.size.width,
+        "clicking the unsaved tab keeps its width"
+    );
+    assert_eq!(pane.read_with(cx, |pane, _| pane.active_item_index()), 0);
+}
+
+#[gpui::test]
+async fn forty_file_tabs_shrink_to_the_floor_but_a_short_one_keeps_its_width(
+    cx: &mut TestAppContext,
+) {
+    let (pane, cx) = open_pane(cx).await;
+    add_named_item(&pane, "a.rs", false, cx);
+    for index in 0..40 {
+        add_named_item(
+            &pane,
+            &format!("a_very_long_file_name_that_needs_all_of_its_tabs_{index}.rs"),
+            false,
+            cx,
+        );
+    }
+    pane.update_in(cx, |pane, window, cx| {
+        pane.activate_item(1, false, false, window, cx)
+    });
+    settle_tab_widths(cx);
+    move_away(cx);
+
+    let short = drawn(cx, "TAB-0".to_string());
+    assert!(
+        short.size.width < px(120.),
+        "a short tab is not widened to the shrunk floor: {short:?}"
+    );
+    let long = drawn(cx, "TAB-2".to_string());
+    assert_eq!(
+        long.size.width,
+        px(120.),
+        "a long tab gives way down to 120 px, no further: {long:?}"
     );
 }
 

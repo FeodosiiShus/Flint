@@ -24,6 +24,7 @@ use super::{
         AllowAlways, AllowOnce, AnswerWeight, RejectOnce, answer_button, answer_row,
         question_header, wants_to,
     },
+    scroll_wheel,
 };
 use crate::{
     design,
@@ -42,6 +43,7 @@ const DENY_OPTION: &str = "Deny";
 
 mod approval;
 pub(crate) mod attachments;
+mod error;
 mod options;
 
 pub(in crate::thread_view) use approval::Approval;
@@ -100,16 +102,11 @@ pub(super) fn request_header(
 }
 
 fn scrolls_inside(element: Stateful<Div>, scroll: &ScrollHandle) -> Stateful<Div> {
-    let handle = scroll.clone();
     element
         .max_h(MAX_INSET_HEIGHT)
         .overflow_y_scroll()
         .track_scroll(scroll)
-        .on_scroll_wheel(move |_, _, cx| {
-            if handle.max_offset().y > px(0.) {
-                cx.stop_propagation();
-            }
-        })
+        .on_scroll_wheel(scroll_wheel::stop_at_end(scroll.clone()))
 }
 
 pub(super) fn request_inset(
@@ -139,6 +136,11 @@ pub(super) fn request_actions() -> Div {
         .gap(px(8.))
 }
 
+struct OptionFocus {
+    handle: FocusHandle,
+    value: String,
+}
+
 pub struct ElicitationCard {
     thread: WeakEntity<AgentThread>,
     elicitation: Elicitation,
@@ -152,6 +154,7 @@ pub struct ElicitationCard {
     other_editors: Vec<Option<Entity<Editor>>>,
     /// The field for the typed answer of each choice that takes one.
     other_fields: Vec<Option<Entity<InputField>>>,
+    option_focuses: Vec<Vec<OptionFocus>>,
     pub(super) error: Option<SharedString>,
     error_field: Option<usize>,
     attached: attachments::Attached,
@@ -220,6 +223,35 @@ impl ElicitationCard {
                 ElicitationSubject::Question(AgentThread::asked_markdown(question, &thread, cx))
             }
         };
+        let shows_options =
+            elicitation.tool_approval().is_none() && elicitation.single_confirmation().is_none();
+        let option_focuses = elicitation
+            .fields()
+            .iter()
+            .map(|field| {
+                if !shows_options {
+                    return Vec::new();
+                }
+                match &field.input {
+                    FieldInput::Choice { options, .. }
+                    | FieldInput::MultiChoice { options, .. } => options
+                        .iter()
+                        .map(|option| OptionFocus {
+                            handle: cx.focus_handle(),
+                            value: option.value.clone(),
+                        })
+                        .collect(),
+                    FieldInput::Boolean { .. } => ["true", "false"]
+                        .into_iter()
+                        .map(|value| OptionFocus {
+                            handle: cx.focus_handle(),
+                            value: value.to_string(),
+                        })
+                        .collect(),
+                    FieldInput::Text { .. } | FieldInput::Number { .. } => Vec::new(),
+                }
+            })
+            .collect();
         let mut subscriptions = Vec::new();
         for field_index in 0..text_editors.len() {
             if let Some(editor) = text_editors.get(field_index).cloned().flatten() {
@@ -271,6 +303,7 @@ impl ElicitationCard {
             text_fields,
             other_editors,
             other_fields,
+            option_focuses,
             error: None,
             error_field: None,
             attached,
@@ -285,33 +318,56 @@ impl ElicitationCard {
         &self.elicitation.request_id
     }
 
-    /// The fields text can be typed in, from top to bottom.
-    fn editors(&self) -> Vec<Entity<Editor>> {
-        self.text_editors
-            .iter()
-            .zip(&self.other_editors)
-            .flat_map(|(text, other)| text.iter().chain(other))
-            .cloned()
-            .collect()
+    fn option_focus(&self, field_index: usize, option_index: usize) -> Option<&FocusHandle> {
+        self.option_focuses
+            .get(field_index)
+            .and_then(|options| options.get(option_index))
+            .map(|option| &option.handle)
     }
 
-    /// Moves to the next or previous field text can be typed in, around the ends.
+    fn focused_option(&self, window: &Window) -> Option<(usize, String)> {
+        self.option_focuses
+            .iter()
+            .enumerate()
+            .find_map(|(field_index, options)| {
+                options
+                    .iter()
+                    .find(|option| option.handle.is_focused(window))
+                    .map(|option| (field_index, option.value.clone()))
+            })
+    }
+
+    fn focus_targets(&self, cx: &App) -> Vec<FocusHandle> {
+        let mut targets = Vec::new();
+        for field_index in 0..self.elicitation.fields().len() {
+            if let Some(options) = self.option_focuses.get(field_index) {
+                targets.extend(options.iter().map(|option| option.handle.clone()));
+            }
+            if let Some(editor) = self.text_editors.get(field_index).and_then(Option::as_ref) {
+                targets.push(editor.focus_handle(cx));
+            }
+            if let Some(editor) = self.other_editors.get(field_index).and_then(Option::as_ref) {
+                targets.push(editor.focus_handle(cx));
+            }
+        }
+        targets
+    }
+
+    /// Moves to the next or previous option or field, around the ends.
     fn move_focus(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let editors = self.editors();
-        let Some(last) = editors.len().checked_sub(1) else {
+        let targets = self.focus_targets(cx);
+        let Some(last) = targets.len().checked_sub(1) else {
             return;
         };
-        let focused = editors
-            .iter()
-            .position(|editor| editor.focus_handle(cx).is_focused(window));
+        let focused = targets.iter().position(|handle| handle.is_focused(window));
         let next = match (focused, forward) {
             (Some(index), true) if index < last => index + 1,
             (Some(_) | None, true) => 0,
             (Some(index), false) if index > 0 => index - 1,
             (Some(_) | None, false) => last,
         };
-        if let Some(editor) = editors.get(next) {
-            window.focus(&editor.focus_handle(cx), cx);
+        if let Some(handle) = targets.get(next) {
+            window.focus(handle, cx);
         }
     }
 
@@ -374,15 +430,24 @@ impl ElicitationCard {
 
     fn go_to_field(&mut self, field_index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.current_field = field_index;
-        let editor = self
-            .text_editors
+        let handle = self
+            .option_focuses
             .get(field_index)
-            .and_then(Option::as_ref)
-            .or_else(|| self.other_editors.get(field_index).and_then(Option::as_ref));
-        let handle = editor.map_or_else(
-            || self.focus_handle.clone(),
-            |editor| editor.focus_handle(cx),
-        );
+            .and_then(|options| options.first())
+            .map(|option| option.handle.clone())
+            .or_else(|| {
+                self.text_editors
+                    .get(field_index)
+                    .and_then(Option::as_ref)
+                    .map(|editor| editor.focus_handle(cx))
+            })
+            .or_else(|| {
+                self.other_editors
+                    .get(field_index)
+                    .and_then(Option::as_ref)
+                    .map(|editor| editor.focus_handle(cx))
+            })
+            .unwrap_or_else(|| self.focus_handle.clone());
         window.focus(&handle, cx);
         cx.notify();
     }
@@ -398,10 +463,30 @@ impl ElicitationCard {
     }
 
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        if self.has_submit() {
+        if let Some((field_index, value)) = self.focused_option(window) {
+            self.choose_option(field_index, &value, window, cx);
+        } else if self.has_submit() {
             self.advance_or_submit(window, cx);
         } else {
             cx.propagate();
+        }
+    }
+
+    fn choose_option(
+        &mut self,
+        field_index: usize,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let single_key = self
+            .elicitation
+            .single_pick()
+            .map(|(field, _)| field.key.clone());
+        if let Some(key) = single_key {
+            self.accept_one(&key, Value::String(value.to_string()), cx);
+        } else {
+            self.pick_with_window(field_index, value, window, cx);
         }
     }
 
@@ -529,72 +614,6 @@ impl ElicitationCard {
         } else {
             format!("Submit, {unanswered} unanswered").into()
         }
-    }
-
-    fn submit_disabled(&self, cx: &App) -> bool {
-        if self.attached.is_busy() {
-            return true;
-        }
-        let [field] = self.elicitation.fields() else {
-            return false;
-        };
-        matches!(
-            field.input,
-            FieldInput::Text { .. } | FieldInput::Number { .. }
-        ) && !self.is_field_answered(0, cx)
-    }
-
-    fn field_of_error(&self, message: &str) -> Option<usize> {
-        self.elicitation
-            .fields()
-            .iter()
-            .enumerate()
-            .find_map(|(index, field)| {
-                let is_text_field = matches!(
-                    field.input,
-                    FieldInput::Text { .. } | FieldInput::Number { .. }
-                );
-                if !is_text_field {
-                    return None;
-                }
-                message
-                    .strip_prefix(field.title.as_ref())
-                    .is_some_and(|rest| rest.starts_with(' '))
-                    .then_some(index)
-            })
-    }
-
-    fn clear_field_error(&mut self, cx: &mut Context<Self>) {
-        if let Some(field_index) = self.error_field.take()
-            && let Some(field) = self
-                .text_fields
-                .get(field_index)
-                .and_then(Option::as_ref)
-                .cloned()
-        {
-            field.update(cx, |field, cx| field.set_error(None::<SharedString>, cx));
-        }
-    }
-
-    pub(super) fn clear_error(&mut self, cx: &mut Context<Self>) {
-        self.error = None;
-        self.clear_field_error(cx);
-    }
-
-    pub(super) fn set_error(&mut self, message: SharedString, cx: &mut Context<Self>) {
-        self.clear_field_error(cx);
-        let field = self.field_of_error(&message).and_then(|index| {
-            self.text_fields
-                .get(index)
-                .and_then(Option::as_ref)
-                .cloned()
-                .map(|field| (index, field))
-        });
-        if let Some((field_index, field)) = field {
-            field.update(cx, |field, cx| field.set_error(Some(message.clone()), cx));
-            self.error_field = Some(field_index);
-        }
-        self.error = Some(message);
     }
 
     #[cfg(test)]
@@ -752,6 +771,7 @@ impl ElicitationCard {
                 selected(&option.value),
                 option.title.clone(),
                 option.description.clone(),
+                self.option_focus(field_index, option_index),
                 cx,
             )
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -801,6 +821,7 @@ impl ElicitationCard {
                         answer == Some(picked),
                         title.into(),
                         None,
+                        self.option_focus(field_index, index),
                         cx,
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1059,6 +1080,7 @@ impl ElicitationCard {
                                 false,
                                 option.title.clone(),
                                 option.description.clone(),
+                                self.option_focus(0, index),
                                 cx,
                             )
                             .on_click(cx.listener(

@@ -15,6 +15,16 @@ const TAB_FOCUS_BORDER: Pixels = px(1.);
 /// How far the focus outline of a text tab stands around its text, without taking room.
 const SIDE_TAB_OUTLINE_PADDING: Pixels = px(3.);
 const PILL_TAB_GROUP: &str = "pill-tab";
+type PillTabName = Box<dyn Fn(&mut Window, &mut App) -> AnyElement + 'static>;
+
+enum PillTabChild {
+    Fixed(AnyElement),
+    Name {
+        render: PillTabName,
+        debug_selector: Option<Box<dyn Fn() -> String + 'static>>,
+    },
+}
+
 /// How far a button in the [`TabCloseSlot`] reaches beyond the room it takes, on each side. The
 /// gap to the name and the padding of the tab absorb it, at every icon scale.
 const CLOSE_SLOT_OVERHANG: Pixels = px(3.);
@@ -96,6 +106,8 @@ impl RenderOnce for SideTab {
             .px(padding)
             .mx(-padding)
             .rounded(GLASS_RADIUS_XSMALL)
+            .text_ui(cx)
+            .line_height(px(20.))
             .text_color(color.color(cx))
             .when(!self.selected, |this| {
                 this.hover(move |style| style.text_color(hover_color))
@@ -200,6 +212,14 @@ impl TabCloseSlot {
         (PILL_TAB_PADDING - CLOSE_SLOT_OVERHANG + self.side() + CROSS_CLEARANCE) * 2.
     }
 
+    fn has_content(&self) -> bool {
+        self.content.is_some()
+    }
+
+    fn gives_way(&self) -> Pixels {
+        self.side() - CLOSE_SLOT_OVERHANG * 2. + TAB_CONTENT_GAP
+    }
+
     /// The content over the end of the name, as far from the edge as in a slot with room of its
     /// own.
     fn into_overlay(self) -> Option<Div> {
@@ -241,9 +261,11 @@ pub struct PillTab {
     selected: bool,
     tint: Option<Hsla>,
     shrinkable: bool,
+    fill: bool,
+    min_shrunk_width: Option<Pixels>,
     end_slot: Option<AnyElement>,
     close_slot: Option<TabCloseSlot>,
-    children: SmallVec<[AnyElement; 1]>,
+    children: SmallVec<[PillTabChild; 1]>,
 }
 
 impl PillTab {
@@ -253,6 +275,8 @@ impl PillTab {
             selected: false,
             tint: None,
             shrinkable: false,
+            fill: false,
+            min_shrunk_width: None,
             end_slot: None,
             close_slot: None,
             children: SmallVec::new(),
@@ -271,6 +295,33 @@ impl PillTab {
         self
     }
 
+    pub fn fill(mut self) -> Self {
+        self.shrinkable = true;
+        self.fill = true;
+        self
+    }
+
+    pub fn min_shrunk_width(mut self, width: Pixels) -> Self {
+        self.shrinkable = true;
+        self.min_shrunk_width = Some(width);
+        self
+    }
+
+    pub fn name(mut self, render: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+        self.children.push(PillTabChild::Name {
+            render: Box::new(render),
+            debug_selector: None,
+        });
+        self
+    }
+
+    pub fn name_debug_selector(mut self, selector: impl Fn() -> String + 'static) -> Self {
+        if let Some(PillTabChild::Name { debug_selector, .. }) = self.children.last_mut() {
+            *debug_selector = Some(Box::new(selector));
+        }
+        self
+    }
+
     pub fn end_slot(mut self, element: impl IntoElement) -> Self {
         self.end_slot = Some(element.into_any_element());
         self
@@ -281,7 +332,7 @@ impl PillTab {
         self
     }
 
-    fn fill(selected: bool, tint: Option<Hsla>, cx: &App) -> Option<Hsla> {
+    fn rest_ground(selected: bool, tint: Option<Hsla>, cx: &App) -> Option<Hsla> {
         let open = selected.then(|| window_fills(cx).open);
         match (tint, open) {
             (Some(tint), Some(open)) => Some(layered(tint, open)),
@@ -326,14 +377,73 @@ impl Toggleable for PillTab {
 
 impl ParentElement for PillTab {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.children.extend(elements)
+        self.children
+            .extend(elements.into_iter().map(PillTabChild::Fixed))
+    }
+}
+
+fn render_pill_tab_child(
+    child: PillTabChild,
+    giving_way: Option<(Pixels, bool)>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    match child {
+        PillTabChild::Fixed(element) => element,
+        PillTabChild::Name {
+            render,
+            debug_selector,
+        } => {
+            let name = render(window, cx);
+            let mut slot = div().relative().flex().items_center().min_w_0();
+            if let Some(selector) = debug_selector {
+                slot = slot.debug_selector(move || selector());
+            }
+            let name_layer = div().flex().items_center().min_w_0().overflow_hidden();
+            let name_layer = if giving_way.is_some() {
+                name_layer.group_hover(PILL_TAB_GROUP, |style| style.invisible())
+            } else {
+                name_layer
+            };
+            slot = slot.child(name_layer.child(name));
+            if let Some((give_way, at_start)) = giving_way {
+                let shortened = render(window, cx);
+                let copy = div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .visible_on_hover(PILL_TAB_GROUP);
+                let copy = if at_start {
+                    copy.left(give_way).right_0()
+                } else {
+                    copy.left_0().right(give_way)
+                };
+                slot = slot.child(copy.child(shortened));
+            }
+            slot.into_any_element()
+        }
     }
 }
 
 impl RenderOnce for PillTab {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let PillTab {
+            base,
+            selected,
+            tint,
+            shrinkable,
+            fill,
+            min_shrunk_width,
+            end_slot,
+            close_slot,
+            children,
+        } = self;
         let focus_color = cx.theme().colors().border_focused;
-        let (slot_under_mouse, slot) = match self.close_slot {
+        let (slot_under_mouse, slot) = match close_slot {
             Some(slot) if slot.only_under_mouse => (Some(slot), None),
             slot => (None, slot),
         };
@@ -341,25 +451,36 @@ impl RenderOnce for PillTab {
             Some(slot) if slot.at_start => (Some(slot.into_element()), None),
             slot => (None, slot.map(TabCloseSlot::into_element)),
         };
-        let rest = Self::fill(self.selected, self.tint, cx);
-        let hovered = if self.selected {
+        let rest = Self::rest_ground(selected, tint, cx);
+        let hovered = if selected {
             rest
         } else {
             let hover = window_fills(cx).hover;
-            Some(self.tint.map_or(hover, |tint| layered(tint, hover)))
+            Some(tint.map_or(hover, |tint| layered(tint, hover)))
         };
-        let min_width = slot_under_mouse
+        let slot_min_width = slot_under_mouse.as_ref().map(TabCloseSlot::min_tab_width);
+        let min_width = match (min_shrunk_width, slot_min_width) {
+            (Some(floor), Some(slot)) => Some(floor.max(slot)),
+            (Some(floor), None) => Some(floor),
+            (None, Some(slot)) => Some(slot),
+            (None, None) => None,
+        };
+        let giving_way = slot_under_mouse
             .as_ref()
-            .filter(|_| !self.shrinkable)
-            .map(TabCloseSlot::min_tab_width);
-        let overlay = slot_under_mouse.and_then(|slot| slot.into_overlay());
+            .filter(|slot| slot.has_content())
+            .map(|slot| (slot.gives_way(), slot.at_start));
+        let overlay = slot_under_mouse.and_then(TabCloseSlot::into_overlay);
+        let content = children
+            .into_iter()
+            .map(|child| render_pill_tab_child(child, giving_way, window, cx))
+            .collect::<SmallVec<[AnyElement; 2]>>();
 
-        self.base
-            .group(PILL_TAB_GROUP)
+        base.group(PILL_TAB_GROUP)
             .flex()
-            .map(|this| match self.shrinkable {
-                true => this.flex_shrink_1().min_w(px(120.)).justify_center(),
-                false => this.flex_none(),
+            .map(|this| match (shrinkable, fill) {
+                (_, true) => this.flex_1().min_w_0().justify_center(),
+                (true, false) => this.flex_initial().min_w_0().justify_center(),
+                (false, false) => this.flex_none(),
             })
             .when_some(min_width, |this, width| this.min_w(width).justify_center())
             .items_center()
@@ -376,10 +497,10 @@ impl RenderOnce for PillTab {
             })
             .focus_visible(move |style| style.shadow(vec![keyboard_focus_ring(focus_color)]))
             .role(Role::Tab)
-            .aria_selected(self.selected)
+            .aria_selected(selected)
             .children(leading_slot)
-            .children(self.children)
-            .children(self.end_slot)
+            .children(content)
+            .children(end_slot)
             .children(trailing_slot)
             .children(overlay)
     }
@@ -475,11 +596,14 @@ mod tests {
                                 )),
                             )
                         })
-                        .child(
+                        .name(move |_, _| {
                             div()
-                                .debug_selector(move || format!("PILL_TAB_NAME-{index}"))
-                                .child(Label::new(name)),
-                        )
+                                .debug_selector(move || format!("PILL_TAB_TEXT-{index}"))
+                                .min_w_0()
+                                .child(Label::new(name).truncate())
+                                .into_any_element()
+                        })
+                        .name_debug_selector(move || format!("PILL_TAB_NAME-{index}"))
                 });
             div()
                 .track_focus(&self.focus_handle)
@@ -488,7 +612,18 @@ mod tests {
                 .flex_col()
                 .items_start()
                 .gap_4()
-                .child(div().flex().gap(SIDE_TAB_GAP).children(side_tabs))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(SIDE_TAB_GAP)
+                        .children(side_tabs)
+                        .child(
+                            div()
+                                .debug_selector(|| "SIDE_TAB_LABEL_REFERENCE".into())
+                                .child(Label::new("Project")),
+                        ),
+                )
                 .child(div().flex().gap(PILL_TAB_GAP).children(pill_tabs))
         }
     }
@@ -561,6 +696,7 @@ mod tests {
         let first = bounds(cx, "PILL_TAB-0");
         let second = bounds(cx, "PILL_TAB-1");
         let name = bounds(cx, "PILL_TAB_NAME-1");
+        let text = bounds(cx, "PILL_TAB_TEXT-1");
         assert_eq!(
             second.right() - name.right(),
             PILL_TAB_PADDING,
@@ -571,6 +707,10 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(bounds(cx, "PILL_TAB-0"), first);
         assert_eq!(bounds(cx, "PILL_TAB-1"), second);
+        assert_eq!(bounds(cx, "PILL_TAB_NAME-1"), name);
+        let shortened = bounds(cx, "PILL_TAB_TEXT-1");
+        assert_eq!(shortened.left(), text.left());
+        assert_eq!(shortened.right(), text.right() - px(18.));
 
         let close = bounds(cx, "PILL_TAB_CLOSE-1");
         assert_eq!(second.right() - close.right(), px(7.));
@@ -620,6 +760,15 @@ mod tests {
                 "{close:?} in {tab:?}, at the start: {at_start}"
             );
         }
+    }
+
+    #[gpui::test]
+    fn side_tabs_use_the_default_ui_label_size(cx: &mut TestAppContext) {
+        let (_, cx) = open_probe(cx);
+
+        let tab = bounds(cx, "SIDE_TAB-0");
+        let reference = bounds(cx, "SIDE_TAB_LABEL_REFERENCE");
+        assert_eq!(tab.size.width, reference.size.width + px(8.));
     }
 
     #[gpui::test]

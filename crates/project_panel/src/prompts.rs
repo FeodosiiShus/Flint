@@ -3,7 +3,23 @@ use crate::ProjectPanel;
 pub(crate) struct RemovalPrompt {
     pub(crate) message: String,
     pub(crate) detail: Option<String>,
+    pub(crate) detail_has_code_block: bool,
     pub(crate) confirmation_label: &'static str,
+}
+
+impl RemovalPrompt {
+    pub(crate) fn shown_detail(&self, cx: &gpui::App) -> Option<String> {
+        let detail = self.detail.as_deref()?;
+        if !self.detail_has_code_block {
+            return Some(detail.to_string());
+        }
+        let (code, after) = detail
+            .split_once("\n\n")
+            .map_or((detail, None), |(code, after)| (code, Some(after)));
+        Some(workspace::prompt_detail::code_block(
+            "text", code, after, cx,
+        ))
+    }
 }
 
 pub(crate) enum RemovalKind {
@@ -15,7 +31,7 @@ impl ProjectPanel {
     /// Builds the confirmation prompt shared by direct removal and undo/redo.
     ///
     /// The `names` slice must contain every path being removed, and this
-    /// function will apply markdown formatting and display truncation. The
+    /// function will apply display truncation. The
     /// `dirty_buffers` parameter should be the number of those paths that have
     /// unsaved changes.
     pub(crate) fn build_removal_prompt<S>(
@@ -54,7 +70,7 @@ impl ProjectPanel {
             } else if omitted_count > 1 {
                 listed_names.push(format!(".. {omitted_count} files not shown"));
             }
-            detail_sections.push(format!("```text\n{}\n```", listed_names.join("\n")));
+            detail_sections.push(listed_names.join("\n"));
         }
         if let Some(sentence) = closing_sentence {
             detail_sections.push(sentence.to_string());
@@ -77,6 +93,7 @@ impl ProjectPanel {
         RemovalPrompt {
             message,
             detail: (!detail_sections.is_empty()).then(|| detail_sections.join("\n\n")),
+            detail_has_code_block: names.len() > 1,
             confirmation_label,
         }
     }

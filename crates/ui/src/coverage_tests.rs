@@ -12,18 +12,16 @@ use crate::utils::{
     replace_control_characters, replace_control_characters_remapping_offsets,
 };
 use crate::{
-    BALLOON_CONTENT_INSETS, BALLOON_MAX_VISIBLE_ACTIONS, BALLOON_METRICS,
-    BALLOON_THREE_LINE_METRICS, BALLOON_TWO_LINE_METRICS, BackgroundImageAlignment,
-    BackgroundImageMode, BalloonLayoutMetrics, ButtonMetrics, ButtonSize, ButtonStyle,
-    CLOSE_BUTTON_HOVER_ALPHA, COMPONENT_CORNER_RADII, CloseButtonSize, Color, ComponentCornerRadii,
-    DialogWidth, ElevationIndex, GLASS_BLUR_RADIUS, GLASS_LINE_HEIGHT, GLASS_RADIUS_LARGE,
-    GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, GLASS_RADIUS_XLARGE, GLASS_RADIUS_XSMALL,
-    GLASS_TEXT_SIZE, HeadlineSize, IconName, IconSize, IslandMetrics, PlatformStyle,
-    PopupRowMetrics, PopupRowStyle, SurfaceKind, SurfaceMaterial, TOOLBAR_ICON_SIDE, TextSize,
-    TintColor, ToggleState, ToolbarWidgetColors, background_image_rects, concentric_radius,
-    exact_icon_size, frame_content_opacity, frame_image_opacity, git_hosting_provider_icon,
-    glass_highlight_for, icon_button_icon_side, icon_button_icon_size, icon_button_side,
-    rems_from_px,
+    BALLOON_CONTENT_INSETS, BALLOON_MAX_VISIBLE_ACTIONS, BALLOON_METRICS, BackgroundImageAlignment,
+    BackgroundImageMode, ButtonMetrics, ButtonSize, ButtonStyle, CLOSE_BUTTON_HOVER_ALPHA,
+    COMPONENT_CORNER_RADII, CloseButtonSize, Color, ComponentCornerRadii, DialogWidth,
+    ElevationIndex, GLASS_BLUR_RADIUS, GLASS_LINE_HEIGHT, GLASS_RADIUS_LARGE, GLASS_RADIUS_MEDIUM,
+    GLASS_RADIUS_SMALL, GLASS_RADIUS_XLARGE, GLASS_RADIUS_XSMALL, GLASS_TEXT_SIZE, HeadlineSize,
+    IconName, IconSize, IslandMetrics, PlatformStyle, PopupRowMetrics, PopupRowStyle, SurfaceKind,
+    SurfaceMaterial, TOOLBAR_ICON_SIDE, TextSize, TintColor, ToggleState, ToolbarWidgetColors,
+    background_image_rects, concentric_radius, exact_icon_size, frame_content_opacity,
+    frame_image_opacity, git_hosting_provider_icon, glass_highlight_for, icon_button_icon_side,
+    icon_button_icon_size, icon_button_side, rems_from_px,
 };
 
 fn hex(hex: u32) -> Hsla {
@@ -1286,8 +1284,8 @@ button_metrics_case!(
     UiDensity::Compact,
     22.,
     22.,
-    Some(px(4.)),
-    Some(px(2.)),
+    Some(px(6.)),
+    Some(px(6.)),
     None
 );
 button_metrics_case!(
@@ -1296,8 +1294,8 @@ button_metrics_case!(
     UiDensity::Default,
     22.,
     22.,
-    Some(px(4.)),
-    Some(px(2.)),
+    Some(px(6.)),
+    Some(px(6.)),
     None
 );
 button_metrics_case!(
@@ -1306,8 +1304,8 @@ button_metrics_case!(
     UiDensity::Comfortable,
     22.,
     22.,
-    Some(px(4.)),
-    Some(px(2.)),
+    Some(px(6.)),
+    Some(px(6.)),
     None
 );
 button_metrics_case!(
@@ -1316,8 +1314,8 @@ button_metrics_case!(
     UiDensity::Compact,
     18.,
     20.,
-    Some(px(4.)),
-    Some(px(2.)),
+    Some(px(6.)),
+    Some(px(6.)),
     None
 );
 button_metrics_case!(
@@ -1326,8 +1324,8 @@ button_metrics_case!(
     UiDensity::Default,
     18.,
     20.,
-    Some(px(4.)),
-    Some(px(2.)),
+    Some(px(6.)),
+    Some(px(6.)),
     None
 );
 button_metrics_case!(
@@ -1336,8 +1334,8 @@ button_metrics_case!(
     UiDensity::Comfortable,
     18.,
     20.,
-    Some(px(4.)),
-    Some(px(2.)),
+    Some(px(6.)),
+    Some(px(6.)),
     None
 );
 button_metrics_case!(
@@ -1347,7 +1345,7 @@ button_metrics_case!(
     24.,
     24.,
     Some(px(14.)),
-    Some(px(4.)),
+    Some(px(6.)),
     Some(px(72.))
 );
 button_metrics_case!(
@@ -1357,7 +1355,7 @@ button_metrics_case!(
     28.,
     28.,
     Some(px(14.)),
-    Some(px(4.)),
+    Some(px(6.)),
     Some(px(72.))
 );
 button_metrics_case!(
@@ -1367,7 +1365,7 @@ button_metrics_case!(
     28.,
     28.,
     Some(px(14.)),
-    Some(px(4.)),
+    Some(px(6.)),
     Some(px(72.))
 );
 button_metrics_case!(
@@ -1658,8 +1656,7 @@ fn dialog_widths_are_fixed_pixels() {
         (DialogWidth::Medium, 540.),
         (DialogWidth::Large, 720.),
     ] {
-        assert_eq!(width.pixels(px(15.)), px(expected));
-        assert_eq!(width.pixels(px(11.)), px(expected));
+        assert_eq!(width.pixels(), px(expected));
     }
 }
 
@@ -1700,37 +1697,6 @@ fn popup_row_metrics_list_picker_and_menu() {
 #[test]
 fn popup_row_style_default_is_list() {
     assert_eq!(PopupRowStyle::default(), PopupRowStyle::List);
-}
-
-#[test]
-fn balloon_layout_metrics_selects_three_line_only_with_all_parts() {
-    assert_eq!(
-        BalloonLayoutMetrics::for_content(true, true, true),
-        BALLOON_THREE_LINE_METRICS
-    );
-    for (title, message, actions) in [
-        (true, true, false),
-        (true, false, true),
-        (false, true, true),
-        (true, false, false),
-        (false, true, false),
-        (false, false, true),
-        (false, false, false),
-    ] {
-        assert_eq!(
-            BalloonLayoutMetrics::for_content(title, message, actions),
-            BALLOON_TWO_LINE_METRICS,
-            "{title} {message} {actions}"
-        );
-    }
-}
-
-#[test]
-fn balloon_actions_top_uses_content_title_or_zero() {
-    let layout = BALLOON_TWO_LINE_METRICS;
-    assert_eq!(layout.actions_top(true, true), layout.content_to_actions);
-    assert_eq!(layout.actions_top(true, false), layout.title_to_actions);
-    assert_eq!(layout.actions_top(false, false), px(0.));
 }
 
 #[test]

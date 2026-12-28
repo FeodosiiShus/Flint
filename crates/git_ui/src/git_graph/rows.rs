@@ -16,6 +16,9 @@ use super::{
     history_path,
 };
 
+#[cfg(test)]
+mod tests;
+
 const ROW_SIDE_INSET: Pixels = px(8.);
 const LABEL_MAX_WIDTH: Pixels = px(150.);
 const COMMIT_DOT_SIZE: Pixels = px(8.);
@@ -48,9 +51,11 @@ impl GitGraph {
         commit_idx: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ref_name = group.name.clone();
+        let ref_name = group_ref_name(group);
+        let debug_name = group.name.clone();
         let chip = self.render_chip(group, cx);
         div()
+            .debug_selector(move || format!("git-graph-ref-chip-{commit_idx}-{debug_name}"))
             .min_w_0()
             .max_w(LABEL_MAX_WIDTH)
             .overflow_hidden()
@@ -61,7 +66,7 @@ impl GitGraph {
                     this.deploy_entry_context_menu(
                         event.position,
                         commit_idx,
-                        Some(ref_name.clone()),
+                        ref_name.clone(),
                         window,
                         cx,
                     );
@@ -152,6 +157,7 @@ impl GitGraph {
                 vec![
                     div()
                         .id(ElementId::NamedInteger("commit-subject".into(), idx as u64))
+                        .debug_selector(|| "GIT_GRAPH_CELL-Description".into())
                         .overflow_hidden()
                         .child(
                             h_flex()
@@ -170,20 +176,28 @@ impl GitGraph {
                                 }),
                         )
                         .into_any_element(),
-                    Label::new(author_name)
-                        .color(Color::Muted)
-                        .truncate()
+                    div()
+                        .debug_selector(|| "GIT_GRAPH_CELL-Author".into())
+                        .child(Label::new(author_name).color(Color::Muted).truncate())
                         .into_any_element(),
-                    Label::new(formatted_time)
-                        .size(LabelSize::Small)
-                        .color(Color::Placeholder)
-                        .truncate()
+                    div()
+                        .debug_selector(|| "GIT_GRAPH_CELL-Date".into())
+                        .child(
+                            Label::new(formatted_time)
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder)
+                                .truncate(),
+                        )
                         .into_any_element(),
-                    Label::new(short_sha)
-                        .size(LabelSize::Small)
-                        .color(Color::Placeholder)
-                        .buffer_font(cx)
-                        .truncate()
+                    div()
+                        .debug_selector(|| "GIT_GRAPH_CELL-Commit".into())
+                        .child(
+                            Label::new(short_sha)
+                                .size(LabelSize::Small)
+                                .color(Color::Placeholder)
+                                .buffer_font(cx)
+                                .truncate(),
+                        )
                         .into_any_element(),
                 ]
             })
@@ -317,6 +331,18 @@ fn render_subject_label(
         .truncate()
         .flex_1()
         .into_any_element()
+}
+
+fn group_ref_name(group: &RefLabelGroup) -> Option<SharedString> {
+    if group.is_detached_head {
+        return None;
+    }
+    group
+        .labels
+        .iter()
+        .find(|label| label.kind != RefLabelKind::Head)
+        .map(|label| label.name.clone())
+        .filter(|name| !name.is_empty())
 }
 
 fn ref_group_is_head(group: &RefLabelGroup, current_branch: Option<&str>) -> bool {

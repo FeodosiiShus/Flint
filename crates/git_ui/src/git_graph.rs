@@ -74,7 +74,7 @@ use workspace::{
 const COMMIT_CIRCLE_RADIUS: Pixels = px(4.0);
 const COMMIT_CIRCLE_STROKE_WIDTH: Pixels = px(1.5);
 const LANE_WIDTH: Pixels = px(12.0);
-const LEFT_PADDING: Pixels = px(16.0);
+const LEFT_PADDING: Pixels = px(8.0);
 const LINE_WIDTH: Pixels = px(1.5);
 const COPIED_STATE_DURATION: Duration = Duration::from_secs(2);
 const TABLE_COLUMN_COUNT: usize = 4;
@@ -625,6 +625,15 @@ fn format_timestamp(timestamp: i64) -> String {
 
 fn accent_colors_count(accents: &AccentColors) -> usize {
     accents.0.len()
+}
+
+fn graph_header_label(text: &'static str, selector: &'static str, truncate: bool) -> AnyElement {
+    let label = Label::new(text).size(LabelSize::Small).color(Color::Muted);
+    let label = if truncate { label.truncate() } else { label };
+    div()
+        .debug_selector(move || selector.into())
+        .child(label)
+        .into_any_element()
 }
 
 fn render_search_case_toggle(git_graph: &WeakEntity<GitGraph>, cx: &mut App) -> AnyElement {
@@ -3631,27 +3640,31 @@ impl Render for GitGraph {
                                     if !is_path_history {
                                         TableRow::from_vec(
                                             vec![
-                                                Label::new("Graph")
-                                                    .size(LabelSize::Small)
-                                                    .color(Color::Muted)
-                                                    .truncate()
-                                                    .into_any_element(),
-                                                Label::new("Description")
-                                                    .size(LabelSize::Small)
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                                Label::new("Author")
-                                                    .size(LabelSize::Small)
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                                Label::new("Date")
-                                                    .size(LabelSize::Small)
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
-                                                Label::new("Commit")
-                                                    .size(LabelSize::Small)
-                                                    .color(Color::Muted)
-                                                    .into_any_element(),
+                                                graph_header_label(
+                                                    "Graph",
+                                                    "GIT_GRAPH_HEADER-Graph",
+                                                    true,
+                                                ),
+                                                graph_header_label(
+                                                    "Description",
+                                                    "GIT_GRAPH_HEADER-Description",
+                                                    false,
+                                                ),
+                                                graph_header_label(
+                                                    "Author",
+                                                    "GIT_GRAPH_HEADER-Author",
+                                                    false,
+                                                ),
+                                                graph_header_label(
+                                                    "Date",
+                                                    "GIT_GRAPH_HEADER-Date",
+                                                    false,
+                                                ),
+                                                graph_header_label(
+                                                    "Commit",
+                                                    "GIT_GRAPH_HEADER-Commit",
+                                                    false,
+                                                ),
                                             ],
                                             5,
                                         )
@@ -3726,6 +3739,7 @@ impl Render for GitGraph {
                             let commits_table = Table::new(4)
                                 .interactable(&self.table_interaction_state)
                                 .hide_row_hover()
+                                .no_row_padding()
                                 .width_config(table_width_config)
                                 .column_filter(table_filter)
                                 .map_row(move |(index, row), _window, _cx| {
@@ -3804,6 +3818,7 @@ impl Render for GitGraph {
                                         div().size_full().pt(ROW_TOP_PADDING).child(
                                             h_flex()
                                                 .size_full()
+                                                .px(px(8.))
                                                 .when(!is_path_history && graph_visible, |this| {
                                                     this.child(
                                                         div()
@@ -3891,6 +3906,9 @@ impl Render for GitGraph {
             .on_action(cx.listener(Self::copy_selected_commit_tag))
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                if history_path(&this.log_source).is_some() {
+                    return;
+                }
                 let focus_handle = this.search_state.input.read(cx).focus_handle(cx);
                 focus_handle.focus(window, cx);
                 this.activate_search_editor_if_focused(window, cx);
@@ -3942,7 +3960,11 @@ impl EventEmitter<ItemEvent> for GitGraph {}
 
 impl Focusable for GitGraph {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.search_state.input.read(cx).focus_handle(cx)
+        if history_path(&self.log_source).is_some() {
+            self.table_interaction_state.read(cx).focus_handle.clone()
+        } else {
+            self.search_state.input.read(cx).focus_handle(cx)
+        }
     }
 }
 
@@ -7638,5 +7660,115 @@ mod tests {
             is_shallow_boundary: false,
         };
         assert_eq!(compute_diff_stats(&diff), (3, 4));
+    }
+
+    struct GitGraphWidthHost {
+        git_graph: Entity<GitGraph>,
+        width: Pixels,
+    }
+
+    impl gpui::Render for GitGraphWidthHost {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            div()
+                .w(self.width)
+                .h(px(600.))
+                .child(self.git_graph.clone().into_any_element())
+        }
+    }
+
+    #[gpui::test]
+    async fn test_git_graph_heading_and_cells_align_at_every_width(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            Path::new("/project"),
+            json!({
+                ".git": {},
+                "file.txt": "content",
+            }),
+        )
+        .await;
+        let commits = generate_random_commit_dag(&mut StdRng::seed_from_u64(7), 10, false);
+        fs.set_graph_commits(Path::new("/project/.git"), commits);
+
+        let project = Project::test(fs.clone(), [Path::new("/project")], cx).await;
+        cx.run_until_parked();
+        let repository = project.read_with(cx, |project, cx| {
+            project
+                .active_repository(cx)
+                .expect("should have a repository")
+        });
+        let (multi_workspace, git_graph) = {
+            let (multi_workspace, window_cx) = cx.add_window_view(|window, cx| {
+                workspace::MultiWorkspace::test_new(project.clone(), window, cx)
+            });
+            let workspace =
+                multi_workspace.read_with(&*window_cx, |multi, _| multi.workspace().downgrade());
+            let git_graph = window_cx.new_window_entity(|window, cx| {
+                GitGraph::new(
+                    repository.read(cx).id,
+                    project.read(cx).git_store().clone(),
+                    workspace,
+                    None,
+                    window,
+                    cx,
+                )
+            });
+            window_cx.run_until_parked();
+            (multi_workspace, git_graph)
+        };
+        let _multi_workspace = multi_workspace;
+
+        let shown_graph = git_graph.clone();
+        let (host, cx) = cx.add_window_view(move |_, _| GitGraphWidthHost {
+            git_graph: shown_graph,
+            width: px(640.),
+        });
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        draw(cx);
+
+        for width in [640., 1000., 1600.] {
+            host.update(cx, |host, cx| {
+                host.width = px(width);
+                cx.notify();
+            });
+            git_graph.update(cx, |_, cx| cx.notify());
+            draw(cx);
+
+            for (heading_selector, cell_selector) in [
+                ("GIT_GRAPH_HEADER-Description", "GIT_GRAPH_CELL-Description"),
+                ("GIT_GRAPH_HEADER-Author", "GIT_GRAPH_CELL-Author"),
+                ("GIT_GRAPH_HEADER-Date", "GIT_GRAPH_CELL-Date"),
+                ("GIT_GRAPH_HEADER-Commit", "GIT_GRAPH_CELL-Commit"),
+            ] {
+                let heading = cx
+                    .debug_bounds(heading_selector)
+                    .expect("the heading is painted");
+                let cell = cx.debug_bounds(cell_selector).expect("the cell is painted");
+                assert!(
+                    (heading.left() - cell.left()).abs() <= px(0.1),
+                    "{cell_selector} at {width}: heading {heading:?}, cell {cell:?}"
+                );
+            }
+
+            let graph_heading = cx
+                .debug_bounds("GIT_GRAPH_HEADER-Graph")
+                .expect("the graph heading is painted");
+            let canvas = git_graph
+                .read_with(&*cx, |graph, _| graph.graph_canvas_bounds.get())
+                .expect("the graph canvas is painted");
+            let lane_left = lane_center_x(canvas, 0.0) - LANE_WIDTH / 2.0;
+            assert!(
+                (graph_heading.left() - lane_left).abs() <= px(0.1),
+                "graph lane at {width}: heading {graph_heading:?}, lane {lane_left:?}"
+            );
+        }
     }
 }

@@ -79,6 +79,8 @@ pub(super) fn query_error_line(
 
 pub(super) fn search_rows(
     narrow_layout: bool,
+    find_in_results: bool,
+    has_matches_content: bool,
     collapse_expand_button: Option<AnyElement>,
     query_field: Div,
     matches_column: Div,
@@ -86,11 +88,13 @@ pub(super) fn search_rows(
     close_button: impl IntoElement,
 ) -> (AnyElement, Option<AnyElement>) {
     let has_collapse_button = collapse_expand_button.is_some();
+    let has_leading_space = has_collapse_button || find_in_results;
     let close_button = close_button.into_any_element();
     if narrow_layout {
         let search_line = h_flex()
             .w_full()
             .gap(px(8.))
+            .when(find_in_results, |this| this.child(alignment_element()))
             .when_some(collapse_expand_button, |this, button| this.child(button))
             .child(query_field)
             .child(
@@ -101,17 +105,20 @@ pub(super) fn search_rows(
                     .child(close_button),
             )
             .into_any_element();
-        let matches_row = h_flex()
-            .w_full()
-            .gap(px(8.))
-            .when(has_collapse_button, |this| this.child(alignment_element()))
-            .child(matches_column)
-            .into_any_element();
-        (search_line, Some(matches_row))
+        let matches_row = (has_collapse_button || has_matches_content).then(|| {
+            h_flex()
+                .w_full()
+                .gap(px(8.))
+                .when(has_leading_space, |this| this.child(alignment_element()))
+                .child(matches_column)
+                .into_any_element()
+        });
+        (search_line, matches_row)
     } else {
         let search_line = h_flex()
             .w_full()
             .gap(px(8.))
+            .when(find_in_results, |this| this.child(alignment_element()))
             .when_some(collapse_expand_button, |this, button| this.child(button))
             .child(query_field)
             .child(matches_column)

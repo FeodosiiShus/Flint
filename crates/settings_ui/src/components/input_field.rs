@@ -99,7 +99,6 @@ impl RenderOnce for SettingsInputField {
             |_, _| self.initial_text.clone(),
         );
 
-        let disabled = self.disabled;
         let editor = window.use_keyed_state((self.id.clone(), "editor"), cx, {
             let initial_text = self.initial_text.clone();
             let placeholder = self.placeholder;
@@ -108,15 +107,6 @@ impl RenderOnce for SettingsInputField {
             move |window, cx| {
                 let mut editor = Editor::single_line(window, cx);
                 let editor_focus_handle = editor.focus_handle(cx);
-                let text_color = if disabled {
-                    cx.theme().colors().text_disabled
-                } else {
-                    strong_text(cx)
-                };
-                editor.set_text_style_refinement(TextStyleRefinement {
-                    color: Some(text_color),
-                    ..Default::default()
-                });
                 if let Some(text) = initial_text {
                     editor.set_text(text, window, cx);
                 }
@@ -181,6 +171,12 @@ impl RenderOnce for SettingsInputField {
         } else {
             strong_text(cx)
         };
+        editor.update(cx, |editor, _| {
+            editor.set_text_style_refinement(TextStyleRefinement {
+                color: Some(text_color),
+                ..Default::default()
+            });
+        });
         let focus_handle = editor.focus_handle(cx);
         let focus_handle = if let Some(tab_index) = self.tab_index {
             focus_handle.tab_index(tab_index).tab_stop(true)

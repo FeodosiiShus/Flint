@@ -459,6 +459,17 @@ impl GitPanel {
                             })
                             .ok();
                     }
+                    GitStoreEvent::RepositoryUpdated(
+                        _,
+                        RepositoryEvent::ScanError(Some(error)),
+                        _,
+                    ) => {
+                        this.workspace
+                            .update(cx, |workspace, cx| {
+                                workspace.show_error(error.clone(), cx);
+                            })
+                            .ok();
+                    }
                     GitStoreEvent::RepositoryUpdated(_, _, _) => {}
                     GitStoreEvent::JobsUpdated
                     | GitStoreEvent::ConflictsUpdated

@@ -113,7 +113,10 @@ impl<D: PickerDelegate> Picker<D> {
 
         let preview_visible =
             self.preview_layout().unwrap_or(preview::Layout::Hidden) != preview::Layout::Hidden;
-        if actions.is_empty() && !preview_visible {
+        if actions.is_empty()
+            && !preview_visible
+            && !self.delegate.shows_footer_when_preview_hidden()
+        {
             return None;
         }
 

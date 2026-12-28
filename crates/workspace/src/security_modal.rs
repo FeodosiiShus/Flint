@@ -558,7 +558,7 @@ fn validate_trust_scope(
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::{any::Any, sync::Mutex, time::Duration};
+    use std::{any::Any, time::Duration};
 
     use fs::FakeFs;
     use gpui::{
@@ -566,6 +566,7 @@ mod tests {
         ScrollWheelEvent, Subscription, TestAppContext, TouchPhase, VisualTestContext, Window, div,
         point, px, size,
     };
+    use parking_lot::Mutex;
     use project::Project;
     use ui_input::{ErasedEditor, ErasedEditorEvent};
 
@@ -589,32 +590,19 @@ mod tests {
 
     impl ErasedEditor for FakeEditor {
         fn text(&self, _: &App) -> String {
-            self.text
-                .lock()
-                .expect("the test editor is used by one thread")
-                .clone()
+            self.text.lock().clone()
         }
 
         fn has_text(&self, _: &App) -> bool {
-            !self
-                .text
-                .lock()
-                .expect("the test editor is used by one thread")
-                .is_empty()
+            !self.text.lock().is_empty()
         }
 
         fn set_text(&self, text: &str, _: &mut Window, _: &mut App) {
-            *self
-                .text
-                .lock()
-                .expect("the test editor is used by one thread") = text.to_owned();
+            *self.text.lock() = text.to_owned();
         }
 
         fn clear(&self, _: &mut Window, _: &mut App) {
-            self.text
-                .lock()
-                .expect("the test editor is used by one thread")
-                .clear();
+            self.text.lock().clear();
         }
 
         fn set_placeholder_text(&self, _: &str, _: &mut Window, _: &mut App) {}

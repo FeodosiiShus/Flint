@@ -175,7 +175,7 @@ pub enum DialogWidth {
 
 impl DialogWidth {
     /// Whole pixels, so the dialog's edges and its centred origin land on device pixels.
-    pub const fn pixels(self, _rem_size: Pixels) -> Pixels {
+    pub const fn pixels(self) -> Pixels {
         match self {
             DialogWidth::Small => px(480.),
             DialogWidth::Medium => px(540.),
@@ -230,7 +230,6 @@ mod tests {
     use theme::UiDensity;
 
     const SCALE_FACTORS: [f32; 4] = [1., 1.5, 2., 3.];
-    const REM_SIZES: [f32; 7] = [10., 12., 13., 14., 15., 18., 24.];
 
     #[test]
     fn menu_rows_are_concentric_with_the_popup_surface() {
@@ -319,10 +318,8 @@ mod tests {
                 standard.content_inset,
             ]);
         }
-        for rem in REM_SIZES {
-            for width in [DialogWidth::Small, DialogWidth::Medium, DialogWidth::Large] {
-                values.push(width.pixels(px(rem)));
-            }
+        for width in [DialogWidth::Small, DialogWidth::Medium, DialogWidth::Large] {
+            values.push(width.pixels());
         }
         for scale in SCALE_FACTORS {
             for value in &values {
@@ -347,21 +344,18 @@ mod tests {
             (DialogWidth::Medium, 540.),
             (DialogWidth::Large, 720.),
         ] {
-            for rem in REM_SIZES {
-                assert_eq!(
-                    width.pixels(px(rem)),
-                    px(expected),
-                    "{width:?} at rem {rem}"
-                );
-            }
+            assert_eq!(width.pixels(), px(expected), "{width:?}");
         }
     }
 
     #[test]
     fn close_buttons_share_one_glyph_and_a_circular_hover() {
-        for size in [CloseButtonSize::Header, CloseButtonSize::Inline] {
+        for (size, icon_side) in [
+            (CloseButtonSize::Header, 16.),
+            (CloseButtonSize::Inline, 14.),
+        ] {
             let metrics = size.metrics();
-            assert_eq!(metrics.icon_side, px(16.), "{size:?} glyph");
+            assert_eq!(metrics.icon_side, px(icon_side), "{size:?} glyph");
             assert_eq!(
                 metrics.hover_radius * 2.,
                 metrics.box_side,

@@ -323,6 +323,7 @@ fn panel_buttons(id: &'static str, size_icon: IconName, cx: &App) -> AnyElement 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TITLE_ROW_BUTTON_SIDE;
     use gpui::{Bounds, Context, Render, TestAppContext, VisualTestContext, size};
 
     struct Row;
@@ -380,7 +381,7 @@ mod tests {
             let title = bounds(cx, "TITLE");
             let actions = bounds(cx, "ACTIONS");
             assert_eq!(actions.right(), px(width), "the actions end the row");
-            assert_eq!(actions.size.height, TITLE_ROW_ITEM_HEIGHT);
+            assert_eq!(actions.size.height, TITLE_ROW_BUTTON_SIDE);
             assert_eq!(title.size.height, TITLE_ROW_ITEM_HEIGHT);
             assert_eq!(
                 *actions_width.get_or_insert(actions.size.width),

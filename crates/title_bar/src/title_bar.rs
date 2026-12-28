@@ -895,9 +895,11 @@ impl TitleBar {
                 .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                 .drag_over::<DraggedProjectTab>(move |style, _, _, cx| {
                     let accent = cx.theme().colors().text_accent;
-                    style
-                        .bg(accent.opacity(ACCENT_SOFT_OPACITY))
-                        .border_color(cx.theme().colors().border_focused)
+                    style.bg(accent.opacity(ACCENT_SOFT_OPACITY)).shadow(vec![
+                        gpui::BoxShadow::new(px(0.), px(0.), cx.theme().colors().border_focused)
+                            .spread_radius(px(1.))
+                            .inset(),
+                    ])
                 })
                 .on_drop({
                     let multi_workspace = weak_multi_workspace.clone();
@@ -914,17 +916,16 @@ impl TitleBar {
                             .log_err();
                     }
                 })
-                .child(
-                    div()
-                        .debug_selector(move || format!("PROJECT_TAB_LABEL-{label_debug_title}"))
-                        .min_w_0()
-                        .overflow_hidden()
-                        .child(
-                            Label::new(tab.title)
-                                .color(ui::pill_tab_label_color(is_active, cx))
-                                .truncate(),
-                        ),
-                )
+                .name({
+                    let title = tab.title;
+                    move |_, cx| {
+                        Label::new(title.clone())
+                            .color(ui::pill_tab_label_color(is_active, cx))
+                            .truncate()
+                            .into_any_element()
+                    }
+                })
+                .name_debug_selector(move || format!("PROJECT_TAB_LABEL-{label_debug_title}"))
                 .map(|pill| match agent_activity {
                     Some(kind) => {
                         let label = match kind {

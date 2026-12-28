@@ -447,8 +447,7 @@ impl ComposerArea {
                         div().w_full().min_w_0().pl(px(32.)).pb(px(4.)).child(
                             Label::new(error)
                                 .size(LabelSize::Small)
-                                .color(Color::Custom(ui::danger_color(cx)))
-                                .truncate(),
+                                .color(Color::Custom(ui::danger_color(cx))),
                         )
                     }))
                     .into_any_element(),

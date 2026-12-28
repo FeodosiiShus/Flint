@@ -316,11 +316,13 @@ impl Render for RenameBranchDialog {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::path::Path;
+    use std::rc::Rc;
 
     use editor::MultiBufferOffset;
     use git::repository::{UpstreamTracking, UpstreamTrackingStatus};
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{DismissEvent, Focusable, Modifiers, TestAppContext, VisualTestContext};
     use project::{FakeFs, Project};
     use serde_json::json;
     use settings::SettingsStore;
@@ -409,6 +411,40 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(text_and_caret(&editor, cx), ("to-pic".to_string(), 3));
+    }
+
+    #[gpui::test]
+    async fn a_rename_that_failed_to_unset_the_upstream_after_renaming_closes_the_dialog(
+        cx: &mut TestAppContext,
+    ) {
+        let (dialog, cx) = open_rename_dialog(cx, path!("/rename-unset-failure"), "feature").await;
+        cx.run_until_parked();
+        let editor = dialog.read_with(cx, |dialog, _| dialog.editor.clone());
+        editor.update_in(cx, |editor, window, cx| {
+            editor.insert("feature/topic", window, cx)
+        });
+        cx.run_until_parked();
+        let unset = cx
+            .debug_bounds("RENAME_UNSET_UPSTREAM")
+            .expect("the unset upstream option is painted");
+        cx.simulate_click(unset.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(dialog.read_with(cx, |dialog, _| dialog.unset_upstream));
+
+        let dismissed = Rc::new(Cell::new(false));
+        let _subscription = cx.update(|_, cx| {
+            let dismissed = dismissed.clone();
+            cx.subscribe(&dialog, move |_, _: &DismissEvent, _| dismissed.set(true))
+        });
+        dialog.update_in(cx, |dialog, window, cx| {
+            window.focus(&dialog.focus_handle(cx), cx);
+        });
+        cx.dispatch_action(menu::Confirm);
+        cx.run_until_parked();
+        assert!(
+            dismissed.get(),
+            "the dialog closes once the branch was renamed"
+        );
     }
 
     #[gpui::test]

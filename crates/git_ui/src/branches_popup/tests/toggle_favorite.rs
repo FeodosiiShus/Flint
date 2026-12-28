@@ -11,8 +11,7 @@ async fn toggle_favorite_follows_the_selection_after_mouse_then_keyboard(cx: &mu
     )
     .await;
     fixture.open_in_modal_layer();
-    fixture.select("section:Local:closed");
-    fixture.select_child();
+    fixture.select("  ref:main");
     draw_window(&mut fixture);
     fixture.cx.update(|_, cx| {
         cx.bind_keys([

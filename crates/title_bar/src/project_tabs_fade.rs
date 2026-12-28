@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use gpui::{
     AnyElement, App, Bounds, Corners, Hsla, IntoElement, ParentElement, Pixels, ScrollHandle,
-    Styled, canvas, div, point, px, size,
+    Styled, canvas, div, linear_color_stop, linear_gradient, point, px, size,
 };
 use smallvec::SmallVec;
 use ui::{PILL_TAB_GAP, prelude::*};
@@ -47,18 +47,41 @@ fn cut_tab_fades(
     fades
 }
 
-fn render_cut_tab_fade(fade: &CutTabFade, background: Hsla) -> impl IntoElement {
+fn fade_selector(opaque_at_end: bool) -> String {
+    if opaque_at_end {
+        "PROJECT_TABS_FADE_RIGHT".into()
+    } else {
+        "PROJECT_TABS_FADE_LEFT".into()
+    }
+}
+
+fn render_cut_tab_fade(fade: &CutTabFade, background: Hsla, shows_picture: bool) -> AnyElement {
     let width = fade.columns.end - fade.columns.start;
-    let step_count = (width / CUT_TAB_FADE_STEP).ceil().max(1.) as usize;
     let opaque_at_end = fade.opaque_at_end;
+    if !shows_picture {
+        let clear = background.opacity(0.);
+        let gradient = if opaque_at_end {
+            linear_gradient(
+                90.,
+                linear_color_stop(clear, 0.),
+                linear_color_stop(background, 1.),
+            )
+        } else {
+            linear_gradient(
+                90.,
+                linear_color_stop(background, 0.),
+                linear_color_stop(clear, 1.),
+            )
+        };
+        return div()
+            .debug_selector(move || fade_selector(opaque_at_end))
+            .size_full()
+            .bg(gradient)
+            .into_any_element();
+    }
+    let step_count = (width / CUT_TAB_FADE_STEP).ceil().max(1.) as usize;
     h_flex()
-        .debug_selector(move || {
-            if opaque_at_end {
-                "PROJECT_TABS_FADE_RIGHT".into()
-            } else {
-                "PROJECT_TABS_FADE_LEFT".into()
-            }
-        })
+        .debug_selector(move || fade_selector(opaque_at_end))
         .size_full()
         .children((0..step_count).map(move |step| {
             let progress = (step as f32 + 0.5) / step_count as f32;
@@ -74,6 +97,7 @@ fn render_cut_tab_fade(fade: &CutTabFade, background: Hsla) -> impl IntoElement 
                 .bg(background)
                 .child(ui::frame_image_layer(Corners::default()))
         }))
+        .into_any_element()
 }
 
 fn cut_tab_fade_layer(
@@ -83,7 +107,7 @@ fn cut_tab_fade_layer(
 ) -> impl IntoElement {
     canvas(
         move |_, window, cx| {
-            if window.on_glass_surface() || !background.is_opaque() {
+            if !background.is_opaque() {
                 return SmallVec::<[AnyElement; 2]>::new();
             }
             let viewport = scroll_handle.bounds();
@@ -97,6 +121,8 @@ fn cut_tab_fade_layer(
             let offset = scroll_handle.offset().x;
             let at_end = -offset >= max_offset;
             let height = viewport.size.height;
+            let shows_picture =
+                ui::has_background_image(ui::BackgroundImageTarget::EditorAndTools, window, cx);
             cut_tab_fades(
                 viewport,
                 offset,
@@ -106,7 +132,7 @@ fn cut_tab_fade_layer(
             .filter(|fade| !(fade.opaque_at_end && at_end))
             .map(|fade| {
                 let width = fade.columns.end - fade.columns.start;
-                let mut element = render_cut_tab_fade(&fade, background).into_any_element();
+                let mut element = render_cut_tab_fade(&fade, background, shows_picture);
                 element.prepaint_as_root(
                     point(fade.columns.start, viewport.top()),
                     size(width, height).into(),

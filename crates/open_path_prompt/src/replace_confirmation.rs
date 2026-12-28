@@ -141,6 +141,9 @@ impl OpenPathDelegate {
         let overlay = h_flex()
             .id("open-path-replace-overlay")
             .w(viewport.width)
+            .h(viewport.height)
+            .pt(ui::DIALOG_TOP_OFFSET)
+            .items_start()
             .justify_center()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -151,13 +154,9 @@ impl OpenPathDelegate {
             )
             .into_any_element();
         Some(
-            deferred(
-                anchored()
-                    .position(point(px(0.), ui::DIALOG_TOP_OFFSET))
-                    .child(overlay),
-            )
-            .with_priority(1)
-            .into_any_element(),
+            deferred(anchored().position(point(px(0.), px(0.))).child(overlay))
+                .with_priority(1)
+                .into_any_element(),
         )
     }
 }

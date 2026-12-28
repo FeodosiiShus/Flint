@@ -157,35 +157,80 @@ impl PictureViewer {
                     IconName::ArrowUpRight,
                     "Open in App",
                     cx.listener(|this, _, _, cx| {
-                        let Some(picture) = this.pictures.get(this.index) else {
+                        let Some(picture) = this.pictures.get(this.index).cloned() else {
                             return;
                         };
-                        match picture {
-                            ViewedPicture::File(path) => {
-                                if let Some(path) = path.to_str() {
-                                    cx.open_url(&format!("file://{path}"));
-                                }
-                            }
-                            ViewedPicture::Agent(picture) => {
-                                let Ok(bytes) = picture.bytes() else {
-                                    return;
-                                };
-                                let folder = std::env::temp_dir().join("flint-picture-viewer");
-                                let path = folder.join(format!("picture-{}.png", picture.id()));
-                                if std::fs::create_dir_all(&folder).is_ok()
-                                    && std::fs::write(&path, bytes).is_ok()
-                                    && let Some(path) = path.to_str()
-                                {
-                                    cx.open_url(&format!("file://{path}"));
-                                }
-                            }
-                            ViewedPicture::Data(_) => {}
-                        }
+                        open_picture(&picture, cx);
                     }),
                 )
                 .into_any_element(),
             ),
             _ => None,
+        }
+    }
+}
+
+fn open_picture(picture: &ViewedPicture, cx: &mut Context<PictureViewer>) {
+    match picture {
+        ViewedPicture::File(path) => workspace::system_open::open_with_system(path, cx),
+        ViewedPicture::Agent(picture) => {
+            let picture = picture.clone();
+            cx.spawn(async move |_, cx| {
+                let path = cx
+                    .background_executor()
+                    .spawn(async move { write_picture(&picture) })
+                    .await;
+                if let Some(path) = path {
+                    cx.update(|cx| workspace::system_open::open_with_system(&path, cx));
+                }
+            })
+            .detach();
+        }
+        ViewedPicture::Data(_) => {}
+    }
+}
+
+fn write_picture(picture: &AgentImage) -> Option<PathBuf> {
+    let bytes = picture.bytes().ok()?;
+    let folder = std::env::temp_dir().join("flint-picture-viewer");
+    let path = folder.join(format!("picture-{}.png", picture.id()));
+    std::fs::create_dir_all(&folder).ok()?;
+    std::fs::write(&path, bytes).ok()?;
+    Some(path)
+}
+
+fn copy_picture(picture: ViewedPicture, cx: &mut Context<PictureViewer>) {
+    match picture {
+        ViewedPicture::Data(image) => {
+            cx.write_to_clipboard(ClipboardItem::new_image(image.as_ref()));
+        }
+        ViewedPicture::File(path) => {
+            cx.spawn(async move |_, cx| {
+                let image = cx
+                    .background_executor()
+                    .spawn(async move {
+                        std::fs::read(&path)
+                            .ok()
+                            .map(|bytes| Image::from_bytes(image_format(&path), bytes))
+                    })
+                    .await;
+                if let Some(image) = image {
+                    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_image(&image)));
+                }
+            })
+            .detach();
+        }
+        ViewedPicture::Agent(picture) => {
+            cx.spawn(async move |_, cx| {
+                let image = cx
+                    .background_executor()
+                    .spawn(async move { encoded(&picture).ok() })
+                    .await;
+                if let Some(image) = image {
+                    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_image(&image)));
+                }
+            })
+            .detach();
         }
     }
 }
@@ -267,19 +312,10 @@ impl Render for PictureViewer {
             IconName::Copy,
             "Copy",
             cx.listener(|this, _, _, cx| {
-                let Some(picture) = this.pictures.get(this.index) else {
+                let Some(picture) = this.pictures.get(this.index).cloned() else {
                     return;
                 };
-                let image = match picture {
-                    ViewedPicture::File(path) => std::fs::read(path)
-                        .ok()
-                        .map(|bytes| Image::from_bytes(image_format(path), bytes)),
-                    ViewedPicture::Data(image) => Some((**image).clone()),
-                    ViewedPicture::Agent(picture) => encoded(picture).ok(),
-                };
-                if let Some(image) = image {
-                    cx.write_to_clipboard(ClipboardItem::new_image(&image));
-                }
+                copy_picture(picture, cx);
             }),
         );
         let open = self.open_button(cx);

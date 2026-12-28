@@ -290,8 +290,8 @@ impl<M: ManagedView> PopoverMenu<M> {
             Anchor::BottomLeft | Anchor::BottomCenter | Anchor::BottomRight => {
                 point(px(0.), px(-4.))
             }
-            Anchor::LeftCenter => point(px(-4.), px(0.)),
-            Anchor::RightCenter => point(px(4.), px(0.)),
+            Anchor::LeftCenter => point(px(4.), px(0.)),
+            Anchor::RightCenter => point(px(-4.), px(0.)),
         })
     }
 }

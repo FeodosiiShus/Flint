@@ -38,6 +38,18 @@ impl FoldPlaceholder {
     /// Returns a styled `Div` container with the standard fold‐placeholder
     /// look (background, hover, active, rounded corners, full size).
     /// Callers add children and event handlers on top.
+    pub fn fold_element_with(
+        fold_id: FoldId,
+        content: impl gpui::IntoElement,
+        cx: &App,
+    ) -> AnyElement {
+        use gpui::{Element as _, ParentElement as _, Styled as _};
+        gpui::div()
+            .px(px(2.))
+            .child(Self::fold_element(fold_id, cx).child(content))
+            .into_any()
+    }
+
     pub fn fold_element(fold_id: FoldId, cx: &App) -> Stateful<gpui::Div> {
         use gpui::{InteractiveElement as _, Styled as _};
         use theme::ActiveTheme as _;
@@ -50,7 +62,6 @@ impl FoldPlaceholder {
             .flex()
             .items_center()
             .h(CHIP_HEIGHT)
-            .mx(px(2.))
             .px(px(6.))
             .rounded(GLASS_RADIUS_XSMALL)
             .text_size(px(12.))

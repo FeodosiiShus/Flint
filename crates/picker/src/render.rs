@@ -119,12 +119,15 @@ impl<D: PickerDelegate> Render for Picker<D> {
             .when(is_panel, |this| this.size_full())
             .child(content)
             .when(self.is_resizable(), |this| {
-                this.left(self.shape.horizontal_offset(window))
-                    .child(self.render_resize(Left, window, cx))
-                    .child(self.render_resize(Right(layout), window, cx))
-                    .child(self.render_resize(Bottom(layout), window, cx))
-                    .child(self.render_resize(LeftCorner(layout), window, cx))
-                    .child(self.render_resize(RightCorner(layout), window, cx))
+                this.left(
+                    self.shape_for_rendered_layout(rendered_layout)
+                        .horizontal_offset(window),
+                )
+                .child(self.render_resize(Left, window, cx))
+                .child(self.render_resize(Right(layout), window, cx))
+                .child(self.render_resize(Bottom(layout), window, cx))
+                .child(self.render_resize(LeftCorner(layout), window, cx))
+                .child(self.render_resize(RightCorner(layout), window, cx))
             })
     }
 }
@@ -593,19 +596,35 @@ impl<D: PickerDelegate> Picker<D> {
         window: &mut Window,
         cx: &mut Context<'_, Picker<D>>,
     ) {
-        if let Shape::Resizing(pos) = self.shape
+        let rendered_layout = self.preview_layout_rendered(window);
+        let configured_layout = self.preview_layout();
+        let forced_below = self.is_forced_below(rendered_layout);
+        let active_shape = if forced_below {
+            self.forced_below_shape
+        } else {
+            self.shape
+        };
+        if let Shape::Resizing(pos) = active_shape
             && !cx.has_active_drag()
         {
-            let centered =
-                Shape::centered_and_relative(pos, self.preview_layout_rendered(window), window);
+            let centered = Shape::centered_and_relative(pos, rendered_layout, window);
             persistence::store_shape_for_this_layout(
                 D::name(),
-                self.preview_layout(),
+                rendered_layout,
+                configured_layout,
                 centered,
                 window,
                 cx,
             );
-            self.shape = Shape::HorizontallyCentered(centered);
+            let replacement = Shape::HorizontallyCentered(centered);
+            if forced_below {
+                self.forced_below_shape = replacement;
+            } else {
+                self.shape = replacement;
+                if configured_layout == Some(preview::Layout::Below) {
+                    self.forced_below_shape = replacement;
+                }
+            }
             if let Some(preview) = &mut self.preview {
                 preview.adjust_to_new_size(window, cx);
             }

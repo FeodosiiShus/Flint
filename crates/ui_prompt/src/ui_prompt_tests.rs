@@ -37,6 +37,52 @@ fn draw_window(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+fn prompt_texts(
+    cx: &mut VisualTestContext,
+    message: &str,
+    detail: Option<&str>,
+) -> (String, Option<String>) {
+    let renderers = Rc::new(RefCell::new(Vec::new()));
+    {
+        let renderers = renderers.clone();
+        cx.update(|_, cx| {
+            cx.observe_new(move |_: &mut ZedPromptRenderer, _, cx| {
+                renderers.borrow_mut().push(cx.entity());
+            })
+            .detach();
+        });
+    }
+    let _answer = cx.update(|window, cx| {
+        window.prompt(
+            PromptLevel::Info,
+            message,
+            detail,
+            &[PromptButton::new("OK")],
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    draw_window(cx);
+    let renderer = renderers
+        .borrow_mut()
+        .pop()
+        .expect("the prompt renderer is created");
+    let (message_markdown, detail_markdown) = renderer.read_with(cx, |renderer, _| {
+        (renderer.message.clone(), renderer.detail.clone())
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let message_text = MarkdownElement::rendered_text(message_markdown, cx, |window, cx| {
+        markdown_style(true, window, cx)
+    });
+    let detail_text = detail_markdown.map(|detail_markdown| {
+        MarkdownElement::rendered_text(detail_markdown, cx, |window, cx| {
+            markdown_style(false, window, cx)
+        })
+    });
+    (message_text, detail_text)
+}
+
 fn prompt_detail_bounds(
     cx: &mut VisualTestContext,
     detail: &str,
@@ -528,16 +574,86 @@ async fn prompt_detail_boxes_match_the_reference(cx: &mut TestAppContext) {
     let two_paragraphs = prompt_detail_bounds(cx, "First sentence.\n\nSecond sentence.", &ok);
     assert_eq!(two_paragraphs.size.height, px(52.), "two lines 12 px apart");
 
-    let command = prompt_detail_bounds(
-        cx,
-        "```text\nsudo chown $(whoami):staff ~/.config\n```",
-        &ok,
-    );
+    let command_detail =
+        util::markdown::markdown_detail("```text\nsudo chown $(whoami):staff ~/.config\n```");
+    let command = prompt_detail_bounds(cx, &command_detail, &ok);
     assert_eq!(
         command.size.height,
         px(36.),
         "a command is on a card with 8 px above and below"
     );
+}
+
+#[gpui::test]
+async fn plain_titles_keep_names_as_written(cx: &mut TestAppContext) {
+    bind_prompt_keys(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    for name in ["__init__.py", "a*b*.rs", "<x>.txt"] {
+        let question = format!("Do you want to trash “{name}”?");
+        let (shown, detail) = prompt_texts(cx, &question, None);
+        assert_eq!(shown, question);
+        assert_eq!(detail, None);
+    }
+}
+
+#[gpui::test]
+async fn a_plain_detail_keeps_each_name_on_its_line(cx: &mut TestAppContext) {
+    bind_prompt_keys(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let list = "__init__.py\na*b*.rs\n<x>.txt\nnotes.rs\nreadme.md";
+    let (_, detail) = prompt_texts(
+        cx,
+        "Do you want to save changes to the following files?",
+        Some(list),
+    );
+    assert_eq!(detail.as_deref(), Some(list));
+}
+
+#[gpui::test]
+async fn a_plain_error_detail_keeps_both_lines(cx: &mut TestAppContext) {
+    bind_prompt_keys(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let error = "Failed to save /tmp/__init__.py\nPermission denied (os error 13)";
+    let (_, detail) = prompt_texts(cx, "Unable to save file", Some(error));
+    assert_eq!(detail.as_deref(), Some(error));
+}
+
+#[gpui::test]
+async fn a_marked_detail_draws_fenced_code_as_a_sunken_card(cx: &mut TestAppContext) {
+    bind_prompt_keys(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let detail =
+        util::markdown::markdown_detail("```text\nsudo chown $(whoami):staff ~/.config\n```");
+    let _answer = cx.update(|window, cx| {
+        window.prompt(
+            PromptLevel::Info,
+            "Question?",
+            Some(&detail),
+            &[PromptButton::new("OK")],
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    draw_window(cx);
+    let bounds = cx
+        .debug_bounds("prompt-detail")
+        .expect("the detail is shown");
+    assert_eq!(
+        bounds.size.height,
+        px(36.),
+        "a command is on a card with 8 px above and below"
+    );
+    let card = cx.update(|window, cx| {
+        let fill = flat_card_fill(cx);
+        let scale = window.scale_factor();
+        let area = bounds.scale(scale);
+        window.painted_quads().into_iter().any(|quad| {
+            quad.background.as_solid() == Some(fill) && area.contains(&quad.bounds.center())
+        })
+    });
+    assert!(card, "the fenced command is drawn on a sunken card");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
 }
 
 #[test]

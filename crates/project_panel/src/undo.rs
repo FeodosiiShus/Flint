@@ -1024,10 +1024,11 @@ impl Inner {
         let answer = self
             .panel
             .update_in(cx, |_panel, window, cx| {
+                let detail = prompt.shown_detail(cx);
                 window.prompt(
                     PromptLevel::Warning,
                     &prompt.message,
-                    prompt.detail.as_deref(),
+                    detail.as_deref(),
                     &[prompt.confirmation_label, "Cancel"],
                     cx,
                 )

@@ -675,7 +675,11 @@ impl PushDialog {
 
     #[cfg(test)]
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm(&Confirm, window, cx);
+        if self.force_confirmation.is_some() {
+            self.confirm_force_push(window, cx);
+        } else {
+            self.confirm(&Confirm, window, cx);
+        }
     }
 
     #[cfg(test)]

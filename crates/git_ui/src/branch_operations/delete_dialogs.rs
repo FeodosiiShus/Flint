@@ -1,7 +1,7 @@
 use git::repository::CommitSummary;
 use gpui::{
     AnyElement, App, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, IntoElement,
-    Render, SharedString, Window, uniform_list,
+    ListSizingBehavior, Render, SharedString, Window, uniform_list,
 };
 use menu::{Cancel, Confirm};
 use ui::{
@@ -71,7 +71,6 @@ pub fn render_commit_list(
     commits: &[CommitSummary],
     empty_message: &'static str,
     max_rows: usize,
-    _window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     if commits.is_empty() {
@@ -84,6 +83,7 @@ pub fn render_commit_list(
     let commits = commits.to_vec();
     v_flex()
         .w_full()
+        .debug_selector(move || id.to_string())
         .rounded(GLASS_RADIUS_MEDIUM)
         .bg(flat_card_fill(cx))
         .overflow_hidden()
@@ -123,6 +123,7 @@ pub fn render_commit_list(
                     })
                     .collect::<Vec<_>>()
             })
+            .with_sizing_behavior(ListSizingBehavior::Infer)
             .w_full()
             .max_h(max_height)
             .px(px(COMMIT_WELL_PADDING))
@@ -372,7 +373,6 @@ impl Render for UnmergedCommitsDialog {
                                     &self.commits,
                                     "",
                                     6,
-                                    window,
                                     cx,
                                 ))
                             }),
@@ -495,6 +495,44 @@ mod tests {
         assert!(!restored.get(), "Enter restored the deleted branch");
         dialog.update_in(cx, |dialog, window, cx| dialog.restore(window, cx));
         assert!(restored.get());
+    }
+
+    struct CommitListProbe(Vec<CommitSummary>);
+
+    impl Render for CommitListProbe {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            render_commit_list("probe-commits", &self.0, "", 6, cx)
+        }
+    }
+
+    #[gpui::test]
+    fn the_commit_list_is_as_tall_as_its_commit_rows_up_to_the_cap(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        for (count, expected_height) in [(1usize, 36.), (5, 148.), (200, 176.)] {
+            let commits = (0..count)
+                .map(|index| CommitSummary {
+                    sha: SharedString::from(format!("{index:040x}")),
+                    subject: SharedString::new_static("subject"),
+                    commit_timestamp: 0,
+                    author_name: SharedString::new_static("author"),
+                    has_parent: true,
+                })
+                .collect();
+            let (_probe, cx) = cx.add_window_view(|_, _| CommitListProbe(commits));
+            cx.run_until_parked();
+            let bounds = cx
+                .debug_bounds("probe-commits")
+                .expect("the commit list is painted");
+            assert_eq!(
+                f32::from(bounds.size.height),
+                expected_height,
+                "{count} commits"
+            );
+        }
     }
 
     #[test]

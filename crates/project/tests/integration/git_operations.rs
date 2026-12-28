@@ -2747,8 +2747,10 @@ async fn a_failing_status_keeps_the_listed_changes_and_is_reported_once(cx: &mut
     let _subscription = cx.update(|cx| {
         let reported = reported.clone();
         cx.subscribe(&git_store, move |_, event: &GitStoreEvent, _| {
-            if let GitStoreEvent::IndexWriteError(error) = event {
-                reported.borrow_mut().push(error.to_string());
+            if let GitStoreEvent::RepositoryUpdated(_, RepositoryEvent::ScanError(Some(error)), _) =
+                event
+            {
+                reported.borrow_mut().push(error.clone());
             }
         })
     });

@@ -805,9 +805,9 @@ pub(crate) fn new_branch_from_commit(
         options,
         move |request, window, cx, completion| {
             branch_creation::create_branch(
-                submit_context,
+                submit_context.clone(),
                 request,
-                start_point,
+                start_point.clone(),
                 window,
                 cx,
                 completion,
@@ -820,8 +820,24 @@ pub(crate) fn new_branch_from_commit(
 
 #[cfg(test)]
 mod tests {
+    mod retry;
+
     use super::*;
     use crate::branch_operations::NoticeSeverity;
+
+    fn hide_open_commit_modal(
+        workspace: &gpui::Entity<workspace::Workspace>,
+        cx: &mut gpui::VisualTestContext,
+    ) {
+        let open = workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_modal::<CommitModal>(cx)
+            })
+            .is_some();
+        assert!(open, "the commit dialog stays open");
+        workspace.update_in(cx, |workspace, window, cx| workspace.hide_modal(window, cx));
+        cx.run_until_parked();
+    }
 
     async fn batch_fixture(
         cx: &mut gpui::TestAppContext,
@@ -1226,6 +1242,8 @@ mod tests {
             modal.focus_handle(cx).focus(window, cx);
             window.dispatch_action(Box::new(git::Commit), cx);
         });
+        cx.run_until_parked();
+        hide_open_commit_modal(&workspace, &mut cx);
         task.await;
         assert!(applied(&fs, operation).is_empty());
         fs.with_git_state(std::path::Path::new("/project/.git"), false, |state| {
@@ -1409,8 +1427,9 @@ mod tests {
             modal.focus_handle(cx).focus(window, cx);
             window.dispatch_action(Box::new(git::Commit), cx);
         });
-        task.await;
         cx.run_until_parked();
+        hide_open_commit_modal(&workspace, &mut cx);
+        task.await;
         assert_batch_requests(
             &fs,
             ApplyOperation::CherryPick,
@@ -1424,18 +1443,19 @@ mod tests {
         .expect("hook failure preserves stopped operation");
         cx.read(|cx| {
             let notices = cx.global::<BatchNotices>().0.borrow();
-            assert_eq!(notices.len(), 1);
-            assert_eq!(notices[0].severity, NoticeSeverity::Error);
             assert!(
-                notices[0]
-                    .message
-                    .contains("hook failed: nothing to commit")
+                notices.is_empty(),
+                "closing the refused commit stops the batch: {:?}",
+                notices
+                    .iter()
+                    .map(|notice| &notice.message)
+                    .collect::<Vec<_>>()
             );
         });
     }
 
     #[gpui::test]
-    async fn batch_waits_for_backend_commit_after_modal_dismissal(cx: &mut gpui::TestAppContext) {
+    async fn batch_waits_for_backend_commit_while_modal_stays_open(cx: &mut gpui::TestAppContext) {
         use gpui::Focusable as _;
         let (fs, workspace, _, task, mut cx) =
             batch_fixture(cx, ApplyOperation::CherryPick, false, true).await;
@@ -1460,7 +1480,8 @@ mod tests {
             workspace
                 .read_with(&cx, |workspace, cx| workspace
                     .active_modal::<CommitModal>(cx))
-                .is_none()
+                .is_some(),
+            "the dialog stays open while the commit runs"
         );
         assert_batch_requests(
             &fs,
@@ -1523,6 +1544,8 @@ mod tests {
             modal.focus_handle(cx).focus(window, cx);
             window.dispatch_action(Box::new(git::Commit), cx);
         });
+        cx.run_until_parked();
+        hide_open_commit_modal(&workspace, &mut cx);
         task.await;
         assert_eq!(
             applied(&fs, ApplyOperation::CherryPick),
@@ -1552,8 +1575,8 @@ mod tests {
         cx.read(|cx| {
             let notices = cx.global::<BatchNotices>().0.borrow();
             assert_eq!(notices.len(), 1);
-            assert_eq!(notices[0].severity, NoticeSeverity::Error);
-            assert!(notices[0].message.contains("hook rejected B"));
+            assert_eq!(notices[0].severity, NoticeSeverity::Warning);
+            assert!(notices[0].message.contains("Commit cancelled"));
             assert!(notices[0].message.contains("01010101 Change"));
         });
     }

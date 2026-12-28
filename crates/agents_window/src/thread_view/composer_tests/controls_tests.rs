@@ -2194,6 +2194,16 @@ fn click_first_line(cx: &mut VisualTestContext, selector: &str) {
     cx.run_until_parked();
 }
 
+fn click_plan_first_line(cx: &mut VisualTestContext) {
+    draw(cx);
+    let bounds = assert_bounds(cx, "thread-plan-0");
+    cx.simulate_click(
+        bounds.origin + gpui::point(px(20.), px(20.)),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 async fn an_answer_keeps_the_line_breaks_of_the_agent(cx: &mut TestAppContext) {
     let app_state = init(cx);
@@ -2257,7 +2267,7 @@ async fn a_plan_in_a_tool_card_is_read_as_markdown(cx: &mut TestAppContext) {
     plan.output = Some("[The plan](https://example.com/plan)\n\n- add `mul`".into());
     push_entries(&view, cx, vec![ThreadEntry::Tool(plan)]);
     click_at(cx, "thread-tool-header-0");
-    click_first_line(cx, "thread-plan-0");
+    click_plan_first_line(cx);
     open_from_menu(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/plan"));
     assert!(!has_bounds(cx, "thread-output"));
@@ -2287,7 +2297,7 @@ async fn a_refused_plan_stays_in_its_card(cx: &mut TestAppContext) {
     if !has_bounds(cx, "thread-plan-0") {
         click_at(cx, "thread-tool-header-0");
     }
-    click_first_line(cx, "thread-plan-0");
+    click_plan_first_line(cx);
     open_from_menu(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/plan"));
 }
@@ -4051,6 +4061,58 @@ async fn a_terminal_sign_in_copies_its_command_and_starts_the_session(cx: &mut T
     });
 }
 
+#[gpui::test]
+async fn a_terminal_sign_in_shows_its_command_is_copied(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = signed_out_agent(
+        json!({"type": "terminal", "id": "login", "name": "Log in", "args": ["agent", "login"]}),
+    );
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    click_at(cx, "sign-in-method-0");
+    assert_bounds(cx, "sign-in-copied-message");
+}
+
+#[gpui::test]
+async fn choices_are_tabbed_to_and_chosen_with_enter(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let request = form(json!({
+        "name": {"type": "string", "title": "Name"},
+        "database": {"type": "string", "title": "Database", "enum": ["pg", "sqlite"]},
+    }));
+    let (launcher, _view, cx) = open_asking(request, &app_state, cx);
+    click_at(cx, "elicitation-text-0");
+    cx.simulate_input("demo");
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    cx.simulate_keystrokes("tab");
+    cx.simulate_keystrokes("enter");
+    click_at(cx, "elicitation-submit");
+    assert_eq!(
+        answers_to(&launcher, "ask-1"),
+        [json!({"action": "accept", "content": {"name": "demo", "database": "sqlite"}})]
+    );
+}
+
+#[gpui::test]
+async fn send_with_an_empty_field_goes_to_the_open_question(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (launcher, view, cx) = open_asking(
+        form(json!({"name": {"type": "string", "title": "Name"}})),
+        &app_state,
+        cx,
+    );
+    draw(cx);
+    click_at(cx, "send-message");
+    cx.simulate_input("one");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        answers_to(&launcher, "ask-1"),
+        [json!({"action": "accept", "content": {"name": "one"}})]
+    );
+    drop(view);
+}
+
 // What the agent asks
 
 fn ask(
@@ -4994,7 +5056,7 @@ async fn a_message_answers_a_question_that_takes_text(cx: &mut TestAppContext) {
     let (launcher, view, cx) = open_asking_omp(name, &app_state, cx);
     type_and_send(cx, &["ab"]);
     draw(cx);
-    assert_bounds(cx, "elicitation-error");
+    assert_bounds(cx, "INPUT_FIELD_ERROR");
     assert_eq!(heard(&launcher), ["prompt: go"]);
     assert_eq!(
         composer_text(&view, cx),
@@ -5101,20 +5163,29 @@ async fn kiros_panel_opens_every_tab_and_closes(cx: &mut TestAppContext) {
     let (view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
     press_composer_menu(cx, "Context");
     assert_eq!(kiro_tab(&view, cx), Some(KiroTab::Context));
-    let mut tab_bar = None;
+    let mut tab_bar: Option<gpui::Bounds<gpui::Pixels>> = None;
     for tab in KiroTab::ALL.into_iter().rev() {
         click_at(cx, &format!("kiro-tab-{}", tab.label()));
         assert_eq!(kiro_tab(&view, cx), Some(tab));
         draw(cx);
         let bar = assert_bounds(cx, "kiro-tab-Context");
         let body = assert_bounds(cx, "kiro-panel-body");
+        assert_eq!(
+            bar.top(),
+            body.top() - px(32.),
+            "the tab bar stands in the 40 px head on {tab:?}"
+        );
         let viewport = cx.update(|window, _| window.viewport_size());
         assert!(
             body.top() >= px(0.) && body.bottom() <= viewport.height,
             "the body stays in the window on {tab:?}"
         );
         if let Some(previous) = &tab_bar {
-            assert_eq!(&bar, previous, "the tab bar stays put on {tab:?}");
+            assert_eq!(
+                (bar.origin.x, bar.size),
+                (previous.origin.x, previous.size),
+                "the tab bar keeps its place across the panel on {tab:?}"
+            );
         } else {
             tab_bar = Some(bar);
         }

@@ -123,7 +123,7 @@ pub(crate) fn style(mut style: MarkdownStyle, cx: &App) -> MarkdownStyle {
             header_fill: raised_fill(cx),
             header_text_color: Some(strong_text(cx)),
             corner_radius: GLASS_RADIUS_MEDIUM,
-            max_cell_width: None,
+            max_cell_width: Some(px(120.)),
         },
         block_quote: ReadingBlockQuote {
             quote_fill: raised_fill(cx),

@@ -500,10 +500,10 @@ impl ComposerArea {
             .as_ref()
             .map(|status| self.render_harness_status_text(status, cx));
         let harness_action = harness.and_then(|status| status.action);
-        let status = harness_status.or_else(|| self.render_status(cx));
+        let status = self.render_status(cx);
         let background = self.render_background(cx);
         let edits = self.render_edits(cx);
-        if status.is_none() && background.is_none() && edits.is_none() {
+        if status.is_none() && harness_status.is_none() && background.is_none() && edits.is_none() {
             return None;
         }
         let has_changes = edits.is_some();
@@ -520,6 +520,7 @@ impl ComposerArea {
                 .border_b_1()
                 .border_color(separator_color(cx))
                 .children(status)
+                .children(harness_status)
                 .children(background)
                 .children(edits)
                 .when(pushes_end, |this| this.child(div().flex_1().min_w(px(16.))))

@@ -4,6 +4,7 @@ use fs::Fs;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use workspace::{AppState, MultiWorkspace};
 
+use super::MigrationBanner;
 use crate::zed::tests::init_test;
 
 struct MigrationFixture {
@@ -184,4 +185,33 @@ async fn settings_stay_if_they_cannot_be_backed_up(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn the_keymap_stays_if_it_cannot_be_backed_up(cx: &mut TestAppContext) {
     leaves_the_file_without_a_backup(keymap(), cx).await;
+}
+
+#[gpui::test]
+async fn a_banner_without_a_migration_does_not_lock_its_button(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    let fs = app_state.fs.as_fake();
+    fs.create_dir(paths::config_dir())
+        .await
+        .expect("the folder");
+    let file = settings();
+    fs.insert_file(file.path, file.old_text.into()).await;
+    let mut fixture = MigrationFixture::open(file.path, app_state, cx).await;
+    let workspace = fixture
+        .window
+        .read_with(&fixture.cx, |multi_workspace, _| {
+            multi_workspace.workspace().clone()
+        })
+        .expect("the window is open");
+    let (banner, banner_cx) = fixture
+        .cx
+        .add_window_view(|_, cx| MigrationBanner::new(workspace.downgrade(), cx));
+    let button = banner_cx
+        .debug_bounds("BACKUP_AND_MIGRATE")
+        .expect("the banner offers its button");
+    banner_cx.simulate_click(button.center(), Modifiers::none());
+    banner_cx.run_until_parked();
+    banner.read_with(banner_cx, |banner, _| {
+        assert!(!banner.writing, "the button is not left disabled");
+    });
 }

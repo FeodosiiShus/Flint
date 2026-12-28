@@ -3,6 +3,7 @@ pub mod project_panel_settings;
 mod prompts;
 mod restore;
 mod row;
+mod scanning;
 mod undo;
 mod utils;
 
@@ -249,6 +250,8 @@ pub struct ProjectPanel {
     sticky_items_count: usize,
     update_visible_entries_task: UpdateVisibleEntriesTask,
     undo_manager: UndoManager,
+    scanning: bool,
+    scan_wait_task: Option<Task<()>>,
     state: State,
 }
 
@@ -1056,6 +1059,8 @@ impl ProjectPanel {
                     project::Event::WorktreeUpdatedEntries(worktree_id, changes) => {
                         if this.changes_visible_entries(*worktree_id, changes, cx) {
                             this.refresh_visible_entries(window, cx);
+                        } else {
+                            this.refresh_scanning(cx);
                         }
                     }
                     project::Event::WorktreeAdded(_) | project::Event::WorktreeOrderChanged => {
@@ -1184,6 +1189,8 @@ impl ProjectPanel {
                     unfolded_dir_ids: Default::default(),
                 },
                 update_visible_entries_task: Default::default(),
+                scanning: false,
+                scan_wait_task: None,
                 undo_manager: UndoManager::new(
                     workspace.weak_handle(),
                     weak_project_panel,
@@ -3084,11 +3091,12 @@ impl ProjectPanel {
                 };
 
                 let prompt = Self::build_removal_prompt(removal_kind, &names, dirty_buffers);
+                let detail = prompt.shown_detail(cx);
 
                 Some(window.prompt(
                     PromptLevel::Warning,
                     &prompt.message,
-                    prompt.detail.as_deref(),
+                    detail.as_deref(),
                     &[prompt.confirmation_label, "Cancel"],
                     cx,
                 ))
@@ -4981,6 +4989,7 @@ impl ProjectPanel {
                     this.update_visible_entries_task.autoscroll = false;
                     this.autoscroll(cx);
                 }
+                this.refresh_scanning(cx);
                 cx.notify();
                 if this.update_visible_entries_task.needs_refresh {
                     let update_duration = cx.background_executor().now() - started_at;
@@ -7703,24 +7712,8 @@ impl Render for ProjectPanel {
                 .iter()
                 .map(|worktree| worktree.entries.len())
                 .sum();
-            let is_scanning = self.state.visible_entries.iter().any(|visible| {
-                project
-                    .worktree_for_id(visible.worktree_id, cx)
-                    .is_some_and(|worktree| {
-                        let worktree = worktree.read(cx);
-                        worktree.scan_id() > worktree.completed_scan_id()
-                    })
-            });
-            let shows_empty_folder = !is_scanning
-                && self.state.visible_entries.iter().all(|visible| {
-                    project
-                        .worktree_for_id(visible.worktree_id, cx)
-                        .is_some_and(|worktree| {
-                            let worktree = worktree.read(cx);
-                            worktree.root_entry().is_some_and(|root| root.is_dir())
-                                && visible.entries.iter().all(|entry| entry.path.is_empty())
-                        })
-                });
+            let is_scanning = self.scanning;
+            let shows_empty_folder = self.shows_empty_folder(cx);
 
             fn handle_drag_move<T: 'static>(
                 this: &mut ProjectPanel,

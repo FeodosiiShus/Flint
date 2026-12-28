@@ -99,7 +99,7 @@ async fn clicks_in_the_lower_half_of_the_replace_question_hit_its_buttons(cx: &m
     let between_buttons = point((cancel.right() + replace.left()) / 2., replace.center().y);
     cx.simulate_click(between_buttons, Modifiers::none());
     cx.run_until_parked();
-    assert!(chosen.try_recv().is_err(), "no row behind is activated");
+    assert_eq!(chosen.try_recv(), Ok(None), "no row behind is activated");
     assert!(
         picker_stays_open(&workspace, cx),
         "the prompt stays open after a press inside the question"
@@ -108,7 +108,7 @@ async fn clicks_in_the_lower_half_of_the_replace_question_hit_its_buttons(cx: &m
     let cancel_lower = point(cancel.center().x, cancel.bottom() - px(1.));
     cx.simulate_click(cancel_lower, Modifiers::none());
     cx.run_until_parked();
-    assert!(chosen.try_recv().is_err());
+    assert_eq!(chosen.try_recv(), Ok(None));
     assert!(picker_stays_open(&workspace, cx));
 
     cx.simulate_keystrokes("enter");
@@ -123,5 +123,37 @@ async fn clicks_in_the_lower_half_of_the_replace_question_hit_its_buttons(cx: &m
     assert_eq!(
         chosen.try_recv(),
         Ok(Some(Some(vec![PathBuf::from(path!("/root/notes.md"))])))
+    );
+}
+
+#[gpui::test]
+async fn a_click_below_the_replace_question_hits_neither_a_row_nor_the_backdrop(
+    cx: &mut TestAppContext,
+) {
+    let app_state = init_test(cx);
+    let fs = app_state.fs.as_fake();
+    fs.insert_tree(path!("/root"), json!({ "notes.md": "", "other.md": "" }))
+        .await;
+    let project = Project::test(app_state.fs.clone(), [path!("/root").as_ref()], cx).await;
+    let (workspace, mut chosen, cx) = replace_prompt(project, "note", cx);
+
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    draw(cx);
+
+    let dialog = cx
+        .debug_bounds_with_prefix("SURFACE-Dialog")
+        .first()
+        .expect("the question is drawn")
+        .1;
+    let below_dialog = point(dialog.center().x, dialog.bottom() + px(12.));
+    cx.simulate_click(below_dialog, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(chosen.try_recv(), Ok(None), "no row behind is activated");
+    assert!(
+        picker_stays_open(&workspace, cx),
+        "the prompt stays open after a click below the question"
     );
 }

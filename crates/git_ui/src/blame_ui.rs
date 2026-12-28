@@ -34,8 +34,15 @@ const BLAME_COLUMN_MARGIN_LEFT: Pixels = px(16.);
 const BLAME_COLUMN_GAP: Pixels = px(8.);
 const BLAME_NAME_WIDTH: Pixels = px(104.);
 const MAX_RELATIVE_TIMESTAMP_CHARS: usize = 22;
+const BLAME_ROW_MULTIPLIER: usize = 0x9e37_79b1;
 
 pub struct GitBlameRenderer;
+
+fn blame_row_token(sha: Oid, row: usize) -> usize {
+    usize::from(sha)
+        .wrapping_mul(BLAME_ROW_MULTIPLIER)
+        .wrapping_add(row)
+}
 
 fn format_blame_text(blame_entry: &BlameEntry, cx: &App) -> String {
     let relative_timestamp =
@@ -88,8 +95,9 @@ impl BlameRenderer for GitBlameRenderer {
         cx: &mut App,
     ) -> Option<AnyElement> {
         let fills = window_fills(cx);
+        let blame_row = blame_row_token(blame_entry.sha, ix);
         let mut row = h_flex()
-            .id(("blame", ix))
+            .id(("blame", blame_row))
             .w(px(BLAME_COLUMN_WIDTH))
             .h(style.line_height)
             .items_center()
@@ -136,9 +144,9 @@ impl BlameRenderer for GitBlameRenderer {
             row.on_hover(move |hovered, _window, cx| {
                 editor_for_hover.update(cx, |editor, cx| {
                     if *hovered {
-                        editor.set_hovered_blame_sha(Some(hover_sha), cx);
-                    } else if editor.hovered_blame_sha() == Some(hover_sha) {
-                        editor.set_hovered_blame_sha(None, cx);
+                        editor.set_hovered_blame(Some(hover_sha), Some(blame_row), cx);
+                    } else if editor.hovered_blame_row() == Some(blame_row) {
+                        editor.set_hovered_blame(None, None, cx);
                     }
                 });
             })
@@ -347,9 +355,7 @@ impl BlameRenderer for GitBlameRenderer {
         };
         let boundary_notice = blame
             .boundary
-            .then(|| {
-                shallow_boundary_notice(repository.clone(), workspace.clone(), px(12.), window, cx)
-            })
+            .then(|| shallow_boundary_notice(repository.clone(), workspace.clone(), px(12.), cx))
             .flatten();
 
         Some(

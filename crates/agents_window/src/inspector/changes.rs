@@ -170,6 +170,7 @@ impl Inspector {
         if index >= self.changes.len() || scroll_top.offset_in_item <= top_padding {
             return None;
         }
+        let path = self.changes[index].diff.path.clone();
         let header = self.change_header(index, cx)?;
         Some(
             div()
@@ -181,7 +182,7 @@ impl Inspector {
                 .px(px(8.))
                 .bg(cx.theme().colors().editor_background)
                 .keep_glass_fill()
-                .child(header)
+                .child(Self::with_path_menu(&path, false, header, cx))
                 .into_any_element(),
         )
     }

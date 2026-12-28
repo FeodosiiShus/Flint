@@ -627,7 +627,7 @@ mod tests {
     fn shapes(elements: &[PrintElement], row_background: Hsla) -> Vec<GraphShape> {
         row_shapes(
             elements,
-            GraphGeometry::new(26.0, 1.0),
+            GraphGeometry::new(24.0, 1.0),
             row_background,
             &palette(),
         )

@@ -13,7 +13,7 @@ use chrono::{DateTime, Local, Utc};
 use gpui::{
     AnyElement, App, Context, DismissEvent, SharedString, Task, WeakEntity, Window, actions,
 };
-use picker::{Picker, PickerDelegate};
+use picker::{Picker, PickerDelegate, RelativeHeight, RelativeWidth};
 use ui::{ListItem, LoadingGate, PopoverMenu, Spinner, prelude::*};
 
 use super::{
@@ -102,8 +102,8 @@ impl ComposerArea {
                 Some(cx.new(|cx| {
                     Picker::list(delegate, window, cx)
                         .popover()
-                        .initial_width(rems_from_px(400.0_f32))
-                        .max_height(rems_from_px(360.0_f32))
+                        .initial_width(RelativeWidth::pixels(px(400.)))
+                        .max_height(RelativeHeight::pixels(px(360.)))
                 }))
             })
             .trigger(

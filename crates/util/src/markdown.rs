@@ -74,9 +74,23 @@ pub fn source_position_from_fragment(fragment: &str) -> Option<(u32, u32)> {
     Some((line, column))
 }
 
+const MARKDOWN_DETAIL_MARK: char = '\u{2063}';
+
 /// Indicates that the wrapped `String` is markdown text.
 #[derive(Debug, Clone)]
 pub struct MarkdownString(pub String);
+
+pub fn markdown_detail(text: impl AsRef<str>) -> String {
+    let text = text.as_ref();
+    let mut marked = String::with_capacity(text.len() + MARKDOWN_DETAIL_MARK.len_utf8());
+    marked.push(MARKDOWN_DETAIL_MARK);
+    marked.push_str(text);
+    marked
+}
+
+pub fn strip_markdown_detail(text: &str) -> Option<&str> {
+    text.strip_prefix(MARKDOWN_DETAIL_MARK)
+}
 
 impl Display for MarkdownString {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {

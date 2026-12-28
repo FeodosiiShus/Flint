@@ -50,9 +50,11 @@ pub(super) fn render(composer: &ComposerArea, cx: &Context<ComposerArea>) -> Opt
                         .tooltip(Tooltip::text(format!(
                             "Opens a terminal and copies the sign-in command: {command}"
                         )))
-                        .on_click(cx.listener(move |_, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.terminal_sign_in_clicked = true;
                             cx.write_to_clipboard(ClipboardItem::new_string(command.to_string()));
                             cx.emit(ComposerEvent::OpenTerminal);
+                            cx.notify();
                         })),
                 ),
                 None => {
@@ -69,11 +71,13 @@ pub(super) fn render(composer: &ComposerArea, cx: &Context<ComposerArea>) -> Opt
                                 )
                             })
                             .tooltip(Tooltip::text(tooltip))
-                            .on_click(move |_, _, cx| {
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.terminal_sign_in_clicked = false;
                                 weak_thread
                                     .update(cx, |thread, cx| thread.sign_in(method_id.clone(), cx))
                                     .ok();
-                            }),
+                                cx.notify();
+                            })),
                     )
                 }
             }
@@ -101,10 +105,17 @@ pub(super) fn render(composer: &ComposerArea, cx: &Context<ComposerArea>) -> Opt
         });
     let message = match &thread.status {
         ThreadStatus::Failed(reason) if reason.starts_with(FAILED_SIGN_IN) => Some((
+            "sign-in-failed-message",
             SharedString::new_static("The sign-in ended without an answer. Try it again."),
             Color::Custom(ui::danger_color(cx)),
         )),
+        _ if composer.terminal_sign_in_clicked => Some((
+            "sign-in-copied-message",
+            SharedString::new_static("The command is copied. Paste it into the terminal."),
+            Color::Muted,
+        )),
         _ if thread.awaits_first_answer() || !thread.queue().is_empty() => Some((
+            "sign-in-waiting-message",
             SharedString::new_static("Your message is sent as soon as you are signed in."),
             Color::Muted,
         )),
@@ -127,14 +138,18 @@ pub(super) fn render(composer: &ComposerArea, cx: &Context<ComposerArea>) -> Opt
                     .child(
                         div().flex_1().min_w_0().child(
                             Label::new(format!("Sign in to {}", thread.harness.name()))
-                                .size(LabelSize::Custom(rems_from_px(15_f32)))
+                                .size(LabelSize::Custom(rems(1.)))
                                 .color(design::question_title_color(cx))
                                 .truncate(),
                         ),
                     ),
             )
-            .when_some(message, |card, (text, color)| {
-                card.child(Label::new(text).size(LabelSize::Default).color(color))
+            .when_some(message, |card, (selector, text, color)| {
+                card.child(
+                    div()
+                        .debug_selector(move || selector.into())
+                        .child(Label::new(text).size(LabelSize::Default).color(color)),
+                )
             })
             .child(answers)
             .into_any_element(),

@@ -2,6 +2,10 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 1451 lines")
 )]
+mod rename;
+
+pub(super) use self::rename::perform_rename_with_completion;
+
 use anyhow::{Result, anyhow};
 use futures::channel::oneshot;
 use git::repository::{Branch, GitFailure, GitFailureKind, RemoteCommandOutput, RemoteTagTarget};
@@ -18,7 +22,7 @@ use super::push_dialog::{PushDialog, force_push_prohibited_message, push_target_
 use super::rename_dialog::RenameBranchDialog;
 use super::{
     BranchContext, BranchNotice, deleting_progress_title, deleting_tag_on_remote_progress_title,
-    error_notice, renaming_progress_title,
+    error_notice,
 };
 use crate::branch_refs::{RefKind, RefTarget, remote_names};
 
@@ -376,104 +380,6 @@ pub fn push_tag(
             .log_err();
         })
         .detach();
-}
-
-pub fn perform_rename(
-    context: BranchContext,
-    old_name: SharedString,
-    new_name: SharedString,
-    unset_upstream: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    perform_rename_with_completion(
-        context,
-        old_name,
-        new_name,
-        unset_upstream,
-        window,
-        cx,
-        None,
-    );
-}
-
-pub(crate) fn perform_rename_with_completion(
-    context: BranchContext,
-    old_name: SharedString,
-    new_name: SharedString,
-    unset_upstream: bool,
-    window: &mut Window,
-    cx: &mut App,
-    completion: Option<oneshot::Sender<Result<()>>>,
-) {
-    let progress = context.start_progress(renaming_progress_title(&old_name, &new_name), cx);
-    window
-        .spawn(cx, async move |cx| {
-            let _progress = progress;
-            let mut completion = completion;
-            let rename = context.repository.update(cx, |repository, _| {
-                repository.rename_branch(old_name.to_string(), new_name.to_string())
-            });
-            if let Err(error) = settle(rename).await {
-                let message = format!("{error:#}");
-                if let Some(completion) = completion.take() {
-                    completion.send(Err(anyhow!(message))).ok();
-                }
-                cx.update(|_window, cx| {
-                    notify_failure(
-                        &context,
-                        format!("Could not rename {old_name} to {new_name}"),
-                        error,
-                        cx,
-                    )
-                })
-                .log_err();
-                return;
-            }
-
-            if unset_upstream {
-                let unset = context.repository.update(cx, |repository, _| {
-                    repository.set_upstream(new_name.to_string(), None)
-                });
-                if let Err(error) = settle(unset).await
-                    && !is_no_upstream_error(&error)
-                {
-                    let message = format!("{error:#}");
-                    if let Some(completion) = completion.take() {
-                        completion.send(Err(anyhow!(message))).ok();
-                    }
-                    cx.update(|_window, cx| {
-                        notify_failure(
-                            &context,
-                            format!("Could not unset upstream of branch {new_name}"),
-                            error,
-                            cx,
-                        )
-                    })
-                    .log_err();
-                    return;
-                }
-            }
-
-            if let Some(completion) = completion.take() {
-                completion.send(Ok(())).ok();
-            }
-            cx.update(|_window, cx| {
-                context.notify(
-                    BranchNotice::success(renamed_branch_message(&old_name, &new_name)),
-                    cx,
-                );
-            })
-            .log_err();
-        })
-        .detach();
-}
-
-// IntelliJ's `GitRenameBranchOperation` ignores only this unset failure.
-fn is_no_upstream_error(error: &anyhow::Error) -> bool {
-    let text = format!("{error:#}");
-    text.lines()
-        .any(|line| line.contains("fatal:") && line.contains("has no upstream information"))
 }
 
 fn open_push_dialog(
@@ -1374,16 +1280,6 @@ mod tests {
             "other-commit",
             "a tag that moved on the remote must fail the lease"
         );
-    }
-
-    #[test]
-    fn only_a_missing_upstream_is_ignored_when_unsetting_it_after_a_rename() {
-        assert!(is_no_upstream_error(&anyhow!(
-            "fatal: branch 'x' has no upstream information"
-        )));
-        assert!(!is_no_upstream_error(&anyhow!(
-            "fatal: could not lock config file .git/config"
-        )));
     }
 
     #[test]

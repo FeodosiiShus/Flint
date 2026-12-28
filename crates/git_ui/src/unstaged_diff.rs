@@ -26,7 +26,7 @@ use std::{
     ops::Range,
     sync::Arc,
 };
-use ui::{DiffStat, Tooltip, Window, prelude::*};
+use ui::{ContextMenuEntry, DiffStat, Tooltip, Window, prelude::*};
 use util::ResultExt as _;
 use workspace::{
     ItemNavHistory, SerializableItem, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
@@ -588,20 +588,30 @@ impl Render for UnstagedDiffToolbar {
         let (additions, deletions) = diff.calculate_changed_lines(cx);
         let is_multibuffer_empty = diff.multibuffer().read(cx).is_empty();
         let is_narrow = self.width.is_narrow();
+        let stage_all_enabled = button_states.stage_all;
+        let restore_all_enabled = button_states.restore_all;
         let menu_toolbar = cx.entity().downgrade();
         let more_actions = more_actions_popover("unstaged-diff-more-actions", move |mut menu| {
             let stage_toolbar = menu_toolbar.clone();
-            menu = menu.entry("Stage All", None, move |_, cx| {
-                stage_toolbar
-                    .update(cx, |this, cx| this.stage_all(cx))
-                    .log_err();
-            });
+            menu = menu.item(
+                ContextMenuEntry::new("Stage All")
+                    .disabled(!stage_all_enabled)
+                    .handler(move |_, cx| {
+                        stage_toolbar
+                            .update(cx, |this, cx| this.stage_all(cx))
+                            .log_err();
+                    }),
+            );
             let restore_toolbar = menu_toolbar.clone();
-            menu.entry("Restore All", None, move |window, cx| {
-                restore_toolbar
-                    .update(cx, |this, cx| this.restore_all(window, cx))
-                    .log_err();
-            })
+            menu.item(
+                ContextMenuEntry::new("Restore All")
+                    .disabled(!restore_all_enabled)
+                    .handler(move |window, cx| {
+                        restore_toolbar
+                            .update(cx, |this, cx| this.restore_all(window, cx))
+                            .log_err();
+                    }),
+            )
         });
 
         h_flex()

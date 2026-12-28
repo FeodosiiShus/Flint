@@ -47,54 +47,6 @@ pub const BALLOON_CONTENT_INSETS: BalloonContentInsets = BalloonContentInsets {
 
 pub const BALLOON_MAX_VISIBLE_ACTIONS: usize = 2;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BalloonLayoutMetrics {
-    pub top: Pixels,
-    pub title_to_content: Pixels,
-    pub content_to_actions: Pixels,
-    pub title_to_actions: Pixels,
-    pub bottom: Pixels,
-    pub icon_offset_y: Pixels,
-}
-
-impl BalloonLayoutMetrics {
-    pub const fn for_content(has_title: bool, has_message: bool, has_actions: bool) -> Self {
-        if has_title && has_message && has_actions {
-            BALLOON_THREE_LINE_METRICS
-        } else {
-            BALLOON_TWO_LINE_METRICS
-        }
-    }
-
-    pub const fn actions_top(self, has_title: bool, has_message: bool) -> Pixels {
-        if has_message {
-            self.content_to_actions
-        } else if has_title {
-            self.title_to_actions
-        } else {
-            px(0.)
-        }
-    }
-}
-
-pub const BALLOON_TWO_LINE_METRICS: BalloonLayoutMetrics = BalloonLayoutMetrics {
-    top: px(0.),
-    title_to_content: px(4.),
-    content_to_actions: px(4.),
-    title_to_actions: px(4.),
-    bottom: px(0.),
-    icon_offset_y: px(2.),
-};
-
-pub const BALLOON_THREE_LINE_METRICS: BalloonLayoutMetrics = BalloonLayoutMetrics {
-    top: px(0.),
-    title_to_content: px(4.),
-    content_to_actions: px(4.),
-    title_to_actions: px(4.),
-    bottom: px(0.),
-    icon_offset_y: px(2.),
-};
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,61 +83,5 @@ mod tests {
     #[test]
     fn two_actions_are_preferable_and_the_rest_go_into_the_more_menu() {
         assert_eq!(BALLOON_MAX_VISIBLE_ACTIONS, 2);
-    }
-
-    #[test]
-    fn the_two_line_layout_uses_the_intellij_two_line_spacing() {
-        assert_eq!(BALLOON_TWO_LINE_METRICS.top, px(0.));
-        assert_eq!(BALLOON_TWO_LINE_METRICS.title_to_content, px(4.));
-        assert_eq!(BALLOON_TWO_LINE_METRICS.content_to_actions, px(4.));
-        assert_eq!(BALLOON_TWO_LINE_METRICS.title_to_actions, px(4.));
-        assert_eq!(BALLOON_TWO_LINE_METRICS.bottom, px(0.));
-        assert_eq!(BALLOON_TWO_LINE_METRICS.icon_offset_y, px(2.));
-    }
-
-    #[test]
-    fn the_three_line_layout_uses_the_intellij_three_line_spacing() {
-        assert_eq!(BALLOON_THREE_LINE_METRICS.top, px(0.));
-        assert_eq!(BALLOON_THREE_LINE_METRICS.title_to_content, px(4.));
-        assert_eq!(BALLOON_THREE_LINE_METRICS.content_to_actions, px(4.));
-        assert_eq!(BALLOON_THREE_LINE_METRICS.title_to_actions, px(4.));
-        assert_eq!(BALLOON_THREE_LINE_METRICS.bottom, px(0.));
-        assert_eq!(BALLOON_THREE_LINE_METRICS.icon_offset_y, px(2.));
-    }
-
-    #[test]
-    fn a_title_a_message_and_actions_pick_the_three_line_layout() {
-        assert_eq!(
-            BalloonLayoutMetrics::for_content(true, true, true),
-            BALLOON_THREE_LINE_METRICS
-        );
-    }
-
-    #[test]
-    fn a_balloon_missing_a_title_a_message_or_actions_picks_the_two_line_layout() {
-        assert_eq!(
-            BalloonLayoutMetrics::for_content(true, true, false),
-            BALLOON_TWO_LINE_METRICS
-        );
-        assert_eq!(
-            BalloonLayoutMetrics::for_content(true, false, true),
-            BALLOON_TWO_LINE_METRICS
-        );
-        assert_eq!(
-            BalloonLayoutMetrics::for_content(false, true, true),
-            BALLOON_TWO_LINE_METRICS
-        );
-        assert_eq!(
-            BalloonLayoutMetrics::for_content(false, false, false),
-            BALLOON_TWO_LINE_METRICS
-        );
-    }
-
-    #[test]
-    fn the_action_row_is_spaced_by_the_content_then_the_title_then_nothing() {
-        let layout = BALLOON_TWO_LINE_METRICS;
-        assert_eq!(layout.actions_top(true, true), layout.content_to_actions);
-        assert_eq!(layout.actions_top(true, false), layout.title_to_actions);
-        assert_eq!(layout.actions_top(false, false), px(0.));
     }
 }

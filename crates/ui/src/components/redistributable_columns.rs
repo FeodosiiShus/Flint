@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 pub(crate) const RESIZE_COLUMN_WIDTH: f32 = 8.0;
 pub(crate) const RESIZE_DIVIDER_WIDTH: f32 = 1.0;
+pub(crate) const TABLE_SIDE_PADDING: Pixels = px(8.);
 
 /// Drag payload for column resize handles.
 /// Includes the `EntityId` of the owning column state so that
@@ -185,7 +186,7 @@ impl RedistributableColumnsState {
     }
 
     pub fn set_cached_container_width(&mut self, width: Pixels) {
-        self.cached_container_width = width;
+        self.cached_container_width = width - TABLE_SIDE_PADDING * 2.0;
     }
 
     pub fn commit_preview(&mut self) {
@@ -361,8 +362,9 @@ impl RedistributableColumnsState {
     ) {
         let drag_position = drag_event.event.position;
         let bounds = drag_event.bounds;
-        let bounds_width = bounds.right() - bounds.left();
-        if bounds_width <= px(0.) {
+        let content_left = bounds.left() + TABLE_SIDE_PADDING;
+        let content_width = bounds.right() - bounds.left() - TABLE_SIDE_PADDING * 2.0;
+        if content_width <= px(0.) {
             return;
         }
 
@@ -374,19 +376,13 @@ impl RedistributableColumnsState {
             .iter()
             .filter_map(|length| Self::absolute_pixels(length, rem_size))
             .fold(px(0.), |total, width| total + width);
-        let available_width = (bounds_width - fixed_width).max(px(0.));
-
-        let divider_width = Self::get_fraction(
-            &DefiniteLength::Absolute(AbsoluteLength::Pixels(px(RESIZE_DIVIDER_WIDTH))),
-            available_width,
-            rem_size,
-        );
+        let available_width = (content_width - fixed_width).max(px(0.));
 
         let widths = self
             .committed_widths
             .map_ref(|length| Self::get_fraction(length, available_width, rem_size));
 
-        let drag_fraction = (drag_position.x - bounds.left()) / bounds_width;
+        let drag_fraction = (drag_position.x - content_left) / content_width;
 
         let widths = Self::compute_drag_preview(
             widths,
@@ -394,7 +390,6 @@ impl RedistributableColumnsState {
             hidden,
             col_idx,
             drag_fraction,
-            divider_width,
         );
         let kept_absolute = self.committed_widths.as_slice().iter().enumerate().fold(
             px(0.),
@@ -406,7 +401,7 @@ impl RedistributableColumnsState {
                 }
             },
         );
-        let remaining_width = (bounds_width - kept_absolute).max(px(0.));
+        let remaining_width = (content_width - kept_absolute).max(px(0.));
         let scale = if available_width > px(0.) && remaining_width > px(0.) {
             f32::from(available_width) / f32::from(remaining_width)
         } else {
@@ -432,8 +427,8 @@ impl RedistributableColumnsState {
     }
 
     /// Computes the preview column fractions produced by dragging the divider after `col_idx`
-    /// to `drag_fraction` (the cursor's x position expressed as a fraction of the container
-    /// width). `divider_width` is the resize-divider width as a fraction of the container.
+    /// to `drag_fraction` (the cursor's x position expressed as a fraction of the table's
+    /// content width).
     ///
     /// The on-screen layout only contains the visible columns, with the hidden columns' width
     /// budget redistributed across them (see [`redistribute_hidden_widths`]), so the geometry
@@ -450,7 +445,6 @@ impl RedistributableColumnsState {
         hidden: Option<&TableRow<bool>>,
         col_idx: usize,
         drag_fraction: f32,
-        divider_width: f32,
     ) -> TableRow<f32> {
         let visible_cols: Vec<usize> = (0..widths.cols())
             .filter(|idx| !is_column_hidden(hidden, *idx))
@@ -487,20 +481,9 @@ impl RedistributableColumnsState {
             visible_cols.len(),
         );
 
-        let mut col_position = 0.0;
-        for length in rendered_widths[0..=divider_position].iter() {
-            col_position += length + divider_width;
-        }
-
-        let mut total_length_ratio = col_position;
-        for length in rendered_widths[divider_position + 1..].iter() {
-            total_length_ratio += length;
-        }
-        let cols = rendered_behavior.cols();
-        total_length_ratio += (cols - 1 - divider_position) as f32 * divider_width;
-
-        let drag_fraction = drag_fraction * total_length_ratio;
-        let diff = drag_fraction - col_position - divider_width / 2.0;
+        let col_position: f32 = rendered_widths[0..=divider_position].iter().sum();
+        let total_length_ratio: f32 = rendered_widths.as_slice().iter().sum();
+        let diff = drag_fraction * total_length_ratio - col_position;
 
         Self::drag_column_handle(
             diff,
@@ -782,7 +765,7 @@ pub fn render_redistributable_columns_resize_handles(
         .absolute()
         .inset_0()
         .w_full()
-        .px(px(8.))
+        .px(TABLE_SIDE_PADDING)
         .children(children)
         .into_any_element()
 }

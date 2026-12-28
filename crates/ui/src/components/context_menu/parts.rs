@@ -47,6 +47,13 @@ pub(super) fn menu_icon_column(icon: Option<AnyElement>) -> Div {
         .children(icon)
 }
 
+pub(super) fn menu_submenu_icon(icon: IconName, color: Color) -> AnyElement {
+    div()
+        .debug_selector(|| "SUBMENU_ICON".into())
+        .child(Icon::new(icon).size(IconSize::Medium).color(color))
+        .into_any_element()
+}
+
 pub(super) fn menu_row_content(reserve_icon_column: bool, icon: Option<AnyElement>) -> Div {
     h_flex()
         .w_full()

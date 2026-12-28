@@ -1110,7 +1110,7 @@ fn default_inline_diagnostics(cx: &mut TestAppContext) {
     with_default_settings(cx, |settings| {
         assert!(!settings.diagnostics.inline.enabled);
         assert_eq!(settings.diagnostics.inline.update_debounce_ms, 150);
-        assert_eq!(settings.diagnostics.inline.padding, 4);
+        assert_eq!(settings.diagnostics.inline.padding, None);
         assert_eq!(settings.diagnostics.inline.min_column, 0);
         assert_eq!(settings.diagnostics.inline.max_severity, None);
     });
@@ -1242,7 +1242,7 @@ fn update_inline_diagnostics_fields(cx: &mut TestAppContext) {
         let inline = &ProjectSettings::get_global(cx).diagnostics.inline;
         assert!(inline.enabled);
         assert_eq!(inline.update_debounce_ms, 999);
-        assert_eq!(inline.padding, 12);
+        assert_eq!(inline.padding, Some(12));
         assert_eq!(inline.min_column, 8);
         assert_eq!(inline.max_severity, Some(DiagnosticSeverity::Error));
     });

@@ -1,4 +1,4 @@
-use gpui::Role;
+use gpui::{MouseButton, Role};
 use ui::{DiffStat, keyboard_focus_ring};
 
 use super::*;
@@ -107,6 +107,7 @@ impl Timeline {
             .cursor_pointer()
             .text_color(colors.text_muted)
             .hover(|style| style.text_color(colors.text))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .when_some(key, |this, key| {
                 this.on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, is_open, cx)))
             })

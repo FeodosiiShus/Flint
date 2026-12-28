@@ -246,6 +246,7 @@ pub(crate) struct ComposerArea {
     pub(super) settled_plan: Vec<PlanItem>,
     branch: Option<SharedString>,
     is_linked_worktree: bool,
+    pub(super) terminal_sign_in_clicked: bool,
     /// Set while the agent works outside the session's checkout.
     working: Option<WorkingFolder>,
     /// Subscription numbers of harnesses that report them outside the
@@ -326,6 +327,9 @@ impl ComposerArea {
         let subscriptions = vec![
             cx.observe_in(&thread, window, |this, thread, window, cx| {
                 this.take_requested_kiro_tab(cx);
+                if !thread.read(cx).needs_sign_in() {
+                    this.terminal_sign_in_clicked = false;
+                }
                 if !thread.read(cx).status.is_running() {
                     this.settle_plan(cx);
                 }
@@ -379,6 +383,7 @@ impl ComposerArea {
             branch,
             working: None,
             is_linked_worktree,
+            terminal_sign_in_clicked: false,
             usage,
             max_height,
             cards_scroll: ScrollHandle::new(),
@@ -933,6 +938,7 @@ impl ComposerArea {
                         &thread.directory,
                         None,
                         running,
+                        false,
                         None,
                         window,
                         cx,
@@ -1160,12 +1166,14 @@ impl ComposerArea {
     fn render_actions(&self, cx: &Context<Self>) -> AnyElement {
         let running = self.thread.read(cx).status.is_running();
         let has_text = !self.composer.read(cx).text(cx).trim().is_empty();
+        let has_question = !self.elicitation_cards.is_empty();
         let (icon, title) = if self.sending_queues(cx) {
             (IconName::QueueMessage, "Queue for After This Turn")
         } else {
             (IconName::ArrowUp, "Send")
         };
-        let can_send_now = self.can_send(cx) && has_text && !self.holds_refused_pictures(cx);
+        let can_send_now =
+            self.can_send(cx) && (has_text || has_question) && !self.holds_refused_pictures(cx);
         h_flex()
             .flex_none()
             .items_center()
@@ -1173,7 +1181,7 @@ impl ComposerArea {
             .when(!running || has_text, |this| {
                 this.child(
                     RoundButton::new("send-message", icon, title)
-                        .style(if can_send_now {
+                        .style(if can_send_now && has_text {
                             ButtonStyle::Primary
                         } else {
                             ButtonStyle::Field

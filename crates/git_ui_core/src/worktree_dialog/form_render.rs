@@ -2,8 +2,8 @@ use super::*;
 use gpui::{AnyElement, ClickEvent, Context, IntoElement, Render, Window};
 use ui::{
     Button, ButtonLink, ButtonSize, ButtonStyle, DropdownMenu, GLASS_RADIUS_MEDIUM, Spinner,
-    ToggleButtonGroup, ToggleButtonGroupSize, ToggleButtonGroupStyle, ToggleButtonSimple, Tooltip,
-    danger_color, flat_card_fill,
+    ToggleButtonGroup, ToggleButtonGroupSize, ToggleButtonSimple, Tooltip, danger_color,
+    flat_card_fill,
 };
 
 impl NewWorktreeForm {
@@ -98,14 +98,20 @@ impl NewWorktreeForm {
                 h_flex()
                     .debug_selector(|| "worktree-branches-status".into())
                     .w_full()
-                    .h(px(28.))
+                    .min_h(px(28.))
                     .px(px(8.))
                     .gap(px(8.))
                     .min_w_0()
                     .when(loading, |this| {
                         this.child(Spinner::new("worktree-branches-loading"))
                     })
-                    .child(Label::new(status).color(color).truncate()),
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Label::new(status)
+                                .color(color)
+                                .when(loading, |label| label.truncate()),
+                        ),
+                    ),
             ),
             None => well.child(self.branch_list.clone()),
         }
@@ -243,7 +249,6 @@ impl Render for NewWorktreeForm {
                 ),
             ],
         )
-        .style(ToggleButtonGroupStyle::Outlined)
         .size(ToggleButtonGroupSize::Medium)
         .label_size(LabelSize::Default)
         .auto_width()

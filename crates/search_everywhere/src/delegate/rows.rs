@@ -3,13 +3,14 @@ use std::path::Path;
 use file_icons::FileIcons;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FocusHandle, MouseButton, Pixels, Role, SharedString,
-    Window, px,
+    Window, canvas, px,
 };
 use picker::Picker;
 use picker::highlighted_match_with_paths::search_match_style;
 use ui::{
     Checkbox, CloseButton, CloseButtonSize, Color, HighlightedLabel, Icon, IconSize, KeyBinding,
     Label, LabelLike, LabelSize, SIDE_TAB_GAP, SideTab, Switch, ToggleState, Tooltip,
+    keyboard_focus_ring,
 };
 use util::rel_path::RelPath;
 use workspace::item::ItemSettings;
@@ -22,6 +23,45 @@ const NARROW_HEADER_WIDTH: Pixels = px(600.);
 const SIDE_PANEL_FIRST_TABS: usize = 5;
 
 impl SearchEverywhereDelegate {
+    fn header_is_narrow(&self, window: &Window) -> bool {
+        let viewport = window.viewport_size().width;
+        let guessed_narrow = match self.presentation {
+            Presentation::Modal => viewport < NARROW_HEADER_WIDTH,
+            Presentation::Panel => viewport < NARROW_HEADER_WIDTH * 2.,
+        };
+        guessed_narrow
+            || self
+                .header_width
+                .get()
+                .is_some_and(|width| width < NARROW_HEADER_WIDTH && width <= viewport)
+    }
+
+    fn header_width_probe(
+        &self,
+        rendered_narrow: bool,
+        cx: &mut Context<Picker<Self>>,
+    ) -> AnyElement {
+        let width = self.header_width.clone();
+        let picker = cx.weak_entity();
+        canvas(
+            move |bounds, window, _| {
+                let measured = bounds.size.width;
+                width.set(Some(measured));
+                if (measured < NARROW_HEADER_WIDTH) != rendered_narrow {
+                    window.on_next_frame(move |_, cx| {
+                        picker.update(cx, |_, cx| cx.notify()).ok();
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .into_any_element()
+    }
+
     fn render_tabs(&self, tabs: &[Tab], cx: &mut Context<Picker<Self>>) -> Vec<AnyElement> {
         tabs.iter()
             .map(|&tab| {
@@ -54,24 +94,28 @@ impl SearchEverywhereDelegate {
         if self.panel_side {
             return self.render_side_panel_header(scope, checkbox, inset, cx);
         }
-        if window.viewport_size().width < NARROW_HEADER_WIDTH {
+        let narrow_header = self.header_is_narrow(window);
+        if narrow_header {
             return v_flex()
                 .id("search-everywhere-header")
                 .debug_selector(|| "search_everywhere_tabs".into())
                 .role(Role::TabList)
+                .relative()
                 .w_full()
                 .flex_none()
+                .child(self.header_width_probe(true, cx))
                 .child(
                     h_flex()
                         .id("search-everywhere-tabs")
                         .w_full()
                         .flex_none()
-                        .h(CHECKBOX_ROW_HEIGHT)
+                        .min_h(CHECKBOX_ROW_HEIGHT)
                         .px(inset)
                         .child(
                             h_flex()
-                                .flex_none()
-                                .gap(SIDE_TAB_GAP)
+                                .min_w_0()
+                                .flex_wrap()
+                                .gap_x(SIDE_TAB_GAP)
                                 .children(self.render_tabs(&TABS, cx)),
                         )
                         .child(h_flex().flex_1().min_w(TABS_FREE_MIN_WIDTH))
@@ -94,11 +138,13 @@ impl SearchEverywhereDelegate {
             .id("search-everywhere-tabs")
             .debug_selector(|| "search_everywhere_tabs".into())
             .role(Role::TabList)
+            .relative()
             .w_full()
             .flex_none()
             .min_h(TABS_HEIGHT)
             .px(inset)
             .pb(TABS_PADDING_BOTTOM)
+            .child(self.header_width_probe(false, cx))
             .child(
                 h_flex()
                     .flex_none()
@@ -131,12 +177,13 @@ impl SearchEverywhereDelegate {
                     .id("search-everywhere-tabs")
                     .w_full()
                     .flex_none()
-                    .h(CHECKBOX_ROW_HEIGHT)
+                    .min_h(CHECKBOX_ROW_HEIGHT)
                     .px(inset)
                     .child(
                         h_flex()
-                            .flex_none()
-                            .gap(SIDE_TAB_GAP)
+                            .min_w_0()
+                            .flex_wrap()
+                            .gap_x(SIDE_TAB_GAP)
                             .children(self.render_tabs(first_tabs, cx)),
                     )
                     .child(h_flex().flex_1().min_w(TABS_FREE_MIN_WIDTH))
@@ -166,7 +213,7 @@ impl SearchEverywhereDelegate {
                 .child(
                     Label::new(format!("Text in {}", scope.directory))
                         .size(LabelSize::Small)
-                        .color(Color::Custom(labels::link_color(cx)))
+                        .color(Color::Custom(ui::link_color(cx)))
                         .single_line()
                         .truncate(),
                 )
@@ -192,13 +239,16 @@ impl SearchEverywhereDelegate {
         cx: &mut Context<Picker<Self>>,
     ) -> impl IntoElement {
         let checked = self.include_non_project_items;
+        let focus_color = cx.theme().colors().border_focused;
         h_flex()
             .id("search-everywhere-non-project-items-row")
             .debug_selector(|| "search_everywhere_non_project_items".into())
             .h(CHECKBOX_ROW_HEIGHT)
             .flex_none()
             .items_center()
+            .rounded(px(6.))
             .role(Role::CheckBox)
+            .aria_label("Include non-project items")
             .aria_toggled(if checked {
                 gpui::Toggled::True
             } else {
@@ -206,6 +256,7 @@ impl SearchEverywhereDelegate {
             })
             .tab_index(0isize)
             .cursor_pointer()
+            .focus_visible(move |style| style.shadow(vec![keyboard_focus_ring(focus_color)]))
             .tooltip(move |_window, cx| {
                 Tooltip::for_action_in(
                     "Include Non-Project Items",

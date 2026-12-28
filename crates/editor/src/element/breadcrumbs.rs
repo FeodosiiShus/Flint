@@ -1,6 +1,7 @@
 use gpui::{
-    AnyElement, App, ClipboardItem, Focusable as _, Font, FontWeight, IntoElement, ParentElement,
-    Pixels, SharedString, Styled, WeakEntity, Window, div, px,
+    AnyElement, App, ClipboardItem, ElementId, Focusable as _, Font, FontWeight, IntoElement,
+    ParentElement, Pixels, SharedString, Styled, TextRun, WeakEntity, Window, container_query, div,
+    px,
 };
 use language::HighlightedText;
 use settings::Settings as _;
@@ -26,49 +27,163 @@ const SEPARATOR_HEIGHT: Pixels = px(16.);
 const SEPARATOR_GAP: Pixels = px(4.);
 const PREFIX_GAP: Pixels = px(4.);
 const ELLIPSIS: &str = "⋯";
-const CRUMB_GROUPS: [&str; MAX_SEGMENTS + 1] = [
-    "breadcrumb-crumb-0",
-    "breadcrumb-crumb-1",
-    "breadcrumb-crumb-2",
-    "breadcrumb-crumb-3",
-    "breadcrumb-crumb-4",
-    "breadcrumb-crumb-5",
-    "breadcrumb-crumb-6",
-    "breadcrumb-crumb-7",
-    "breadcrumb-crumb-8",
-    "breadcrumb-crumb-9",
-    "breadcrumb-crumb-10",
-    "breadcrumb-crumb-11",
-    "breadcrumb-crumb-12",
-];
+
+#[cfg(test)]
+pub(crate) static CRUMB_WIDTH_MEASUREMENTS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BreadcrumbFit {
+    prefix_count: usize,
+    suffix_count: usize,
+    collapsed: bool,
+}
+
+struct BreadcrumbFitCache {
+    names: Vec<SharedString>,
+    available_width: Option<Pixels>,
+    font_size: Pixels,
+    first_segment_bold: bool,
+    fit: BreadcrumbFit,
+    has_fit: bool,
+}
+
+impl Default for BreadcrumbFitCache {
+    fn default() -> Self {
+        Self {
+            names: Vec::new(),
+            available_width: None,
+            font_size: Pixels::ZERO,
+            first_segment_bold: false,
+            fit: BreadcrumbFit {
+                prefix_count: 0,
+                suffix_count: 0,
+                collapsed: false,
+            },
+            has_fit: false,
+        }
+    }
+}
+
+fn breadcrumb_text_color(
+    is_last: bool,
+    header_variant: bool,
+    hovered: bool,
+    cx: &App,
+) -> gpui::Hsla {
+    if hovered || (is_last && !header_variant) {
+        Color::Default.color(cx)
+    } else if header_variant {
+        Color::Muted.color(cx)
+    } else {
+        Color::Placeholder.color(cx)
+    }
+}
+
+fn measure_crumb_width(text: &str, bold: bool, font_size: Pixels, window: &Window) -> Pixels {
+    #[cfg(test)]
+    CRUMB_WIDTH_MEASUREMENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut font = Font::default();
+    if bold {
+        font.weight = FontWeight::BOLD;
+    }
+    let run = TextRun {
+        len: text.len(),
+        font,
+        ..Default::default()
+    };
+    let text_width = window
+        .text_system()
+        .layout_line(text, font_size, &[run], None)
+        .width;
+    (text_width + CRUMB_PADDING_X * 2.).min(CRUMB_MAX_WIDTH)
+}
+
+fn compute_breadcrumb_fit(
+    widths: &[Pixels],
+    ellipsis_width: Pixels,
+    available: Pixels,
+) -> BreadcrumbFit {
+    let total = widths.len();
+    if total == 0 {
+        return BreadcrumbFit {
+            prefix_count: 0,
+            suffix_count: 0,
+            collapsed: false,
+        };
+    }
+    if total <= MAX_SEGMENTS {
+        let total_width =
+            widths.iter().copied().sum::<Pixels>() + CHEVRON_SIZE * total.saturating_sub(1) as f32;
+        if total_width <= available || total == 1 {
+            return BreadcrumbFit {
+                prefix_count: total,
+                suffix_count: 0,
+                collapsed: false,
+            };
+        }
+    }
+    let max_prefix = if total > MAX_SEGMENTS {
+        MAX_PREFIX_SEGMENTS.min(total)
+    } else {
+        0
+    };
+    let max_suffix = if total > MAX_SEGMENTS {
+        MAX_SUFFIX_SEGMENTS.min(total)
+    } else {
+        total.saturating_sub(1)
+    };
+    let collapsed_width = |prefix_count: usize, suffix_count: usize| -> Pixels {
+        let mut width = ellipsis_width;
+        for item in widths.iter().take(prefix_count) {
+            width += *item;
+        }
+        for item in widths.iter().skip(total - suffix_count) {
+            width += *item;
+        }
+        width + CHEVRON_SIZE * (prefix_count + suffix_count) as f32
+    };
+    for suffix_count in (1..=max_suffix).rev() {
+        let max_prefix_for_suffix = max_prefix.min(total.saturating_sub(suffix_count + 1));
+        for prefix_count in (0..=max_prefix_for_suffix).rev() {
+            if collapsed_width(prefix_count, suffix_count) <= available {
+                return BreadcrumbFit {
+                    prefix_count,
+                    suffix_count,
+                    collapsed: true,
+                };
+            }
+        }
+    }
+    BreadcrumbFit {
+        prefix_count: 0,
+        suffix_count: 1,
+        collapsed: total > 1,
+    }
+}
 
 fn breadcrumb_crumb(
     text: SharedString,
-    index: usize,
+    id: impl Into<ElementId>,
     is_last: bool,
     header_variant: bool,
     bold: bool,
+    debug_selector: &'static str,
     cx: &App,
 ) -> AnyElement {
     let fills = window_fills(cx);
-    let group = CRUMB_GROUPS[index.min(MAX_SEGMENTS)];
-    let color = if is_last && !header_variant {
-        Color::Default
-    } else if header_variant {
-        Color::Muted
-    } else {
-        Color::Placeholder
-    };
-    let hovered_color = Color::Default.color(cx);
+    let color = breadcrumb_text_color(is_last, header_variant, false, cx);
+    let hovered_color = breadcrumb_text_color(is_last, header_variant, true, cx);
     div()
+        .id(id)
+        .debug_selector(move || debug_selector.into())
         .flex_none()
         .min_w_0()
         .h(CRUMB_HEIGHT)
         .max_w(CRUMB_MAX_WIDTH)
         .px(CRUMB_PADDING_X)
         .rounded(GLASS_RADIUS_XSMALL)
-        .group(group)
-        .text_color(color.color(cx))
+        .text_color(color)
         .hover(move |style| style.bg(fills.hover).text_color(hovered_color))
         .child(
             div()
@@ -97,99 +212,117 @@ fn render_breadcrumbs_row(
     cx: &App,
 ) -> AnyElement {
     let rem_size = window.rem_size();
-    let mut crumbs = Vec::with_capacity(segments.len() + 1);
     let last_index = segments.len().saturating_sub(1);
-    let mut prefix_crumbs = Vec::new();
-    let mut suffix_crumbs = Vec::new();
+    let texts: Vec<SharedString> = segments
+        .into_iter()
+        .map(|segment| segment.text.replace('\n', " ").into())
+        .collect();
+    let font_size = TextSize::Small.pixels(cx);
+    let container = container_query(move |size, window, cx| {
+        let cache =
+            window.use_keyed_state("breadcrumbs-fit", cx, |_, _| BreadcrumbFitCache::default());
+        let fit = cache.update(cx, |cache, _| {
+            let unchanged = cache.has_fit
+                && cache.names == texts
+                && cache.available_width == Some(size.width)
+                && cache.font_size == font_size
+                && cache.first_segment_bold == first_segment_bold;
+            if unchanged {
+                return cache.fit;
+            }
+            let widths = texts
+                .iter()
+                .enumerate()
+                .map(|(index, text)| {
+                    measure_crumb_width(text, first_segment_bold && index == 0, font_size, window)
+                })
+                .collect::<Vec<_>>();
+            let ellipsis_width = measure_crumb_width(ELLIPSIS, false, font_size, window);
+            let fit = compute_breadcrumb_fit(&widths, ellipsis_width, size.width);
+            cache.names = texts.clone();
+            cache.available_width = Some(size.width);
+            cache.font_size = font_size;
+            cache.first_segment_bold = first_segment_bold;
+            cache.fit = fit;
+            cache.has_fit = true;
+            fit
+        });
 
-    if segments.len() > MAX_SEGMENTS {
-        let suffix_start = last_index + 1 - MAX_SUFFIX_SEGMENTS;
-        for (index, segment) in segments.into_iter().enumerate() {
-            let is_last = index == last_index;
-            let crumb_index = if index < MAX_PREFIX_SEGMENTS {
-                index
-            } else if index >= suffix_start {
-                MAX_PREFIX_SEGMENTS + 1 + (index - suffix_start)
-            } else {
-                continue;
-            };
-            let crumb = breadcrumb_crumb(
-                segment.text.replace('\n', " ").into(),
-                crumb_index,
-                is_last,
-                header_variant,
-                first_segment_bold && index == 0,
-                cx,
-            );
-            if index < MAX_PREFIX_SEGMENTS {
-                prefix_crumbs.push(crumb);
-            } else {
-                suffix_crumbs.push(crumb);
+        let mut visible: Vec<Option<usize>> = Vec::new();
+        if fit.collapsed {
+            for index in 0..fit.prefix_count {
+                visible.push(Some(index));
+            }
+            visible.push(None);
+            for index in texts.len().saturating_sub(fit.suffix_count)..texts.len() {
+                visible.push(Some(index));
+            }
+        } else {
+            for index in 0..texts.len() {
+                visible.push(Some(index));
             }
         }
+
         let mut row = h_flex()
+            .w_full()
             .min_w_0()
+            .h(BREADCRUMBS_ROW_HEIGHT)
             .items_center()
             .overflow_x_hidden()
-            .when_some(prefix, |this, prefix| {
-                this.child(div().flex_none().mr(PREFIX_GAP).child(prefix))
-            })
-            .child(
-                h_flex()
-                    .min_w_0()
-                    .flex_shrink_1()
-                    .overflow_x_hidden()
-                    .children(prefix_crumbs),
-            )
-            .child(breadcrumb_chevron(rem_size))
-            .child(breadcrumb_crumb(
-                SharedString::new_static(ELLIPSIS),
-                MAX_PREFIX_SEGMENTS,
-                false,
-                header_variant,
-                false,
-                cx,
-            ));
-        if !suffix_crumbs.is_empty() {
-            row = row.child(breadcrumb_chevron(rem_size));
-        }
-        row.children(suffix_crumbs)
-            .h(BREADCRUMBS_ROW_HEIGHT)
-            .px(px(12.))
-            .text_ui_sm(cx)
-            .into_any_element()
-    } else {
-        for (index, segment) in segments.into_iter().enumerate() {
-            if index > 0 {
-                crumbs.push(breadcrumb_chevron(rem_size));
+            .text_ui_sm(cx);
+        for (position, item) in visible.into_iter().enumerate() {
+            if position > 0 {
+                row = row.child(breadcrumb_chevron(rem_size));
             }
-            crumbs.push(breadcrumb_crumb(
-                segment.text.replace('\n', " ").into(),
-                index,
-                index == last_index,
-                header_variant,
-                first_segment_bold && index == 0,
-                cx,
-            ));
+            match item {
+                Some(index) => {
+                    row = row.child(breadcrumb_crumb(
+                        texts[index].clone(),
+                        ("breadcrumb", index),
+                        index == last_index,
+                        header_variant,
+                        first_segment_bold && index == 0,
+                        "breadcrumb_crumb",
+                        cx,
+                    ));
+                }
+                None => {
+                    row = row.child(breadcrumb_crumb(
+                        SharedString::new_static(ELLIPSIS),
+                        "breadcrumb_ellipsis",
+                        false,
+                        header_variant,
+                        false,
+                        "breadcrumb_ellipsis",
+                        cx,
+                    ));
+                }
+            }
         }
-        h_flex()
-            .min_w_0()
-            .items_center()
-            .overflow_x_hidden()
-            .when_some(prefix, |this, prefix| {
-                this.child(div().flex_none().mr(PREFIX_GAP).child(prefix))
-            })
-            .children(crumbs)
-            .h(BREADCRUMBS_ROW_HEIGHT)
-            .px(px(12.))
-            .text_ui_sm(cx)
-            .into_any_element()
-    }
+        row
+    })
+    .h(BREADCRUMBS_ROW_HEIGHT)
+    .flex_grow_1()
+    .flex_shrink_1()
+    .min_w_0();
+
+    h_flex()
+        .flex_grow_1()
+        .min_w_0()
+        .h(BREADCRUMBS_ROW_HEIGHT)
+        .px(px(12.))
+        .items_center()
+        .overflow_x_hidden()
+        .text_ui_sm(cx)
+        .when_some(prefix, |this, prefix| {
+            this.child(div().flex_none().mr(PREFIX_GAP).child(prefix))
+        })
+        .child(container)
+        .into_any_element()
 }
 
 pub fn render_breadcrumb_text(
     segments: Vec<HighlightedText>,
-    _breadcrumb_font: Option<Font>,
     prefix: Option<AnyElement>,
     active_item: &dyn ItemHandle,
     multibuffer_header: bool,
@@ -391,5 +524,144 @@ fn copy_breadcrumb_path(editor: &WeakEntity<Editor>, cx: &mut App) {
         && let Some(path_str) = abs_path.to_str()
     {
         cx.write_to_clipboard(ClipboardItem::new_string(path_str.to_string()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor_tests::init_test;
+    use gpui::{Context, Render, TestAppContext, px};
+    use std::sync::atomic::Ordering;
+    use ui::Color;
+
+    struct CrumbProbe {
+        names: Vec<&'static str>,
+        width: Pixels,
+    }
+
+    impl Render for CrumbProbe {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let segments = self
+                .names
+                .iter()
+                .map(|name| HighlightedText {
+                    text: (*name).into(),
+                    highlights: Vec::new(),
+                })
+                .collect();
+            div()
+                .w(self.width)
+                .h(BREADCRUMBS_ROW_HEIGHT)
+                .flex_row()
+                .child(render_breadcrumbs_row(
+                    segments, None, false, false, window, cx,
+                ))
+        }
+    }
+
+    #[gpui::test]
+    fn many_crumbs_keep_a_chevron_between_each(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let names = vec![
+            "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q",
+            "r", "s", "t",
+        ];
+        let (_, cx) = cx.add_window_view(|_, _| CrumbProbe {
+            names,
+            width: px(2400.),
+        });
+        cx.run_until_parked();
+        let crumbs = cx.debug_bounds_with_prefix("breadcrumb_");
+        assert_eq!(crumbs.len(), 13);
+        for pair in crumbs.windows(2) {
+            assert_eq!(
+                pair[1].1.left() - pair[0].1.right(),
+                CHEVRON_SIZE,
+                "every pair of crumbs is separated by one chevron"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn narrow_crumbs_collapse_the_first_names_and_measure_only_on_change(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        CRUMB_WIDTH_MEASUREMENTS.store(0, Ordering::Relaxed);
+        let names = vec![
+            "alpha-one",
+            "beta-two",
+            "gamma-three",
+            "delta-four",
+            "epsilon-five",
+            "zeta-six",
+            "eta-seven",
+            "theta-eight",
+        ];
+        let (probe, cx) = cx.add_window_view(|_, _| CrumbProbe {
+            names,
+            width: px(260.),
+        });
+        cx.run_until_parked();
+        let narrow = cx.debug_bounds_with_prefix("breadcrumb_");
+        assert_eq!(narrow[0].0, "breadcrumb_ellipsis");
+        assert!(narrow.len() < 9);
+        let measured = CRUMB_WIDTH_MEASUREMENTS.load(Ordering::Relaxed);
+        cx.update(|_, cx| {
+            probe.update(cx, |_, cx| cx.notify());
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            CRUMB_WIDTH_MEASUREMENTS.load(Ordering::Relaxed),
+            measured,
+            "a redraw with the same names and width measures nothing"
+        );
+        cx.update(|_, cx| {
+            probe.update(cx, |probe, cx| {
+                probe.width = px(2400.);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            CRUMB_WIDTH_MEASUREMENTS.load(Ordering::Relaxed) > measured,
+            "a new width measures again"
+        );
+        let wide = cx.debug_bounds_with_prefix("breadcrumb_");
+        assert_eq!(wide.len(), 8);
+        assert!(
+            wide.iter()
+                .all(|(selector, _)| selector == "breadcrumb_crumb")
+        );
+        let after_width = CRUMB_WIDTH_MEASUREMENTS.load(Ordering::Relaxed);
+        cx.update(|_, cx| {
+            probe.update(cx, |probe, cx| {
+                probe.names = vec!["one", "two", "three"];
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            CRUMB_WIDTH_MEASUREMENTS.load(Ordering::Relaxed) > after_width,
+            "new names measure again"
+        );
+    }
+
+    #[gpui::test]
+    fn hovered_crumb_text_takes_the_text_colour(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        cx.update(|cx| {
+            assert_eq!(
+                breadcrumb_text_color(false, false, true, cx),
+                Color::Default.color(cx)
+            );
+            assert_eq!(
+                breadcrumb_text_color(false, false, false, cx),
+                Color::Placeholder.color(cx)
+            );
+            assert_eq!(
+                breadcrumb_text_color(true, false, false, cx),
+                Color::Default.color(cx)
+            );
+        });
     }
 }

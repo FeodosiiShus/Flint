@@ -83,14 +83,21 @@ async fn loading_placeholder_renders_and_handles_keys(cx: &mut TestAppContext) {
         "no documentation is shown beside the loading row"
     );
 
-    cx.simulate_keystrokes("down up");
     cx.dispatch_action(ContextMenuFirst);
     cx.dispatch_action(ContextMenuLast);
     draw_window(&mut cx);
     assert!(
         cx.debug_bounds("completion-placeholder-loading").is_some(),
-        "arrows leave the loading row in place"
+        "selection actions leave the loading row in place"
     );
+
+    cx.simulate_keystrokes("down up");
+    draw_window(&mut cx);
+    assert!(
+        cx.debug_bounds("completion-placeholder-loading").is_none(),
+        "arrows go to the editor and dismiss the loading row"
+    );
+    cx.assert_editor_state("ˇ");
     cx.simulate_keystrokes("enter");
     cx.update_editor(|editor, _, _| assert!(!editor.context_menu_visible()));
     cx.assert_editor_state("\nˇ");
@@ -139,15 +146,23 @@ async fn no_suggestions_placeholder_renders_and_handles_keys(cx: &mut TestAppCon
         "no documentation is shown beside the no suggestions row"
     );
 
-    cx.simulate_keystrokes("down up");
     cx.dispatch_action(ContextMenuFirst);
     cx.dispatch_action(ContextMenuLast);
     draw_window(&mut cx);
     assert!(
         cx.debug_bounds("completion-placeholder-no-suggestions")
             .is_some(),
-        "arrows leave the no suggestions row in place"
+        "selection actions leave the no suggestions row in place"
     );
+
+    cx.simulate_keystrokes("down up");
+    draw_window(&mut cx);
+    assert!(
+        cx.debug_bounds("completion-placeholder-no-suggestions")
+            .is_none(),
+        "arrows go to the editor and dismiss the no suggestions row"
+    );
+    cx.assert_editor_state("ˇ");
     cx.simulate_keystrokes("enter");
     cx.update_editor(|editor, _, _| assert!(!editor.context_menu_visible()));
     cx.assert_editor_state("\nˇ");

@@ -322,6 +322,15 @@ impl PickerDelegate for OpenPathDelegate {
         cx.notify();
     }
 
+    fn can_select(
+        &self,
+        _ix: usize,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> bool {
+        self.pending_replace.is_none()
+    }
+
     #[expect(clippy::too_many_lines, reason = "Has to be split")]
     fn update_matches(
         &mut self,

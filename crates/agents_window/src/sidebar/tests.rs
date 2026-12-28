@@ -1162,9 +1162,8 @@ async fn dragging_the_edge_resizes_the_sidebar(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
     assert_eq!(window.sidebar_width(), px(252.));
     window.drag_sidebar_edge_to(px(320.));
-    let gap = window
-        .cx
-        .update(|_, cx| ui::IslandMetrics::current(cx).column_gap);
+    let metrics = window.cx.update(|_, cx| ui::IslandMetrics::current(cx));
+    let gap = metrics.column_gap;
     assert_eq!(window.sidebar_width(), px(320.) - gap);
 
     window.drag_sidebar_edge_to(px(20.));
@@ -1174,7 +1173,7 @@ async fn dragging_the_edge_resizes_the_sidebar(cx: &mut TestAppContext) {
     window.cx.simulate_resize(size(px(700.), px(800.)));
     assert_eq!(
         window.sidebar_width(),
-        px(700.) - gap * 3. - px(360.),
+        px(700.) - gap * 2. - metrics.gap - px(360.),
         "a narrow window keeps room for the session"
     );
 }

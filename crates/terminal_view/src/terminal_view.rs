@@ -4,6 +4,7 @@
     expect(file_too_long, reason = "at most 4910 lines")
 )]
 mod persistence;
+mod tab_tooltip;
 #[cfg(test)]
 mod terminal_copy_tests;
 pub mod terminal_element;
@@ -51,7 +52,7 @@ use terminal_panel::TerminalPanel;
 use terminal_path_like_target::{hover_path_like_target, open_path_like_target};
 use terminal_scrollbar::TerminalScrollHandle;
 use ui::{
-    ActivityIndicatorKind, ContextMenu, ScrollAxes, Scrollbars, Tooltip, WithScrollbar,
+    ActivityIndicatorKind, ContextMenu, ScrollAxes, Scrollbars, WithScrollbar,
     prelude::*,
     scrollbars::{self, ScrollbarVisibility},
 };
@@ -1532,23 +1533,7 @@ impl Item for TerminalView {
     type Event = ItemEvent;
 
     fn tab_tooltip_content(&self, cx: &App) -> Option<TabTooltipContent> {
-        Some(TabTooltipContent::Custom(Box::new(Tooltip::element({
-            let terminal = self.terminal().read(cx);
-            let title = terminal.title(false);
-            let pid = terminal.pid_getter()?.fallback_pid();
-
-            move |_, _| {
-                v_flex()
-                    .gap(px(2.))
-                    .child(Label::new(title.clone()))
-                    .child(
-                        Label::new(format!("Process ID (PID): {}", pid))
-                            .color(Color::Placeholder)
-                            .size(LabelSize::Small),
-                    )
-                    .into_any_element()
-            }
-        }))))
+        tab_tooltip::tab_tooltip_content(self, cx)
     }
 
     fn tab_content(&self, params: TabContentParams, _window: &Window, cx: &App) -> AnyElement {

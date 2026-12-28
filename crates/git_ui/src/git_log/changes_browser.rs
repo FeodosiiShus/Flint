@@ -653,6 +653,9 @@ impl ChangesBrowser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if window.default_prevented() {
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         if event.click_count == 2 {
             let Some(row) = self.rows.iter().find(|row| &row.id == id).cloned() else {
@@ -1325,6 +1328,9 @@ impl Render for ChangesBrowser {
             }))
     }
 }
+
+#[cfg(test)]
+mod chevron_tests;
 
 #[cfg(test)]
 mod tests {

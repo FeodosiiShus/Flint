@@ -195,16 +195,18 @@ impl Render for MigrationBanner {
                                     if this.writing {
                                         return;
                                     }
+                                    let Some(migration_type) = migration_type else {
+                                        return;
+                                    };
                                     this.writing = true;
                                     cx.notify();
                                     let fs = <dyn Fs>::global(cx);
                                     let task = match migration_type {
-                                        Some(MigrationType::Keymap) => {
+                                        MigrationType::Keymap => {
                                             cx.background_spawn(write_keymap_migration(fs.clone()))
                                         }
-                                        Some(MigrationType::Settings) => cx
+                                        MigrationType::Settings => cx
                                             .background_spawn(write_settings_migration(fs.clone())),
-                                        None => return,
                                     };
                                     let workspace = this.workspace.clone();
                                     cx.spawn_in(window, async move |this, mut cx| {

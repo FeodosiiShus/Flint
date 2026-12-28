@@ -7,12 +7,12 @@ use std::{
 
 use git_ui_core::worktree_dialog::NewWorktreeRequest;
 use gpui::{
-    Anchor, Context, ExternalPaths, FocusHandle, Focusable, FontWeight, Pixels, SharedString,
+    Anchor, Context, ExternalPaths, FocusHandle, Focusable, FontWeight, Pixels, Role, SharedString,
     Window, px,
 };
 use ui::{
     Button, ButtonLike, ButtonSize, ButtonStyle, ContextMenu, ContextMenuEntry, PopoverMenu,
-    RoundButton, Spinner, Tooltip, prelude::*,
+    RoundButton, Tooltip, prelude::*,
 };
 use util::paths::PathExt as _;
 
@@ -20,7 +20,9 @@ use crate::{
     AgentsWindow, BaseFetch, CheckoutMode, StartEffort, StartSession, composer_card, design,
     folder_name,
     harness::Harness,
-    missing_harness_message, start_prompt,
+    missing_harness_message,
+    sidebar::turning_ring,
+    start_prompt,
     text_style::{AgentText, text_field},
     thread_view::{
         attachments::{
@@ -73,7 +75,14 @@ fn folder_place(folder: &Path) -> SharedString {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(folder);
-    place.compact().to_string_lossy().into_owned().into()
+    let compact = place.compact();
+    let text = compact.to_string_lossy();
+    let trimmed = if text.len() > 1 {
+        text.strip_suffix('/').unwrap_or(text.as_ref())
+    } else {
+        text.as_ref()
+    };
+    trimmed.to_owned().into()
 }
 
 impl AgentsWindow {
@@ -547,17 +556,17 @@ impl AgentsWindow {
     ) -> AnyElement {
         if starting {
             return div()
+                .id("start-agent-session-starting")
                 .flex()
                 .items_center()
                 .justify_center()
                 .size(design::ROUND_BUTTON_SIDE)
                 .rounded_full()
                 .bg(ui::raised_fill(cx))
-                .child(
-                    Spinner::new("start-agent-session-spinner")
-                        .size(IconSize::Small)
-                        .color(Color::Muted),
-                )
+                .role(Role::Status)
+                .aria_label("Starting…")
+                .tooltip(Tooltip::text("Starting…"))
+                .child(turning_ring())
                 .into_any_element();
         }
         RoundButton::new("start-agent-session", IconName::ArrowUp, "Start")

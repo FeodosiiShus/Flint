@@ -68,8 +68,11 @@ pub(crate) fn render(
     let notification_count = notification_views.len();
     let newest_id = workspace.notifications.last_id();
     let last_count = notification_count + usize::from(toast.is_some());
-    let new_content = newest_id != workspace.notification_stack.last_id
-        || last_count != workspace.notification_stack.last_count;
+    let previous_count = workspace.notification_stack.last_count;
+    let newest_changed = newest_id != workspace.notification_stack.last_id;
+    let new_content = newest_changed || last_count != previous_count;
+    let scroll_to_newest =
+        last_count > previous_count || (newest_changed && last_count >= previous_count);
     if new_content {
         workspace.notification_stack.last_id = newest_id;
         workspace.notification_stack.last_count = last_count;
@@ -84,7 +87,7 @@ pub(crate) fn render(
     let overflowing = workspace.notification_stack.overflowing.get();
     let scroll_handle = workspace.notification_scroll_handle.clone();
 
-    if new_content {
+    if scroll_to_newest {
         scroll_handle.scroll_to_bottom();
     }
     if !overflowing {

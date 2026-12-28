@@ -147,6 +147,8 @@ pub struct Picker<D: PickerDelegate> {
     default_shape: shape::Centered,
     preview_right_shape: shape::Centered,
     preview_below_shape: shape::Centered,
+    forced_below_shape: shape::Shape,
+    forced_below_shape_loaded_from_persistence: bool,
     head_height: Pixels,
     size_bounds: shape::SizeBounds,
     /// An external control to display a scrollbar in the `Picker`.
@@ -435,6 +437,10 @@ pub trait PickerDelegate: Sized + 'static {
         None
     }
 
+    fn shows_footer_when_preview_hidden(&self) -> bool {
+        true
+    }
+
     /// Make this non-empty to have an `Actions` menu show up in the footer
     fn actions_menu(
         &self,
@@ -625,6 +631,15 @@ impl<D: PickerDelegate> Picker<D> {
             persistence::try_load_shape(D::name(), preview.as_ref().map(|p| p.layout), cx)
                 .log_err()
                 .flatten();
+        let persisted_below_shape = if !has_preview {
+            None
+        } else if preview.as_ref().map(|p| p.layout) == Some(preview::Layout::Below) {
+            persisted_shape
+        } else {
+            persistence::try_load_shape(D::name(), preview::Layout::Below, cx)
+                .log_err()
+                .flatten()
+        };
         // Every picker opens at the standard "simple" size: a fixed width and a
         // standard max height it shrinks below when there's little content.
         // Showing a preview expands it to the larger "telescope" size (see
@@ -641,6 +656,8 @@ impl<D: PickerDelegate> Picker<D> {
             preview::Layout::Right => preview_right_shape,
             preview::Layout::Below => preview_below_shape,
         };
+        let forced_below_shape = persisted_below_shape
+            .unwrap_or_else(|| shape::Shape::HorizontallyCentered(preview_below_shape));
         let mut size_bounds = shape::SizeBounds::default();
         // For a plain picker the whole-picker minimum is just its opening width,
         // so it can't be resized/clamped narrower than it opens. Preview pickers
@@ -662,6 +679,8 @@ impl<D: PickerDelegate> Picker<D> {
             default_shape,
             preview_right_shape,
             preview_below_shape,
+            forced_below_shape,
+            forced_below_shape_loaded_from_persistence: persisted_below_shape.is_some(),
             head_height: PICKER_HEAD_HEIGHT,
             show_scrollbar: false,
             presentation: Presentation::Modal {
@@ -731,6 +750,9 @@ impl<D: PickerDelegate> Picker<D> {
             let layout = self.preview_layout().unwrap_or(preview::Layout::Hidden);
             self.shape = shape::Shape::HorizontallyCentered(self.default_shape_for_layout(layout));
         }
+        if !self.forced_below_shape_loaded_from_persistence {
+            self.forced_below_shape = shape::Shape::HorizontallyCentered(self.preview_below_shape);
+        }
         self
     }
 
@@ -751,16 +773,16 @@ impl<D: PickerDelegate> Picker<D> {
         &self,
         layout: Option<preview::Layout>,
     ) -> shape::Shape {
-        if self.preview_layout() == Some(preview::Layout::Right)
-            && layout == Some(preview::Layout::Below)
-            && matches!(self.shape, shape::Shape::HorizontallyCentered(_))
-        {
-            shape::Shape::HorizontallyCentered(
-                self.default_shape_for_layout(preview::Layout::Below),
-            )
+        if self.is_forced_below(layout) {
+            self.forced_below_shape
         } else {
             self.shape
         }
+    }
+
+    fn is_forced_below(&self, layout: Option<preview::Layout>) -> bool {
+        self.preview_layout() == Some(preview::Layout::Right)
+            && layout == Some(preview::Layout::Below)
     }
 
     pub fn without_list_padding(mut self) -> Self {
@@ -777,6 +799,9 @@ impl<D: PickerDelegate> Picker<D> {
         self.default_shape.height = height;
         if self.live_shape_is_hidden_default() {
             self.shape.set_initial_height(height);
+        }
+        if self.preview.is_none() {
+            self.size_bounds.min_results.height = height;
         }
         self
     }
@@ -1537,10 +1562,9 @@ impl<D: PickerDelegate> Picker<D> {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn results_width(&self, window: &Window) -> gpui::Pixels {
-        let layout = self
-            .preview_layout_rendered(window)
-            .unwrap_or(preview::Layout::Hidden);
-        self.shape.width(Some(layout), &self.size_bounds, window)
+        let layout = self.preview_layout_rendered(window);
+        self.shape_for_rendered_layout(layout)
+            .width(layout, &self.size_bounds, window)
     }
 
     fn toggle_preview(&mut self, _: &TogglePreview, window: &mut Window, cx: &mut Context<Self>) {

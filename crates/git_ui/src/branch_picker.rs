@@ -55,21 +55,14 @@ actions!(
 
 pub fn popover(
     workspace: WeakEntity<Workspace>,
-    modal_style: bool,
     repository: Option<Entity<Repository>>,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<BranchList> {
-    let style = if modal_style {
-        BranchListStyle::Modal
-    } else {
-        BranchListStyle::Popover
-    };
     cx.new(|cx| {
         let list = BranchList::new(
             workspace,
             repository,
-            style,
             picker::DEFAULT_MODAL_WIDTH,
             window,
             cx,
@@ -91,7 +84,6 @@ pub fn select_popover(
         let list = BranchList::new_select(
             workspace,
             repository,
-            BranchListStyle::Popover,
             picker::DEFAULT_MODAL_WIDTH,
             selected_branch,
             on_select,
@@ -114,7 +106,6 @@ pub fn select_modal(
     let list = BranchList::new_select(
         workspace,
         repository,
-        BranchListStyle::Modal,
         picker::DEFAULT_MODAL_WIDTH,
         selected_branch,
         on_select,
@@ -127,12 +118,6 @@ pub fn select_modal(
 
 pub type SelectBranchCallback = Arc<dyn Fn(Branch, &mut Window, &mut App)>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum BranchListStyle {
-    Modal,
-    Popover,
-}
-
 pub struct BranchList {
     pub picker: Entity<Picker<BranchListDelegate>>,
     picker_focus_handle: FocusHandle,
@@ -144,12 +129,11 @@ impl BranchList {
     fn new(
         workspace: WeakEntity<Workspace>,
         repository: Option<Entity<Repository>>,
-        style: BranchListStyle,
         width: Rems,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut this = Self::new_inner(workspace, repository, style, width, false, window, cx);
+        let mut this = Self::new_inner(workspace, repository, width, false, window, cx);
         this._subscriptions
             .push(cx.subscribe(&this.picker, |this, _, _, cx| {
                 if !this.branch_filter_menu_open(cx) {
@@ -162,7 +146,6 @@ impl BranchList {
     fn new_inner(
         workspace: WeakEntity<Workspace>,
         repository: Option<Entity<Repository>>,
-        style: BranchListStyle,
         width: Rems,
         embedded: bool,
         window: &mut Window,
@@ -171,7 +154,6 @@ impl BranchList {
         Self::new_inner_with_behavior(
             workspace,
             repository,
-            style,
             width,
             embedded,
             BranchSelectionBehavior::Checkout,
@@ -183,7 +165,6 @@ impl BranchList {
     fn new_select(
         workspace: WeakEntity<Workspace>,
         repository: Option<Entity<Repository>>,
-        style: BranchListStyle,
         width: Rems,
         selected_branch: Option<SharedString>,
         on_select: SelectBranchCallback,
@@ -193,7 +174,6 @@ impl BranchList {
         let mut this = Self::new_inner_with_behavior(
             workspace,
             repository,
-            style,
             width,
             false,
             BranchSelectionBehavior::Select {
@@ -215,7 +195,6 @@ impl BranchList {
     fn new_inner_with_behavior(
         workspace: WeakEntity<Workspace>,
         repository: Option<Entity<Repository>>,
-        style: BranchListStyle,
         width: Rems,
         embedded: bool,
         branch_selection_behavior: BranchSelectionBehavior,
@@ -242,13 +221,8 @@ impl BranchList {
             .clone()
             .map(|repository| repository.update(cx, |repository, _| repository.remote_urls()));
 
-        let mut delegate = BranchListDelegate::new(
-            workspace,
-            repository.clone(),
-            style,
-            branch_selection_behavior,
-            cx,
-        );
+        let mut delegate =
+            BranchListDelegate::new(workspace, repository.clone(), branch_selection_behavior, cx);
         delegate.all_branches = all_branches;
         delegate.branch_list_error = branch_list_error;
 
@@ -918,7 +892,6 @@ impl BranchListDelegate {
     fn new(
         workspace: WeakEntity<Workspace>,
         repo: Option<Entity<Repository>>,
-        _style: BranchListStyle,
         branch_selection_behavior: BranchSelectionBehavior,
         cx: &mut Context<BranchList>,
     ) -> Self {
@@ -2170,7 +2143,6 @@ mod tests {
                     let mut delegate = BranchListDelegate::new(
                         workspace.downgrade(),
                         repository,
-                        BranchListStyle::Modal,
                         BranchSelectionBehavior::Checkout,
                         cx,
                     );
@@ -2914,7 +2886,6 @@ mod tests {
                     BranchList::new(
                         workspace.downgrade(),
                         Some(repository.clone()),
-                        BranchListStyle::Modal,
                         picker::DEFAULT_MODAL_WIDTH,
                         window,
                         cx,
@@ -2928,7 +2899,6 @@ mod tests {
                     BranchList::new_select(
                         workspace.downgrade(),
                         Some(repository.clone()),
-                        BranchListStyle::Modal,
                         picker::DEFAULT_MODAL_WIDTH,
                         Some("main".into()),
                         Arc::new(|_: Branch, _: &mut Window, _: &mut App| {}),
@@ -3052,13 +3022,7 @@ mod tests {
             .expect("the window is open");
         let branch_list = window_handle
             .update(cx, |_, window, cx| {
-                popover(
-                    workspace.downgrade(),
-                    false,
-                    Some(repository.clone()),
-                    window,
-                    cx,
-                )
+                popover(workspace.downgrade(), Some(repository.clone()), window, cx)
             })
             .expect("the window is open");
         let mut visual_cx = VisualTestContext::from_window(window_handle.into(), cx);

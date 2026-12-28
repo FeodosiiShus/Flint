@@ -1346,6 +1346,7 @@ impl AgentThread {
         self.opening_prompt = None;
         self.queue.pause_for_agent();
         self.pending_images.clear();
+        self.end_compacting_notices();
         self.omp.extension.deferred.clear();
         self.omp.extension.tree_loading = false;
         self.status = status;

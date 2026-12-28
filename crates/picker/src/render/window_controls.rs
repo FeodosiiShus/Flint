@@ -446,13 +446,13 @@ impl<D: PickerDelegate> Picker<D> {
         let drag = event.drag(cx);
         let delta = event.event.position - drag.mouse_pos_before;
         let mut working = side.current_position_and_shape(drag.shape_before, delta);
-        side.clamp(
-            &mut working,
-            &self.size_bounds,
-            self.preview_layout_rendered(window),
-            window,
-        );
-        self.shape = Shape::Resizing(working);
+        let layout = self.preview_layout_rendered(window);
+        side.clamp(&mut working, &self.size_bounds, layout, window);
+        if self.is_forced_below(layout) {
+            self.forced_below_shape = Shape::Resizing(working);
+        } else {
+            self.shape = Shape::Resizing(working);
+        }
         cx.notify();
     }
 
@@ -516,17 +516,18 @@ impl<D: PickerDelegate> Picker<D> {
         if event.click_count() < 2 {
             return;
         }
-        let layout = self
-            .preview_layout_rendered(window)
-            .unwrap_or(Layout::Hidden);
+        let rendered_layout = self.preview_layout_rendered(window);
+        let layout = rendered_layout.unwrap_or(Layout::Hidden);
         let default = self.default_shape_for_layout(layout);
-        side.revert_to_default_size(&mut self.shape, &default, window);
-        let pos = self.shape.clamped_position_and_size(
-            self.preview_layout_rendered(window),
-            &self.size_bounds,
-            window,
-        );
-        self.shape = Shape::Resizing(pos);
+        let forced_below = self.is_forced_below(rendered_layout);
+        let shape = if forced_below {
+            &mut self.forced_below_shape
+        } else {
+            &mut self.shape
+        };
+        side.revert_to_default_size(shape, &default, window);
+        let pos = shape.clamped_position_and_size(rendered_layout, &self.size_bounds, window);
+        *shape = Shape::Resizing(pos);
         cx.notify();
     }
 }

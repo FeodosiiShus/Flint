@@ -57,5 +57,5 @@ pub(super) fn turning_ring() -> impl IntoElement {
         },
     )
     .flex_none()
-    .size(IconSize::Small.rems())
+    .size(px(14.))
 }

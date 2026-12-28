@@ -995,7 +995,6 @@ impl VsCodeSettings {
                     CloseWindowWhenNoItems::KeepWindowOpen
                 }
             }),
-            zoomed_padding: None,
             focus_follows_mouse: None,
             tool_window_bars: None,
             tool_window_headers: None,

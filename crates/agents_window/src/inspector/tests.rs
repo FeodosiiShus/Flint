@@ -1677,7 +1677,7 @@ async fn the_review_shows_a_long_diff_to_its_last_line(cx: &mut TestAppContext) 
     cx.simulate_resize(gpui::size(px(1400.), px(760.)));
     cx.run_until_parked();
     let text = |word: &str| {
-        (0..500)
+        (0..501)
             .map(|line| format!("{word} {line}\n"))
             .collect::<String>()
     };
@@ -2435,4 +2435,31 @@ async fn going_back_to_a_session_shows_its_files_as_they_are_now(cx: &mut TestAp
     settle_motion(&mut window);
     window.expect_bounds("inspector-tree-a.rs");
     window.expect_bounds("inspector-tree-b.rs");
+}
+
+#[gpui::test]
+async fn the_sticky_change_row_has_the_file_menu(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(600.)));
+    cx.run_until_parked();
+    inspector.update(cx, |inspector, cx| {
+        let text = "line\n".repeat(20);
+        inspector
+            .changes
+            .extend((0..3).map(|index| changed_file(&format!("file_{index}.rs"), None, &text)));
+        inspector.sync_changes();
+        inspector.changes_list.scroll_to(ListOffset {
+            item_ix: 1,
+            offset_in_item: px(12.),
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "inspector-sticky-change");
+    right_click_at(cx, "inspector-sticky-change");
+    click_at(cx, "MENU_ITEM-Copy Path");
+    assert!(clipboard_text(cx).is_some(), "the menu copied its path");
 }

@@ -191,6 +191,7 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
         };
         Label::new(text)
             .single_line()
+            .truncate()
             .color(params.text_color())
             .size(params.label_size.unwrap_or_default())
             .into_any_element()

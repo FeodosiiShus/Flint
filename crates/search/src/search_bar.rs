@@ -3,8 +3,8 @@ use std::sync::Arc;
 use editor::{Editor, MultiBufferOffset, ToOffset};
 use gpui::{Action, AnyElement, App, Div, Entity, FocusHandle, IntoElement, Pixels, Window};
 use ui::{
-    FIELD_HEIGHT, IconButton, IconButtonShape, KeyBinding, ListItem, SurfaceMotion, Tooltip,
-    danger_color, field, keyboard_focus_ring, prelude::*, strong_text,
+    FIELD_HEIGHT, FIELD_PADDING_Y, IconButton, IconButtonShape, KeyBinding, ListItem,
+    SurfaceMotion, Tooltip, danger_color, field, keyboard_focus_ring, prelude::*, strong_text,
 };
 use ui_input::{ErasedEditor, InputField};
 
@@ -89,6 +89,7 @@ pub(crate) fn search_field(
     cx: &App,
 ) -> Div {
     let focus_handle = editor.focus_handle(cx);
+    let focused = focus_handle.is_focused(window);
     let focus_ring = keyboard_focus_ring(cx.theme().colors().border_focused);
     let color = color_override.map_or_else(|| strong_text(cx), |color| color.color(cx));
     let has_trailing = trailing.is_some();
@@ -96,16 +97,18 @@ pub(crate) fn search_field(
         .gap(px(8.))
         .h_auto()
         .min_h(FIELD_HEIGHT)
+        .py(FIELD_PADDING_Y)
         .when(has_trailing, |this| this.pr(px(3.)))
         .when(invalid, |this| this.border_color(danger_color(cx)))
         .track_focus(&focus_handle)
-        .focus_visible(move |focused| focused.shadow(vec![focus_ring]))
+        .when(focused, move |this| this.shadow(vec![focus_ring]))
         .children(leading)
         .child(div().flex_1().min_w_0().child(editor.render_with_style(
             color,
             ui_input::FieldTextStyle {
                 code_font: true,
-                ..Default::default()
+                font_size: None,
+                syntax: color_override.is_none(),
             },
             window,
             cx,
@@ -122,16 +125,18 @@ pub(crate) fn input_error_line(
     debug_selector: &'static str,
     cx: &App,
 ) -> AnyElement {
-    let label = h_flex()
-        .debug_selector(move || debug_selector.into())
-        .w_full()
-        .pl(inset_x)
-        .child(
-            Label::new(error.to_string())
-                .size(LabelSize::Small)
-                .color(Color::Custom(danger_color(cx)))
-                .truncate(),
-        );
+    let label = h_flex().w_full().pl(inset_x).child(
+        div()
+            .debug_selector(move || debug_selector.into())
+            .flex_1()
+            .min_w_0()
+            .child(
+                Label::new(error.to_string())
+                    .size(LabelSize::Small)
+                    .color(Color::Custom(danger_color(cx)))
+                    .truncate(),
+            ),
+    );
     SurfaceMotion::ROW.present(id, label, cx)
 }
 

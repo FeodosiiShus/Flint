@@ -441,7 +441,7 @@ impl LogFilterToolbar {
         cx.notify();
     }
 
-    pub(crate) fn height(&self, _window: &Window, _cx: &App) -> Pixels {
+    pub(crate) fn height(&self) -> Pixels {
         toolbar_height()
     }
 

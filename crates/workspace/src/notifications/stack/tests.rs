@@ -135,3 +135,57 @@ async fn many_balloons_stay_below_the_title_row_and_scroll_to_the_newest(cx: &mu
         );
     });
 }
+
+#[gpui::test]
+async fn closing_an_older_balloon_keeps_the_scroll_position(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_window(cx).await;
+    cx.simulate_resize(size(px(420.), px(300.)));
+    show_notifications(&workspace, 20, cx);
+    settle(cx);
+    let max_offset = workspace.read_with(cx, |workspace, _| {
+        workspace.notification_scroll_handle.max_offset().y
+    });
+    assert!(
+        max_offset > px(0.),
+        "the stack overflows before a balloon is closed: max {max_offset:?}"
+    );
+
+    let area = cx
+        .debug_bounds("notification_stack_area")
+        .expect("the scroll area is drawn");
+    cx.simulate_event(ScrollWheelEvent {
+        position: area.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(5000.))),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+    });
+    settle(cx);
+    let scrolled_to_top = workspace.read_with(cx, |workspace, _| {
+        workspace.notification_scroll_handle.offset().y
+    });
+    assert!(
+        scrolled_to_top >= -px(0.5),
+        "the wheel reaches the top before a balloon is closed: offset {scrolled_to_top:?}"
+    );
+
+    let oldest = cx
+        .debug_bounds("notification_stack_oldest")
+        .expect("the oldest balloon is drawn");
+    let close = cx
+        .debug_bounds_with_prefix("CLOSE_BUTTON-balloon-close")
+        .into_iter()
+        .map(|(_, bounds)| bounds)
+        .find(|bounds| oldest.contains(&bounds.center()))
+        .expect("the oldest balloon has a close button");
+    cx.simulate_click(close.center(), Modifiers::none());
+    settle(cx);
+
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.notification_ids().len(), 19);
+        let offset = workspace.notification_scroll_handle.offset().y;
+        assert!(
+            offset >= -px(0.5),
+            "closing an older balloon leaves the stack at the top: offset {offset:?}"
+        );
+    });
+}

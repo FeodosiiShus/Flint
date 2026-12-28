@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use fuzzy::{StringMatch, StringMatchCandidate};
 use gpui::{AnyElement, App, Context, DismissEvent, SharedString, Task, Window};
-use picker::{Picker, PickerDelegate};
+use picker::{Picker, PickerDelegate, RelativeHeight};
 use theme::ThemeRegistry;
 use ui::{ListItem, ListItemSpacing, prelude::*};
 
@@ -185,6 +185,6 @@ pub fn theme_picker(
         .head_height(px(36.))
         .show_scrollbar(true)
         .initial_width(rems_from_px(238_f32))
-        .max_height(rems(18.))
+        .max_height(RelativeHeight::pixels(px(264.)))
         .popover()
 }

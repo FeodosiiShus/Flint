@@ -663,15 +663,10 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
 
                     let editor = window.use_state(cx, {
                         let expected_text = expected_text.clone();
+                        let last_synced_value = self.last_synced_value.clone();
 
                         move |window, cx| {
                             let mut editor = Editor::single_line(window, cx);
-
-                            editor.set_text_style_refinement(TextStyleRefinement {
-                                color: Some(editor_color),
-                                text_align: Some(TextAlign::Left),
-                                ..Default::default()
-                            });
 
                             editor.set_text(expected_text, window, cx);
                             editor.set_placeholder_text(&placeholder, window, cx);
@@ -684,18 +679,21 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
 
                             editor
                                 .register_action::<MoveUp>({
+                                    let last_synced_value = last_synced_value.clone();
                                     let on_change = self.on_change.clone();
                                     let editor_handle = cx.entity().downgrade();
                                     move |_, window, cx| {
                                         let Some(editor) = editor_handle.upgrade() else {
                                             return;
                                         };
+                                        let fallback_value =
+                                            (*last_synced_value.read(cx)).flatten();
                                         editor.update(cx, |editor, cx| {
                                             let current_value = editor
                                                 .text(cx)
                                                 .parse::<T>()
                                                 .ok()
-                                                .or(value)
+                                                .or(fallback_value)
                                                 .unwrap_or(start_value);
                                             let step = get_step(window.modifiers());
                                             let new_value = change_value(
@@ -712,18 +710,21 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
 
                             editor
                                 .register_action::<MoveDown>({
+                                    let last_synced_value = last_synced_value.clone();
                                     let on_change = self.on_change.clone();
                                     let editor_handle = cx.entity().downgrade();
                                     move |_, window, cx| {
                                         let Some(editor) = editor_handle.upgrade() else {
                                             return;
                                         };
+                                        let fallback_value =
+                                            (*last_synced_value.read(cx)).flatten();
                                         editor.update(cx, |editor, cx| {
                                             let current_value = editor
                                                 .text(cx)
                                                 .parse::<T>()
                                                 .ok()
-                                                .or(value)
+                                                .or(fallback_value)
                                                 .unwrap_or(start_value);
                                             let step = get_step(window.modifiers());
                                             let new_value = change_value(
@@ -755,6 +756,14 @@ impl<T: NumberFieldType> RenderOnce for NumberField<T> {
 
                             editor
                         }
+                    });
+
+                    editor.update(cx, |editor, _| {
+                        editor.set_text_style_refinement(TextStyleRefinement {
+                            color: Some(editor_color),
+                            text_align: Some(TextAlign::Left),
+                            ..Default::default()
+                        });
                     });
 
                     let focus_handle = editor.focus_handle(cx);

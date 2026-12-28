@@ -859,9 +859,10 @@ mod tests {
             .into_iter()
             .find(|quad| {
                 quad.bounds.size.width.0 > 200.
-                    && quad.background.as_solid().is_some_and(|color| {
-                        (color.h, color.s, color.l) == (open.h, open.s, open.l)
-                    })
+                    && quad
+                        .background
+                        .as_solid()
+                        .is_some_and(|color| color == open)
             })
             .expect("the selected row is drawn");
         let surface = surface.scale(scale);

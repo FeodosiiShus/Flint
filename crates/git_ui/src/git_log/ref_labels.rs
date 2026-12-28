@@ -329,13 +329,15 @@ fn build_groups(
                     .into_iter()
                     .map(|label| simple_group(label.name.clone(), vec![label])),
             );
-        } else if let Some(first_label) = labels.first() {
-            let name = if show_tag_names {
-                first_label.name.clone()
-            } else {
-                SharedString::default()
-            };
-            result.push(simple_group(name, labels));
+        } else {
+            result.extend(labels.into_iter().map(|label| {
+                let name = if show_tag_names {
+                    label.name.clone()
+                } else {
+                    SharedString::default()
+                };
+                simple_group(name, vec![label])
+            }));
         }
     }
     result
@@ -1108,18 +1110,20 @@ mod tests {
             label("v2", RefLabelKind::Tag),
             label("v1", RefLabelKind::Tag),
         ];
-        let tags = vec![
-            label("v1", RefLabelKind::Tag),
-            label("v2", RefLabelKind::Tag),
-        ];
         let no_branch = context(None, &[]);
         assert_eq!(
             group_ref_labels(&labels, &no_branch, false),
-            vec![group("", tags.clone())]
+            vec![
+                group("", vec![label("v1", RefLabelKind::Tag)]),
+                group("", vec![label("v2", RefLabelKind::Tag)]),
+            ]
         );
         assert_eq!(
             group_ref_labels(&labels, &no_branch, true),
-            vec![group("v1", tags)]
+            vec![
+                group("v1", vec![label("v1", RefLabelKind::Tag)]),
+                group("v2", vec![label("v2", RefLabelKind::Tag)]),
+            ]
         );
     }
 

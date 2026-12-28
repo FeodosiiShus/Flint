@@ -214,15 +214,23 @@ pub fn editor_content_with_blocks_and_size(
                         lines[row.0 as usize - 1].push_str(&content);
                     } else {
                         let block_lines = content.lines().collect::<Vec<_>>();
-                        assert_eq!(block_lines.len(), height as usize);
-                        lines[row.0 as usize].push_str("§ ");
-                        lines[row.0 as usize].push_str(block_lines[0].trim_end());
-                        for i in 1..height as usize {
-                            if row.0 as usize + i >= lines.len() {
-                                lines.push("".to_string());
+                        assert!(
+                            block_lines.len() <= height as usize,
+                            "block content has {} lines for {} rows: {content:?}",
+                            block_lines.len(),
+                            height
+                        );
+                        for i in 0..height as usize {
+                            let line_ix = row.0 as usize + i;
+                            if line_ix >= lines.len() {
+                                lines.push(String::new());
+                            }
+                            let Some(block_line) = block_lines.get(i) else {
+                                lines[line_ix].push('§');
+                                continue;
                             };
-                            lines[row.0 as usize + i].push_str("§ ");
-                            lines[row.0 as usize + i].push_str(block_lines[i].trim_end());
+                            lines[line_ix].push_str("§ ");
+                            lines[line_ix].push_str(block_line.trim_end());
                         }
                     }
                 }

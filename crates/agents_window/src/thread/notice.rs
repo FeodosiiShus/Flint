@@ -1,6 +1,9 @@
+use gpui::SharedString;
+use serde::{Deserialize, Serialize};
+
 use super::{AgentThread, ThreadEntry};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NoticeKind {
     Info,
     Error,
@@ -17,7 +20,7 @@ impl NoticeKind {
 impl AgentThread {
     pub(crate) fn push_compacting_notice(&mut self) {
         self.entries.push(ThreadEntry::Notice {
-            text: "Compacting the conversation…".into(),
+            text: SharedString::new_static("Compacting the conversation…"),
             kind: NoticeKind::Compacting,
         });
     }
@@ -30,6 +33,16 @@ impl AgentThread {
             } else {
                 NoticeKind::Error
             },
+        });
+    }
+
+    pub(crate) fn end_compacting_notices(&mut self) {
+        self.entries.update_each(|entry| match entry {
+            ThreadEntry::Notice { kind, .. } if *kind == NoticeKind::Compacting => {
+                *kind = NoticeKind::Info;
+                true
+            }
+            _ => false,
         });
     }
 }
