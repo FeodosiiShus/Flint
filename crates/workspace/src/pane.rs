@@ -3254,10 +3254,10 @@ impl Pane {
                 .content(Some(content))
         });
 
-        let natural_size = self.tab_widths.natural_size(
-            item_id,
+        let width_key = item.tab_width_text(detail, cx).map(|text| {
+            let theme = ThemeSettings::get_global(cx);
             TabWidthKey {
-                title: item.tab_content_text(detail, cx),
+                text,
                 detail,
                 selected: is_active,
                 pinned: is_pinned,
@@ -3270,9 +3270,12 @@ impl Pane {
                 label_size,
                 icon_scale: close_scale,
                 rem_size: window.rem_size(),
-                font: ThemeSettings::get_global(cx).ui_font.family.clone(),
-            },
-        );
+                font: theme.ui_font.clone(),
+                density: theme.ui_density,
+                scale_factor: window.scale_factor(),
+            }
+        });
+        let natural_size = self.tab_widths.natural_size(item_id, width_key);
         let content_params = TabContentParams {
             detail: Some(detail),
             selected: is_active,

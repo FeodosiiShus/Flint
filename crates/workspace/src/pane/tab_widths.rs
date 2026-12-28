@@ -4,8 +4,9 @@ use std::{
 };
 
 use collections::HashMap;
-use gpui::{EntityId, Pixels, SharedString, Size};
+use gpui::{EntityId, Font, Pixels, SharedString, Size};
 use language::Capability;
+use theme_settings::UiDensity;
 use ui::{ActivityIndicatorKind, LabelSize};
 
 pub(super) type NaturalSize = Rc<Cell<Option<Size<Pixels>>>>;
@@ -13,7 +14,8 @@ pub(super) type NaturalSize = Rc<Cell<Option<Size<Pixels>>>>;
 /// Everything that can change how wide a tab is by itself.
 #[derive(PartialEq)]
 pub(super) struct TabWidthKey {
-    pub(super) title: SharedString,
+    /// From [`crate::Item::tab_width_text`].
+    pub(super) text: SharedString,
     pub(super) detail: usize,
     pub(super) selected: bool,
     pub(super) pinned: bool,
@@ -26,7 +28,9 @@ pub(super) struct TabWidthKey {
     pub(super) label_size: LabelSize,
     pub(super) icon_scale: Option<f32>,
     pub(super) rem_size: Pixels,
-    pub(super) font: SharedString,
+    pub(super) font: Font,
+    pub(super) density: UiDensity,
+    pub(super) scale_factor: f32,
 }
 
 /// The natural sizes of the tabs, so that a tab is measured once and not on every frame, which
@@ -35,7 +39,11 @@ pub(super) struct TabWidthKey {
 pub(super) struct TabWidths(RefCell<HashMap<EntityId, (TabWidthKey, NaturalSize)>>);
 
 impl TabWidths {
-    pub(super) fn natural_size(&self, item_id: EntityId, key: TabWidthKey) -> NaturalSize {
+    /// Without a key nothing is kept: the tab is measured in this frame.
+    pub(super) fn natural_size(&self, item_id: EntityId, key: Option<TabWidthKey>) -> NaturalSize {
+        let Some(key) = key else {
+            return NaturalSize::default();
+        };
         let mut widths = self.0.borrow_mut();
         if let Some((known, natural)) = widths.get(&item_id)
             && *known == key

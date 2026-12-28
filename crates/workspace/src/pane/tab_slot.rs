@@ -7,6 +7,17 @@ const TAB_SHRUNK_MIN_WIDTH: Pixels = px(120.);
 
 use super::tab_widths::NaturalSize;
 
+/// How often tabs were measured and placed, which no element tree shows.
+#[cfg(test)]
+pub(super) mod layouts {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(in super::super) static MEASURED: Cell<usize> = const { Cell::new(0) };
+        pub(in super::super) static PLACED: Cell<usize> = const { Cell::new(0) };
+    }
+}
+
 /// The flex item of the tab row. A tab gives way down to 120 px, or to its natural width if
 /// that is less. No style says this, so the tab's natural size is asked for while the row is laid
 /// out: known only after a frame, the tab would be drawn once at a width it then loses.
@@ -69,6 +80,8 @@ impl Element for TabSlot {
         let natural = self.natural.get().unwrap_or_else(|| {
             let unbounded = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
             let natural = self.tab.layout_as_root(unbounded, window, cx);
+            #[cfg(test)]
+            layouts::MEASURED.set(layouts::MEASURED.get() + 1);
             self.natural.set(Some(natural));
             measured = Some(natural);
             natural
@@ -105,6 +118,8 @@ impl Element for TabSlot {
         if !laid_out {
             let space = bounds.size.map(AvailableSpace::Definite);
             self.tab.layout_as_root(space, window, cx);
+            #[cfg(test)]
+            layouts::PLACED.set(layouts::PLACED.get() + 1);
         }
         self.tab.prepaint_at(bounds.origin, window, cx);
     }
