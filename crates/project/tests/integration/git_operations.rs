@@ -187,10 +187,10 @@ async fn open_roots(roots: &[&Path], cx: &mut TestAppContext) -> Entity<Project>
 }
 
 async fn refresh_project(project: &Entity<Project>, cx: &mut TestAppContext) {
-    let trees = project.read_with(cx, |project, cx| project.worktrees(cx).collect::<Vec<_>>());
-    for tree in trees {
+    for tree in project.read_with(cx, |project, cx| project.worktrees(cx).collect::<Vec<_>>()) {
         tree.flush_fs_events(cx).await;
     }
+    cx.executor().run_until_parked();
     project
         .update(cx, |project, cx| project.git_scans_complete(cx))
         .await;
