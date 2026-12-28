@@ -18,13 +18,31 @@ pub(super) fn base_cell_style(width: Option<Length>, share_fraction_widths: bool
         .overflow_hidden()
 }
 
-fn base_cell_style_text(
+/// A cell with the side padding of the table around `content`.
+pub(super) fn padded_cell(
     width: Option<Length>,
     share_fraction_widths: bool,
-    use_ui_font: bool,
-    cx: &App,
+    content: AnyElement,
 ) -> Div {
-    base_cell_style(width, share_fraction_widths).when(use_ui_font, |el| el.text_ui(cx))
+    let cell = base_cell_style(width, share_fraction_widths);
+    let shares_fraction = share_fraction_widths
+        && matches!(
+            width,
+            Some(Length::Definite(DefiniteLength::Fraction(_)))
+        );
+    if shares_fraction {
+        // Padding on the flex item would count into its basis and move the column away from
+        // its resize line, so it goes inside.
+        cell.child(
+            div()
+                .overflow_hidden()
+                .text_ellipsis()
+                .px(TABLE_SIDE_PADDING)
+                .child(content),
+        )
+    } else {
+        cell.px(TABLE_SIDE_PADDING).child(content)
+    }
 }
 
 pub(super) fn render_cell(
@@ -40,9 +58,8 @@ pub(super) fn render_cell(
             .overflow_hidden()
             .child(cell)
     } else {
-        base_cell_style_text(width, ctx.share_fraction_widths, ctx.use_ui_font, cx)
-            .px(TABLE_SIDE_PADDING)
+        padded_cell(width, ctx.share_fraction_widths, cell)
+            .when(ctx.use_ui_font, |el| el.text_ui(cx))
             .py_0p5()
-            .child(cell)
     }
 }
