@@ -801,10 +801,10 @@ pub trait Styled: Sized {
     }
 
     #[doc(hidden)]
-    fn grid_cols_max_content_auto(mut self, cols: u16) -> Self {
+    fn grid_cols_min_content_auto(mut self, cols: u16) -> Self {
         self.style().grid_cols = Some(GridTemplate {
             repeat: cols,
-            min_size: GridTemplateMinSize::MaxContentAuto,
+            min_size: GridTemplateMinSize::MinContentAuto,
         });
         self
     }

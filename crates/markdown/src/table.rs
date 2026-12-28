@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui::{AbsoluteLength, App, FontWeight, TextStyleRefinement, Window, px, relative};
+use gpui::{AbsoluteLength, App, FontWeight, TextStyleRefinement, Window, px};
 use pulldown_cmark::Alignment;
 use ui::{GLASS_RADIUS_XSMALL, ScrollAxes, Scrollbars, WithScrollbar, prelude::*};
 
@@ -68,6 +68,9 @@ impl TableState {
     }
 }
 
+/// A cell with no more source text than this is about 120 px wide at most.
+const SHORT_CELL_BYTES: usize = 18;
+
 pub(crate) fn push_table(
     element: &MarkdownElement,
     builder: &mut MarkdownElementBuilder,
@@ -109,13 +112,12 @@ pub(crate) fn push_table(
             div()
                 .id(("table", range.start))
                 .debug_selector(|| "markdown_table".into())
-                .min_w(relative(1.))
                 .grid()
-                .grid_cols_max_content_auto(column_count as u16)
-                .flex_none()
-                .relative()
-                .rounded(table_style.corner_radius)
-                .overflow_hidden(),
+                .grid_cols_min_content_auto(column_count as u16)
+                // Fills the pane, and shrinks no further than its columns do. A clip would
+                // take that lower limit away, so the head rounds its own corners.
+                .flex_auto()
+                .relative(),
             range,
             markdown_end,
         );
@@ -191,6 +193,7 @@ pub(crate) fn push_table_cell(
     let is_header = builder.table.in_head;
     let row_index = builder.table.row_index;
     let col_index = builder.table.col_index;
+    let column_count = builder.table.alignments.len();
     let alignment = builder.table.current_cell_alignment();
     let text_align = alignment
         .and_then(alignment_to_text_align)
@@ -227,11 +230,11 @@ pub(crate) fn push_table_cell(
             );
     }
 
-    let max_cell_width = element
+    let min_wrap_width = element
         .style
         .reading
         .as_ref()
-        .and_then(|reading| reading.table.max_cell_width);
+        .and_then(|reading| reading.table.min_wrap_width);
     if let Some(reading) = element.style.reading.as_ref() {
         let table_style = &reading.table;
         cell_div = cell_div
@@ -239,7 +242,13 @@ pub(crate) fn push_table_cell(
             .when(!is_header, |this| {
                 this.border_t_1().pt((cell_padding_y - px(1.)).max(px(0.)))
             })
-            .when(is_header, |this| this.bg(table_style.header_fill));
+            .when(is_header, |this| this.bg(table_style.header_fill))
+            .when(is_header && col_index == 0, |this| {
+                this.rounded_tl(table_style.corner_radius)
+            })
+            .when(is_header && col_index + 1 == column_count, |this| {
+                this.rounded_tr(table_style.corner_radius)
+            });
     } else {
         cell_div = cell_div
             .border_color(cx.theme().colors().border)
@@ -297,8 +306,13 @@ pub(crate) fn push_table_cell(
             this.justify_center()
         })
         .text_align(text_align);
-    if let Some(max_width) = max_cell_width {
-        content_div = content_div.max_w(max_width);
+    if let Some(min_width) = min_wrap_width {
+        // A short cell stays on one line; a long one may wrap down to the minimum.
+        content_div = if range.len() > SHORT_CELL_BYTES {
+            content_div.min_w(min_width)
+        } else {
+            content_div.whitespace_nowrap()
+        };
     }
     builder.push_div(content_div, range, markdown_end);
 }

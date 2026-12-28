@@ -8174,7 +8174,7 @@ mod tests {
                     header_fill,
                     header_text_color: None,
                     corner_radius: px(8.),
-                    max_cell_width: Some(px(120.)),
+                    min_wrap_width: Some(px(120.)),
                 },
                 block_quote: ReadingBlockQuote {
                     quote_fill,
