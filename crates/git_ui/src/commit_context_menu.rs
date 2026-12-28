@@ -29,7 +29,7 @@ pub(crate) struct CommitContextMenuData {
 
 pub(crate) fn commit_context_menu(
     commit: CommitContextMenuData,
-    ref_name: Option<SharedString>,
+    ref_names: Vec<SharedString>,
     focus_handle: FocusHandle,
     repository: Option<WeakEntity<Repository>>,
     workspace: WeakEntity<Workspace>,
@@ -38,9 +38,9 @@ pub(crate) fn commit_context_menu(
 ) -> Entity<ContextMenu> {
     let sha = commit.sha;
     let sha_short = sha.display_short();
-    let header = match &ref_name {
-        Some(ref_name) => format!("Ref {ref_name}"),
-        None => format!("Commit {sha_short}"),
+    let header = match ref_names.as_slice() {
+        [ref_name] => format!("Ref {ref_name}"),
+        [] | [_, _, ..] => format!("Commit {sha_short}"),
     };
 
     ContextMenu::build(window, cx, move |context_menu, _, _| {
@@ -72,12 +72,18 @@ pub(crate) fn commit_context_menu(
                     cx.write_to_clipboard(ClipboardItem::new_string(sha.to_string()));
                 },
             )
-            .when_some(ref_name.clone(), |menu, ref_name| {
-                menu.entry("Copy Ref Name", None, move |_window, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(ref_name.to_string()));
-                })
+            .map(|menu| match ref_names.as_slice() {
+                [] => menu,
+                [ref_name] => copy_ref_name_entry(menu, ref_name.clone()),
+                // One chip can stand for several refs, and each needs its own actions.
+                [_, _, ..] => ref_names.iter().fold(menu, |menu, ref_name| {
+                    let ref_name = ref_name.clone();
+                    menu.submenu(ref_name.clone(), move |menu, _window, _cx| {
+                        copy_ref_name_entry(menu, ref_name.clone())
+                    })
+                }),
             })
-            .when(ref_name.is_none(), |menu| {
+            .when(ref_names.is_empty(), |menu| {
                 menu.map(|menu| {
                     let tag_names = commit.tag_names.clone();
                     let copy_tag_label = "Copy Tag";
@@ -117,5 +123,11 @@ pub(crate) fn commit_context_menu(
                     }
                 })
             })
+    })
+}
+
+fn copy_ref_name_entry(menu: ContextMenu, ref_name: SharedString) -> ContextMenu {
+    menu.entry("Copy Ref Name", None, move |_window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(ref_name.to_string()));
     })
 }
