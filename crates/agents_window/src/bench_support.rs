@@ -11,12 +11,15 @@ use serde_json::{Value, json};
 use super::*;
 use acp::{AgentEvent, AgentTransport};
 use thread::ThreadEntry;
+use thread_view::composer::ComposerEvent;
 
 const SESSION_ID: &str = "session";
 /// The prompt the scripted agent works on until the session is closed.
 const LONG_TASK: &str = "Work on it";
 const FILES_IN_CONVERSATION: usize = 20;
 const STORED_PROJECTS: usize = 20;
+const LONG_FILE: &str = "/src/long.rs";
+const LONG_FILE_LINES: usize = 40_000;
 const ANSWER: &str = "The function subtracted its arguments. `add(2, 3)` returns `5` now.\n\n\
     ```rust\nfn add(a: i64, b: i64) -> i64 {\n    a + b\n}\n```\n\n\
     | Input | Before | After |\n|---|---|---|\n| 2, 3 | -1 | 5 |\n| 0, 7 | -7 | 7 |\n\n\
@@ -272,6 +275,44 @@ impl AgentsScenario {
         let event = AgentEvent::Update(Box::new(serde_json::from_value(update)?));
         self.update_shown_thread(cx, |thread, cx| {
             thread.handle_events(vec![event], cx);
+        })
+    }
+
+    /// Has the agent of the shown session change a line near each end of a long file. The other
+    /// lines are all different, or with `is_repetitive` all the same.
+    pub fn edit_long_file(&self, is_repetitive: bool, cx: &mut App) -> Result<()> {
+        let line = |index: usize| match is_repetitive {
+            true => "    }\n".to_string(),
+            false => format!("    value_{index}();\n"),
+        };
+        let old_text = (0..LONG_FILE_LINES).map(line).collect::<String>();
+        let new_text = (0..LONG_FILE_LINES)
+            .map(|index| match index {
+                10 => "    changed_first();\n".to_string(),
+                _ if index == LONG_FILE_LINES - 10 => "    changed_last();\n".to_string(),
+                _ => line(index),
+            })
+            .collect::<String>();
+        let update = json!({"sessionId": SESSION_ID, "update": {
+            "sessionUpdate": "tool_call", "toolCallId": "edit-long", "title": "Edit long.rs",
+            "kind": "edit", "status": "completed", "locations": [{"path": LONG_FILE}],
+            "content": [{"type": "diff", "path": LONG_FILE,
+                "oldText": old_text, "newText": new_text}]}});
+        let event = AgentEvent::Update(Box::new(serde_json::from_value(update)?));
+        self.update_shown_thread(cx, |thread, cx| {
+            thread.handle_events(vec![event], cx);
+        })
+    }
+
+    /// Opens the diff of the long file in the review.
+    pub fn show_long_diff(&self, cx: &mut App) -> Result<()> {
+        self.window.update(cx, |this, _, cx| {
+            if let Some(session) = this.active_session() {
+                let composer_area = session.view.read(cx).composer_area.clone();
+                composer_area.update(cx, |_, cx| {
+                    cx.emit(ComposerEvent::ShowChanges(Some(PathBuf::from(LONG_FILE))));
+                });
+            }
         })
     }
 

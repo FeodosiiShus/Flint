@@ -33,6 +33,7 @@ use ui::{
 use util::ResultExt as _;
 use zed_actions::editor::{MoveDown, MoveUp};
 
+use crate::thread::diff_place::SourcePlace;
 use crate::{
     CloseSession, ToggleReview, open_in_editor,
     sidebar::{search_field, splice_changed_items},
@@ -206,6 +207,7 @@ struct ChangedFile {
     diff: Arc<FileDiff>,
     renamed_from: Option<PathBuf>,
     lines: Arc<[DiffLine]>,
+    place: Option<SourcePlace>,
     added: usize,
     removed: usize,
     /// How often the agent has written the file; the tool that will write it is announced before.
@@ -416,26 +418,6 @@ impl Inspector {
                 self.changes_list.remeasure_items(index..index + 1);
             }
         }
-    }
-
-    /// The diff of a change, worked out again only once its lines are others.
-    fn prepared_diff(
-        &mut self,
-        path: &Path,
-        lines: &Arc<[DiffLine]>,
-        file: &Arc<FileDiff>,
-    ) -> Rc<PreparedDiff> {
-        if let Some(prepared) = self
-            .prepared_diffs
-            .get(path)
-            .filter(|prepared| prepared.is_of(lines) && prepared.shares_file(file))
-        {
-            return prepared.clone();
-        }
-        let prepared = PreparedDiff::whole_with_file(lines.clone(), Some(file.clone()));
-        self.prepared_diffs
-            .insert(path.to_path_buf(), prepared.clone());
-        prepared
     }
 
     pub(crate) fn request_tree(&mut self, cx: &mut Context<Self>) {
@@ -664,6 +646,7 @@ impl Inspector {
                     diff,
                     renamed_from: computed.renamed_from.clone(),
                     lines: computed.lines.clone(),
+                    place: computed.place,
                     added,
                     removed,
                     writes,

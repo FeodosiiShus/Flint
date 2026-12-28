@@ -13,7 +13,7 @@ use ui::{CopyButton, GLASS_RADIUS_MEDIUM, GLASS_RADIUS_SMALL, VisibleOnHover as 
 
 use crate::{
     text_style::{AgentText, StyledAgentText as _},
-    thread::{DiffLine, FileDiff, UNPLACED_HUNK},
+    thread::{DiffLine, FileDiff, UNPLACED_HUNK, diff_place::SourcePlace},
 };
 
 mod diff;
@@ -247,14 +247,22 @@ fn paired_rows(lines: &[DiffLine], numbers: &[Option<usize>], side: DiffSide) ->
 impl PreparedDiff {
     #[cfg(test)]
     pub(crate) fn new(lines: Arc<[DiffLine]>) -> Rc<Self> {
-        Self::conversation(lines, None)
+        Self::conversation(lines, None, None)
     }
 
-    pub(crate) fn with_file(lines: Arc<[DiffLine]>, file: Arc<FileDiff>) -> Rc<Self> {
-        Self::conversation(lines, Some(file))
+    pub(crate) fn with_file(
+        lines: Arc<[DiffLine]>,
+        file: Arc<FileDiff>,
+        place: Option<SourcePlace>,
+    ) -> Rc<Self> {
+        Self::conversation(lines, Some(file), place)
     }
 
-    fn conversation(lines: Arc<[DiffLine]>, file: Option<Arc<FileDiff>>) -> Rc<Self> {
+    fn conversation(
+        lines: Arc<[DiffLine]>,
+        file: Option<Arc<FileDiff>>,
+        place: Option<SourcePlace>,
+    ) -> Rc<Self> {
         let side = file
             .as_deref()
             .and_then(DiffSide::of)
@@ -262,23 +270,27 @@ impl PreparedDiff {
         let mut numbers = diff_line_numbers(&lines);
         numbers.truncate(MAX_SHOWN_LINES);
         let rows = paired_rows(&lines, &numbers, side);
-        Self::of(lines, rows, MAX_SHOWN_LINES, file)
+        Self::of(lines, rows, MAX_SHOWN_LINES, file, place)
     }
 
     /// Shows every line, for the review.
     #[cfg(test)]
     pub(crate) fn whole(lines: Arc<[DiffLine]>) -> Rc<Self> {
-        Self::whole_with_file(lines, None)
+        Self::whole_with_file(lines, None, None)
     }
 
-    pub(crate) fn whole_with_file(lines: Arc<[DiffLine]>, file: Option<Arc<FileDiff>>) -> Rc<Self> {
+    pub(crate) fn whole_with_file(
+        lines: Arc<[DiffLine]>,
+        file: Option<Arc<FileDiff>>,
+        place: Option<SourcePlace>,
+    ) -> Rc<Self> {
         let side = file
             .as_deref()
             .and_then(DiffSide::of)
             .unwrap_or(DiffSide::New);
         let numbers = diff_line_numbers(&lines);
         let rows = paired_rows(&lines, &numbers, side);
-        Self::of(lines, rows, usize::MAX, file)
+        Self::of(lines, rows, usize::MAX, file, place)
     }
 
     fn of(
@@ -286,7 +298,12 @@ impl PreparedDiff {
         rows: Vec<DiffRow>,
         max_lines: usize,
         file: Option<Arc<FileDiff>>,
+        place: Option<SourcePlace>,
     ) -> Rc<Self> {
+        let mut rows = rows;
+        if let Some(place) = place {
+            prepare_gap_sources(&lines, &mut rows, file.as_deref(), place);
+        }
         let hidden = lines.len().saturating_sub(max_lines);
         Rc::new(Self::assemble(lines, rows, hidden, file))
     }
@@ -317,9 +334,6 @@ impl PreparedDiff {
                 })
                 .unwrap_or(0);
             longest_line = longest_line.max(width);
-        }
-        if let Some(file) = &file {
-            prepare_gap_sources(&lines, &mut rows, file);
         }
         fill_word_ranges(&lines, &mut rows);
         Self {
@@ -353,7 +367,6 @@ impl PreparedDiff {
         let Some(source) = side.source(file) else {
             return self.unchanged();
         };
-        let source_lines = source.lines().collect::<Vec<_>>();
         let mut lines = self.lines.iter().cloned().collect::<Vec<_>>();
         let mut rows = Vec::with_capacity(self.rows.len());
         for row in self.rows.iter() {
@@ -364,9 +377,16 @@ impl PreparedDiff {
                 rows.push(*row);
                 continue;
             };
-            for offset in 0..row.skipped {
-                let source_index = local_start + offset;
-                let text = source_lines[source_index];
+            let unchanged = source
+                .lines()
+                .skip(local_start)
+                .take(row.skipped)
+                .collect::<Vec<_>>();
+            if unchanged.len() != row.skipped {
+                rows.push(*row);
+                continue;
+            }
+            for (offset, text) in unchanged.into_iter().enumerate() {
                 lines.push(DiffLine::Context(text.to_string()));
                 rows.push(DiffRow {
                     line: Some(lines.len() - 1),
@@ -865,113 +885,53 @@ pub(super) fn render_lines(
     .into_any_element()
 }
 
-fn prepare_gap_sources(lines: &[DiffLine], rows: &mut [DiffRow], file: &FileDiff) {
-    if !rows.iter().any(|row| row.skipped > 0) {
+/// Marks the gaps whose lines the text holds. It goes by the place of the text alone: reading a
+/// long file here would stall the window for a card nobody has expanded.
+fn prepare_gap_sources(
+    lines: &[DiffLine],
+    rows: &mut [DiffRow],
+    file: Option<&FileDiff>,
+    place: SourcePlace,
+) {
+    let Some(side) = file.and_then(DiffSide::of) else {
+        return;
+    };
+    if !rows.iter().any(|row| row.skipped > 0) || !holds_hunks(lines, side, place) {
         return;
     }
-    let Some(side) = DiffSide::of(file) else {
-        return;
-    };
-    let Some(source) = side.source(file) else {
-        return;
-    };
-    let source_lines = source.lines().collect::<Vec<_>>();
-    let Some(offset) = source_offset(lines, &source_lines, side) else {
-        return;
-    };
     for row in rows.iter_mut().filter(|row| row.skipped > 0) {
-        let Some(local_start) = row.file_start.checked_sub(offset) else {
-            continue;
-        };
-        let Some(local_end) = local_start.checked_add(row.skipped) else {
-            continue;
-        };
-        if local_end <= source_lines.len() {
-            row.local_start = Some(local_start);
-        }
+        row.local_start = row
+            .file_start
+            .checked_sub(place.lines_before)
+            .filter(|start| {
+                start
+                    .checked_add(row.skipped)
+                    .is_some_and(|end| end <= place.line_count)
+            });
     }
 }
 
-struct SideHunk<'a> {
-    start: usize,
-    lines: Vec<&'a str>,
-}
-
-fn side_hunks<'a>(lines: &'a [DiffLine], side: DiffSide) -> Vec<SideHunk<'a>> {
-    let mut hunks = Vec::new();
-    let mut current: Option<SideHunk<'a>> = None;
-    for line in lines {
-        match line {
+/// Whether every hunk lies within the text. One that does not is of another text.
+fn holds_hunks(lines: &[DiffLine], side: DiffSide, place: SourcePlace) -> bool {
+    let mut next = None;
+    lines.iter().all(|line| {
+        let is_in_text = match line {
             DiffLine::Hunk(header) => {
-                if let Some(hunk) = current.take() {
-                    hunks.push(hunk);
-                }
-                current = side.hunk_start(header).map(|start| SideHunk {
-                    start,
-                    lines: Vec::new(),
-                });
+                next = side.hunk_start(header);
+                false
             }
-            DiffLine::Context(text) => {
-                if let Some(hunk) = current.as_mut() {
-                    hunk.lines.push(text.as_str());
-                }
-            }
-            DiffLine::Added(text) if side == DiffSide::New => {
-                if let Some(hunk) = current.as_mut() {
-                    hunk.lines.push(text.as_str());
-                }
-            }
-            DiffLine::Removed(text) if side == DiffSide::Old => {
-                if let Some(hunk) = current.as_mut() {
-                    hunk.lines.push(text.as_str());
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(hunk) = current {
-        hunks.push(hunk);
-    }
-    hunks
-}
-
-fn source_offset(lines: &[DiffLine], source_lines: &[&str], side: DiffSide) -> Option<usize> {
-    let hunks = side_hunks(lines, side);
-    let anchor = hunks.iter().find(|hunk| !hunk.lines.is_empty())?;
-    let length = anchor.lines.len();
-    if length > source_lines.len() {
-        return None;
-    }
-    let first = *anchor.lines.first()?;
-    for position in 0..=source_lines.len() - length {
-        if source_lines[position] != first
-            || source_lines[position..position + length] != anchor.lines[..]
-        {
-            continue;
-        }
-        let Some(offset) = anchor.start.checked_sub(position + 1) else {
-            continue;
+            DiffLine::Context(_) => true,
+            DiffLine::Added(_) => side == DiffSide::New,
+            DiffLine::Removed(_) => side == DiffSide::Old,
         };
-        let Some(shift) = offset.checked_add(1) else {
-            continue;
+        let Some(number) = next.filter(|_| is_in_text) else {
+            return true;
         };
-        let valid = hunks.iter().all(|hunk| {
-            if hunk.lines.is_empty() {
-                return true;
-            }
-            let Some(local) = hunk.start.checked_sub(shift) else {
-                return false;
-            };
-            let Some(end) = local.checked_add(hunk.lines.len()) else {
-                return false;
-            };
-            end <= source_lines.len() && source_lines[local..end] == hunk.lines[..]
-        });
-        if valid {
-            return Some(offset);
-        }
-    }
-    None
+        next = Some(number + 1);
+        number
+            .checked_sub(place.lines_before + 1)
+            .is_some_and(|local| local < place.line_count)
+    })
 }
 
 #[cfg(test)]

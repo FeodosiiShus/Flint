@@ -28,6 +28,8 @@ fn path(relative: &str) -> PathBuf {
     root().join(relative)
 }
 
+mod changed_files;
+use changed_files::{changed, changed_file};
 mod change_file_menu;
 mod disk;
 mod media;
@@ -521,23 +523,6 @@ async fn thread_updates_share_the_threads_diffs_instead_of_copying_them(cx: &mut
     });
 }
 
-fn changed(path: &str, old_text: Option<&str>, added: usize, removed: usize) -> ChangedFile {
-    let diff = FileDiff {
-        path: PathBuf::from(path),
-        old_text: old_text.map(ToOwned::to_owned),
-        new_text: String::new(),
-    };
-    ChangedFile {
-        renamed_from: None,
-        lines: diff.lines().into(),
-        diff: Arc::new(diff),
-        added,
-        removed,
-        writes: 1,
-        state: DiffState::Ready,
-    }
-}
-
 #[test]
 fn created_and_modified_files_are_told_apart() {
     let changes = [
@@ -801,23 +786,6 @@ fn scroll_wheel(
     cx.run_until_parked();
 }
 
-fn changed_file(relative: &str, old_text: Option<&str>, new_text: &str) -> ChangedFile {
-    let computed = ComputedDiff::new(FileDiff {
-        path: path(relative),
-        old_text: old_text.map(str::to_string),
-        new_text: new_text.to_string(),
-    });
-    ChangedFile {
-        renamed_from: None,
-        diff: computed.file,
-        lines: computed.lines,
-        added: computed.added,
-        removed: computed.removed,
-        writes: 1,
-        state: computed.state,
-    }
-}
-
 fn open_inspector_with_thread(
     fs: Arc<FakeFs>,
     thread: Entity<AgentThread>,
@@ -1047,6 +1015,7 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
                 renamed_from: None,
                 diff: too_large.file,
                 lines: too_large.lines,
+                place: too_large.place,
                 added: too_large.added,
                 removed: too_large.removed,
                 writes: 1,
@@ -1056,6 +1025,7 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
                 renamed_from: None,
                 diff: pending.file,
                 lines: pending.lines,
+                place: pending.place,
                 added: pending.added,
                 removed: pending.removed,
                 writes: 1,
@@ -1684,10 +1654,13 @@ async fn the_review_shows_a_long_diff_to_its_last_line(cx: &mut TestAppContext) 
     };
     let last_row = inspector.update(cx, |inspector, cx| {
         let change = changed_file("src/main.rs", Some(&text("old")), &text("new"));
-        let last_row =
-            PreparedDiff::whole_with_file(change.lines.clone(), Some(change.diff.clone()))
-                .row_count()
-                - 1;
+        let last_row = PreparedDiff::whole_with_file(
+            change.lines.clone(),
+            Some(change.diff.clone()),
+            change.place,
+        )
+        .row_count()
+            - 1;
         inspector.changes = vec![change];
         inspector.sync_changes();
         cx.notify();
@@ -2169,7 +2142,9 @@ async fn the_review_stays_at_the_file_being_read(cx: &mut TestAppContext) {
     draw(cx);
     let last_row = inspector.read_with(cx, |inspector, _| {
         let last = inspector.changes.last().expect("there are changes");
-        PreparedDiff::whole_with_file(last.lines.clone(), Some(last.diff.clone())).row_count() - 1
+        PreparedDiff::whole_with_file(last.lines.clone(), Some(last.diff.clone()), last.place)
+            .row_count()
+            - 1
     });
     let row = assert_bounds(cx, &format!("diff-row-{last_row}"));
     assert!(row.bottom() <= list.bottom(), "the end can be reached");
