@@ -65,11 +65,7 @@ async fn viewport_matches_reads_synced_scrollback_offset_from_terminal(cx: &mut 
         super::tests::add_display_only_terminal(&project, window_handle, false, false, cx);
     let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
     cx.update(|window, cx| {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "The error has to be handled"
-        )]
-        let _ = window.draw(cx);
+        window.draw(cx).clear(cx);
     });
     cx.run_until_parked();
 
@@ -197,7 +193,7 @@ async fn deserialize_restores_saved_cwd_and_title(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let connection = db::AppDatabase::test_new().0;
     cx.update(|cx| cx.set_global(db::AppDatabase(connection)));
-    let (_fake_project, workspace, window_handle) = super::tests::init_test_with_window(cx).await;
+    let (_fake_project, _workspace, window_handle) = super::tests::init_test_with_window(cx).await;
     let project = Project::test(project::RealFs::new(None, cx.executor()), [], cx).await;
     let tree = util::test::TempTree::new(serde_json::json!({ "terminal-cwd": {} }));
     let cwd = tree.path().canonicalize().unwrap().join("terminal-cwd");
@@ -217,12 +213,11 @@ async fn deserialize_restores_saved_cwd_and_title(cx: &mut TestAppContext) {
     db.save_custom_title(item_id, workspace_id, Some("Saved title".into()))
         .await
         .unwrap();
-    let deserialize_project = project.clone();
     let deserialize = window_handle
         .update(cx, |multi_workspace, window, cx| {
             let workspace = multi_workspace.workspace().clone();
             TerminalView::deserialize(
-                deserialize_project,
+                project,
                 workspace.downgrade(),
                 workspace_id,
                 item_id,
@@ -238,7 +233,6 @@ async fn deserialize_restores_saved_cwd_and_title(cx: &mut TestAppContext) {
     );
     let terminal = cx.read(|cx| terminal_view.read(cx).terminal().clone());
     super::tests::assert_opens_in(&terminal, &cwd, cx).await;
-    let _ = (project, workspace, tree);
 }
 
 #[gpui::test]

@@ -36,18 +36,14 @@ impl Marks {
     }
 
     pub(super) fn insert_unique(&mut self, entry: SelectedEntry) {
-        if !self.counts.contains_key(&entry) {
-            self.counts.insert(entry, 1);
-            self.entries.push(entry);
-            self.invalidate_snapshot();
-        }
+        self.insert_unique_iter([entry]);
     }
 
     pub(super) fn insert_unique_iter(&mut self, iter: impl IntoIterator<Item = SelectedEntry>) {
         let mut changed = false;
         for entry in iter {
-            if !self.counts.contains_key(&entry) {
-                self.counts.insert(entry, 1);
+            if let std::collections::hash_map::Entry::Vacant(count) = self.counts.entry(entry) {
+                count.insert(1);
                 self.entries.push(entry);
                 changed = true;
             }

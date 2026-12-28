@@ -82,6 +82,7 @@ pub(super) fn compute_filter(
     query: String,
     mut expanded_nodes: HashSet<SharedString>,
     tree_state_touched: bool,
+    preserve_expanded: bool,
     generation: FilterGeneration,
     expansion_generation: u64,
     cancelled: &AtomicBool,
@@ -103,7 +104,7 @@ pub(super) fn compute_filter(
     if cancelled.load(Ordering::Relaxed) {
         return None;
     }
-    if filtering || !tree_state_touched {
+    if !preserve_expanded && (filtering || !tree_state_touched) {
         let expand_everything =
             filtering || model::count_nodes(&visible) <= model::MANY_NODES_THRESHOLD;
         if expand_everything {
@@ -143,6 +144,7 @@ pub(super) struct FilterState {
     cancel: Arc<AtomicBool>,
     row_index: HashMap<SharedString, usize>,
     match_cache: HashMap<SharedString, RowMatch>,
+    pending_query: Option<String>,
     _job_task: Task<()>,
 }
 
@@ -155,6 +157,7 @@ impl Default for FilterState {
             cancel: Arc::new(AtomicBool::new(false)),
             row_index: HashMap::default(),
             match_cache: HashMap::default(),
+            pending_query: None,
             _job_task: Task::ready(()),
         }
     }
@@ -205,9 +208,13 @@ impl BranchesPane {
     }
 
     pub(super) fn set_tree_and_filter(&mut self, nodes: Vec<Node>, cx: &mut Context<Self>) {
+        let pending_query = self.filter.pending_query.take();
         self.filter.set_tree(nodes);
-        let query = self.applied_query.clone();
-        self.launch_filter(query, FilterSelectionMode::Preserve, cx);
+        let (query, mode) = match pending_query {
+            Some(query) => (query, FilterSelectionMode::Refilter),
+            None => (self.applied_query.clone(), FilterSelectionMode::Preserve),
+        };
+        self.launch_filter(query, mode, false, cx);
     }
 
     pub(super) fn refresh_rows(&mut self) {
@@ -222,6 +229,7 @@ impl BranchesPane {
 
     pub(super) fn schedule_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query = self.search_input.read(cx).text(cx);
+        self.filter.pending_query = None;
         self.filter.bump_query();
         self._filter_task = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(FILTER_DEBOUNCE).await;
@@ -232,11 +240,20 @@ impl BranchesPane {
     pub(super) fn refilter(&mut self, cx: &mut Context<Self>) {
         self.filter.bump_query();
         let query = self.query.clone();
-        self.launch_filter(query, FilterSelectionMode::Refilter, cx);
+        self.launch_filter(query, FilterSelectionMode::Refilter, false, cx);
     }
 
-    fn launch_filter(&mut self, query: String, mode: FilterSelectionMode, cx: &mut Context<Self>) {
+    fn launch_filter(
+        &mut self,
+        query: String,
+        mode: FilterSelectionMode,
+        preserve_expanded: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.filter.cancel_job();
+        if mode == FilterSelectionMode::Refilter {
+            self.filter.pending_query = Some(query.clone());
+        }
         let tree = self.filter.tree.clone();
         if tree.node_count() < BACKGROUND_FILTER_THRESHOLD {
             let cancel = AtomicBool::new(false);
@@ -245,6 +262,7 @@ impl BranchesPane {
                 query,
                 self.expanded_nodes.clone(),
                 self.tree_state_touched,
+                preserve_expanded,
                 self.filter.generation,
                 self.filter.expansion_generation,
                 &cancel,
@@ -267,6 +285,7 @@ impl BranchesPane {
                 query,
                 expanded_nodes,
                 tree_state_touched,
+                preserve_expanded,
                 generation,
                 expansion_generation,
                 &cancel,
@@ -283,7 +302,7 @@ impl BranchesPane {
                 }
                 if result.expansion_generation != this.filter.expansion_generation {
                     let query = result.query;
-                    this.launch_filter(query, mode, cx);
+                    this.launch_filter(query, mode, true, cx);
                     return;
                 }
                 this.apply_filter_result(result, mode, cx);
@@ -301,6 +320,7 @@ impl BranchesPane {
         let previous_selection =
             (mode == FilterSelectionMode::Refilter).then(|| self.selection.clone());
         let pattern_changed = self.applied_query != result.query;
+        self.filter.pending_query = None;
         self.applied_query = result.query;
         self.visible = result.visible;
         self.filter.match_cache = result.match_cache;
@@ -591,7 +611,9 @@ mod tests {
         cx.run_until_parked();
 
         pane.read_with(&cx, |pane, _| {
-            assert!(pane.rows.iter().any(|row| row.display_name == "bbb-main"));
+            assert_eq!(pane.query, "branch0042");
+            assert_eq!(pane.applied_query, "branch0042");
+            assert!(pane.rows.iter().all(|row| row.display_name != "bbb-main"));
             assert!(
                 pane.rows
                     .iter()
@@ -602,6 +624,123 @@ mod tests {
                 pane.row(&SharedString::from("LOCAL/REF:refs/heads/branch0042"))
                     .is_none()
             );
+        });
+    }
+
+    #[gpui::test]
+    async fn rebuild_during_refilter_keeps_new_query_and_best_match(cx: &mut TestAppContext) {
+        init_test(cx);
+        let branch_names: Vec<String> = (0..1_100)
+            .map(|index| format!("branch{index:04}"))
+            .collect();
+        let branches: Vec<&str> = branch_names.iter().map(String::as_str).collect();
+        let (_project, repository) = repository_with_branches(cx, "/project", &branches, &[]).await;
+        let (window, pane) = pane_with_repository(cx, repository);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+
+        pane.update(&mut cx, |pane, cx| {
+            pane.query = "branch0001".to_string();
+            pane.refilter(cx);
+            pane.rebuild(cx);
+        });
+        cx.run_until_parked();
+
+        pane.read_with(&cx, |pane, _| {
+            assert_eq!(pane.query, "branch0001");
+            assert_eq!(pane.applied_query, "branch0001");
+            assert!(pane.rows.iter().any(|row| row.display_name == "branch0001"));
+            assert!(
+                pane.rows
+                    .iter()
+                    .all(|row| row.display_name != "branch0000" && row.display_name != "branch0999")
+            );
+            let selected = pane.selection.first().expect("the best match is selected");
+            assert_eq!(
+                pane.row(selected)
+                    .expect("selected row exists")
+                    .display_name,
+                "branch0001"
+            );
+        });
+    }
+
+    #[gpui::test]
+    async fn rebuild_during_refilter_keeps_cleared_query(cx: &mut TestAppContext) {
+        init_test(cx);
+        let branch_names: Vec<String> = (0..1_100)
+            .map(|index| format!("branch{index:04}"))
+            .collect();
+        let branches: Vec<&str> = branch_names.iter().map(String::as_str).collect();
+        let (_project, repository) = repository_with_branches(cx, "/project", &branches, &[]).await;
+        let (window, pane) = pane_with_repository(cx, repository);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+
+        pane.update(&mut cx, |pane, cx| {
+            pane.query = "branch0001".to_string();
+            pane.refilter(cx);
+        });
+        cx.run_until_parked();
+        pane.read_with(&cx, |pane, _| {
+            assert_eq!(pane.applied_query, "branch0001");
+        });
+
+        pane.update(&mut cx, |pane, cx| {
+            pane.query = String::new();
+            pane.refilter(cx);
+            pane.rebuild(cx);
+        });
+        cx.run_until_parked();
+
+        pane.read_with(&cx, |pane, _| {
+            assert_eq!(pane.applied_query, "");
+            assert!(pane.rows.iter().any(|row| row.display_name == "branch0000"));
+            assert!(pane.rows.iter().any(|row| row.display_name == "branch0999"));
+            assert!(pane.rows.len() > 1_000);
+        });
+    }
+
+    #[gpui::test]
+    async fn folding_during_filtered_rebuild_keeps_the_fold(cx: &mut TestAppContext) {
+        init_test(cx);
+        let branch_names: Vec<String> = (0..1_100)
+            .map(|index| format!("branch{index:04}"))
+            .collect();
+        let branches: Vec<&str> = branch_names.iter().map(String::as_str).collect();
+        let (_project, repository) = repository_with_branches(cx, "/project", &branches, &[]).await;
+        let (window, pane) = pane_with_repository(cx, repository);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+
+        pane.update(&mut cx, |pane, cx| {
+            pane.query = "branch".to_string();
+            pane.refilter(cx);
+        });
+        cx.run_until_parked();
+        pane.read_with(&cx, |pane, _| {
+            assert_eq!(pane.applied_query, "branch");
+        });
+
+        pane.update(&mut cx, |pane, cx| {
+            pane.rebuild(cx);
+            let local = SharedString::from("LOCAL");
+            assert!(pane.expanded_nodes.contains(&local));
+            pane.set_node_expanded(&local, false, cx);
+        });
+        cx.run_until_parked();
+
+        pane.read_with(&cx, |pane, _| {
+            assert_eq!(pane.applied_query, "branch");
+            let local = SharedString::from("LOCAL");
+            assert!(!pane.expanded_nodes.contains(&local));
+            assert!(pane.rows.iter().any(|row| row.display_name == "Local"));
+            assert!(
+                pane.rows
+                    .iter()
+                    .all(|row| !row.display_name.starts_with("branch"))
+            );
+            assert!(pane.selection.contains(&local));
         });
     }
 
@@ -753,6 +892,7 @@ mod tests {
             tree,
             "main".to_string(),
             HashSet::default(),
+            false,
             false,
             FilterGeneration::default(),
             0,

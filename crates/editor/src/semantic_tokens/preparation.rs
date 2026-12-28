@@ -519,6 +519,53 @@ fn convert_token(
 }
 
 #[cfg(test)]
+pub(super) fn extract_painted_semantic_styles(
+    editor: &gpui::Entity<Editor>,
+    cx: &mut gpui::VisualTestContext,
+) -> Vec<Option<HighlightStyle>> {
+    editor.update_in(cx, |editor, window, cx| {
+        editor
+            .snapshot(window, cx)
+            .display_snapshot
+            .chunks(
+                crate::display_map::DisplayRow(0)..crate::display_map::DisplayRow(1),
+                language::LanguageAwareStyling {
+                    tree_sitter: false,
+                    diagnostics: false,
+                },
+                crate::HighlightStyles::default(),
+            )
+            .flat_map(|chunk| {
+                let style = chunk.highlight_style;
+                chunk.text.chars().map(move |_| style).collect::<Vec<_>>()
+            })
+            .collect()
+    })
+}
+
+#[cfg(test)]
+pub(super) fn semantic_highlights_arc(
+    editor: &gpui::Entity<Editor>,
+    cx: &gpui::TestAppContext,
+) -> Arc<
+    HashMap<
+        BufferId,
+        (
+            Arc<[crate::display_map::SemanticTokenHighlight]>,
+            Arc<crate::display_map::HighlightStyleInterner>,
+        ),
+    >,
+> {
+    editor.read_with(cx, |editor, cx| {
+        editor
+            .display_map
+            .read(cx)
+            .semantic_token_highlights
+            .clone()
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use std::{sync::Arc, time::Duration};
 
@@ -538,10 +585,7 @@ mod tests {
     use crate::{
         Capability,
         editor_tests::{init_test, update_test_language_settings},
-        semantic_tokens::tests::{
-            extract_painted_semantic_styles, extract_semantic_highlight_styles,
-            extract_semantic_highlights,
-        },
+        semantic_tokens::tests::{extract_semantic_highlight_styles, extract_semantic_highlights},
         test::editor_lsp_test_context::EditorLspTestContext,
     };
 
@@ -672,7 +716,7 @@ mod tests {
             buffers: vec![BufferPreparation {
                 buffer_id: buffer_snapshot.remote_id(),
                 query_version: version.clone(),
-                displayed_version: version.clone(),
+                displayed_version: version,
                 stamp: QueryStamp {
                     global_generation: 0,
                     buffer_generation: 0,
@@ -756,13 +800,21 @@ mod tests {
                     project.stop_language_servers_for_buffers(buffers, HashSet::default(), cx);
                 });
         });
-        cx.executor().advance_clock(Duration::from_millis(200));
         cx.run_until_parked();
-        assert!(extract_semantic_highlights(&cx.editor, &cx).is_empty());
-
+        let highlights_before = semantic_highlights_arc(&cx.editor, &cx);
         release.send(()).ok();
         stale_task.await;
         cx.run_until_parked();
+        assert!(
+            Arc::ptr_eq(
+                &highlights_before,
+                &semantic_highlights_arc(&cx.editor, &cx)
+            ),
+            "a server result prepared before removal must not apply"
+        );
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert!(extract_semantic_highlights(&cx.editor, &cx).is_empty());
         assert!(
             extract_semantic_highlights(&cx.editor, &cx).is_empty(),
             "a server result prepared before removal must not restore highlights"
@@ -824,16 +876,23 @@ mod tests {
                 });
             });
         });
+        let highlights_before = semantic_highlights_arc(&cx.editor, &cx);
+        release.send(()).ok();
+        stale_task.await;
+        cx.run_until_parked();
+        assert!(
+            Arc::ptr_eq(
+                &highlights_before,
+                &semantic_highlights_arc(&cx.editor, &cx)
+            ),
+            "a theme-stale preparation must not apply"
+        );
         cx.executor().advance_clock(Duration::from_millis(200));
         cx.run_until_parked();
         assert_eq!(
             extract_semantic_highlight_styles(&cx.editor, &cx)[0].color,
             Some(red)
         );
-
-        release.send(()).ok();
-        stale_task.await;
-        cx.run_until_parked();
         assert_eq!(
             extract_semantic_highlights(&cx.editor, &cx),
             vec![MultiBufferOffset(3)..MultiBufferOffset(7)]

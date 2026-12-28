@@ -192,7 +192,6 @@ impl Editor {
         });
     }
 
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
     pub(super) fn refresh_semantic_tokens(
         &mut self,
         buffer_id: Option<BufferId>,
@@ -428,7 +427,7 @@ mod tests {
         test::{build_editor_with_project, editor_lsp_test_context::EditorLspTestContext},
     };
 
-    use super::*;
+    use super::{preparation::extract_painted_semantic_styles, *};
 
     #[gpui::test]
     async fn lsp_semantic_tokens_full_capability(cx: &mut TestAppContext) {
@@ -1572,6 +1571,15 @@ mod tests {
             });
         });
 
+        let highlights_before = super::preparation::semantic_highlights_arc(&editor, &cx);
+        release.send(()).ok();
+        stale_task.await;
+        cx.run_until_parked();
+        assert!(Arc::ptr_eq(
+            &highlights_before,
+            &super::preparation::semantic_highlights_arc(&editor, &cx)
+        ));
+
         // Wait for semantic tokens to be re-fetched after expansion.
         cx.executor().advance_clock(Duration::from_millis(200));
         let task = editor.update_in(cx, |e, _, _| e.semantic_token_state.take_update_task());
@@ -1590,8 +1598,6 @@ mod tests {
             extract_semantic_highlights(&editor, &cx),
             expanded_highlights
         );
-        release.send(()).ok();
-        stale_task.await;
         cx.run_until_parked();
         assert_eq!(
             extract_semantic_highlights(&editor, &cx),
@@ -2806,30 +2812,6 @@ mod tests {
             "expected 'main' chunk to have both diagnostic and semantic styling: {:?}",
             chunks
         );
-    }
-
-    pub(super) fn extract_painted_semantic_styles(
-        editor: &Entity<Editor>,
-        cx: &mut VisualTestContext,
-    ) -> Vec<Option<HighlightStyle>> {
-        editor.update_in(cx, |editor, window, cx| {
-            editor
-                .snapshot(window, cx)
-                .display_snapshot
-                .chunks(
-                    crate::display_map::DisplayRow(0)..crate::display_map::DisplayRow(1),
-                    LanguageAwareStyling {
-                        tree_sitter: false,
-                        diagnostics: false,
-                    },
-                    crate::HighlightStyles::default(),
-                )
-                .flat_map(|chunk| {
-                    let style = chunk.highlight_style;
-                    chunk.text.chars().map(move |_| style).collect::<Vec<_>>()
-                })
-                .collect()
-        })
     }
 
     pub(super) fn extract_semantic_highlight_styles(

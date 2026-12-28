@@ -51,7 +51,12 @@ fn first_selectable_index(
 ) -> Option<usize> {
     entries
         .iter()
-        .position(|entry| is_selectable(entry, collapsed_paths))
+        .position(|entry| matches!(entry, Entry::Match(_)))
+        .or_else(|| {
+            entries
+                .iter()
+                .position(|entry| is_selectable(entry, collapsed_paths))
+        })
 }
 
 fn rebuild_layout<M: MatchMeta>(
@@ -109,8 +114,7 @@ fn append_layout<M: MatchMeta>(
     new_matches: &[M],
     first_match_index: usize,
 ) {
-    let mut match_index = first_match_index;
-    for search_match in new_matches {
+    for (match_index, search_match) in (first_match_index..).zip(new_matches) {
         let path = search_match.path();
         *max_line_number = (*max_line_number).max(search_match.line_number());
         let continued = if let Some(header_index) = *tail_header_index {
@@ -140,7 +144,6 @@ fn append_layout<M: MatchMeta>(
         if !collapsed_paths.contains(path) {
             entries.push(Entry::Match(match_index));
         }
-        match_index += 1;
     }
     if !entries
         .get(*selected_index)
@@ -219,6 +222,12 @@ impl Delegate {
         &mut self,
         previously_selected_match: Option<(ProjectPath, Range<usize>)>,
     ) {
+        let selected_header = match self.entries.get(self.selected_index) {
+            Some(Entry::Header { path, .. }) if self.collapsed_paths.contains(path) => {
+                Some(path.clone())
+            }
+            _ => None,
+        };
         rebuild_layout(
             &mut self.entries,
             &mut self.tail_header_index,
@@ -235,6 +244,15 @@ impl Delegate {
                 self.entries
                     .iter()
                     .position(|entry| matches!(entry, Entry::Match(other) if *other == match_index))
+            })
+            .or_else(|| {
+                let path = selected_header?;
+                if !self.collapsed_paths.contains(&path) {
+                    return None;
+                }
+                self.entries.iter().position(|entry| {
+                    matches!(entry, Entry::Header { path: header_path, .. } if *header_path == path)
+                })
             })
             .or_else(|| first_selectable_index(&self.entries, &self.collapsed_paths))
             .unwrap_or(0);
@@ -453,7 +471,7 @@ mod layout_tests {
             layout.entries,
             vec![
                 Entry::Header {
-                    path: a.clone(),
+                    path: a,
                     match_count: 3,
                 },
                 Entry::Match(0),
@@ -531,12 +549,12 @@ mod layout_tests {
             matched(b.clone(), 3),
             matched(b.clone(), 2),
             matched(b.clone(), 9),
-            matched(c.clone(), 4),
-            matched(a.clone(), 8),
+            matched(c, 4),
+            matched(a, 8),
             matched(d.clone(), 1),
-            matched(d.clone(), 5),
+            matched(d, 5),
         ];
-        let collapsed: HashSet<ProjectPath> = [b.clone()].into_iter().collect();
+        let collapsed: HashSet<ProjectPath> = [b].into_iter().collect();
 
         let mut batched = Layout::new(collapsed.clone());
         let mut all = Vec::new();
@@ -569,14 +587,14 @@ mod layout_tests {
         let mut layout = Layout::new(HashSet::default());
         let mut all = Vec::new();
 
-        layout.append(&mut all, vec![matched(a.clone(), 1), matched(a.clone(), 2)]);
+        layout.append(&mut all, vec![matched(a.clone(), 1), matched(a, 2)]);
         layout.selected_index = 2;
         let selected_entry = match &layout.entries[layout.selected_index] {
             Entry::Match(index) => *index,
             other => panic!("expected selected match, got {other:?}"),
         };
 
-        layout.append(&mut all, vec![matched(b.clone(), 3), matched(b.clone(), 4)]);
+        layout.append(&mut all, vec![matched(b.clone(), 3), matched(b, 4)]);
 
         assert_eq!(layout.selected_index, 2);
         assert_eq!(
@@ -749,6 +767,56 @@ mod delegate_tests {
             );
             assert_eq!(delegate.selected_index, 2);
             assert_eq!(delegate.max_line_number, 9);
+        });
+    }
+
+    #[gpui::test]
+    async fn folding_selected_group_prefers_visible_matches_and_keeps_folded_header(
+        cx: &mut TestAppContext,
+    ) {
+        let (_window, picker) = delegate_picker(cx).await;
+        let buffer = cx.new(|cx| Buffer::local("x".repeat(64), cx));
+        let a = path("a.rs");
+        let b = path("b.rs");
+        let c = path("c.rs");
+        let d = path("d.rs");
+        let m0 = search_match(cx, &buffer, &a, 0, 1);
+        let m1 = search_match(cx, &buffer, &b, 2, 2);
+        let m2 = search_match(cx, &buffer, &c, 4, 3);
+        let m3 = search_match(cx, &buffer, &d, 6, 4);
+
+        picker.update(cx, |picker, _| {
+            picker.delegate.append_matches(vec![m0, m1, m2, m3], true);
+        });
+        picker.update(cx, |picker, _| {
+            picker.delegate.toggle_group_collapsed(&a);
+        });
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(picker.delegate.selected_index, 3);
+            assert_eq!(picker.delegate.entries[3], Entry::Match(1));
+        });
+
+        picker.update(cx, |picker, _| {
+            picker.delegate.toggle_group_collapsed(&b);
+        });
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(picker.delegate.selected_index, 5);
+            assert_eq!(picker.delegate.entries[5], Entry::Match(2));
+        });
+
+        picker.update(cx, |picker, _| {
+            picker.delegate.selected_index = 0;
+            picker.delegate.toggle_group_collapsed(&c);
+        });
+        picker.read_with(cx, |picker, _| {
+            assert_eq!(picker.delegate.selected_index, 0);
+            assert_eq!(
+                picker.delegate.entries[0],
+                Entry::Header {
+                    path: a,
+                    match_count: 1,
+                }
+            );
         });
     }
 
