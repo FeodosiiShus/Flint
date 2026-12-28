@@ -4,7 +4,7 @@
 )]
 use crate::{
     branch_diff::BranchDiff,
-    diff_hunk_toolbar::{ToolbarWidth, project_diff_more_actions},
+    diff_hunk_toolbar::{ToolbarWidth, hunk_arrows, project_diff_more_actions},
     diff_multibuffer::DiffMultibuffer,
     git_panel::GitPanelAddon,
     staged_diff::StagedDiff,
@@ -12,10 +12,7 @@ use crate::{
 };
 use anyhow::{Context as _, Result};
 use buffer_diff::DiffHunkSecondaryStatus;
-use editor::{
-    DefaultDiffHunkRenderer, Editor, EditorEvent, SplittableEditor,
-    actions::{GoToHunk, GoToPreviousHunk},
-};
+use editor::{DefaultDiffHunkRenderer, Editor, EditorEvent, SplittableEditor};
 use git::{Commit, StageAll, StageAndNext, ToggleStaged, UnstageAll, UnstageAndNext};
 use gpui::{
     Action, App, AppContext as _, Entity, EventEmitter, FocusHandle, Focusable, Render,
@@ -758,49 +755,23 @@ impl Render for ProjectDiffToolbar {
         let is_multibuffer_empty = project_diff.read(cx).multibuffer(cx).read(cx).is_empty();
         let stage_all_button_width = px(84.);
         let is_narrow = self.width.is_narrow();
+        let is_tight = self.width.is_tight();
         let unstage_all = button_states.unstage_all && !button_states.stage_all;
-        let more_actions = project_diff_more_actions(cx.entity().downgrade(), unstage_all);
+        let more_actions =
+            project_diff_more_actions(cx.entity().downgrade(), unstage_all, is_tight);
         h_flex()
-            .gap(px(16.))
+            .gap(px(if is_tight { 4. } else { 16. }))
             .justify_between()
-            .when(!is_multibuffer_empty, |this| {
+            .when(!is_multibuffer_empty && !is_tight, |this| {
                 this.child(DiffStat::new(
                     "project-diff-stat",
                     additions as usize,
                     deletions as usize,
                 ))
             })
-            // n.b. the only reason these arrows are here is because we don't
-            // support "undo" for staging so we need a way to go back.
-            .child(
-                h_group_sm()
-                    .child(
-                        IconButton::new("up", IconName::ArrowUp)
-                            .icon_size(IconSize::Small)
-                            .disabled(!button_states.prev_next)
-                            .tooltip(Tooltip::for_action_title_in(
-                                "Go to Previous Hunk",
-                                &GoToPreviousHunk,
-                                &focus_handle,
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.dispatch_action(&GoToPreviousHunk, window, cx)
-                            })),
-                    )
-                    .child(
-                        IconButton::new("down", IconName::ArrowDown)
-                            .icon_size(IconSize::Small)
-                            .disabled(!button_states.prev_next)
-                            .tooltip(Tooltip::for_action_title_in(
-                                "Go to Next Hunk",
-                                &GoToHunk,
-                                &focus_handle,
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.dispatch_action(&GoToHunk, window, cx)
-                            })),
-                    ),
-            )
+            .when(!is_tight, |this| {
+                this.child(hunk_arrows(button_states.prev_next, &focus_handle, cx))
+            })
             .child(
                 h_group_sm()
                     .when(button_states.selection, |this| {

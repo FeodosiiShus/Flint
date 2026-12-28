@@ -853,6 +853,22 @@ mod tests {
         );
         assert!(cx.debug_bounds("staged-diff-wide-actions").is_none());
 
+        room.set(px(360.));
+        probe.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let more = cx
+            .debug_bounds("staged-diff-more-actions-trigger")
+            .expect("the rest is behind More Actions");
+        assert!(more.right() <= px(360.), "{more:?}");
+        assert!(
+            cx.debug_bounds("staged-diff-navigation").is_none(),
+            "the arrows moved into the menu"
+        );
+
         room.set(px(900.));
         probe.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
