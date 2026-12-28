@@ -7,7 +7,7 @@ use gpui::{
 use ui::{ListItem, prelude::*};
 
 use crate::preview::Update;
-use crate::shape::{Centered, PositionAndShape, PreviewSize, Shape};
+use crate::shape::{Centered, PreviewSize, Shape};
 use crate::{Picker, PickerDelegate, PreviewBackend, PreviewLayout, RelativeHeight, RelativeWidth};
 
 struct TestPreview;
@@ -333,6 +333,11 @@ async fn resizing_the_forced_below_layout_keeps_the_stored_wide_shape(cx: &mut T
     let edge = point(wide_before.right() - px(1.), wide_before.center().y);
     cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(
+        edge + point(px(3.), px(0.)),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_move(
         edge + point(px(40.), px(0.)),
         Some(MouseButton::Left),
         Modifiers::none(),
@@ -354,6 +359,11 @@ async fn resizing_the_forced_below_layout_keeps_the_stored_wide_shape(cx: &mut T
     assert_eq!(narrow.size.width, px(540.));
     let edge = point(narrow.right() - px(1.), narrow.center().y);
     cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        edge + point(px(3.), px(0.)),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
     cx.simulate_mouse_move(
         edge + point(px(60.), px(0.)),
         Some(MouseButton::Left),
@@ -379,7 +389,7 @@ async fn resizing_the_forced_below_layout_keeps_the_stored_wide_shape(cx: &mut T
     assert_eq!(stored_after.preview_size, stored_wide.preview_size);
     assert_eq!(stored_last_layout(cx), Some(PreviewLayout::Right));
 
-    cx.simulate_resize(size(px(1920.), px(800.)));
+    cx.simulate_resize(size(px(1920.), px(1080.)));
     draw(cx);
     assert_eq!(
         surface_bounds(cx).size,
@@ -458,17 +468,9 @@ fn handle_position(
     }
 }
 
-fn default_position(
-    picker: &Picker<TestDelegate>,
-    layout: PreviewLayout,
-    window: &Window,
-) -> PositionAndShape {
-    let centered: Centered = picker.default_shape_for_layout(layout);
-    Shape::HorizontallyCentered(centered).clamped_position_and_size(
-        Some(layout),
-        &picker.size_bounds,
-        window,
-    )
+fn drawn_bounds(cx: &mut VisualTestContext) -> (gpui::Bounds<Pixels>, gpui::Bounds<Pixels>) {
+    let preview = cx.debug_bounds("picker_preview").expect("preview is drawn");
+    (surface_bounds(cx), preview)
 }
 
 #[gpui::test]
@@ -487,24 +489,17 @@ async fn a_double_click_on_each_handle_restores_the_rendered_layout_default(
             Handle::Middle,
         ] {
             set_layout(&picker, layout, cx);
+            picker.update(cx, |picker, _| {
+                picker.shape = Shape::HorizontallyCentered(picker.default_shape_for_layout(layout));
+            });
+            draw(cx);
+            let expected = drawn_bounds(cx);
             modify_shape(&picker, layout, handle, cx);
+            assert_ne!(drawn_bounds(cx), expected, "the shape is modified");
             let position = handle_position(handle, layout, cx);
             double_click(cx, position);
-
-            let (actual, expected) = picker.update_in(cx, |picker, window, _| {
-                let actual = match picker.shape {
-                    Shape::Resizing(position) => position,
-                    Shape::HorizontallyCentered(_) => {
-                        panic!("the double click resizes the picker")
-                    }
-                };
-                (actual, default_position(picker, layout, window))
-            });
-            assert_eq!(actual.left, expected.left);
-            assert_eq!(actual.right, expected.right);
-            assert_eq!(actual.top, expected.top);
-            assert_eq!(actual.bottom, expected.bottom);
-            assert_eq!(actual.preview, expected.preview);
+            draw(cx);
+            assert_eq!(drawn_bounds(cx), expected);
         }
     }
 }
