@@ -8083,7 +8083,9 @@ impl Editor {
                                                 .ml(px(-6.))
                                                 .h(cx.line_height)
                                                 .px(px(6.))
-                                                .w(name_width + px(12.))
+                                                .w((name_width + px(12.))
+                                                    .min(cx.text_width - cx.anchor_x + px(6.))
+                                                    .max(px(40.)))
                                                 .rounded(GLASS_RADIUS_XSMALL)
                                                 .bg(cx.theme().colors().elevated_surface_background)
                                                 .when(focused, |this| {
