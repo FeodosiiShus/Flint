@@ -108,7 +108,15 @@ fn scrolls_inside(element: Stateful<Div>, scroll: &ScrollHandle) -> Stateful<Div
         .max_h(MAX_INSET_HEIGHT)
         .overflow_y_scroll()
         .track_scroll(scroll)
-        .on_scroll_wheel(scroll_wheel::stop_at_end(scroll.clone()))
+        // The card is not part of what it lies over, so the wheel never goes on to it.
+        .on_scroll_wheel({
+            let handle = scroll.clone();
+            move |_, _, cx| {
+                if handle.max_offset().y > px(0.) {
+                    cx.stop_propagation();
+                }
+            }
+        })
 }
 
 pub(super) fn request_inset(
@@ -372,6 +380,15 @@ impl ElicitationCard {
         })
     }
 
+    fn is_picked(&self, field_index: usize, value: &str) -> bool {
+        match self.values.get(field_index) {
+            Some(FieldValue::Choice(choice)) => choice.as_deref() == Some(value),
+            Some(FieldValue::MultiChoice(choices)) => choices.iter().any(|choice| choice == value),
+            Some(FieldValue::Boolean(answer)) => *answer == Some(value == "true"),
+            Some(FieldValue::Text(_)) | None => false,
+        }
+    }
+
     fn advance_or_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.has_submit() {
             return;
@@ -383,7 +400,10 @@ impl ElicitationCard {
     }
 
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((field_index, value)) = self.focused_option(window) {
+        let unpicked = self
+            .focused_option(window)
+            .filter(|(field_index, value)| !self.is_picked(*field_index, value));
+        if let Some((field_index, value)) = unpicked {
             self.choose_option(field_index, &value, window, cx);
         } else if self.has_submit() {
             self.advance_or_submit(window, cx);
@@ -481,6 +501,10 @@ impl ElicitationCard {
             FieldInput::Text { .. } | FieldInput::Number { .. } => return false,
         };
         self.pick_with_window(field_index, &value, window, cx);
+        // Enter acts on the option with the keyboard, which must not undo the number's choice.
+        if self.focused_option(window).is_some() {
+            self.focus_option(field_index, &value, window, cx);
+        }
         true
     }
 
