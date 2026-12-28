@@ -45,6 +45,7 @@ const LIST_OVERDRAW: Pixels = px(400.);
 /// What the rows keep free at each side, beside the gap of the window's frame.
 mod bottom_bar;
 mod ring;
+mod worktree_label;
 
 pub(crate) const SIDE_INSET: Pixels = px(4.);
 const PROJECT_HEADER_HEIGHT: Pixels = px(42.);
@@ -1713,7 +1714,10 @@ pub(crate) fn session_item(
         .worktree
         .iter()
         .map(|worktree| ThreadItemWorktreeInfo {
-            worktree_name: Some(worktree.name.clone()),
+            worktree_name: worktree_label::folder_beside_branch(
+                &worktree.name,
+                worktree.branch.as_deref(),
+            ),
             branch_name: worktree.branch.clone(),
             full_path: worktree.full_path.clone(),
             highlight_positions: worktree_highlight_positions.clone(),
