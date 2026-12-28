@@ -29,7 +29,7 @@ pub mod table_row;
 mod tests;
 
 use super::redistributable_columns::TABLE_SIDE_PADDING;
-use cell_layout::{base_cell_style, render_cell};
+use cell_layout::{padded_cell, render_cell};
 
 /// Represents an unchecked table row, which is a vector of elements.
 /// Will be converted into `TableRow<T>` internally
@@ -580,10 +580,8 @@ fn render_header_cell(
     share_fraction_widths: bool,
     cx: &App,
 ) -> Stateful<Div> {
-    base_cell_style(width, share_fraction_widths)
+    padded_cell(width, share_fraction_widths, header)
         .when(use_ui_font, |cell| cell.text_ui_sm(cx))
-        .px(TABLE_SIDE_PADDING)
-        .child(header)
         .id(ElementId::NamedInteger(
             shared_element_id.clone(),
             header_idx as u64,
