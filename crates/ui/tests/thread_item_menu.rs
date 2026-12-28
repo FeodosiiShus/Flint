@@ -19,10 +19,12 @@ struct Row {
 
 impl Render for Row {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .w(px(300.))
-            .debug_selector(|| "ROW".into())
-            .child(ThreadItem::new("thread", "Weather forecast").menu_open(self.menu_open))
+        div().size_full().child(
+            div()
+                .w(px(300.))
+                .debug_selector(|| "ROW".into())
+                .child(ThreadItem::new("thread", "Weather forecast").menu_open(self.menu_open)),
+        )
     }
 }
 
