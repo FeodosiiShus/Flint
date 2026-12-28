@@ -7756,8 +7756,10 @@ mod tests {
                     .debug_bounds(heading_selector)
                     .expect("the heading is painted");
                 let cell = cx.debug_bounds(cell_selector).expect("the cell is painted");
+                // One device pixel at scale 2: the cells snap to the grid from the edge of
+                // their table, which is rounded already, the headings from the edge of the row.
                 assert!(
-                    (heading.left() - cell.left()).abs() <= px(0.1),
+                    (heading.left() - cell.left()).abs() <= px(0.5),
                     "{cell_selector} at {width}: heading {heading:?}, cell {cell:?}"
                 );
             }
