@@ -486,8 +486,8 @@ impl ToTaffy<taffy::style::Style> for Style {
                             vec![minmax(length(0.0_f32), max_content())],
                         )]
                     }
-                    crate::GridTemplateMinSize::MaxContentAuto => {
-                        vec![repeat(template.repeat, vec![minmax(max_content(), auto())])]
+                    crate::GridTemplateMinSize::MinContentAuto => {
+                        vec![repeat(template.repeat, vec![minmax(min_content(), auto())])]
                     }
                 }
             })
