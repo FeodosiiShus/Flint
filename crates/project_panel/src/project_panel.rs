@@ -8180,6 +8180,9 @@ impl Render for ProjectPanel {
                                         }
                                     }
                                 })
+                                .when(self.drops_on_blank_area(), |div| {
+                                    div.bg(row::accent_soft(cx))
+                                })
                                 .on_drag_move::<ExternalPaths>(cx.listener(
                                     move |this, event: &DragMoveEvent<ExternalPaths>, _, _| {
                                         let Some(_last_root_id) = this.state.last_worktree_root_id
