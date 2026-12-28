@@ -311,5 +311,12 @@ async fn merge_tool_conflict_banner_takes_the_whole_width_under_the_tabs(cx: &mu
     let banner = cx
         .debug_bounds("merge-conflict-banner")
         .expect("the banner is painted");
+    let links = cx
+        .debug_bounds("merge-conflict-banner-links")
+        .expect("the banner shows its links");
     assert!(banner.size.width > gpui::px(800.), "{banner:?}");
+    assert!(
+        links.right() <= banner.right() && links.left() > banner.left(),
+        "{links:?} are outside {banner:?}"
+    );
 }
