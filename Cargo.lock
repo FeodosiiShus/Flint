@@ -128,7 +128,9 @@ dependencies = [
  "askpass",
  "async-trait",
  "base64 0.23.1",
+ "buffer_diff",
  "chrono",
+ "collections",
  "db",
  "editor",
  "file_icons",
@@ -146,6 +148,7 @@ dependencies = [
  "media_viewer",
  "memchr",
  "menu",
+ "multi_buffer",
  "node_runtime",
  "parking_lot",
  "paths",
@@ -156,6 +159,7 @@ dependencies = [
  "pulldown-cmark",
  "regex",
  "release_channel",
+ "search",
  "semver",
  "serde",
  "serde_json",
@@ -15160,7 +15164,7 @@ dependencies = [
 
 [[package]]
 name = "zed"
-version = "1.45.0"
+version = "1.46.0"
 dependencies = [
  "agents_window",
  "anyhow",

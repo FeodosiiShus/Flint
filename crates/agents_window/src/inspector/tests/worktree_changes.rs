@@ -663,7 +663,7 @@ async fn dirty_linked_worktree_lists_all_uncommitted_files_with_git_numbers(
     assert_eq!(change_entries(&session), expected);
     draw(&mut session.cx);
     assert!(!has_bounds(&mut session.cx, "inspector-changes-empty"));
-    assert_bounds(&mut session.cx, "inspector-change-card-0");
+    assert_bounds(&mut session.cx, "inspector-changes");
     assert_bounds(&mut session.cx, "inspector-worktree-changes");
 
     click_uncommitted_changes(&mut session);
@@ -733,7 +733,7 @@ async fn session_folder_outside_a_repository_says_so_and_leaves_agents_in_front(
     assert!(change_entries(&session).is_empty());
     draw(&mut session.cx);
     assert_bounds(&mut session.cx, "inspector-changes-empty");
-    assert!(!has_bounds(&mut session.cx, "inspector-change-card-0"));
+    assert!(!has_bounds(&mut session.cx, "file-head-file-name"));
     click_uncommitted_changes(&mut session);
 
     assert!(
@@ -888,6 +888,7 @@ async fn draw_empty_changes(
         cx.run_until_parked();
         draw(cx);
         draw(cx);
+        assert_bounds(cx, "inspector-worktree-changes");
         drawn.push(recorded.lock().join("\n"));
     }
     drawn
@@ -941,5 +942,4 @@ fn the_empty_changes_list_says_why_it_is_empty() {
         "{failed}"
     );
     assert!(failed.contains("fatal: git status failed"), "{failed}");
-    assert!(failed.contains("Uncommitted Changes"), "{failed}");
 }

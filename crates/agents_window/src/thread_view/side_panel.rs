@@ -40,35 +40,59 @@ impl ThreadView {
     }
 
     /// [`Self::shows_files`] in the view as it was drawn last.
-    pub(crate) fn shows_files_now(&self, window: &Window, cx: &App) -> bool {
-        self.shows_files(self.room.get(), window, cx)
+    pub(crate) fn shows_files_now(&self, cx: &App) -> bool {
+        self.shows_files(cx)
     }
 
-    /// Whether the side panel is open with the folder's files in it, in a view of `room`.
-    pub(crate) fn shows_files(&self, room: Pixels, window: &Window, cx: &App) -> bool {
-        let width = self.placement(room, window, cx).width(room);
+    pub(crate) fn shows_files(&self, cx: &App) -> bool {
         self.review_panel()
-            .is_some_and(|inspector| inspector.read(cx).shows_tree(width))
+            .is_some_and(|inspector| inspector.read(cx).shows_tree())
     }
 
-    /// Shows the side panel with the folder's files, or closes it when they are in it already.
     pub fn browse_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shows_files_now(window, cx) {
-            self.toggle_review(&ToggleReview, window, cx);
-        } else if let Some(inspector) = self.inspector(window, cx) {
+        let Some(inspector) = self.inspector(window, cx) else {
+            return;
+        };
+        if !self.review_open {
             self.open_review(window, cx);
-            inspector.update(cx, |inspector, cx| inspector.request_tree(cx));
+            inspector.update(cx, |inspector, cx| {
+                inspector.request_tree_from_browse_files(cx)
+            });
+        } else {
+            let (shows_tree, opened_by_browse_files) = {
+                let inspector = inspector.read(cx);
+                (inspector.shows_tree(), inspector.opened_by_browse_files())
+            };
+            if shows_tree {
+                if opened_by_browse_files {
+                    self.toggle_review(&ToggleReview, window, cx);
+                } else {
+                    inspector.update(cx, |inspector, cx| {
+                        inspector.forget_tree_request(window, cx)
+                    });
+                }
+            } else {
+                inspector.update(cx, |inspector, cx| inspector.request_tree(cx));
+            }
         }
+        cx.notify();
     }
 
     pub(super) fn open_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !std::mem::replace(&mut self.review_open, true) {
             // Here and not on closing, so that the panel does not change while it goes.
             if let Some(inspector) = &self.inspector {
-                inspector.update(cx, |inspector, _| inspector.forget_tree_request());
+                inspector.update(cx, |inspector, cx| {
+                    if inspector.opened_by_browse_files() {
+                        inspector.forget_tree_request(window, cx);
+                        inspector.forget_browse_open();
+                    }
+                });
             }
             self.sync_panel_on_screen(cx);
             self.read_review_again(window, cx);
+        } else if let Some(inspector) = &self.inspector {
+            inspector.update(cx, |inspector, _| inspector.forget_browse_open());
         }
         cx.notify();
     }

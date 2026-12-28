@@ -1,9 +1,5 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 2238 lines")
-)]
+use collections::{HashMap, HashSet};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
@@ -12,84 +8,75 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow};
-use editor::{Editor, EditorElement, EditorStyle};
+use editor::{Editor, SplittableEditor};
 use file_icons::FileIcons;
 use fs::Fs;
-use futures::{StreamExt as _, future::Either};
+use futures::StreamExt as _;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    ImageSource, ListAlignment, ListOffset, ListState, Pixels, ScrollHandle, ScrollStrategy,
-    SharedString, Subscription, Task, UniformListScrollHandle, Window, list, px, uniform_list,
+    ImageSource, Pixels, ScrollHandle, SharedString, Subscription, Task, Window, px, uniform_list,
 };
-use language::{Buffer, LanguageRegistry, language_settings::SoftWrap};
+use language::{Buffer, LanguageRegistry};
 use media_viewer::{ImageView, VideoView};
-use menu::{Cancel, Confirm, SelectNext, SelectPrevious};
 use theme::ActiveTheme as _;
 use ui::{
-    CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, EmptyState, HighlightedLabel,
-    IconButtonShape, LIST_ROW_HEIGHT, ListItem, LoadingGate, PillTab, SIDEBAR_INSET,
-    TAB_ROW_HEIGHT, TabCloseSlot, Tooltip, prelude::*, right_click_menu, tab_row_button,
+    CloseButton, CloseButtonSize, ContextMenu, ContextMenuEntry, EmptyState, IconButtonShape,
+    LIST_ROW_HEIGHT, LoadingGate, PillTab, SIDEBAR_INSET, TAB_ROW_HEIGHT, TabCloseSlot, Tooltip,
+    prelude::*, right_click_menu, tab_row_button,
 };
 use util::ResultExt as _;
-use zed_actions::editor::{MoveDown, MoveUp};
 
-use crate::thread::diff_place::SourcePlace;
 use crate::{
     CloseSession, ToggleReview, open_in_editor,
-    sidebar::{search_field, splice_changed_items},
-    text_style::AgentText,
     thread::{AgentThread, DiffLine, DiffState, FileDiff, FileKind, ThreadEntry, ThreadEvent},
     thread_view::{
-        KnownCounts, PreparedDiff, TextMetrics, change_name, copyable, files_changed_label,
-        line_counts, named, relative_path, render_diff, sum_of_counts,
+        KnownCounts, files_changed_label, line_counts, named, relative_path, sum_of_counts,
     },
 };
 
 mod change_refresh;
 mod changes;
+mod changes_view;
 mod disk_sync;
 mod disk_watch;
 mod editor_files;
+mod file_actions;
+mod file_tree;
+mod file_view;
 mod media;
 mod messages;
 mod moved_files;
 mod tab_strip;
 #[cfg(test)]
 mod tests;
+mod text_diff;
+mod toolbar;
 
+use changes_view::{ChangesView, ChangesViewEvent};
 use disk_sync::DiskSync;
-use messages::{
-    loading_message, match_ranges, message, status_label, status_letter, tree_loading, tree_message,
+use file_actions::FileActions;
+pub(crate) use file_actions::{
+    DraggedFiles, PathMenuAction, PathMenuActions, path_menu, reveal_in_file_manager,
 };
+use file_tree::FileTree;
+pub(crate) use file_tree::{
+    Folder, Listing, MAX_WALK_ENTRIES, is_skipped_directory, read_metadata,
+};
+use messages::loading_message;
 use moved_files::FileIdentity;
+use text_diff::TextDiff;
+use toolbar::PanelToolbar;
 
 pub const INSPECTOR_WIDTH: f32 = 640.;
 pub(crate) const INSPECTOR_MIN_WIDTH: f32 = 360.;
 const INSPECTOR_WIDTH_FRACTION: f32 = 0.44;
-const TREE_WIDTH: f32 = 200.;
-const TREE_MAX_FRACTION: f32 = 0.5;
-/// The tree gives way down to this width, so that a file beside it keeps room to be read.
-const TREE_MIN_WIDTH: f32 = 100.;
-const CONTENT_MIN_WIDTH: f32 = 240.;
-/// In a panel at least this wide the tree always shows.
-const TREE_VISIBLE_MIN_WIDTH: f32 = 560.;
 /// Files larger than this are not shown; they are rarely source code.
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// How many bytes are checked for a NUL byte to tell binary files apart.
 const BINARY_PROBE_BYTES: usize = 8 * 1024;
-/// How far past the panel's edges changed files are laid out.
-const CHANGES_OVERDRAW: Pixels = px(300.);
-/// How long an opened file waits for its colors before it shows without them.
-const COLORS_DEADLINE: Duration = Duration::from_millis(100);
 /// How long the panel waits after a command of the agent before it reads the disk again. Commands
 /// that end within that time cost one reading.
 const DISK_REFRESH_DELAY: Duration = Duration::from_millis(300);
-const MAX_WALK_ENTRIES: usize = 20_000;
-const MAX_FILTER_RESULTS: usize = 200;
-/// Directories the filter does not search: they are large and rarely what
-/// anyone looks for.
-const SKIPPED_DIRECTORIES: &[&str] = &[".git", "node_modules", "target"];
-const HIDDEN_ENTRIES: &[&str] = &[".git"];
 
 pub(crate) fn panel_width(viewport_width: Pixels) -> Pixels {
     px((viewport_width.as_f32() * INSPECTOR_WIDTH_FRACTION)
@@ -100,6 +87,7 @@ pub enum InspectorEvent {
     OpenInFlint(PathBuf),
     Close,
     ToggleExpanded,
+    AddToMessage(Vec<PathBuf>),
 }
 
 /// How the panel stands in the window.
@@ -112,28 +100,27 @@ pub(crate) enum PanelLayout {
     Covering,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct TreeEntry {
-    path: PathBuf,
-    is_dir: bool,
-}
-
-#[derive(PartialEq)]
-enum Listing {
-    Loading,
-    Loaded(Vec<TreeEntry>),
-    Failed(SharedString),
-}
-
 enum FileContent {
     Loading,
     Loaded {
-        buffer: Entity<Buffer>,
-        editor: Entity<Editor>,
+        text_diff: TextDiff,
+        editor: Entity<SplittableEditor>,
     },
     Image(Entity<ImageView>),
     Video(Entity<VideoView>),
     Failed(SharedString),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileTabPlace {
+    FirstChange,
+    Row(u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FileTabBase {
+    Text,
+    Committed(Option<Arc<str>>),
 }
 
 struct FileTab {
@@ -145,70 +132,21 @@ struct FileTab {
     is_loading: bool,
     /// The file changed while it was being read.
     is_outdated: bool,
+    place: Option<FileTabPlace>,
+    text_revision: u64,
+    synced_text: u64,
+    synced_base: Option<FileTabBase>,
+    _editor_sides: Option<Subscription>,
+    _diff_sync: Task<()>,
     _load: Task<()>,
 }
 
-/// One line of the folder's tree or of the files found in it.
-#[derive(Clone, Debug, PartialEq)]
-enum TreeRow {
-    Directory {
-        path: PathBuf,
-        depth: usize,
-        expanded: bool,
-        changed: bool,
-    },
-    File {
-        path: PathBuf,
-        depth: usize,
-        status: Option<Color>,
-    },
-    Match {
-        path: PathBuf,
-        parent: SharedString,
-        status: Option<Color>,
-        name_matches: Vec<Range<usize>>,
-        parent_matches: Vec<Range<usize>>,
-    },
-    Message {
-        text: SharedString,
-        depth: usize,
-    },
-    /// Holds the place of rows that are not there yet, and says so once that takes a while.
-    Loading {
-        text: &'static str,
-        depth: usize,
-    },
-}
-
-impl TreeRow {
-    /// The file or folder of this line, unless the line only says something.
-    fn path(&self) -> Option<&Path> {
-        match self {
-            Self::Directory { path, .. } | Self::File { path, .. } | Self::Match { path, .. } => {
-                Some(path)
-            }
-            Self::Message { .. } | Self::Loading { .. } => None,
-        }
-    }
-
-    fn is_directory(&self) -> bool {
-        match self {
-            Self::Directory { .. } => true,
-            Self::File { .. }
-            | Self::Match { .. }
-            | Self::Message { .. }
-            | Self::Loading { .. } => false,
-        }
-    }
-}
-
-struct ChangedFile {
+#[derive(Clone)]
+pub(crate) struct ChangedFile {
     /// Shared with the thread: every streamed chunk refreshes the changes, which must not copy
     /// the files' texts each time.
     diff: Arc<FileDiff>,
-    renamed_from: Option<PathBuf>,
     lines: Arc<[DiffLine]>,
-    place: Option<SourcePlace>,
     added: usize,
     removed: usize,
     version: usize,
@@ -230,10 +168,10 @@ pub struct Inspector {
     language_registry: Option<Arc<LanguageRegistry>>,
     changes: Vec<ChangedFile>,
     changes_revision: u64,
-    tree_status: HashMap<PathBuf, bool>,
     #[cfg(test)]
     changes_reads: usize,
-    collapsed_changes: HashSet<PathBuf>,
+    changes_view: Entity<ChangesView>,
+    file_tree: FileTree,
     tabs: Vec<FileTab>,
     /// The file tab shown; `None` shows the changes.
     active_file: Option<PathBuf>,
@@ -241,48 +179,15 @@ pub struct Inspector {
     /// What was shown when the active file began to load, as `active_file`. It stays until the
     /// file is there or takes long enough to say that it loads.
     shown_before: Option<Option<PathBuf>>,
-    listings: HashMap<PathBuf, Listing>,
-    listing_tasks: HashMap<PathBuf, Task<()>>,
-    /// Folders that changed while they were being read.
-    outdated_listings: HashSet<PathBuf>,
-    expanded: HashSet<PathBuf>,
-    filter_editor: Entity<Editor>,
-    filter_query: String,
-    filter_results: Vec<PathBuf>,
-    /// What the results leave out, if they don't have every matching file.
-    filter_note: Option<SharedString>,
-    filter_searching: bool,
-    filter_walk: Option<Task<()>>,
-    /// Files changed while the walk was running.
-    filter_is_outdated: bool,
-    /// The line of the tree that the keyboard is on.
-    selected_row: Option<PathBuf>,
-    /// The changed files that are not on disk any more.
-    deleted_files: HashSet<PathBuf>,
-    /// Files without text that the disk was never asked about, so maybe deleted. The tree has no
-    /// row for them until it answers, or a deleted file would show as modified for a moment.
-    unchecked_files: HashSet<PathBuf>,
-    checked_files: HashSet<PathBuf>,
-    deleted_files_check: Task<()>,
+    toolbar: PanelToolbar,
     disk_refresh: Option<Task<()>>,
     disk_sync: DiskSync,
+    file_actions: FileActions,
     loading: LoadingGate,
     focus_handle: FocusHandle,
-    changes_list: ListState,
-    /// The files that `changes_list` has items for, with the lines they were measured with.
-    listed_changes: Vec<(PathBuf, Arc<[DiffLine]>)>,
-    text_metrics: Option<TextMetrics>,
-    /// The diffs drawn so far, ready to draw again.
-    prepared_diffs: HashMap<PathBuf, Rc<PreparedDiff>>,
-    tree_scroll: UniformListScrollHandle,
     tabs_scroll: ScrollHandle,
-    /// Whether the user asked for the tree since the panel was opened.
-    tree_requested: bool,
     placed_width: Option<Pixels>,
     layout: PanelLayout,
-    /// The lines of the tree, until something they are made of changes.
-    tree_rows: Option<Rc<[TreeRow]>>,
-    diff_scrolls: HashMap<PathBuf, ScrollHandle>,
     #[cfg(test)]
     pub(crate) renders: usize,
     _subscriptions: Vec<Subscription>,
@@ -299,12 +204,29 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let filter_editor = cx.new(|cx| {
-            let mut editor = Editor::single_line(window, cx);
-            editor.set_placeholder_text("Filter files…", window, cx);
-            editor
+        let file_tree = FileTree::new(window, cx);
+        let file_actions = FileActions::new(window, cx);
+        let inspector = cx.weak_entity();
+        let changes_view = cx.new(|cx| {
+            ChangesView::new(
+                directory.clone(),
+                language_registry.clone(),
+                inspector,
+                window,
+                cx,
+            )
         });
         let subscriptions = vec![
+            cx.subscribe_in(
+                &changes_view,
+                window,
+                |this, _, event: &ChangesViewEvent, window, cx| match event {
+                    ChangesViewEvent::OpenFile { path, row } => {
+                        this.open_file_at(path.clone(), Some(*row), window, cx);
+                    }
+                },
+            ),
+            cx.observe(&changes_view, |_, _, cx| cx.notify()),
             cx.observe_self(Self::pause_hidden_videos),
             cx.observe_in(&thread, window, |this, _, window, cx| {
                 this.refresh_changes(window, cx)
@@ -315,83 +237,48 @@ impl Inspector {
                     this.read_disk_again(window, cx);
                 }
             }),
-            cx.observe(&filter_editor, |this, editor, cx| {
-                let query = editor.read(cx).text(cx);
-                if query != this.filter_query {
-                    this.set_filter(query, cx);
-                }
-            }),
         ];
         let changes_revision = thread.read(cx).changes_revision();
         let mut this = Self {
             directory: directory.clone(),
             thread,
             fs,
-            language_registry,
+            language_registry: language_registry.clone(),
             changes: Vec::new(),
             changes_revision,
-            tree_status: HashMap::default(),
             #[cfg(test)]
             changes_reads: 0,
-            collapsed_changes: HashSet::default(),
+            changes_view,
+            file_tree,
             tabs: Vec::new(),
             active_file: None,
             changes_tab_closed: false,
             shown_before: None,
-            listings: HashMap::default(),
-            listing_tasks: HashMap::default(),
-            outdated_listings: HashSet::default(),
-            expanded: HashSet::default(),
-            filter_editor,
-            filter_query: String::new(),
-            filter_results: Vec::new(),
-            filter_note: None,
-            filter_searching: false,
-            filter_walk: None,
-            filter_is_outdated: false,
-            selected_row: None,
-            deleted_files: HashSet::default(),
-            unchecked_files: HashSet::default(),
-            checked_files: HashSet::default(),
-            deleted_files_check: Task::ready(()),
+            toolbar: PanelToolbar::new(language_registry, window, cx),
             disk_refresh: None,
             disk_sync: DiskSync::new(window, cx),
+            file_actions,
             loading: LoadingGate::new(),
             focus_handle: cx.focus_handle(),
-            changes_list: ListState::new(0, ListAlignment::Top, CHANGES_OVERDRAW).measure_all(),
-            listed_changes: Vec::new(),
-            text_metrics: None,
-            prepared_diffs: HashMap::default(),
-            tree_scroll: UniformListScrollHandle::new(),
             tabs_scroll: ScrollHandle::new(),
-            tree_requested: false,
             placed_width: None,
             layout: PanelLayout::Beside,
-            tree_rows: None,
-            diff_scrolls: HashMap::default(),
             #[cfg(test)]
             renders: 0,
             _subscriptions: subscriptions,
         };
         this.changes = this.read_changes(cx);
         this.sync_changes();
-        this.check_deleted_files(cx);
+        let changes = this.changes.clone();
+        let deleted_files = this.file_tree.deleted_files.clone();
+        let changes_view = this.changes_view.clone();
+        changes_view.update(cx, |view, cx| {
+            view.set_changes(&changes, &deleted_files, window, cx);
+        });
+        this.refresh_ignored(cx);
+        this.check_deleted_files(window, cx);
         this.load_directory(directory, cx);
         this
-    }
-
-    pub(crate) fn request_tree(&mut self, cx: &mut Context<Self>) {
-        self.tree_requested = true;
-        cx.notify();
-    }
-
-    pub(crate) fn forget_tree_request(&mut self) {
-        self.tree_requested = false;
-    }
-
-    /// Whether a panel of `width` shows the tree.
-    pub(crate) fn shows_tree(&self, width: Pixels) -> bool {
-        self.tree_requested || width >= px(TREE_VISIBLE_MIN_WIDTH)
     }
 
     pub(crate) fn place(&mut self, width: Pixels, layout: PanelLayout, cx: &mut Context<Self>) {
@@ -426,75 +313,46 @@ impl Inspector {
         }
     }
 
-    fn find_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_tree(cx);
-        self.filter_editor.focus_handle(cx).focus(window, cx);
-    }
-
     /// Opens a file in a tab, or shows its tab as the file is now if it is open already.
     pub fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.tabs.iter().any(|tab| tab.path == path) {
+        self.open_file_at(path, None, window, cx);
+    }
+
+    pub(crate) fn open_file_at(
+        &mut self,
+        path: PathBuf,
+        row: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reveal_path = path.clone();
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) {
+            self.shown_before = None;
+            if let Some(row) = row {
+                tab.place = Some(FileTabPlace::Row(row));
+            }
+            self.active_file = Some(path.clone());
+            self.apply_file_place(&path, window, cx);
+            self.read_file_again(&path, window, cx);
+        } else {
             self.tabs.push(FileTab::new(path.clone()));
+            if let Some(tab) = self.tabs.last_mut() {
+                tab.place = Some(match row {
+                    Some(row) => FileTabPlace::Row(row),
+                    None => FileTabPlace::FirstChange,
+                });
+            }
             self.start_load(&path, window, cx);
             self.sync_disk_watch(cx);
             if self.shown_before.is_none() {
                 self.shown_before = Some(self.active_file.clone());
             }
-        } else {
-            self.shown_before = None;
-            self.read_file_again(&path, window, cx);
+            self.active_file = Some(path);
         }
-        self.active_file = Some(path);
+        if self.file_tree.auto_reveal_entries {
+            self.reveal_in_tree(&reveal_path, cx);
+        }
         cx.notify();
-    }
-
-    /// A diff is the same whether its file was emptied or deleted, so the disk has to tell.
-    fn check_deleted_files(&mut self, cx: &mut Context<Self>) {
-        let without_text = self
-            .changes
-            .iter()
-            .filter(|change| change.diff.old_text.is_some() && change.diff.new_text.is_empty())
-            .map(|change| change.diff.path.clone())
-            .collect::<Vec<_>>();
-        if without_text.is_empty() {
-            let tree_changed = !self.deleted_files.is_empty() || !self.unchecked_files.is_empty();
-            self.deleted_files.clear();
-            self.unchecked_files.clear();
-            self.checked_files.clear();
-            self.deleted_files_check = Task::ready(());
-            if tree_changed {
-                self.tree_rows = None;
-            }
-            return;
-        }
-        let unchecked_files = without_text
-            .iter()
-            .filter(|path| !self.checked_files.contains(*path))
-            .cloned()
-            .collect();
-        if self.unchecked_files != unchecked_files {
-            self.unchecked_files = unchecked_files;
-            self.tree_rows = None;
-        }
-        let fs = self.fs.clone();
-        self.deleted_files_check = cx.spawn(async move |this, cx| {
-            let mut deleted_files = HashSet::default();
-            for path in &without_text {
-                if matches!(fs.metadata(path).await, Ok(None)) {
-                    deleted_files.insert(path.clone());
-                }
-            }
-            this.update(cx, |this, cx| {
-                this.checked_files = without_text.into_iter().collect();
-                if this.deleted_files != deleted_files || !this.unchecked_files.is_empty() {
-                    this.deleted_files = deleted_files;
-                    this.unchecked_files.clear();
-                    this.tree_rows = None;
-                    cx.notify();
-                }
-            })
-            .ok();
-        });
     }
 
     pub fn close_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -550,20 +408,10 @@ impl Inspector {
     }
 
     /// Shows the changes with those of `path` open and at the top.
-    pub(crate) fn show_change(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub(crate) fn show_change(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.show_changes(cx);
-        self.collapsed_changes.remove(path);
-        if let Some(index) = self
-            .changes
-            .iter()
-            .position(|change| change.diff.path == path)
-        {
-            self.changes_list.remeasure_items(index..index + 1);
-            self.changes_list.scroll_to(ListOffset {
-                item_ix: index,
-                offset_in_item: px(0.),
-            });
-        }
+        self.changes_view
+            .update(cx, |view, cx| view.reveal(path, window, cx));
     }
 
     #[cfg(test)]
@@ -576,7 +424,7 @@ impl Inspector {
         let path = self.active_file.as_ref()?;
         let tab = self.tabs.iter().find(|tab| &tab.path == path)?;
         match &tab.content {
-            FileContent::Loaded { buffer, .. } => Some(buffer.read(cx).text()),
+            FileContent::Loaded { text_diff, .. } => Some(text_diff.buffer.read(cx).text()),
             FileContent::Loading
             | FileContent::Image(_)
             | FileContent::Video(_)
@@ -594,12 +442,13 @@ impl Inspector {
         .detach_and_log_err(cx);
     }
 
-    fn total_line_counts(&self) -> Option<(usize, usize)> {
-        total_line_counts(&self.changes)
-    }
-
     fn set_content(&mut self, path: &Path, content: FileContent, cx: &mut Context<Self>) {
+        let is_loaded = matches!(&content, FileContent::Loaded { .. });
         if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) {
+            if is_loaded {
+                tab.text_revision += 1;
+                tab.synced_base = None;
+            }
             tab.content = content;
         }
         if self.active_file.as_deref() == Some(path) {
@@ -608,792 +457,18 @@ impl Inspector {
         cx.notify();
     }
 
-    /// Shows `folder` as the session's folder until it has been read again.
-    pub(crate) fn show_folder(&mut self, folder: Folder) {
-        self.listings
-            .insert(self.directory.clone(), Listing::Loaded(folder.0));
-        self.tree_rows = None;
-    }
-
-    fn load_directory(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
-        self.listings
-            .entry(directory.clone())
-            .or_insert(Listing::Loading);
-        if self.listing_tasks.contains_key(&directory) {
-            self.outdated_listings.insert(directory);
-            return;
-        }
-        let fs = self.fs.clone();
-        let listed = cx.background_spawn({
-            let directory = directory.clone();
-            async move { list_directory(fs.as_ref(), &directory).await }
-        });
-        let task = cx.spawn({
-            let directory = directory.clone();
-            async move |this, cx| {
-                let listing = match listed.await {
-                    Ok(entries) => Listing::Loaded(entries),
-                    Err(error) => Listing::Failed(format!("{error:#}").into()),
-                };
-                this.update(cx, |this, cx| {
-                    this.listing_tasks.remove(&directory);
-                    if this.outdated_listings.remove(&directory) {
-                        this.load_directory(directory.clone(), cx);
-                    }
-                    if this.listings.get(&directory) == Some(&listing) {
-                        return;
-                    }
-                    this.listings.insert(directory, listing);
-                    this.tree_rows = None;
-                    cx.notify();
-                })
-                .log_err();
-            }
-        });
-        self.listing_tasks.insert(directory, task);
-    }
-
-    fn toggle_directory(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
-        if !self.expanded.remove(&directory) {
-            // The folders in it that are open show, too.
-            let shown = self
-                .expanded
-                .iter()
-                .filter(|expanded| expanded.starts_with(&directory))
-                .chain([&directory])
-                .cloned()
-                .collect::<Vec<_>>();
-            for directory in shown {
-                self.load_directory(directory, cx);
-            }
-            self.expanded.insert(directory);
-        }
-        self.sync_disk_watch(cx);
-        self.tree_rows = None;
-        cx.notify();
-    }
-
-    fn set_filter(&mut self, query: String, cx: &mut Context<Self>) {
-        self.filter_query = query;
-        self.tree_rows = None;
-        let query = self.filter_query.trim().to_lowercase();
-        if query.is_empty() {
-            self.filter_results.clear();
-            self.filter_note = None;
-            self.selected_row = None;
-            self.filter_searching = false;
-            self.filter_walk = None;
-            cx.notify();
-            return;
-        }
-        self.filter_searching = true;
-        self.search_filter(query, false, cx);
-        cx.notify();
-    }
-
-    /// Lets the running walk end first: files can change faster than a large folder is walked.
-    fn rerun_filter(&mut self, cx: &mut Context<Self>) {
-        if self.filter_walk.is_some() {
-            self.filter_is_outdated = true;
-            return;
-        }
-        let query = self.filter_query.trim().to_lowercase();
-        if !query.is_empty() {
-            self.search_filter(query, true, cx);
-        }
-    }
-
-    fn search_filter(&mut self, query: String, keep_selection: bool, cx: &mut Context<Self>) {
-        let fs = self.fs.clone();
-        let root = self.directory.clone();
-        let search = cx.background_spawn(async move { find_files(fs, root, query).await });
-        self.filter_is_outdated = false;
-        // Replacing the task drops the walk of the previous query.
-        self.filter_walk = Some(cx.spawn(async move |this, cx| {
-            let found = search.await;
-            this.update(cx, |this, cx| {
-                this.filter_walk = None;
-                let selected = keep_selection
-                    .then(|| this.selected_row.as_deref())
-                    .flatten()
-                    .and_then(|selected| {
-                        found
-                            .paths
-                            .iter()
-                            .find(|path| path.as_path() == selected)
-                            .cloned()
-                    });
-                if let Some(selected) = selected {
-                    this.selected_row = Some(selected);
-                } else {
-                    this.selected_row = found.paths.first().cloned();
-                    this.tree_scroll.scroll_to_item(0, ScrollStrategy::Top);
-                }
-                this.filter_results = found.paths;
-                this.filter_note = found.note;
-                this.filter_searching = false;
-                this.tree_rows = None;
-                if this.filter_is_outdated {
-                    this.rerun_filter(cx);
-                }
-                cx.notify();
-            })
-            .log_err();
-        }));
-    }
-
-    fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.selected_row = None;
-        self.filter_editor.update(cx, |editor, cx| {
-            editor.set_text("", window, cx);
-        });
-        self.filter_editor.focus_handle(cx).focus(window, cx);
-        cx.notify();
-    }
-
-    fn cancel_search(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
-        if self.filter_query.is_empty() && self.selected_row.is_none() {
-            cx.propagate();
-        } else {
-            self.clear_filter(window, cx);
-        }
-    }
-
-    /// Moves the keyboard to the next file or folder of the tree, from the last one to the first.
-    fn select_next_row(&mut self, cx: &mut Context<Self>) {
-        self.select_row(
-            |selected, count| selected.map_or(0, |selected| (selected + 1) % count),
-            cx,
-        );
-    }
-
-    fn select_previous_row(&mut self, cx: &mut Context<Self>) {
-        self.select_row(
-            |selected, count| match selected {
-                Some(selected) if selected > 0 => selected - 1,
-                Some(_) | None => count - 1,
-            },
-            cx,
-        );
-    }
-
-    /// `choose` gets the selected one of the files and folders and their number, which isn't 0.
-    fn select_row(
-        &mut self,
-        choose: impl FnOnce(Option<usize>, usize) -> usize,
-        cx: &mut Context<Self>,
-    ) {
-        let rows = self.tree_rows();
-        let paths = rows
-            .iter()
-            .enumerate()
-            .filter_map(|(index, row)| Some((index, row.path()?)))
-            .collect::<Vec<_>>();
-        if paths.is_empty() {
-            return;
-        }
-        let selected = paths
-            .iter()
-            .position(|(_, path)| Some(*path) == self.selected_row.as_deref());
-        if let Some((index, path)) = paths.get(choose(selected, paths.len())) {
-            self.selected_row = Some(path.to_path_buf());
-            self.tree_scroll
-                .scroll_to_item(*index, ScrollStrategy::Nearest);
-            cx.notify();
-        }
-    }
-
-    fn open_selected_row(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        // Until the search ends, the rows are those of the last one.
-        let Some(selected) = self.selected_row.clone().filter(|_| !self.filter_searching) else {
-            return;
-        };
-        let row = self
-            .tree_rows()
-            .iter()
-            .find(|row| row.path() == Some(&selected))
-            .map(TreeRow::is_directory);
-        match row {
-            Some(true) => self.toggle_directory(selected, cx),
-            Some(false) => self.open_file(selected, window, cx),
-            None => {}
-        }
-    }
-
-    /// The menu of a changed file or of a line of the tree.
-    fn path_menu(
-        &self,
-        path: &Path,
-        is_directory: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<ContextMenu> {
-        let inspector = cx.weak_entity();
-        let open_inspector = inspector.clone();
-        let open: PathMenuAction = Rc::new(move |path, window, cx| {
-            inspector
-                .update(cx, |this, cx| this.open_file(path, window, cx))
-                .ok();
-        });
-        let open_in_flint: PathMenuAction = Rc::new(move |path, _window, cx| {
-            open_inspector
-                .update(cx, |_, cx| cx.emit(InspectorEvent::OpenInFlint(path)))
-                .ok();
-        });
-        let fs = self.fs.clone();
-        let reveal: Rc<dyn Fn(PathBuf, bool, &mut Window, &mut App)> =
-            Rc::new(move |path, is_directory, window, cx| {
-                let missing = if is_directory {
-                    open_in_editor::FOLDER_IS_MISSING
-                } else {
-                    open_in_editor::FILE_IS_MISSING
-                };
-                reveal_in_file_manager(fs.clone(), path, missing, window, cx);
-            });
-        path_menu(
-            path,
-            is_directory,
-            self.deleted_files.contains(path),
-            &self.directory,
-            window,
-            cx,
-            PathMenuActions {
-                open,
-                open_in_flint,
-                reveal,
-            },
-        )
-    }
-
-    /// `element` with the menu of `path` under the right mouse button.
-    fn with_path_menu(
-        path: &Path,
-        is_directory: bool,
-        element: impl IntoElement + 'static,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        Self::with_menu_id("menu", path, is_directory, move |_| element, cx)
-    }
-
-    fn with_menu_id<E: IntoElement + 'static>(
-        kind: &str,
-        path: &Path,
-        is_directory: bool,
-        element: impl FnOnce(bool) -> E + 'static,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let inspector = cx.weak_entity();
-        let menu_path = path.to_path_buf();
-        right_click_menu(SharedString::from(format!("{kind}-{}", path.display())))
-            .trigger(move |menu_open, _, _| element(menu_open))
-            .maybe_menu(move |window, cx| {
-                inspector
-                    .update(cx, |this, cx| {
-                        this.path_menu(&menu_path, is_directory, window, cx)
-                    })
-                    .ok()
-            })
-            .into_any_element()
-    }
-
     /// Whether something the panel shows is still being read.
     fn is_loading(&self) -> bool {
         self.tabs
             .iter()
             .any(|tab| matches!(tab.content, FileContent::Loading))
             || self
+                .file_tree
                 .listings
                 .values()
                 .any(|listing| matches!(listing, Listing::Loading))
-            || self.filter_searching
+            || self.file_tree.filter_searching
     }
-
-    fn change_status(&self, path: &Path) -> Option<Color> {
-        let status = change_status(&self.changes, path)?;
-        Some(if self.deleted_files.contains(path) {
-            Color::Deleted
-        } else {
-            status
-        })
-    }
-
-    fn contains_changes(&self, directory: &Path) -> bool {
-        contains_changes(&self.changes, directory)
-    }
-
-    fn render_file(&self, tab: &FileTab, cx: &mut Context<Self>) -> AnyElement {
-        let copy_path = tab.path.clone();
-        let flint_path = tab.path.clone();
-        let folder = tab
-            .path
-            .parent()
-            .map(|parent| relative_path(parent, &self.directory))
-            .filter(|folder| !folder.is_empty());
-        let header = h_flex()
-            .debug_selector(|| "inspector-file-header".into())
-            .w_full()
-            .min_w_0()
-            .flex_none()
-            .h(LIST_ROW_HEIGHT)
-            .px(px(16.))
-            .items_center()
-            .gap(px(8.))
-            .child(file_icon(&tab.path, cx))
-            .child(
-                Label::new(file_name(&tab.path))
-                    .size(LabelSize::Default)
-                    .truncate(),
-            )
-            .when_some(folder, |this, folder| {
-                this.child(
-                    Label::new(folder)
-                        .size(LabelSize::Small)
-                        .color(Color::Placeholder)
-                        .truncate(),
-                )
-            })
-            .child(div().flex_1().min_w_0())
-            .child(
-                h_flex()
-                    .flex_none()
-                    .mr(px(-3.))
-                    .gap(px(2.))
-                    .child(named(
-                        "inspector-copy-path",
-                        IconButton::new("inspector-copy-path", IconName::Copy)
-                            .shape(IconButtonShape::Square)
-                            .icon_size(IconSize::Small)
-                            .icon_color(Color::Muted)
-                            .tooltip(Tooltip::text("Copy Path"))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    copy_path.to_string_lossy().into_owned(),
-                                ));
-                            })),
-                    ))
-                    .child(named(
-                        "inspector-open-in-flint",
-                        IconButton::new("inspector-open-in-flint", IconName::ArrowUpRight)
-                            .shape(IconButtonShape::Square)
-                            .icon_size(IconSize::Small)
-                            .icon_color(Color::Muted)
-                            .tooltip(Tooltip::text("Open in Flint"))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(InspectorEvent::OpenInFlint(flint_path.clone()));
-                            })),
-                    )),
-            );
-        let body = match &tab.content {
-            FileContent::Loading => div()
-                .size_full()
-                .when(self.loading.placeholder_visible(), |this| {
-                    this.child(loading_message("Loading…"))
-                })
-                .into_any_element(),
-            FileContent::Failed(error) => div()
-                .size_full()
-                .child(message(error.clone()))
-                .into_any_element(),
-            FileContent::Loaded { editor, .. } => div()
-                .size_full()
-                .child(file_editor(editor, cx))
-                .into_any_element(),
-            FileContent::Image(view) => div().size_full().child(view.clone()).into_any_element(),
-            FileContent::Video(view) => div().size_full().child(view.clone()).into_any_element(),
-        };
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .min_h_0()
-            .size_full()
-            .overflow_hidden()
-            .child(header)
-            .child(
-                div()
-                    .debug_selector(|| "inspector-file-body".into())
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(body),
-            )
-            .into_any_element()
-    }
-
-    fn tree_rows(&mut self) -> Rc<[TreeRow]> {
-        match &self.tree_rows {
-            Some(rows) => rows.clone(),
-            None => {
-                let mut rows = Vec::new();
-                if self.filter_query.trim().is_empty() {
-                    self.collect_tree_rows(&self.directory, 0, &mut rows);
-                } else {
-                    self.collect_matches(&mut rows);
-                }
-                let rows = Rc::<[TreeRow]>::from(rows);
-                self.tree_rows = Some(rows.clone());
-                rows
-            }
-        }
-    }
-
-    fn render_tree(
-        &mut self,
-        width: Pixels,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let rows = self.tree_rows();
-        let clear = CloseButton::new("inspector-clear-filter", CloseButtonSize::Inline)
-            .aria_label("Clear search")
-            .tooltip(Tooltip::text("Clear Search"))
-            .on_click(cx.listener(|this, _, window, cx| this.clear_filter(window, cx)));
-        let filter = search_field(&self.filter_editor, Some(clear), window, cx);
-        let note = self.filter_note.clone().map(|note| {
-            div()
-                .debug_selector(|| "inspector-search-note".into())
-                .flex_none()
-                .w_full()
-                .px(px(14.))
-                .pb(px(6.))
-                .child(
-                    Label::new(note)
-                        .size(LabelSize::Small)
-                        .color(Color::Placeholder),
-                )
-        });
-
-        v_flex()
-            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.select_next_row(cx)))
-            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.select_previous_row(cx)))
-            .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.select_next_row(cx)))
-            .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.select_previous_row(cx)))
-            .on_action(cx.listener(Self::open_selected_row))
-            .on_action(cx.listener(Self::cancel_search))
-            .w(width)
-            .min_w_0()
-            .h_full()
-            .min_h_0()
-            .flex_none()
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex_none()
-                    .w_full()
-                    .px(px(8.))
-                    .pt(px(8.))
-                    .debug_selector(|| "inspector-filter".into())
-                    .child(filter),
-            )
-            .children(note)
-            .child(
-                div()
-                    .debug_selector(|| "inspector-tree".into())
-                    .w_full()
-                    .min_w_0()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        uniform_list(
-                            "inspector-tree-rows",
-                            rows.len(),
-                            cx.processor(move |this, range: Range<usize>, _, cx| {
-                                rows.get(range)
-                                    .unwrap_or_default()
-                                    .iter()
-                                    .map(|row| this.render_tree_row(row, cx))
-                                    .collect::<Vec<_>>()
-                            }),
-                        )
-                        .track_scroll(&self.tree_scroll)
-                        .size_full()
-                        .pt(px(8.))
-                        .pb(px(8.)),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn collect_tree_rows(&self, directory: &Path, depth: usize, rows: &mut Vec<TreeRow>) {
-        let entries = match self.listings.get(directory) {
-            Some(Listing::Loaded(entries)) => entries,
-            Some(Listing::Failed(error)) => {
-                rows.push(TreeRow::Message {
-                    text: error.clone(),
-                    depth,
-                });
-                return;
-            }
-            Some(Listing::Loading) | None => {
-                rows.push(TreeRow::Loading {
-                    text: "Loading…",
-                    depth,
-                });
-                return;
-            }
-        };
-        for entry in entries {
-            if entry.is_dir {
-                let expanded = self.expanded.contains(&entry.path);
-                rows.push(TreeRow::Directory {
-                    path: entry.path.clone(),
-                    depth,
-                    expanded,
-                    changed: self.contains_changes(&entry.path),
-                });
-                if expanded {
-                    self.collect_tree_rows(&entry.path, depth + 1, rows);
-                }
-            } else if !self.unchecked_files.contains(&entry.path) {
-                rows.push(TreeRow::File {
-                    path: entry.path.clone(),
-                    depth,
-                    status: self.change_status(&entry.path),
-                });
-            }
-        }
-    }
-
-    fn collect_matches(&self, rows: &mut Vec<TreeRow>) {
-        if self.filter_results.is_empty() {
-            rows.push(if self.filter_searching {
-                TreeRow::Loading {
-                    text: "Searching…",
-                    depth: 0,
-                }
-            } else {
-                TreeRow::Message {
-                    text: "No matching files".into(),
-                    depth: 0,
-                }
-            });
-            return;
-        }
-        let query = self.filter_query.trim().to_lowercase();
-        rows.extend(self.filter_results.iter().map(|path| {
-            let parent: SharedString = path
-                .parent()
-                .map(|parent| relative_path(parent, &self.directory))
-                .unwrap_or_default()
-                .into();
-            TreeRow::Match {
-                name_matches: match_ranges(&file_name(path), &query),
-                parent_matches: match_ranges(&parent, &query),
-                path: path.clone(),
-                parent,
-                status: self.change_status(path),
-            }
-        }));
-    }
-
-    fn render_tree_row(&self, row: &TreeRow, cx: &Context<Self>) -> AnyElement {
-        let Some(path) = row.path() else {
-            return self.render_tree_row_content(row, false, cx);
-        };
-        let is_selected = self.selected_row.as_deref() == Some(path);
-        let content = self.render_tree_row_content(row, is_selected, cx);
-        div()
-            .w_full()
-            .min_w_0()
-            .debug_selector(|| "inspector-tree-row".into())
-            .when(is_selected, |this| {
-                this.debug_selector(|| "inspector-tree-selected".into())
-            })
-            .child(Self::with_path_menu(path, row.is_directory(), content, cx))
-            .into_any_element()
-    }
-
-    fn render_tree_row_content(
-        &self,
-        row: &TreeRow,
-        is_selected: bool,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        match row {
-            TreeRow::Directory {
-                path,
-                depth,
-                expanded,
-                changed,
-            } => {
-                let toggled = path.clone();
-                let id = ElementId::Name(path.to_string_lossy().into_owned().into());
-                ListItem::dense(id)
-                    .toggle_state(is_selected)
-                    .indent_level(*depth)
-                    .child(
-                        Icon::new(if *expanded {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .size(IconSize::Medium)
-                        .color(Color::Muted),
-                    )
-                    .child(named(tree_selector(path), folder_icon(path, *expanded, cx)))
-                    .child(
-                        Label::new(file_name(path))
-                            .flex_1()
-                            .size(LabelSize::Default)
-                            .color(if *changed {
-                                Color::Modified
-                            } else {
-                                Color::Default
-                            })
-                            .truncate(),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected_row = Some(toggled.clone());
-                        this.toggle_directory(toggled.clone(), cx)
-                    }))
-                    .into_any_element()
-            }
-            TreeRow::File {
-                path,
-                depth,
-                status,
-            } => {
-                let is_active = self.active_file.as_ref() == Some(path);
-                let opened = path.clone();
-                let id = ElementId::Name(path.to_string_lossy().into_owned().into());
-                ListItem::dense(id)
-                    .toggle_state(is_selected || is_active)
-                    .indent_level(*depth)
-                    .child(div().flex_none().w(px(16.)).h(px(16.)))
-                    .child(named(tree_selector(path), file_icon(path, cx)))
-                    .child(
-                        Label::new(file_name(path))
-                            .flex_1()
-                            .size(LabelSize::Default)
-                            .when_some(*status, |this, color| this.color(color))
-                            .truncate(),
-                    )
-                    .when_some(*status, |this, color| this.end_slot(status_label(color)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.selected_row = Some(opened.clone());
-                        this.open_file(opened.clone(), window, cx)
-                    }))
-                    .into_any_element()
-            }
-            TreeRow::Match {
-                path,
-                parent,
-                status,
-                name_matches,
-                parent_matches,
-            } => {
-                let opened = path.clone();
-                let id = ElementId::Name(path.to_string_lossy().into_owned().into());
-                let mut name_label =
-                    HighlightedLabel::from_ranges(file_name(path), name_matches.clone())
-                        .marked()
-                        .size(LabelSize::Default);
-                if let Some(color) = *status {
-                    name_label = name_label.color(color);
-                }
-                ListItem::dense(id)
-                    .toggle_state(is_selected)
-                    .child(named(tree_selector(path), file_icon(path, cx)))
-                    .child(name_label)
-                    .child(
-                        HighlightedLabel::from_ranges(parent.clone(), parent_matches.clone())
-                            .marked()
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .truncate(),
-                    )
-                    .when_some(*status, |this, color| this.end_slot(status_label(color)))
-                    .tooltip(Tooltip::text(relative_path(path, &self.directory)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.selected_row = Some(opened.clone());
-                        this.open_file(opened.clone(), window, cx)
-                    }))
-                    .into_any_element()
-            }
-            TreeRow::Message { text, depth } => {
-                tree_message(text.clone(), *depth).into_any_element()
-            }
-            TreeRow::Loading { text, depth } => {
-                if self.loading.placeholder_visible() {
-                    tree_loading(*text, *depth).into_any_element()
-                } else {
-                    tree_message("", *depth).into_any_element()
-                }
-            }
-        }
-    }
-}
-
-pub(crate) type PathMenuAction = Rc<dyn Fn(PathBuf, &mut Window, &mut App)>;
-
-pub(crate) struct PathMenuActions {
-    pub open: PathMenuAction,
-    pub open_in_flint: PathMenuAction,
-    pub reveal: Rc<dyn Fn(PathBuf, bool, &mut Window, &mut App)>,
-}
-
-pub(crate) fn path_menu(
-    path: &Path,
-    is_directory: bool,
-    deleted: bool,
-    directory: &Path,
-    window: &mut Window,
-    cx: &mut App,
-    actions: PathMenuActions,
-) -> Entity<ContextMenu> {
-    let PathMenuActions {
-        open,
-        open_in_flint,
-        reveal,
-    } = actions;
-    let full_path = path.to_string_lossy().into_owned();
-    let relative_path = relative_path(path, directory);
-    let path = path.to_path_buf();
-    ContextMenu::build(window, cx, move |mut menu, _, _| {
-        let entry = |label: &'static str, action: PathMenuAction| {
-            let path = path.clone();
-            ContextMenuEntry::new(label)
-                .disabled(deleted)
-                .handler(move |window, cx| action(path.clone(), window, cx))
-        };
-        if !is_directory {
-            menu = menu
-                .item(entry("Open", open))
-                .item(entry("Open in Flint", open_in_flint))
-                .separator();
-        }
-        let reveal_action: PathMenuAction = {
-            let reveal = reveal.clone();
-            Rc::new(move |path, window, cx| reveal(path, is_directory, window, cx))
-        };
-        menu.item(entry(
-            ui::utils::reveal_in_file_manager_label(false),
-            reveal_action,
-        ))
-        .separator()
-        .entry("Copy Path", None, move |_, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(full_path.clone()))
-        })
-        .entry("Copy Relative Path", None, move |_, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(relative_path.clone()))
-        })
-    })
-}
-
-pub(crate) fn reveal_in_file_manager(
-    fs: Arc<dyn Fs>,
-    path: PathBuf,
-    missing: &'static str,
-    window: &Window,
-    cx: &mut App,
-) {
-    window
-        .spawn(cx, async move |cx| {
-            if open_in_editor::is_on_disk(fs.as_ref(), &path, missing, cx).await {
-                cx.update(|_, cx| cx.reveal_path(&path)).ok();
-            }
-        })
-        .detach();
 }
 
 impl Focusable for Inspector {
@@ -1408,17 +483,12 @@ impl Render for Inspector {
         {
             self.renders += 1;
         }
-        let text_metrics = TextMetrics::current(window, cx);
-        let text_size_changed = self
-            .text_metrics
-            .is_some_and(|previous| previous != text_metrics);
-        self.text_metrics = Some(text_metrics);
-        if text_size_changed {
-            self.changes_list.remeasure();
+        if self.file_tree.sync_settings(cx) {
+            self.file_tree.tree_rows = None;
         }
         self.loading.set_loading(self.is_loading(), cx);
         let width = self.width(window);
-        let show_tree = self.shows_tree(width);
+        let show_tree = self.shows_tree();
         let shown_file = match &self.shown_before {
             Some(before) if !self.loading.placeholder_visible() => before,
             Some(_) | None => &self.active_file,
@@ -1431,9 +501,8 @@ impl Render for Inspector {
             None => self.render_changes(cx),
         };
         let tab_strip = self.render_tab_strip(window, cx);
-        let tree_width = px(TREE_WIDTH)
-            .min(width * TREE_MAX_FRACTION)
-            .min((width - px(CONTENT_MIN_WIDTH)).max(px(TREE_MIN_WIDTH)));
+        let search_row = self.render_search_row(cx);
+        let tree_width = self.tree_width(width, cx);
         let tree = show_tree.then(|| self.render_tree(tree_width, window, cx));
         let panel = v_flex()
             .size_full()
@@ -1442,6 +511,7 @@ impl Render for Inspector {
             .overflow_hidden()
             .uncovered_surface(cx)
             .child(tab_strip)
+            .children(search_row)
             .child(
                 h_flex()
                     .w_full()
@@ -1461,58 +531,22 @@ impl Render for Inspector {
                     )
                     .children(tree),
             );
-        div()
+        let content = div()
             .key_context("Inspector")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &CloseSession, window, cx| {
                 this.close_active_tab(window, cx);
             }))
             .debug_selector(|| "agents-inspector".into())
+            .size_full()
+            .child(panel);
+        self.with_search_actions(content, cx)
             .w(width)
             .min_w_0()
             .h_full()
             .min_h_0()
             .flex_none()
-            .child(panel)
     }
-}
-
-fn read_only_editor(
-    buffer: Entity<Buffer>,
-    window: &mut Window,
-    cx: &mut Context<Editor>,
-) -> Editor {
-    let mut editor = Editor::for_buffer(buffer, None, window, cx);
-    editor.set_read_only(true);
-    editor.set_input_enabled(false);
-    editor.disable_inline_diagnostics();
-    editor.disable_diagnostics(cx);
-    editor.set_show_gutter(true, cx);
-    editor.set_show_line_numbers(true, cx);
-    editor.set_show_breakpoints(false, cx);
-    editor.set_show_bookmarks(false, cx);
-    editor.set_show_code_actions(false, cx);
-    editor.set_show_wrap_guides(false, cx);
-    editor.set_show_indent_guides(false, cx);
-    editor.set_soft_wrap_mode(SoftWrap::None, cx);
-    editor
-}
-
-fn file_editor(editor: &Entity<Editor>, cx: &App) -> EditorElement {
-    let colors = cx.theme().colors();
-    EditorElement::new(
-        editor,
-        EditorStyle {
-            background: colors.editor_background.opacity(0.35),
-            border: colors.border_variant,
-            local_player: cx.theme().players().local(),
-            text: AgentText::Code.text_style(colors.editor_foreground, cx),
-            scrollbar_width: ui::EDITOR_SCROLLBAR_WIDTH,
-            syntax: cx.theme().syntax().clone(),
-            status: cx.theme().status().clone(),
-            ..Default::default()
-        },
-    )
 }
 
 fn file_name(path: &Path) -> String {
@@ -1521,55 +555,11 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn tree_selector(path: &Path) -> String {
-    format!("inspector-tree-{}", file_name(path))
-}
-
 pub(crate) fn file_icon(path: &Path, cx: &App) -> Icon {
     FileIcons::get_icon(path, cx)
         .map(Icon::from_path)
         .unwrap_or_else(|| Icon::new(IconName::File))
         .size(IconSize::Medium)
-}
-
-fn folder_icon(path: &Path, expanded: bool, cx: &App) -> Icon {
-    FileIcons::get_folder_icon(expanded, path, cx)
-        .map(Icon::from_path)
-        .unwrap_or_else(|| {
-            Icon::new(if expanded {
-                IconName::FolderOpen
-            } else {
-                IconName::Folder
-            })
-        })
-        .size(IconSize::Medium)
-}
-
-fn total_line_counts(changes: &[ChangedFile]) -> Option<(usize, usize)> {
-    if changes.is_empty() {
-        return Some((0, 0));
-    }
-    sum_of_counts(changes.iter().map(ChangedFile::counts))
-}
-
-/// The colour the tree marks a changed file with: created or modified.
-fn change_status(changes: &[ChangedFile], path: &Path) -> Option<Color> {
-    changes
-        .iter()
-        .find(|change| change.diff.path == path)
-        .map(|change| {
-            if change.diff.old_text.is_none() {
-                Color::Created
-            } else {
-                Color::Modified
-            }
-        })
-}
-
-fn contains_changes(changes: &[ChangedFile], directory: &Path) -> bool {
-    changes
-        .iter()
-        .any(|change| change.diff.path.starts_with(directory))
 }
 
 async fn load_text(fs: &dyn Fs, path: &Path) -> Result<String> {
@@ -1592,158 +582,4 @@ async fn load_text(fs: &dyn Fs, path: &Path) -> Result<String> {
         return Err(anyhow!("This is a binary file."));
     }
     String::from_utf8(bytes).map_err(|_| anyhow!("This is a binary file."))
-}
-
-/// What is directly in a folder.
-#[derive(Clone)]
-pub(crate) struct Folder(Vec<TreeEntry>);
-
-impl Folder {
-    pub(crate) async fn read(fs: &dyn Fs, path: &Path) -> Result<Self> {
-        Ok(Self(list_directory(fs, path).await?))
-    }
-}
-
-async fn list_directory(fs: &dyn Fs, directory: &Path) -> Result<Vec<TreeEntry>> {
-    let mut paths = Vec::new();
-    let mut listed = fs.read_dir(directory).await?;
-    while let Some(path) = listed.next().await {
-        let Some(path) = path.log_err() else {
-            continue;
-        };
-        if path
-            .file_name()
-            .is_some_and(|name| HIDDEN_ENTRIES.iter().any(|hidden| name == *hidden))
-        {
-            continue;
-        }
-        paths.push(path);
-    }
-    let metadata = read_metadata(fs, &paths).await;
-    let mut entries = paths
-        .into_iter()
-        .zip(metadata)
-        .map(|(path, metadata)| TreeEntry {
-            path,
-            is_dir: metadata.is_some_and(|metadata| metadata.is_dir),
-        })
-        .collect::<Vec<_>>();
-    sort_entries(&mut entries);
-    Ok(entries)
-}
-
-/// Reads the metadata of a folder's entries at once: one after another, a folder of thousands
-/// of files took as many round trips to the file system before it could be shown.
-async fn read_metadata(fs: &dyn Fs, paths: &[PathBuf]) -> Vec<Option<fs::Metadata>> {
-    futures::future::join_all(
-        paths
-            .iter()
-            .map(|path| async move { fs.metadata(path).await.log_err().flatten() }),
-    )
-    .await
-}
-
-fn sort_entries(entries: &mut [TreeEntry]) {
-    entries.sort_by_cached_key(|entry| {
-        let name = entry
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        (!entry.is_dir, name)
-    });
-}
-
-fn is_skipped_directory(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| SKIPPED_DIRECTORIES.iter().any(|skipped| name == *skipped))
-}
-
-struct FoundFiles {
-    /// Best matches first.
-    paths: Vec<PathBuf>,
-    /// What `paths` leaves out, if anything.
-    note: Option<SharedString>,
-}
-
-/// Files under `root` whose path matches `query`.
-async fn find_files(fs: Arc<dyn Fs>, root: PathBuf, query: String) -> FoundFiles {
-    let mut pending = VecDeque::from([root.clone()]);
-    let mut visited = 0;
-    let mut matches = Vec::new();
-    let mut walk_exhausted = false;
-    while !walk_exhausted && let Some(directory) = pending.pop_front() {
-        let Some(mut listed) = fs.read_dir(&directory).await.log_err() else {
-            continue;
-        };
-        let mut paths = Vec::new();
-        while let Some(path) = listed.next().await {
-            let Some(path) = path.log_err() else {
-                continue;
-            };
-            visited += 1;
-            if visited > MAX_WALK_ENTRIES {
-                walk_exhausted = true;
-                break;
-            }
-            paths.push(path);
-        }
-        let metadata = read_metadata(fs.as_ref(), &paths).await;
-        for (path, metadata) in paths.into_iter().zip(metadata) {
-            let Some(metadata) = metadata else {
-                continue;
-            };
-            if metadata.is_dir {
-                // Following links to folders could walk in circles.
-                if !is_skipped_directory(&path) && !metadata.is_symlink {
-                    pending.push_back(path);
-                }
-                continue;
-            }
-            let relative = relative_path(&path, &root);
-            if let Some(score) = match_score(&relative, &query) {
-                matches.push((score, relative, path));
-            }
-        }
-    }
-    matches.sort_by(|(score, relative, _), (other_score, other_relative, _)| {
-        score
-            .cmp(other_score)
-            .then(relative.len().cmp(&other_relative.len()))
-            .then_with(|| relative.cmp(other_relative))
-    });
-    let note = if walk_exhausted {
-        Some("This folder is too large to search completely, so files may be missing here.")
-    } else if matches.len() > MAX_FILTER_RESULTS {
-        Some("There are more matching files. Type more to find them.")
-    } else {
-        None
-    };
-    FoundFiles {
-        paths: matches
-            .into_iter()
-            .take(MAX_FILTER_RESULTS)
-            .map(|(_, _, path)| path)
-            .collect(),
-        note: note.map(SharedString::new_static),
-    }
-}
-
-/// How well a relative path matches a lowercase query, lower being better:
-/// in the file name, elsewhere in the path, or as letters in order.
-fn match_score(relative_path: &str, query: &str) -> Option<u8> {
-    let path = relative_path.to_lowercase();
-    let name = path.rsplit('/').next().unwrap_or(&path);
-    if name.contains(query) {
-        return Some(0);
-    }
-    if path.contains(query) {
-        return Some(1);
-    }
-    let mut characters = path.chars();
-    query
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .all(|wanted| characters.any(|character| character == wanted))
-        .then_some(2)
 }

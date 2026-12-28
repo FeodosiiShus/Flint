@@ -12,6 +12,7 @@ Every change goes the same way, on a Mac and in a cloud session. The `ship-chang
 4. When the draft is green and you plan no more changes, mark it as ready. That starts the full checks, also without a new commit. Wait for them in the same way. If they show that more than a small fix is needed, turn the pull request back into a draft.
 5. Merge with `script/ci-watch merge <number>` as soon as the full checks are green, without asking. If it names checks to repeat because `main` has moved, merge `origin/main` into the branch and push, but only when this pull request is the next one to be merged. Until then wait: every other merge would make you repeat it. Never merge before that. The checks of a draft, or a run started by hand, never allow a merge.
 6. If the app changed, publish it once from `main`, when everything planned is merged, and don't build single pull requests on macOS: `script/publish-mac` on a Mac, `script/ci-watch build` everywhere else.
+7. Don't call a version published before you have checked the file that people download: its program contains the commit of the release, and its screenshots show the change. The `ship-change` skill has the commands. If the file is wrong, tell the user at once and publish a corrected version before any other work.
 
 - While a pull request conflicts with `main`, GitHub starts no checks for it. Don't wait for them: merge `origin/main` into the branch and push.
 - Performance and memory are measured by a workflow of their own, "Performance". Don't wait for it before merging. If it is already red, `ci-watch merge` refuses: fix the slowdown, or leave the merge to the user if it is intended. If you merged before it finished, look at its result afterwards, and fix a red one in the next pull request before any other work.
@@ -39,6 +40,7 @@ If a script checks code or needs tests of its own, you most likely skipped a ste
   ```sh
   CARGO_UNSTABLE_FEATURE_UNIFICATION=true CARGO_RESOLVER_FEATURE_UNIFICATION=workspace RUSTC="$(rustup which rustc)" cargo +nightly-2026-03-21 <command>
   ```
+- Put these variables, and `CARGO_TARGET_DIR`, in front of the one command that needs them. Never `export` them: they stay in the shell and change every later build. 1.44.0 and 1.45.0 were released with the program of 1.35.0 because of that.
 - Feature unification hides missing feature declarations. After editing features or dependencies in a `Cargo.toml`, also run `cargo check -p <crate> --tests` without the prefix, and `cargo update --workspace --offline` to refresh `Cargo.lock`.
 - Always pass `-p` or `--workspace`: at the repository root bare cargo commands select only `zed`.
 - `cargo check -p <crate>` doesn't check the crates that depend on it. After changing a public API also run `cargo check -p zed`, or `--workspace --all-targets`.

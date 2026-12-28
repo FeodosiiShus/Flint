@@ -1,5 +1,7 @@
 //! Finds open files again that were renamed or moved.
 
+use std::collections::VecDeque;
+
 use super::*;
 
 /// Tells a file from others, whatever its name is. Systems give the inode of a deleted file to a
@@ -65,7 +67,7 @@ impl Inspector {
                 }
                 this.search_moved_files(window, cx);
             })
-            .ok();
+            .log_err();
         }));
     }
 
@@ -83,7 +85,7 @@ impl Inspector {
         for shown in [
             Some(&mut self.active_file),
             self.shown_before.as_mut(),
-            Some(&mut self.selected_row),
+            Some(&mut self.file_tree.selection.focused),
         ]
         .into_iter()
         .flatten()
@@ -99,10 +101,10 @@ impl Inspector {
         } else if let Some(tab) = self.tabs.get_mut(index) {
             tab.path = moved_to.to_path_buf();
             tab.identity = Some(identity);
-            if let FileContent::Loaded { buffer, .. } = &tab.content
+            if let FileContent::Loaded { text_diff, .. } = &tab.content
                 && path.extension() != moved_to.extension()
             {
-                let buffer = buffer.clone();
+                let buffer = text_diff.buffer.clone();
                 self.color(buffer, moved_to.to_path_buf(), cx).detach();
             }
             self.start_load(moved_to, window, cx);
@@ -119,7 +121,7 @@ async fn find_moved_files(
     session_folder: PathBuf,
     missing: Vec<(PathBuf, FileIdentity)>,
 ) -> HashMap<PathBuf, PathBuf> {
-    let mut found = HashMap::new();
+    let mut found = HashMap::default();
     let mut pending = VecDeque::new();
     for (path, _) in &missing {
         if let Some(folder) = path.parent()
@@ -129,7 +131,7 @@ async fn find_moved_files(
         }
     }
     pending.push_back(session_folder);
-    let mut visited_folders = HashSet::new();
+    let mut visited_folders = HashSet::default();
     let mut entries = 0;
     while found.len() < missing.len()
         && entries < MAX_WALK_ENTRIES

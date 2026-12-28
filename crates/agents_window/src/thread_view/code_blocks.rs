@@ -19,7 +19,6 @@ use crate::{
 mod diff;
 mod output;
 mod prepare;
-pub(crate) use diff::render_diff;
 pub(super) use diff::render_diff_card;
 use output::OutputScrollArea;
 use prepare::{expand_tabs, fill_word_ranges, line_width};
@@ -276,21 +275,9 @@ impl PreparedDiff {
     /// Shows every line, for the review.
     #[cfg(test)]
     pub(crate) fn whole(lines: Arc<[DiffLine]>) -> Rc<Self> {
-        Self::whole_with_file(lines, None, None)
-    }
-
-    pub(crate) fn whole_with_file(
-        lines: Arc<[DiffLine]>,
-        file: Option<Arc<FileDiff>>,
-        place: Option<SourcePlace>,
-    ) -> Rc<Self> {
-        let side = file
-            .as_deref()
-            .and_then(DiffSide::of)
-            .unwrap_or(DiffSide::New);
         let numbers = diff_line_numbers(&lines);
-        let rows = paired_rows(&lines, &numbers, side);
-        Self::of(lines, rows, usize::MAX, file, place)
+        let rows = paired_rows(&lines, &numbers, DiffSide::New);
+        Self::of(lines, rows, usize::MAX, None, None)
     }
 
     fn of(
@@ -402,11 +389,6 @@ impl PreparedDiff {
         Rc::new(Self::assemble(lines.into(), rows, self.hidden, None))
     }
 
-    #[cfg(test)]
-    pub(crate) fn row_count(&self) -> usize {
-        self.rows.len()
-    }
-
     pub(super) fn row_top(&self, index: usize, row_height: Pixels) -> Pixels {
         let index = index.min(self.rows.len());
         let gaps = self.prefix_gaps.get(index).copied().unwrap_or_default() as f32;
@@ -438,20 +420,10 @@ impl PreparedDiff {
         first..end
     }
 
-    pub(crate) fn is_of(&self, lines: &Arc<[DiffLine]>) -> bool {
-        Arc::ptr_eq(&self.lines, lines)
-    }
-
-    pub(crate) fn shares_file(&self, file: &Arc<FileDiff>) -> bool {
-        self.file
-            .as_ref()
-            .is_some_and(|stored| Arc::ptr_eq(stored, file))
-    }
-
     pub(crate) fn has_source(&self, lines: &Arc<[DiffLine]>, file: &Option<Arc<FileDiff>>) -> bool {
-        self.is_of(lines)
+        Arc::ptr_eq(&self.lines, lines)
             && match (&self.file, file) {
-                (Some(_), Some(file)) => self.shares_file(file),
+                (Some(stored), Some(file)) => Arc::ptr_eq(stored, file),
                 (None, None) => true,
                 _ => false,
             }

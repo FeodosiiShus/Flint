@@ -97,6 +97,20 @@ Before that, run `pipx run loq==0.2.0 tighten`. It lowers the numbers in `loq.to
 - If a build or a test fails, nothing is published. Fix it in a new pull request, starting at step 1.
 - If only the upload failed, run `script/publish-mac` again, or re-run the failed job in GitHub Actions. Both reuse the DMG that was already tested.
 
+Then check the file that people download. The last command has to print 1 or more:
+
+```sh
+folder="$(mktemp -d)"
+gh release download <tag> --pattern Flint-aarch64.dmg --dir "$folder"
+hdiutil attach -nobrowse -readonly -mountpoint "$folder/image" "$folder/Flint-aarch64.dmg"
+grep -caF "$(gh release view <tag> --json targetCommitish --jq .targetCommitish)" "$folder/image/Flint.app/Contents/MacOS/flint"
+```
+
+- `cli --version` and the version in Finder prove nothing: they come from `Info.plist`, which is right even around an old program.
+- Look at the screenshots in `target/aarch64-apple-darwin/release/app-test` of the publish worktree, and compare them with what this version changed.
+- Publishing doesn't update any Mac. Give the user the install command from the end of the output, and say that Flint has to be closed first.
+- If the file is wrong, tell the user which versions are affected. GitHub doesn't let anyone replace the file of a published release, so raise the version and publish again.
+
 ## Report
 
 Give the pull request, the checks that passed, and the published version if you published one. If something couldn't be done, name the command and what blocked it.

@@ -33,6 +33,21 @@ fn buffer_of(project: &Entity<Project>, path: &Path, cx: &App) -> Option<Entity<
     project.get_open_buffer(&project_path, cx)
 }
 
+pub(super) fn has_unsaved_changes(path: &Path, cx: &App) -> bool {
+    editor_workspaces(cx).iter().any(|workspace| {
+        let project = workspace.read(cx).project().clone();
+        let project = project.read(cx);
+        let dirty = project
+            .dirty_buffers(cx)
+            .filter_map(|project_path| {
+                let worktree = project.worktree_for_id(project_path.worktree_id, cx)?;
+                Some(worktree.read(cx).absolutize(&project_path.path))
+            })
+            .any(|dirty_path| dirty_path == path || dirty_path.starts_with(path));
+        dirty
+    })
+}
+
 /// The text of a file with changes that an editor has not saved. Every other file is on disk as
 /// the editor has it.
 pub(super) fn unsaved_text(path: &Path, cx: &App) -> Option<Rope> {

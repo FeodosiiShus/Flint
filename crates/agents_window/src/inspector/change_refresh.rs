@@ -1,59 +1,12 @@
+use super::file_tree::ChangeStats;
 use super::*;
 
 impl Inspector {
-    /// Brings what is kept for each changed file in line with the files.
     pub(super) fn sync_changes(&mut self) {
-        let tree_status = self
-            .changes
-            .iter()
-            .rev()
-            .map(|change| (change.diff.path.clone(), change.diff.old_text.is_none()))
-            .collect::<HashMap<_, _>>();
-        let tree_changed = self.tree_status != tree_status;
-        self.tree_status = tree_status;
-        if tree_changed {
-            self.tree_rows = None;
-        }
-        let known = &self.tree_status;
-        self.diff_scrolls.retain(|path, _| known.contains_key(path));
-        self.prepared_diffs
-            .retain(|path, _| known.contains_key(path));
-        for path in known.keys() {
-            self.diff_scrolls.entry(path.clone()).or_default();
-        }
-        self.sync_changes_list();
-    }
-
-    /// Leaves the files that stay as they were measured, so that the one being read stays in its
-    /// place.
-    fn sync_changes_list(&mut self) {
-        let listed = self
-            .changes
-            .iter()
-            .map(|change| (change.diff.path.clone(), change.lines.clone()))
-            .collect::<Vec<_>>();
-        let previous = std::mem::replace(&mut self.listed_changes, listed);
-        let paths_of = |changes: &[(PathBuf, Arc<[DiffLine]>)]| {
-            changes
-                .iter()
-                .map(|(path, _)| path.clone())
-                .collect::<Vec<_>>()
-        };
-        let previous_paths = paths_of(&previous);
-        let paths = paths_of(&self.listed_changes);
-        splice_changed_items(&self.changes_list, &previous_paths, &paths);
-
-        let previous_first = previous_paths.first();
-        let previous_lines = previous.into_iter().collect::<HashMap<_, _>>();
-        for (index, (path, lines)) in self.listed_changes.iter().enumerate() {
-            let has_same_lines = previous_lines
-                .get(path)
-                .is_some_and(|previous| Arc::ptr_eq(previous, lines));
-            // Only the first file has a gap above it.
-            let has_same_gap = (index == 0) == (previous_first == Some(path));
-            if !has_same_lines || !has_same_gap {
-                self.changes_list.remeasure_items(index..index + 1);
-            }
+        let change_stats = ChangeStats::build(&self.changes);
+        if self.file_tree.change_stats != change_stats {
+            self.file_tree.change_stats = change_stats;
+            self.file_tree.tree_rows = None;
         }
     }
 
@@ -69,9 +22,7 @@ impl Inspector {
             .zip(thread.changed_file_versions())
             .map(|(computed, version)| ChangedFile {
                 diff: computed.file.clone(),
-                renamed_from: computed.renamed_from.clone(),
                 lines: computed.lines.clone(),
-                place: computed.place,
                 added: computed.added,
                 removed: computed.removed,
                 version: *version,
@@ -87,8 +38,7 @@ impl Inspector {
         }
         let changes = self.read_changes(cx);
         self.changes_revision = revision;
-        let mut previous_by_path: HashMap<&Path, &ChangedFile> =
-            HashMap::with_capacity(self.changes.len());
+        let mut previous_by_path: HashMap<&Path, &ChangedFile> = HashMap::default();
         for previous in &self.changes {
             previous_by_path
                 .entry(previous.diff.path.as_path())
@@ -115,14 +65,20 @@ impl Inspector {
         let has_other_files = !written_files.is_empty() || changes.len() < self.changes.len();
         self.changes = changes;
         self.sync_changes();
-        self.check_deleted_files(cx);
+        let changes = self.changes.clone();
+        let deleted_files = self.file_tree.deleted_files.clone();
+        let changes_view = self.changes_view.clone();
+        changes_view.update(cx, |view, cx| {
+            view.set_changes(&changes, &deleted_files, window, cx);
+        });
+        self.check_deleted_files(window, cx);
 
         let written_parents = written_files
             .iter()
             .filter_map(|path| {
                 path.ancestors()
                     .skip(1)
-                    .find(|ancestor| self.listings.contains_key(*ancestor))
+                    .find(|ancestor| self.file_tree.listings.contains_key(*ancestor))
             })
             .map(Path::to_path_buf)
             .collect::<HashSet<_>>();
@@ -133,8 +89,11 @@ impl Inspector {
             self.read_file_again(&path, window, cx);
         }
         if has_other_files {
+            self.invalidate_filter_index(cx);
+            self.refresh_ignored(cx);
             self.rerun_filter(cx);
         }
+        self.sync_file_diffs(window, cx);
         cx.notify();
     }
 }
