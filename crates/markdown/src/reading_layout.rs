@@ -183,7 +183,11 @@ impl MarkdownElementBuilder {
         let end = self.pending_line.text.len();
         if let Some(padding) = &padding {
             self.push_code_padding_text(padding, self.current_source_index);
-            self.extend_runs_over_padding(first_run, padding.len());
+            if start == end {
+                self.cover_padding_of_empty_code(first_run, 2 * padding.len());
+            } else {
+                self.extend_runs_over_padding(first_run, padding.len());
+            }
         }
         start..end
     }
@@ -198,14 +202,16 @@ impl MarkdownElementBuilder {
         });
     }
 
+    fn cover_padding_of_empty_code(&mut self, first_run: usize, length: usize) {
+        let run = invisible_run(&self.text_style().to_run(0), length);
+        self.pending_line.runs.truncate(first_run);
+        self.pending_line.runs.push(run);
+    }
+
     /// The padding is made of spaces, so it joins the runs of the code: every further run costs a
     /// text style and a font lookup in each frame. Only a run that draws something behind or
     /// through a space gets an invisible neighbor instead.
     fn extend_runs_over_padding(&mut self, first_run: usize, length: usize) {
-        if self.pending_line.runs.len() == first_run {
-            let run = self.text_style().to_run(0);
-            self.pending_line.runs.push(run);
-        }
         let runs = &mut self.pending_line.runs;
         if let Some(run) = runs.get_mut(first_run) {
             if marks_spaces(run) {
@@ -380,6 +386,7 @@ mod padding_tests {
             lengths.iter().sum::<usize>(),
             builder.pending_line.text.len()
         );
+        assert!(lengths.iter().all(|length| *length > 0));
         lengths
     }
 
@@ -402,6 +409,14 @@ mod padding_tests {
         });
         linked.push_padded_code_text("add", 0..3);
         assert_eq!(run_lengths(&linked), [3, 3, 3]);
+
+        let mut empty_link = builder(Vec::new());
+        empty_link.push_text_style(TextStyleRefinement {
+            underline: Some(UnderlineStyle::default()),
+            ..Default::default()
+        });
+        empty_link.push_padded_code_text("", 0..0);
+        assert_eq!(run_lengths(&empty_link), [6]);
 
         let background = HighlightStyle {
             background_color: Some(gpui::red()),
