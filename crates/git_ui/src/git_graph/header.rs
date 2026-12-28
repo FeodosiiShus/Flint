@@ -1,4 +1,9 @@
 use super::*;
+use gpui::Stateful;
+use std::ops::Range;
+
+/// The row of the headings without its line.
+const HEADINGS_HEIGHT: Pixels = px(27.);
 
 /// One heading and the column of `RedistributableColumnsState` it stands for.
 struct Heading {
@@ -16,47 +21,8 @@ impl GitGraph {
         let table_fraction = fractions.iter().sum::<f32>();
         let table_collapsed = table_fraction <= f32::EPSILON;
         let resize_info = HeaderResizeInfo::from_redistributable(&self.column_widths, cx);
-        let table_offset = if is_path_history { 0 } else { 1 };
-        let is_hidden =
-            |column: usize| self.column_visibility.get(column).copied().unwrap_or(false);
 
-        let table_headings = ["Description", "Author", "Date", "Commit"]
-            .into_iter()
-            .zip([
-                "GIT_GRAPH_HEADER-Description",
-                "GIT_GRAPH_HEADER-Author",
-                "GIT_GRAPH_HEADER-Date",
-                "GIT_GRAPH_HEADER-Commit",
-            ])
-            .zip(fractions)
-            .enumerate()
-            .filter(|(index, _)| !is_hidden(table_offset + index))
-            .map(|(index, ((text, selector), fraction))| {
-                let label = graph_header_label(text, selector, false);
-                let content = if is_path_history && index == 0 {
-                    h_flex()
-                        .gap(px(8.))
-                        .child(div().w(PATH_HISTORY_DOT_CELL_WIDTH).flex_none())
-                        .child(label)
-                        .into_any_element()
-                } else {
-                    label
-                };
-                let share = if table_collapsed {
-                    0.25
-                } else {
-                    fraction / table_fraction
-                };
-                Heading {
-                    column: table_offset + index,
-                    content,
-                    width: DefiniteLength::Fraction(share),
-                }
-            })
-            .map(|heading| render_heading(heading, &resize_info, cx))
-            .collect::<Vec<_>>();
-
-        let graph_heading = (!is_path_history && !is_hidden(0)).then(|| {
+        let graph_heading = (!is_path_history && !self.is_column_hidden(0)).then(|| {
             let width = if table_collapsed {
                 DefiniteLength::from(self.graph_canvas_content_width())
             } else {
@@ -76,6 +42,7 @@ impl GitGraph {
 
         h_flex()
             .h(ui::LIST_ROW_HEIGHT)
+            .items_center()
             .w_full()
             .px(px(8.))
             .border_b_1()
@@ -91,8 +58,69 @@ impl GitGraph {
                         }
                     })
                     .min_w_0()
-                    .child(h_flex().w_full().children(table_headings)),
+                    // The table lays its rows out in a list, from its own rounded box. The
+                    // headings need the same, or they end up a device pixel beside the cells.
+                    .child(
+                        uniform_list(
+                            "git-graph-headings",
+                            1,
+                            cx.processor(|this, range: Range<usize>, window, cx| {
+                                range
+                                    .map(|_| this.render_table_headings(window, cx))
+                                    .collect()
+                            }),
+                        )
+                        .h(HEADINGS_HEIGHT),
+                    ),
             )
+    }
+    fn is_column_hidden(&self, column: usize) -> bool {
+        self.column_visibility.get(column).copied().unwrap_or(false)
+    }
+
+    fn render_table_headings(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let is_path_history = history_path(&self.log_source).is_some();
+        let [_, fractions @ ..] = self.preview_column_fractions(window, cx);
+        let table_fraction = fractions.iter().sum::<f32>();
+        let resize_info = HeaderResizeInfo::from_redistributable(&self.column_widths, cx);
+        let table_offset = if is_path_history { 0 } else { 1 };
+
+        let headings = ["Description", "Author", "Date", "Commit"]
+            .into_iter()
+            .zip([
+                "GIT_GRAPH_HEADER-Description",
+                "GIT_GRAPH_HEADER-Author",
+                "GIT_GRAPH_HEADER-Date",
+                "GIT_GRAPH_HEADER-Commit",
+            ])
+            .zip(fractions)
+            .enumerate()
+            .filter(|(index, _)| !self.is_column_hidden(table_offset + index))
+            .map(|(index, ((text, selector), fraction))| {
+                let label = graph_header_label(text, selector, false);
+                let content = if is_path_history && index == 0 {
+                    h_flex()
+                        .gap(px(8.))
+                        .child(div().w(PATH_HISTORY_DOT_CELL_WIDTH).flex_none())
+                        .child(label)
+                        .into_any_element()
+                } else {
+                    label
+                };
+                let share = if table_fraction <= f32::EPSILON {
+                    0.25
+                } else {
+                    fraction / table_fraction
+                };
+                let heading = Heading {
+                    column: table_offset + index,
+                    content,
+                    width: DefiniteLength::Fraction(share),
+                };
+                render_heading(heading, &resize_info, cx)
+            });
+
+        h_flex().w_full().h(HEADINGS_HEIGHT).children(headings)
     }
 }
 
