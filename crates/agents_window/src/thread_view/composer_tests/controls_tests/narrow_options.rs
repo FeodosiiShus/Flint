@@ -158,3 +158,25 @@ async fn a_long_sign_in_button_stays_in_every_window_width(cx: &mut TestAppConte
         );
     }
 }
+
+#[gpui::test]
+async fn omps_model_hub_stays_in_every_window_width(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, _cli, _view, cx) = open_omp(&app_state, cx);
+    let switch = crate::thread::omp::SESSION_ACTIONS
+        .iter()
+        .flat_map(|(_, actions)| *actions)
+        .find(|action| action.command == "/model")
+        .expect("omp offers its models");
+    press_composer_menu(cx, switch.label);
+    for width in [560., 720., 1512.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        settle_motion(cx);
+        draw(cx);
+        let hub = assert_bounds(cx, "model-hub");
+        assert!(
+            hub.left() >= px(0.) && hub.right() <= px(width) && hub.bottom() <= px(800.),
+            "cut off at {width}: {hub:?}"
+        );
+    }
+}

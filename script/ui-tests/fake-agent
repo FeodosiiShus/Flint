@@ -19,6 +19,7 @@ What it does depends on a word in the message:
   login       refuses the message until the user signed in
   send        hands over a picture and a document with long names
   page        asks to open a page with a long address
+  media       answers with a wide diagram
   anything else: thinks, reads a file, and answers
 """
 
@@ -292,7 +293,10 @@ def prompt(request_id, params, folders):
         return
     if "crash" in text:
         os._exit(3)
-    if "page" in text:
+    if "media" in text:
+        steps = " --> ".join(f"S{number}[the forecast of day {number}]" for number in range(1, 9))
+        say(session, f"Here it is.\n\n```mermaid\nflowchart LR\n  {steps}\n```\n\nAnd that is all.")
+    elif "page" in text:
         ask("elicitation/create", {"mode": "url", "sessionId": session, "elicitationId": "page",
             "url": "https://example.com/authorize?client=weather-forecast&state=" + "0123456789" * 12,
             "message": "Open the page and allow the forecast to read the calendar of the whole team"})
