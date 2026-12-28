@@ -253,6 +253,10 @@ pub struct Inspector {
     selected_row: Option<PathBuf>,
     /// The changed files that are not on disk any more.
     deleted_files: HashSet<PathBuf>,
+    /// Files without text that the disk was never asked about, so maybe deleted. The tree has no
+    /// row for them until it answers, or a deleted file would show as modified for a moment.
+    unchecked_files: HashSet<PathBuf>,
+    checked_files: HashSet<PathBuf>,
     deleted_files_check: Task<()>,
     disk_refresh: Option<Task<()>>,
     disk_sync: DiskSync,
@@ -336,6 +340,8 @@ impl Inspector {
             filter_is_outdated: false,
             selected_row: None,
             deleted_files: HashSet::default(),
+            unchecked_files: HashSet::default(),
+            checked_files: HashSet::default(),
             deleted_files_check: Task::ready(()),
             disk_refresh: None,
             disk_sync: DiskSync::new(window, cx),
@@ -510,20 +516,30 @@ impl Inspector {
             .collect::<Vec<_>>();
         if without_text.is_empty() {
             self.deleted_files.clear();
+            self.unchecked_files.clear();
+            self.checked_files.clear();
             self.deleted_files_check = Task::ready(());
             return;
         }
+        self.unchecked_files = without_text
+            .iter()
+            .filter(|path| !self.checked_files.contains(*path))
+            .cloned()
+            .collect();
+        self.tree_rows = None;
         let fs = self.fs.clone();
         self.deleted_files_check = cx.spawn(async move |this, cx| {
             let mut deleted_files = HashSet::default();
-            for path in without_text {
-                if matches!(fs.metadata(&path).await, Ok(None)) {
-                    deleted_files.insert(path);
+            for path in &without_text {
+                if matches!(fs.metadata(path).await, Ok(None)) {
+                    deleted_files.insert(path.clone());
                 }
             }
             this.update(cx, |this, cx| {
-                if this.deleted_files != deleted_files {
+                this.checked_files = without_text.into_iter().collect();
+                if this.deleted_files != deleted_files || !this.unchecked_files.is_empty() {
                     this.deleted_files = deleted_files;
+                    this.unchecked_files.clear();
                     this.tree_rows = None;
                     cx.notify();
                 }
@@ -1265,7 +1281,7 @@ impl Inspector {
                 if expanded {
                     self.collect_tree_rows(&entry.path, depth + 1, rows);
                 }
-            } else {
+            } else if !self.unchecked_files.contains(&entry.path) {
                 rows.push(TreeRow::File {
                     path: entry.path.clone(),
                     depth,
