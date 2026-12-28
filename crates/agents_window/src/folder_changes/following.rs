@@ -307,11 +307,7 @@ impl AgentsWindow {
         if let Some((branch, is_linked_worktree)) = checkout {
             self.set_checkout(id, branch, is_linked_worktree, cx);
         }
-        if is_read && let Some((added, removed)) = crate::changed_lines(thread.read(cx)) {
-            self.store.update(cx, |store, cx| {
-                store.set_changed_lines(id, added, removed, cx);
-            });
-        }
+        self.store_changed_lines(id, cx);
         self.sync_changed_session(id, cx);
         if self.active_session == Some(id) {
             cx.notify();

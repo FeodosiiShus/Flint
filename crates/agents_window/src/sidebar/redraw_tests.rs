@@ -29,15 +29,8 @@ async fn a_session_out_of_sight_editing_files_draws_only_its_row(cx: &mut TestAp
         let [_, _, timeline, composer, title] = render_counts(window);
         (timeline, composer, title)
     };
-    const EDITS: usize = 5;
-    let start = shown(&window);
-    for _ in 0..EDITS {
-        window.cx.executor().advance_clock(crate::CHECKOUT_MAX_AGE);
-        window.cx.run_until_parked();
-    }
     let before = shown(&window);
-    let drawn_by_the_clock = (before.0 - start.0, before.1 - start.1, before.2 - start.2);
-    for index in 0..EDITS {
+    for index in 0..3 {
         fs.insert_file("/code/other/a.rs", format!("b{index}\n").into_bytes())
             .await;
         agent.update(
@@ -50,10 +43,9 @@ async fn a_session_out_of_sight_editing_files_draws_only_its_row(cx: &mut TestAp
         window.cx.executor().advance_clock(crate::CHECKOUT_MAX_AGE);
         window.cx.run_until_parked();
     }
-    let after = shown(&window);
     assert_eq!(
-        (after.0 - before.0, after.1 - before.1, after.2 - before.2),
-        drawn_by_the_clock,
+        shown(&window),
+        before,
         "an out-of-sight session's edits do not redraw the shown window"
     );
 }

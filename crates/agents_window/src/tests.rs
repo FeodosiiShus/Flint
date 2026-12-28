@@ -1185,7 +1185,11 @@ pub(crate) mod window {
                     "a.rs": "one\ntwo\n", "new.rs": "new\n", "log.txt": "log\n"}),
             )
             .await;
-        fake_fs.set_head_and_index_for_repo(dot_git, &[("a.rs", "one\n".to_string())]);
+        let commit = |text: &str| {
+            let ignored = (".gitignore", "log.txt\n".to_string());
+            fake_fs.set_head_and_index_for_repo(dot_git, &[ignored, ("a.rs", text.to_string())]);
+        };
+        commit("one\n");
         let launcher = crate::sidebar::tests::silent_agent();
         let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
         let id = add_session(&view, Harness::ClaudeCode, "edit", &mut cx);
@@ -1236,7 +1240,7 @@ pub(crate) mod window {
         all.sort();
         assert_eq!(changed(&mut cx), all);
 
-        fake_fs.set_head_and_index_for_repo(dot_git, &[("a.rs", "one\ntwo\n".to_string())]);
+        commit("one\ntwo\n");
         run_command("commit");
         assert_eq!(changed(&mut cx), [file("/code/app/new.rs", None)]);
 

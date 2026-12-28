@@ -236,12 +236,12 @@ impl Inspector {
             ChangesState::Reading => return None,
             ChangesState::NoRepository => (
                 "No Git repository",
-                "Changes are shown for folders in a Git repository.".into(),
+                SharedString::new_static("Changes are shown for folders in a Git repository."),
             ),
             ChangesState::Failed(error) => ("Git could not read the changes", error.clone()),
             ChangesState::Read => (
                 "No uncommitted changes",
-                "Changed files show here until they are committed.".into(),
+                SharedString::new_static("Changed files show here until they are committed."),
             ),
         };
         Some(EmptyState::new(IconName::FileDiff, title).detail(detail))

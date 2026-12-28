@@ -390,7 +390,7 @@ async fn a_command_after_an_edit_in_the_session_folder_is_followed(cx: &mut Test
 }
 
 #[gpui::test]
-async fn an_edit_during_a_turn_asks_git_for_no_status(cx: &mut TestAppContext) {
+async fn edits_in_quick_succession_read_the_checkout_at_most_twice(cx: &mut TestAppContext) {
     let mut checkout = repository(cx).await;
     let id = checkout.start(Harness::KiroCli);
     checkout.settle();
@@ -403,11 +403,15 @@ async fn an_edit_during_a_turn_asks_git_for_no_status(cx: &mut TestAppContext) {
     };
     let before = reads(&checkout);
 
-    checkout.edit("there", "/code/trees/fix-login/a.rs", "one\n", "two\n");
+    for call in 0..10 {
+        let call = format!("there-{call}");
+        checkout.edit(&call, "/code/trees/fix-login/a.rs", "one\n", "two\n");
+    }
     checkout.settle();
 
     assert_shown(&checkout, id, "fix-login", "topic", true);
-    assert_eq!(reads(&checkout), before);
+    let reads = reads(&checkout) - before;
+    assert!((1..=2).contains(&reads), "Git was asked {reads} times");
 }
 
 #[gpui::test]

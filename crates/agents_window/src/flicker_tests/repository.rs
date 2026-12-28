@@ -5,11 +5,12 @@ use workspace::AppState;
 use super::{TestWindow, lines};
 
 const FOLDER: &str = "/code/app";
+const COMMITTED_LINES: usize = 4;
 
 pub(super) async fn insert_repository(app_state: &AppState) {
     let committed = [
-        ("src/main.rs", lines(0..4)),
-        ("src/lib.rs", lines(0..4)),
+        ("src/main.rs", lines(0..COMMITTED_LINES)),
+        ("src/lib.rs", lines(0..COMMITTED_LINES)),
         ("src/menu.rs", String::new()),
         ("README.md", String::new()),
     ];
@@ -24,10 +25,10 @@ pub(super) async fn insert_repository(app_state: &AppState) {
 }
 
 pub(super) async fn write_lines(app_state: &AppState, file: &str, count: usize) {
-    app_state
-        .fs
-        .as_fake()
-        .insert_file(Path::new(FOLDER).join(file), lines(0..count).into_bytes())
+    let added = count.saturating_sub(COMMITTED_LINES) as u32;
+    let fs = app_state.fs.as_fake();
+    fs.set_diff_stat_for_repo(&Path::new(FOLDER).join(".git"), file, added, 0);
+    fs.insert_file(Path::new(FOLDER).join(file), lines(0..count).into_bytes())
         .await;
 }
 

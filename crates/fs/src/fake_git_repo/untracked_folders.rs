@@ -1,5 +1,18 @@
 use super::*;
 
+pub(super) fn branch_of_linked_worktree(name: Option<String>, listed: &[Branch]) -> Option<Branch> {
+    if listed.iter().any(|branch| branch.is_head) {
+        return None;
+    }
+    Some(Branch {
+        slashed_remote: None,
+        is_head: true,
+        ref_name: format!("refs/heads/{}", name?).into(),
+        most_recent_commit: None,
+        upstream: None,
+    })
+}
+
 impl FakeGitRepository {
     pub(super) fn fake_untracked_repositories(&self, path_prefixes: &[RepoPath]) -> Vec<RepoPath> {
         self.folders_of_worktree(|path| {

@@ -49,6 +49,7 @@ mod untracked_folders;
 mod worktree_entry;
 
 use line_stats::{gitignores, is_ignored};
+use untracked_folders::branch_of_linked_worktree;
 
 #[derive(Clone)]
 pub struct FakeGitRepository {
@@ -2150,6 +2151,7 @@ impl GitRepository for FakeGitRepository {
                     }
                 })
                 .collect::<Vec<_>>();
+            branches.extend(branch_of_linked_worktree(linked_branch, &branches));
             // compute snapshot expects these to be sorted by ref_name
             // because that's what git itself does
             branches.sort_by(|a, b| a.ref_name.cmp(&b.ref_name));

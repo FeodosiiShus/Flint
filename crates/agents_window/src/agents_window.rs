@@ -90,9 +90,9 @@ use sidebar::{
 };
 use start_mode::StartModes;
 use thread::{
-    AgentOffer, AgentThread, OptionCategory, OptionChoice, SessionChange, StartOptions,
-    ThreadEvent, ThreadOption, ThreadStatus, message_queue::UserMessage, sessions::PastSession,
-    transcript_tail::TranscriptTail,
+    AgentOffer, AgentThread, ChangesState, OptionCategory, OptionChoice, SessionChange,
+    StartOptions, ThreadEvent, ThreadOption, ThreadStatus, message_queue::UserMessage,
+    sessions::PastSession, transcript_tail::TranscriptTail,
 };
 use thread_store::{ModelCatalog, ThreadId, ThreadMetadata, ThreadStore, WindowState};
 use thread_view::attachments::{
@@ -528,6 +528,9 @@ fn is_alive(status: &ThreadStatus) -> bool {
 
 /// The lines added and removed in the session, `None` until every change has been compared.
 fn changed_lines(thread: &AgentThread) -> Option<(usize, usize)> {
+    if *thread.changes_state() != ChangesState::Read {
+        return None;
+    }
     let mut sum = (0, 0);
     for diff in thread.changed_diffs() {
         match KnownCounts::of(diff) {
@@ -5304,6 +5307,7 @@ impl AgentsWindow {
                     let title = thread.title.clone();
                     this.store
                         .update(cx, |store, cx| store.set_title(id, title, cx));
+                    this.store_changed_lines(id, cx);
                 }
                 let is_quiet = status.is_some_and(|status| !status.is_running());
                 if is_quiet || matches!(event, ThreadEvent::TurnFinished) {
