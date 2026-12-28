@@ -42,6 +42,7 @@ pub(super) fn render(composer: &ComposerArea, cx: &Context<ComposerArea>) -> Opt
                     Button::new(("sign-in-method", index), method.name.clone())
                         .size(ButtonSize::Medium)
                         .style(style)
+                        .truncate(true)
                         .when(arrow, |button| {
                             button.start_icon(
                                 Icon::new(IconName::ArrowUpRight).size(IconSize::Medium),
@@ -65,6 +66,7 @@ pub(super) fn render(composer: &ComposerArea, cx: &Context<ComposerArea>) -> Opt
                         Button::new(("sign-in-method", index), method.name.clone())
                             .size(ButtonSize::Medium)
                             .style(style)
+                            .truncate(true)
                             .when(arrow, |button| {
                                 button.start_icon(
                                     Icon::new(IconName::ArrowUpRight).size(IconSize::Medium),
@@ -87,7 +89,8 @@ pub(super) fn render(composer: &ComposerArea, cx: &Context<ComposerArea>) -> Opt
         .min_w_0()
         .gap(px(8.))
         .flex_wrap()
-        .children(buttons)
+        // A way to sign in can have a long name, which is cut at the width of the card.
+        .children(buttons.map(|button| div().min_w_0().max_w_full().child(button)))
         .when_some(terminal_sign_in, |this, method_id| {
             let weak_thread = composer.thread.downgrade();
             this.child(named(

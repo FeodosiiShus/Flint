@@ -15,9 +15,14 @@ What it does depends on a word in the message:
   form        asks three questions at once, with long texts
   approval    asks to run a tool, with its long arguments
   crash       ends the process
+  proposal    asks to start on a long plan
+  login       refuses the message until the user signed in
+  send        hands over a picture and a document with long names
+  page        asks to open a page with a long address
   anything else: thinks, reads a file, and answers
 """
 
+import base64
 import json
 import os
 import sys
@@ -246,6 +251,35 @@ def ask_approval(session):
     say(session, "Done.")
 
 
+def answer_proposal(session):
+    plan = "## Change how the forecast is worded\n\n" + "".join(
+        f"{number}. Read the wording of day {number} and make it say the unit, the sky and the wind in one sentence.\n"
+        for number in range(1, 21)
+    )
+    call = {"toolCallId": "propose", "title": "Ready to code?", "kind": "switch_mode", "rawInput": {"plan": plan}, "content": [{"type": "content", "content": {"type": "text", "text": plan}}]}
+    update(session, sessionUpdate="tool_call", status="pending", **call)
+    ask(
+        "session/request_permission",
+        {"sessionId": session, "toolCall": call, "options": [
+            {"optionId": "yes", "name": "Approve and execute", "kind": "allow_once"},
+            {"optionId": "no", "name": "Refine plan", "kind": "reject_once"},
+        ]},
+    )
+    say(session, "I start on it.")
+
+
+def answer_with_files(session, folder):
+    names = [
+        "a_picture_of_the_forecast_of_every_day_of_a_very_long_week_of_the_whole_year.png",
+        "a_report_about_the_forecast_of_every_day_of_a_very_long_week_of_the_whole_year.pdf",
+    ]
+    pixel = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+    (Path(folder) / names[0]).write_bytes(pixel)
+    (Path(folder) / names[1]).write_bytes(b"%PDF-1.7")
+    call(session, "sent", "Send", "other", _meta={"claudeCode": {"toolName": "SendUserFile"}}, rawInput={"files": names})
+    say(session, "Both are yours.")
+
+
 def prompt(request_id, params, folders):
     session = params["sessionId"]
     cancelled.discard(session)
@@ -253,9 +287,21 @@ def prompt(request_id, params, folders):
     if "fail" in text:
         send({"id": request_id, "error": {"code": INTERNAL_ERROR, "message": "The fake agent failed as asked"}})
         return
+    if "login" in text:
+        send({"id": request_id, "error": {"code": -32000, "message": "Authentication required"}})
+        return
     if "crash" in text:
         os._exit(3)
-    if "approval" in text:
+    if "page" in text:
+        ask("elicitation/create", {"mode": "url", "sessionId": session, "elicitationId": "page",
+            "url": "https://example.com/authorize?client=weather-forecast&state=" + "0123456789" * 12,
+            "message": "Open the page and allow the forecast to read the calendar of the whole team"})
+        say(session, "Thank you.")
+    elif "send" in text:
+        answer_with_files(session, folders.get(session, "."))
+    elif "proposal" in text:
+        answer_proposal(session)
+    elif "approval" in text:
         ask_approval(session)
     elif "form" in text:
         answer_form(session)
