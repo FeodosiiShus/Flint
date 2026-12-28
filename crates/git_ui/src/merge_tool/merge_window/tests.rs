@@ -790,3 +790,18 @@ async fn merge_tool_window_tab_reaches_the_red_button_and_enter_presses_it(
     assert_eq!(finished_results(&harness), vec![MergeResult::Cancel]);
     assert_eq!(result_text(&harness, cx), ORIGINAL);
 }
+
+#[gpui::test]
+async fn merge_tool_window_real_tab_reaches_the_red_button_and_types_nothing(
+    cx: &mut TestAppContext,
+) {
+    bind_shipped_keymaps(None, cx);
+    let harness = open_merge(cx, LEFT_CONFLICT, BASE, RIGHT_CONFLICT, false).await;
+    dispatch(&harness, ResolveUsingLeft, cx);
+    let resolved = result_text(&harness, cx);
+    dispatch(&harness, SaveAndClose, cx);
+    press(&harness, "tab", cx);
+    assert_eq!(result_text(&harness, cx), resolved);
+    press(&harness, "tab enter", cx);
+    assert_eq!(finished_results(&harness), vec![MergeResult::Cancel]);
+}
