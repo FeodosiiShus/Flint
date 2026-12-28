@@ -64,11 +64,21 @@ impl Inspector {
                                 (!folder.is_empty()).then_some(folder)
                             }),
                             |this, folder| {
+                                // Gives way first: beside a long name it would be two dots.
                                 this.child(
-                                    Label::new(folder)
-                                        .size(LabelSize::Small)
-                                        .color(Color::Placeholder)
-                                        .truncate(),
+                                    div()
+                                        .debug_selector(move || {
+                                            format!("inspector-change-folder-{index}")
+                                        })
+                                        .min_w_0()
+                                        .flex_shrink(1000.)
+                                        .overflow_hidden()
+                                        .child(
+                                            Label::new(folder)
+                                                .size(LabelSize::Small)
+                                                .color(Color::Placeholder)
+                                                .truncate(),
+                                        ),
                                 )
                             },
                         ),

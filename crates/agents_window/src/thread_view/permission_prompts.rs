@@ -478,8 +478,7 @@ pub(super) fn question_header(title: SharedString, trailing: Option<AnyElement>,
                 .child(
                     Label::new(title)
                         .size(LabelSize::Custom(rems(1.)))
-                        .color(design::question_title_color(cx))
-                        .truncate(),
+                        .color(design::question_title_color(cx)),
                 ),
         )
         .children(trailing)

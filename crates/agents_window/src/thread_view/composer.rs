@@ -94,7 +94,7 @@ const TRANSCRIPT_FADE_STEPS: usize = 12;
 const CONTEXT_RING_SIZE: Pixels = px(16.);
 const SHORT_PLACEHOLDER: &str = "Send follow-up…";
 const COMPOSER_CONTROL_WIDTH: Rems = rems(1.75);
-const MIN_OPTION_WIDTH: Rems = rems(3.5);
+pub(crate) const MIN_OPTION_WIDTH: Rems = rems(3.5);
 const TRAILING_CONTROLS: usize = 3;
 const TEXT_INSET: Pixels = px(15.);
 const CONTROL_INSET: Pixels = px(7.);
@@ -1118,7 +1118,8 @@ impl ComposerArea {
         let full = model_button_label(&option.choices, &option.current).text();
         let shown = without_claude_prefix(full.clone());
         div()
-            .min_w_0()
+            .min_w(MIN_OPTION_WIDTH)
+            .flex_shrink(1000.)
             .debug_selector(|| "thread-model-picker".into())
             .child(
                 PopoverMenu::new(SharedString::from(format!("thread-option-{}", option.id)))
@@ -1272,8 +1273,10 @@ impl ComposerArea {
             .items_center()
             .gap(CONTROL_GAP)
             .children(left_options);
+        // The model has the long name, so it is cut before a mode such as "Auto" loses letters.
         let right_options = h_flex()
-            .min_w_0()
+            .min_w(MIN_OPTION_WIDTH.to_pixels(rem_size) * right_options.len() as f32)
+            .flex_shrink(1000.)
             .items_center()
             .gap(CONTROL_GAP)
             .children(right_options);

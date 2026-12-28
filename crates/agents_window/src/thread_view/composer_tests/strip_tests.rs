@@ -306,6 +306,18 @@ async fn the_line_under_the_composer_shows_folder_branch_and_limits_with_details
     hover(cx, "footer-quota");
     assert_bounds(cx, "SURFACE-Popup");
     assert_bounds(cx, "usage-card");
+
+    for width in [560., 720., 1512.] {
+        cx.simulate_mouse_move(gpui::point(px(0.), px(0.)), None, Modifiers::none());
+        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        cx.run_until_parked();
+        hover(cx, "footer-quota");
+        let card = assert_bounds(cx, "usage-card");
+        assert!(
+            card.left() >= px(0.) && card.right() <= px(width),
+            "cut off at {width}: {card:?}"
+        );
+    }
 }
 
 #[gpui::test]
