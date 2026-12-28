@@ -7,8 +7,8 @@ use std::{
 
 use git_ui_core::worktree_dialog::NewWorktreeRequest;
 use gpui::{
-    Anchor, Context, ExternalPaths, FocusHandle, Focusable, FontWeight, Pixels, Role, SharedString,
-    Window, px,
+    Anchor, ClickEvent, Context, ExternalPaths, FocusHandle, Focusable, FontWeight, Pixels, Role,
+    SharedString, Window, px,
 };
 use ui::{
     Button, ButtonLike, ButtonSize, ButtonStyle, ContextMenu, ContextMenuEntry, PopoverMenu,
@@ -110,7 +110,13 @@ impl AgentsWindow {
                     harness.install_hint()
                 )))
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.select_harness(harness, cx)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.select_harness(harness, cx);
+                // A pointer leaves the keyboard with the task; Tab keeps it on the agent.
+                if matches!(event, ClickEvent::Mouse(_)) {
+                    window.focus(&this.prompt_editor.focus_handle(cx), cx);
+                }
+            }))
             .child(
                 h_flex()
                     .gap(design::HARNESS_ICON_GAP)

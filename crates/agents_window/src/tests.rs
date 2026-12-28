@@ -1637,6 +1637,19 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
+    async fn what_is_typed_after_choosing_an_agent_goes_to_the_task(cx: &mut TestAppContext) {
+        let app_state = init(cx);
+        let launcher = crate::sidebar::tests::silent_agent();
+        let (view, mut cx) = open(app_state, Vec::new(), launcher, cx);
+        cx.run_until_parked();
+        click_painted("harness-pill-codex", &mut cx);
+        cx.simulate_input("fix it");
+        view.read_with(&cx, |this, cx| {
+            assert_eq!(this.prompt_editor.read(cx).text(cx), "fix it");
+        });
+    }
+
+    #[gpui::test]
     async fn a_wide_window_shows_a_long_folder_name_whole(cx: &mut TestAppContext) {
         let app_state = init(cx);
         let folder = "/code/a-folder-name-of-more-than-twenty-four-characters";
