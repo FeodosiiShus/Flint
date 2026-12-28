@@ -119,17 +119,20 @@ fn tool_window_tab(
                 let action = click_panel.toggle_action(window, cx);
                 window.dispatch_action(action, cx);
             }
-        })
-        .tooltip(move |window, cx| {
-            let action = tooltip_panel.toggle_action(window, cx);
-            Tooltip::for_action(name, &*action, cx)
         });
 
     ui::right_click_menu(("tool-window-menu", panel_id))
         .menu(move |window, cx| {
             crate::dock::panel_context_menu(panel.clone(), dock_entity.clone(), window, cx)
         })
-        .trigger(move |_is_menu_open, _window, _cx| tab)
+        .trigger(move |is_menu_open, _window, _cx| {
+            tab.when(!is_menu_open, |tab| {
+                tab.tooltip(move |window, cx| {
+                    let action = tooltip_panel.toggle_action(window, cx);
+                    Tooltip::for_action(name, &*action, cx)
+                })
+            })
+        })
         .into_any_element()
 }
 
