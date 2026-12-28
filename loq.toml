@@ -520,7 +520,7 @@ max_lines = 7715
 
 [[rules]]
 path = "crates/git_ui/src/git_log/branches_pane.rs"
-max_lines = 2356
+max_lines = 2332
 
 [[rules]]
 path = "crates/git_ui/src/git_log/changes_browser.rs"
@@ -540,7 +540,7 @@ max_lines = 1596
 
 [[rules]]
 path = "crates/git_ui/src/git_log/filter_toolbar.rs"
-max_lines = 2020
+max_lines = 1964
 
 [[rules]]
 path = "crates/git_ui/src/git_log/graph/linear_graph.rs"
@@ -548,7 +548,7 @@ max_lines = 1077
 
 [[rules]]
 path = "crates/git_ui/src/git_log/log_tab.rs"
-max_lines = 1078
+max_lines = 1068
 
 [[rules]]
 path = "crates/git_ui/src/git_log/ref_labels.rs"
