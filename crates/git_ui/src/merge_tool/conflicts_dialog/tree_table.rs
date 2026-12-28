@@ -299,7 +299,12 @@ impl ConflictsDialog {
                     .overflow_hidden()
                     .gap(px(8.))
                     .child(icon)
-                    .child(Label::new(file_name.clone()).single_line())
+                    .child(
+                        div()
+                            .debug_selector(|| "merge-conflict-file-name".into())
+                            .min_w_0()
+                            .child(Label::new(file_name.clone()).single_line().truncate()),
+                    )
                     .when_some(badge.as_ref(), |this, badge| {
                         this.child(badge_chip(badge, cx))
                     })
