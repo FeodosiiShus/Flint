@@ -2,8 +2,8 @@ use askpass::EncryptedPassword;
 use futures::channel::oneshot;
 use gpui::{AppContext, DismissEvent, Entity, EventEmitter, Focusable, Task, Window};
 use ui::{
-    Banner, Button, ButtonSize, ButtonStyle, Color, DIALOG_METRICS, DialogWidth, Label, LabelSize,
-    Modal, ModalFooter, ModalHeader, Severity, SharedString, prelude::*,
+    Banner, Button, ButtonLink, ButtonSize, ButtonStyle, DIALOG_METRICS, DialogWidth, Label, Modal,
+    ModalFooter, ModalHeader, Severity, SharedString, prelude::*,
 };
 use ui_input::InputField;
 use util::maybe;
@@ -83,14 +83,10 @@ impl AskPassModal {
                     .severity(Severity::Info)
                     .child(Label::new("You may need to configure git for Github."))
                     .action_slot(
-                        Button::new("learn-more", "Learn more")
-                            .style(ButtonStyle::Ghost)
-                            .size(ButtonSize::Medium)
-                            .color(Color::Accent)
-                            .label_size(LabelSize::Small)
-                            .on_click(|_, _, cx| {
-                                cx.open_url("https://docs.github.com/en/get-started/git-basics/set-up-git#authenticating-with-github-from-git")
-                            }),
+                        ButtonLink::new(
+                            "Learn more",
+                            "https://docs.github.com/en/get-started/git-basics/set-up-git#authenticating-with-github-from-git",
+                        ),
                     )
                     .into_any_element(),
             );

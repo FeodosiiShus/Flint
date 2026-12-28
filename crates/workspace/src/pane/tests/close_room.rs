@@ -296,6 +296,45 @@ async fn forty_file_tabs_shrink_to_the_floor_but_a_short_one_keeps_its_width(
     );
 }
 
+fn tab_widths_of(pane: &Entity<Pane>, cx: &App) -> Vec<Pixels> {
+    let pane = pane.read(cx);
+    (0..pane.items_len())
+        .filter_map(|index| pane.tab_bar_scroll_handle.bounds_for_item(index))
+        .map(|bounds| bounds.size.width)
+        .collect()
+}
+
+#[gpui::test]
+async fn opening_files_in_a_row_never_draws_a_tab_at_a_width_it_then_loses(
+    cx: &mut TestAppContext,
+) {
+    let (pane, cx) = open_pane(cx).await;
+    for index in 0..14 {
+        let name = if index % 3 == 0 {
+            format!("{index}.rs")
+        } else {
+            format!("a_very_long_file_name_{index}.rs")
+        };
+        let item = cx.new(|cx| NamedItem {
+            name: name.into(),
+            is_dirty: false,
+            focus_handle: cx.focus_handle(),
+        });
+        let first_frame = cx.update(|window, cx| {
+            pane.update(cx, |pane, cx| {
+                pane.add_item(Box::new(item), true, true, None, window, cx)
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+            tab_widths_of(&pane, cx)
+        });
+        settle_tab_widths(cx);
+        let settled = cx.update(|_, cx| tab_widths_of(&pane, cx));
+
+        assert_eq!(first_frame, settled, "after file {index}");
+    }
+}
+
 #[gpui::test]
 async fn an_open_tab_wider_than_its_row_cuts_the_name_and_keeps_its_cross(cx: &mut TestAppContext) {
     let (pane, cx) = open_pane(cx).await;

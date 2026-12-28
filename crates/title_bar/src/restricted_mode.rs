@@ -9,6 +9,8 @@ use workspace::{ToggleWorktreeSecurity, Workspace};
 const RESTRICTED_MODE_PADDING: Pixels = px(7.);
 const RESTRICTED_MODE_GAP: Pixels = px(6.);
 const RESTRICTED_MODE_ICON_SIDE: Pixels = px(16.);
+/// In a narrower window the words give their room to the branch, and the tooltip says them.
+const COMPACT_BELOW_WINDOW_WIDTH: Pixels = px(800.);
 const WARNING_FILL_OPACITY: f32 = 0.10;
 const LIGHT_WARNING_FILL_OPACITY: f32 = 0.12;
 const AMBER_LINE_OPACITY: f32 = 0.4;
@@ -40,7 +42,8 @@ pub(crate) fn restricted_mode_button(
     } else {
         line.opacity(AMBER_LINE_OPACITY)
     };
-    ButtonLike::new("restricted_mode_trigger")
+    let compact = window.viewport_size().width < COMPACT_BELOW_WINDOW_WIDTH;
+    let button = ButtonLike::new("restricted_mode_trigger")
         .style(ButtonStyle::Transparent)
         .size(ButtonSize::Medium)
         .hug_content()
@@ -82,7 +85,13 @@ pub(crate) fn restricted_mode_button(
                         ))
                         .color(warning),
                 )
-                .child(Label::new("Restricted Mode").color(warning)),
-        )
+                .when(!compact, |chip| {
+                    chip.child(Label::new("Restricted Mode").color(warning))
+                }),
+        );
+    div()
+        .flex_none()
+        .debug_selector(|| "RESTRICTED_MODE".into())
+        .child(button)
         .into_any_element()
 }

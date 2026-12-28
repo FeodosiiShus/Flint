@@ -145,15 +145,21 @@ pub fn render_suggestion_list<V: 'static>(
                 .rounded()
                 .toggle_state(highlighted == Some(index))
                 .child(
-                    HighlightedLabel::new(
-                        suggestion.text.clone(),
-                        suggestion.highlight_offsets.clone(),
-                    )
-                    .highlight_style(HighlightStyle {
-                        color: Some(strong_text(cx)),
-                        ..Default::default()
-                    })
-                    .single_line(),
+                    div()
+                        .debug_selector(move || format!("{id}-{index}"))
+                        .min_w_0()
+                        .child(
+                            HighlightedLabel::new(
+                                suggestion.text.clone(),
+                                suggestion.highlight_offsets.clone(),
+                            )
+                            .highlight_style(HighlightStyle {
+                                color: Some(strong_text(cx)),
+                                ..Default::default()
+                            })
+                            .single_line()
+                            .truncate(),
+                        ),
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     select(this, index, window, cx)
@@ -316,5 +322,39 @@ mod tests {
             suggestions.get(1)
         );
         assert_eq!(suggestion_for_tab(&[], None), None);
+    }
+
+    struct NarrowList;
+
+    impl Render for NarrowList {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let suggestions = [RefSuggestion {
+                text: "feature/a-very-long-branch-name".repeat(4),
+                highlight_offsets: Vec::new(),
+            }];
+            div().w(px(200.)).child(render_suggestion_list(
+                &suggestions,
+                Some(0),
+                "narrow-suggestions",
+                |_, _, _, _| {},
+                cx,
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_branch_suggestion_ends_inside_the_list(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let settings = settings::SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let (_view, cx) = cx.add_window_view(|_, _| NarrowList);
+        cx.run_until_parked();
+
+        let label = cx
+            .debug_bounds("narrow-suggestions-0")
+            .expect("the suggestion is painted");
+        assert!(label.right() <= px(200.), "{label:?}");
     }
 }

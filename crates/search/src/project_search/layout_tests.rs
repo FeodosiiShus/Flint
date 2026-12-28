@@ -60,6 +60,23 @@ async fn the_project_search_bar_stacks_its_buttons_in_a_narrow_pane(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn the_options_of_an_empty_search_fit_a_narrow_pane(cx: &mut TestAppContext) {
+    init_test(cx);
+    let SearchBarTest { cx, .. } =
+        &mut setup_search_bar_test(json!({ "one.txt": "one" }), cx).await;
+    cx.simulate_resize(gpui::size(gpui::px(270.), gpui::px(600.)));
+    draw_project_search_until_layout_settles(cx);
+
+    let options = cx
+        .debug_bounds("project-search-options")
+        .expect("the options are drawn");
+    assert!(
+        options.left() >= gpui::px(8.) && options.right() <= gpui::px(262.),
+        "{options:?}"
+    );
+}
+
+#[gpui::test]
 async fn a_wrong_path_marks_its_field_and_shows_one_reason_under_the_filter_row(
     cx: &mut TestAppContext,
 ) {
