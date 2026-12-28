@@ -510,6 +510,10 @@ impl Render for VideoView {
 impl Item for VideoView {
     type Event = MediaViewerEvent;
 
+    fn tab_width_text(&self, detail: usize, cx: &App) -> Option<SharedString> {
+        Some(self.tab_content_text(detail, cx))
+    }
+
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString {
         match &self.source {
             VideoSource::Item(item) => {

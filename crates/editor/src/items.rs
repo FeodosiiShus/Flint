@@ -5,6 +5,7 @@
 mod entry_colors;
 mod missing_file;
 mod tab_icon;
+mod tab_title;
 
 pub use entry_colors::{
     entry_diagnostic_aware_icon_decoration_and_color, entry_diagnostic_aware_icon_name_and_color,
@@ -735,6 +736,11 @@ impl Item for Editor {
         }
     }
 
+    fn tab_width_text(&self, detail: usize, cx: &App) -> Option<SharedString> {
+        let description = self.tab_description(detail, None, cx).unwrap_or_default();
+        Some(format!("{}\n{description}", self.title(cx)).into())
+    }
+
     fn tab_content_text(&self, detail: usize, cx: &App) -> SharedString {
         if let Some(path) = path_for_buffer(&self.buffer, detail, true, cx) {
             path.to_string().into()
@@ -791,19 +797,9 @@ impl Item for Editor {
             base_label_color
         };
 
-        let description = params.detail.and_then(|detail| {
-            let path = path_for_buffer(&self.buffer, detail, false, cx)?;
-            let description = path.trim();
-
-            if description.is_empty() {
-                return None;
-            }
-
-            Some(util::truncate_and_trailoff(
-                description,
-                params.max_title_len.unwrap_or(MAX_TAB_TITLE_LEN),
-            ))
-        });
+        let description = params
+            .detail
+            .and_then(|detail| self.tab_description(detail, params.max_title_len, cx));
 
         // Whether the file was saved in the past but is now deleted.
         let was_deleted: bool = self
