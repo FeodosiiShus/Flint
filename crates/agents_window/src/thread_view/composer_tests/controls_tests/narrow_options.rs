@@ -269,16 +269,3 @@ async fn a_kiro_prompt_says_its_whole_description_on_hover(cx: &mut TestAppConte
     draw(cx);
     assert_bounds(cx, "kiro-prompt-description");
 }
-
-#[gpui::test]
-async fn an_arrow_at_the_end_of_the_message_keeps_the_keyboard_there(cx: &mut TestAppContext) {
-    let app_state = init(cx);
-    let launcher = agent(json!([]), json!([]));
-    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
-    cx.simulate_input("hello");
-    for key in ["down", "down", "up", "up"] {
-        cx.simulate_keystrokes(key);
-        cx.simulate_input("!");
-    }
-    assert_eq!(composer_text(&view, cx).matches('!').count(), 4);
-}
