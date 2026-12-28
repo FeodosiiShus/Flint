@@ -180,3 +180,50 @@ async fn omps_model_hub_stays_in_every_window_width(cx: &mut TestAppContext) {
         );
     }
 }
+
+fn assert_inside_window(cx: &mut VisualTestContext, prefix: &str, width: f32) {
+    let parts = cx.debug_bounds_with_prefix(prefix);
+    assert!(!parts.is_empty(), "nothing named {prefix} at {width}");
+    for (name, bounds) in parts {
+        assert!(
+            bounds.left() >= px(0.) && bounds.right() <= px(width),
+            "{name} is cut off at {width}: {bounds:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn past_sessions_with_long_names_stay_in_every_window_width(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let title = "Explain how the forecast is worded for every single day ".repeat(4);
+    let launcher = listing_agent(move |id, agent| {
+        agent.respond(
+            id,
+            json!({"sessions": [{"sessionId": "old-1", "cwd": "/code/app", "title": title}]}),
+        )
+    });
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    open_composer_menu(cx);
+    open_popover(cx, "MENU_ITEM-Past conversations");
+    for width in [560., 720., 1512.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        settle_motion(cx);
+        draw(cx);
+        assert_inside_window(cx, "session-row-", width);
+    }
+}
+
+#[gpui::test]
+async fn omps_menu_stays_in_every_window_width(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, _cli, _view, cx) = open_omp(&app_state, cx);
+    for width in [560., 720., 1512.] {
+        cx.simulate_resize(gpui::size(px(width), px(2000.)));
+        settle_motion(cx);
+        open_composer_menu(cx);
+        draw(cx);
+        assert_inside_window(cx, "MENU_ITEM-", width);
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+    }
+}
