@@ -22,7 +22,7 @@ use workspace::{DismissDecision, ItemHandle, ModalView, Workspace, WorkspaceDb, 
 mod delegate;
 mod render;
 use delegate::{Delegate, matches_to_multibuffer};
-pub use delegate::{process_search_result, render_matched_line};
+pub use delegate::{process_search_result, render_matched_line, render_matched_line_from_match};
 use util::ResultExt as _;
 
 use crate::{ProjectSearchView, SearchOptions, text_finder::delegate::PopulateProjectSearch};

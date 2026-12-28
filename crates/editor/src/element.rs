@@ -3127,6 +3127,7 @@ impl EditorElement {
                             height: custom.height.unwrap_or(1),
                             selected,
                             max_width: text_hitbox.size.width.max(*scroll_width),
+                            text_width: editor_width,
                             editor_style: &self.style,
                             indent_guide_padding: indent_guides
                                 .as_ref()

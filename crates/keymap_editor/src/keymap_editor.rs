@@ -2177,20 +2177,11 @@ impl Render for KeymapEditor {
                                         )
                                         .into_any_element();
 
-                                    let keystrokes = binding.key_binding().map_or(
-                                        binding
-                                            .keystroke_text()
-                                            .cloned()
-                                            .unwrap_or_default()
-                                            .into_any_element(),
-                                        |binding| {
-                                            ui::KeyBinding::from_keystrokes(
-                                                binding.keystrokes.clone(),
-                                                false,
-                                            )
-                                            .color(Color::Default)
-                                            .into_any_element()
-                                        },
+                                    let keystrokes = keymap_text::keystrokes_cell(
+                                        binding,
+                                        index,
+                                        !context_menu_deployed && this.show_hover_menus,
+                                        cx,
                                     );
 
                                     let action_arguments = match binding.action().arguments.clone()
@@ -4056,6 +4047,39 @@ mod tests {
         assert!(!filter.intersects(&create), "{create:?} over {filter:?}");
         let table = cx.debug_bounds("keymap-table").expect("the table is drawn");
         assert!(table.size.width >= px(640.), "{table:?}");
+    }
+
+    #[gpui::test]
+    async fn a_long_chord_stays_inside_its_column(cx: &mut TestAppContext) {
+        let keymap_content = r#"[{"bindings": {
+            "ctrl-alt-shift-cmd-backspace ctrl-alt-shift-cmd-pagedown": "zed::OpenKeymap"
+        }}]"#;
+        let (_fs, keymap_editor, mut cx) = setup_keymap_editor(cx, keymap_content).await;
+        let workspace = keymap_editor.read_with(&cx, |editor, _| editor.workspace.clone());
+        workspace
+            .update_in(&mut cx, |workspace, window, cx| {
+                let item = Box::new(keymap_editor.clone());
+                workspace.add_item_to_active_pane(item, None, true, window, cx);
+            })
+            .expect("the workspace is open");
+        cx.run_until_parked();
+        keymap_editor.update_in(&mut cx, |editor, window, cx| {
+            let row = visible_rows_for_action(editor, "zed::OpenKeymap")[0];
+            editor.select_index(row, Some(ScrollStrategy::Top), window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        let row = keymap_editor.read_with(&cx, |editor, _| {
+            visible_rows_for_action(editor, "zed::OpenKeymap")[0]
+        });
+        let selector: &'static str = format!("keymap-keystrokes-{row}").leak();
+        let keystrokes = cx.debug_bounds(selector).expect("the chord is drawn");
+        assert!(keystrokes.size.width <= px(112.), "{keystrokes:?}");
+        assert!(keystrokes.size.height < px(28.), "one line: {keystrokes:?}");
     }
 
     #[gpui::test]

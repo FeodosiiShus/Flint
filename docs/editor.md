@@ -95,6 +95,10 @@ Flint remembers the filters, the scope and the popup's size. If a symbol has one
 
 `⌥F7` in the editor opens all usages in a tab right away.
 
+## Completion
+
+Each suggestion starts with a letter for its kind, such as a function, a field or a module, in the colour your theme gives that kind. `"completion_menu_item_kind": "off"` hides the letters.
+
 ## Hints in the code
 
 - **Usages and implementations**: "3 usages" after a declaration. `code_lens` turns these hints off.

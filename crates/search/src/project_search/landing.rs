@@ -80,7 +80,9 @@ impl ProjectSearchView {
     pub(super) fn landing_options(&self, cx: &App) -> Div {
         let focus_handle = self.focus_handle.clone();
         v_flex()
+            .debug_selector(|| "project-search-options".into())
             .w(px(300.))
+            .max_w_full()
             .flex_none()
             .child(landing_option(
                 "filter-paths",

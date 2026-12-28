@@ -180,3 +180,92 @@ async fn omps_model_hub_stays_in_every_window_width(cx: &mut TestAppContext) {
         );
     }
 }
+
+fn assert_inside_window(cx: &mut VisualTestContext, prefix: &str, width: f32) {
+    let parts = cx.debug_bounds_with_prefix(prefix);
+    assert!(!parts.is_empty(), "nothing named {prefix} at {width}");
+    for (name, bounds) in parts {
+        assert!(
+            bounds.left() >= px(0.) && bounds.right() <= px(width),
+            "{name} is cut off at {width}: {bounds:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn past_sessions_with_long_names_stay_in_every_window_width(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let title = "Explain how the forecast is worded for every single day ".repeat(4);
+    let launcher = listing_agent(move |id, agent| {
+        agent.respond(
+            id,
+            json!({"sessions": [{"sessionId": "old-1", "cwd": "/code/app", "title": title}]}),
+        )
+    });
+    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    open_composer_menu(cx);
+    open_popover(cx, "MENU_ITEM-Past conversations");
+    for width in [560., 720., 1512.] {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        settle_motion(cx);
+        draw(cx);
+        assert_inside_window(cx, "session-row-", width);
+    }
+}
+
+#[gpui::test]
+async fn omps_menu_stays_in_every_window_width(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let (_launcher, _cli, _view, cx) = open_omp(&app_state, cx);
+    for width in [560., 720., 1512.] {
+        cx.simulate_resize(gpui::size(px(width), px(2000.)));
+        settle_motion(cx);
+        open_composer_menu(cx);
+        draw(cx);
+        assert_inside_window(cx, "MENU_ITEM-", width);
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+    }
+}
+
+#[gpui::test]
+async fn a_short_folder_name_stays_whole_beside_a_long_branch(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let branch = "feature/a-branch-name-much-longer-than-the-line".repeat(3);
+    view.update(cx, |view, cx| {
+        view.composer_area.update(cx, |area, cx| {
+            area.branch = Some(branch.into());
+            cx.notify();
+        });
+    });
+    let width_of_folder = |width: f32, cx: &mut VisualTestContext| {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        settle_motion(cx);
+        draw(cx);
+        assert_bounds(cx, "footer-folder").size.width
+    };
+    let whole = width_of_folder(1512., cx);
+    for width in [720., 560.] {
+        assert_eq!(width_of_folder(width, cx), whole, "cut at {width}");
+    }
+}
+
+#[gpui::test]
+async fn a_kiro_prompt_says_its_whole_description_on_hover(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = kiro();
+    let (_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    press_composer_menu(cx, "Context");
+    click_at(cx, "kiro-tab-Steering");
+    settle_motion(cx);
+    draw(cx);
+    let row = assert_bounds(cx, "kiro-prompt-0");
+    cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "kiro-prompt-description");
+}

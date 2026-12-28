@@ -33,15 +33,25 @@ pub(super) fn render_todo(phases: &[TodoPhase], cx: &App) -> AnyElement {
                         .gap(px(8.))
                         .items_center()
                         .child(
-                            Label::new(phase.name.clone())
-                                .size(LabelSize::Default)
-                                .weight(FontWeight::SEMIBOLD)
-                                .color(strong),
+                            div()
+                                .min_w_0()
+                                .debug_selector(move || {
+                                    format!("omp-todo-phase-name-{phase_index}")
+                                })
+                                .child(
+                                    Label::new(phase.name.clone())
+                                        .size(LabelSize::Default)
+                                        .weight(FontWeight::SEMIBOLD)
+                                        .color(strong)
+                                        .truncate(),
+                                ),
                         )
                         .child(
-                            Label::new(format!("{phase_done}/{}", phase.tasks.len()))
-                                .size(LabelSize::Small)
-                                .color(Color::Placeholder),
+                            div().flex_none().child(
+                                Label::new(format!("{phase_done}/{}", phase.tasks.len()))
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder),
+                            ),
                         ),
                 )
                 .children(phase.tasks.iter().enumerate().map(|(task_index, task)| {
@@ -169,4 +179,50 @@ pub(super) fn render_sources(
                 ))
         }))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod todo_tests {
+    use gpui::{Context, IntoElement, Render, TestAppContext, Window, px};
+
+    use crate::thread::omp::{TodoPhase, TodoStatus, TodoTask};
+
+    struct Todo(Vec<TodoPhase>);
+
+    impl Render for Todo {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            super::render_todo(&self.0, cx)
+        }
+    }
+
+    #[gpui::test]
+    fn long_names_stay_inside_the_list_at_every_width(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            workspace::AppState::test(cx);
+        });
+        let long = "check how the forecast of every single day is worded ".repeat(8);
+        let phases = vec![TodoPhase {
+            name: long.clone().into(),
+            tasks: vec![TodoTask {
+                content: long.into(),
+                status: TodoStatus::InProgress,
+            }],
+        }];
+        let (_, cx) = cx.add_window_view(|_, _| Todo(phases));
+        for width in [560., 720., 1512.] {
+            cx.simulate_resize(gpui::size(px(width), px(800.)));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            for selector in ["omp-todo-phase-name-0", "omp-todo-task-0-0"] {
+                let bounds = cx.debug_bounds(selector).expect("it is painted");
+                assert!(
+                    bounds.right() <= px(width) && bounds.size.height <= px(24.),
+                    "{selector} at {width}: {bounds:?}"
+                );
+            }
+        }
+    }
 }
