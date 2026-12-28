@@ -34,8 +34,8 @@ const MAIN: &str = "/code/app";
 const WORKTREE: &str = "/code/trees/fix-login";
 const OTHER: &str = "/code/other";
 
-fn dirty_statuses() -> Vec<(&'static str, FileStatus)> {
-    vec![
+fn worktree_statuses(editing: bool) -> Vec<(&'static str, FileStatus)> {
+    let mut statuses = vec![
         ("modified.txt", FileStatus::worktree(StatusCode::Modified)),
         (
             "partial.txt",
@@ -54,11 +54,15 @@ fn dirty_statuses() -> Vec<(&'static str, FileStatus)> {
             }),
         ),
         ("untracked.txt", FileStatus::Untracked),
-    ]
+    ];
+    if editing {
+        statuses.push(("src/main.rs", FileStatus::worktree(StatusCode::Modified)));
+    }
+    statuses
 }
 
-fn expected_statuses() -> Vec<(String, FileStatus)> {
-    let mut statuses = dirty_statuses()
+fn expected_statuses(editing: bool) -> Vec<(String, FileStatus)> {
+    let mut statuses = worktree_statuses(editing)
         .into_iter()
         .map(|(path, status)| (path.to_string(), status))
         .collect::<Vec<_>>();
@@ -66,7 +70,7 @@ fn expected_statuses() -> Vec<(String, FileStatus)> {
     statuses
 }
 
-async fn populate_repositories(fs: &FakeFs) {
+async fn populate_repositories(fs: &FakeFs, editing: bool) {
     fs.insert_tree(
         "/code",
         json!({
@@ -131,7 +135,7 @@ async fn populate_repositories(fs: &FakeFs) {
     ];
     fs.set_head_and_index_for_repo(&worktree_dot_git, &worktree_committed);
     fs.set_head_for_repo(&worktree_dot_git, &worktree_committed, "first");
-    fs.set_status_for_repo(&worktree_dot_git, &dirty_statuses());
+    fs.set_status_for_repo(&worktree_dot_git, &worktree_statuses(editing));
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -259,7 +263,7 @@ fn draw_handle(window: AnyWindowHandle, cx: &mut TestAppContext) {
 async fn open_worktree_session(editing: bool, cx: &mut TestAppContext) -> WorktreeSession {
     let app_state = init_worktree_app(cx, worktree_launcher(editing));
     let fs = app_state.fs.as_fake();
-    populate_repositories(&fs).await;
+    populate_repositories(&fs, editing).await;
 
     let captures = Arc::new(Mutex::new(Vec::new()));
     let code_project = Project::test(
@@ -369,6 +373,13 @@ async fn open_worktree_session(editing: bool, cx: &mut TestAppContext) -> Worktr
                 .clone()
         })
         .expect("the agents window is open");
+    if editing {
+        fs.insert_file(
+            Path::new(WORKTREE).join("src/main.rs"),
+            b"fn main() {\n    run();\n}\n".to_vec(),
+        )
+        .await;
+    }
 
     for _ in 0..3 {
         cx.run_until_parked();
@@ -450,7 +461,7 @@ fn click_uncommitted_changes(session: &mut WorktreeSession) {
     draw(&mut session.cx);
 }
 
-fn assert_worktree_changes_dispatched(session: &WorktreeSession) {
+fn assert_worktree_changes_dispatched(session: &WorktreeSession, editing: bool) {
     let captures = session.captures.lock();
     assert_eq!(
         captures.len(),
@@ -472,7 +483,7 @@ fn assert_worktree_changes_dispatched(session: &WorktreeSession) {
     statuses.sort_by(|left, right| left.0.cmp(&right.0));
     assert_eq!(
         statuses,
-        expected_statuses(),
+        expected_statuses(editing),
         "the active repository sees every preexisting uncommitted file in the worktree"
     );
     assert_eq!(
@@ -505,7 +516,7 @@ async fn dirty_linked_worktree_opens_uncommitted_changes_without_mixing_them_int
     assert_bounds(&mut session.cx, "inspector-worktree-changes");
 
     click_uncommitted_changes(&mut session);
-    assert_worktree_changes_dispatched(&session);
+    assert_worktree_changes_dispatched(&session, false);
     assert!(
         session_change_paths(&session).is_empty(),
         "preexisting worktree files stay out of the session's Changes list"
@@ -524,7 +535,7 @@ async fn session_changes_keep_the_uncommitted_changes_button_and_open_the_worktr
     assert_bounds(&mut session.cx, "inspector-worktree-changes");
 
     click_uncommitted_changes(&mut session);
-    assert_worktree_changes_dispatched(&session);
+    assert_worktree_changes_dispatched(&session, true);
     assert_eq!(
         session_change_paths(&session),
         [changed_path],
