@@ -258,16 +258,10 @@ struct Section<const COLS: usize> {
 }
 
 impl<const COLS: usize> Section<COLS> {
-    fn render(
-        self,
-        index_offset: usize,
-        focus: &FocusHandle,
-        window: &Window,
-        cx: &App,
-    ) -> impl IntoElement {
+    fn render(self, index_offset: usize, focus: &FocusHandle) -> impl IntoElement {
         v_flex()
             .w_full()
-            .child(section_heading(self.title, window, cx))
+            .child(ListSubHeader::new(self.title))
             .children(
                 self.entries
                     .iter()
@@ -275,12 +269,6 @@ impl<const COLS: usize> Section<COLS> {
                     .filter_map(|(index, entry)| entry.render(index_offset + index, focus)),
             )
     }
-}
-
-fn section_heading(title: &'static str, window: &Window, cx: &App) -> impl IntoElement {
-    let leading =
-        (px(8.) - DynamicSpacing::Base02.rems(cx).to_pixels(window.rem_size())).max(px(0.));
-    div().w_full().pl(leading).child(ListSubHeader::new(title))
 }
 
 pub struct WelcomePage {
@@ -368,12 +356,10 @@ impl WelcomePage {
     fn render_recent_project_section(
         &self,
         recent_projects: Vec<impl IntoElement>,
-        window: &Window,
-        cx: &App,
     ) -> impl IntoElement {
         v_flex()
             .w_full()
-            .child(section_heading("Recent Projects", window, cx))
+            .child(ListSubHeader::new("Recent Projects"))
             .children(recent_projects)
     }
 
@@ -407,7 +393,7 @@ impl WelcomePage {
             )
     }
 
-    fn render_recent_project_loading(&self, window: &Window, cx: &App) -> impl IntoElement {
+    fn render_recent_project_loading(&self, cx: &App) -> impl IntoElement {
         let skeleton_row = |width: f32| {
             h_flex()
                 .h(px(28.))
@@ -433,7 +419,7 @@ impl WelcomePage {
 
         v_flex()
             .w_full()
-            .child(section_heading("Recent Projects", window, cx))
+            .child(ListSubHeader::new("Recent Projects"))
             .child(skeleton_row(120.))
             .child(skeleton_row(156.))
             .child(skeleton_row(72.))
@@ -491,10 +477,9 @@ impl Render for WelcomePage {
             self.fallback_to_recent_projects && !recent_projects.is_empty();
         let second_section = if self.fallback_to_recent_projects && self.recent_workspaces.is_none()
         {
-            self.render_recent_project_loading(window, cx)
-                .into_any_element()
+            self.render_recent_project_loading(cx).into_any_element()
         } else if showing_recent_projects {
-            self.render_recent_project_section(recent_projects, window, cx)
+            self.render_recent_project_section(recent_projects)
                 .into_any_element()
         } else {
             second_section
@@ -547,12 +532,7 @@ impl Render for WelcomePage {
                             .flex_none()
                             .gap(px(24.))
                             .child(self.render_greeting(welcome_label, cx))
-                            .child(first_section.render(
-                                Default::default(),
-                                &self.focus_handle,
-                                window,
-                                cx,
-                            ))
+                            .child(first_section.render(Default::default(), &self.focus_handle))
                             .child(second_section),
                     ),
             )
