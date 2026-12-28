@@ -4,7 +4,7 @@ use crate::tests::init_test;
 use crate::{MultiWorkspace, Workspace};
 use fs::FakeFs;
 use gpui::{
-    Context, EventEmitter, FocusHandle, Focusable, Modifiers, MouseButton, MouseDownEvent,
+    AnyView, Context, EventEmitter, FocusHandle, Focusable, Modifiers, MouseButton, MouseDownEvent,
     MouseUpEvent, Pixels, Render, TestAppContext, UpdateGlobal as _, VisualTestContext, actions,
     point, size,
 };
@@ -44,6 +44,14 @@ fn toggle_numbered_panel(
     }
 }
 
+struct HeaderContent;
+
+impl Render for HeaderContent {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().flex_none().w(px(160.)).h_full()
+    }
+}
+
 struct NumberedPanel {
     focus_handle: FocusHandle,
     position: DockPosition,
@@ -52,6 +60,7 @@ struct NumberedPanel {
     button: bool,
     count: usize,
     zoomed: bool,
+    header_content: Option<Entity<HeaderContent>>,
 }
 
 impl NumberedPanel {
@@ -131,6 +140,10 @@ impl Panel for NumberedPanel {
         self.priority
     }
 
+    fn header_content(&self, _: &Window, _: &App) -> Option<AnyView> {
+        self.header_content.clone().map(Into::into)
+    }
+
     fn is_zoomed(&self, _: &Window, _: &App) -> bool {
         self.zoomed
     }
@@ -182,6 +195,7 @@ async fn setup<'a>(
                     button: true,
                     count: 0,
                     zoomed: false,
+                    header_content: None,
                 });
                 workspace.add_panel(panel.clone(), window, cx);
                 panel
@@ -540,6 +554,40 @@ async fn a_zoomed_tool_window_keeps_its_row_and_zoom_out_brings_the_layout_back(
     assert_eq!(cx.debug_bounds("zoomed_island"), None);
     assert_eq!(bounds(cx, "tool_window_bottom"), before);
     bounds(cx, "tool_window_tab_left_0");
+}
+
+#[gpui::test]
+async fn a_narrow_row_keeps_its_content_and_puts_nothing_under_the_more_button(
+    cx: &mut TestAppContext,
+) {
+    let (setup, cx) = setup(&DESIGN_PANELS, cx).await;
+    open(&setup, DockPosition::Left, cx);
+    let header_content = cx.new(|_| HeaderContent);
+    setup.panels[3].update(cx, |panel, cx| {
+        panel.header_content = Some(header_content);
+        cx.notify();
+    });
+    cx.dispatch_action(ToggleNumberedPanel(4));
+    cx.run_until_parked();
+
+    for width in [560., 1512.] {
+        cx.simulate_resize(size(px(width), px(800.)));
+        cx.run_until_parked();
+
+        let words = bounds(cx, "tool_window_words_bottom");
+        let content = bounds(cx, "tool_window_header_content_bottom");
+        assert!(content.size.width >= px(120.), "{width}: {content:?}");
+        assert!(content.right() <= px(width), "{width}: {content:?}");
+        if let Some(more) = cx.debug_bounds("tool_window_more_bottom") {
+            assert!(words.right() <= more.left(), "{width}: {words:?} {more:?}");
+            assert!(
+                more.right() <= content.left(),
+                "{width}: {more:?} {content:?}"
+            );
+        } else {
+            assert!(width > 1000., "a narrow row offers the rest behind `⋯`");
+        }
+    }
 }
 
 #[gpui::test]
