@@ -105,8 +105,15 @@ const LABELS_GAP: Pixels = px(8.);
 const FOCUS_RING_WIDTH: Pixels = px(2.);
 const DEFAULT_COLUMN_WIDTH: Pixels = px(75.);
 const SUBJECT_ROOM: Pixels = px(160.);
+const SHORT_SUBJECT_ROOM: Pixels = px(96.);
 /// Enough for one label with the number of the others.
 const LABELS_MINIMUM_ROOM: Pixels = px(40.);
+
+/// A label that overruns its room is left out rather than hiding the subject.
+fn labels_fit(labels_width: Pixels, text_and_labels_width: Pixels) -> bool {
+    labels_width <= labels_room(text_and_labels_width)
+        || text_and_labels_width - labels_width - LABELS_GAP >= SHORT_SUBJECT_ROOM
+}
 
 /// A third of the cell, and less where the subject would get too little.
 fn labels_room(text_and_labels_width: Pixels) -> Pixels {
@@ -2186,7 +2193,9 @@ impl CommitTable {
                     cx,
                 )
             })
-            .filter(|layout| !layout.is_empty());
+            .filter(|layout| {
+                !layout.is_empty() && labels_fit(layout.width(), text_and_labels_width)
+            });
         let labels_width = labels_layout
             .as_ref()
             .map_or(Pixels::ZERO, |layout| layout.width());

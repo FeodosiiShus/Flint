@@ -646,3 +646,14 @@ async fn the_rows_stay_unseen_until_the_columns_that_size_themselves_are_sized(
         "the rows are shown once their columns are sized, within a few frames"
     );
 }
+
+#[test]
+fn labels_leave_the_subject_its_room() {
+    for width in [290., 480., 640., 920., 1600.].map(px) {
+        let room = super::labels_room(width);
+        assert!(room <= width / 3., "{room:?} of {width:?}");
+        assert!(width - room >= px(160.), "{room:?} of {width:?}");
+    }
+    assert!(!super::labels_fit(px(150.), px(200.)));
+    assert!(super::labels_fit(px(60.), px(200.)));
+}
