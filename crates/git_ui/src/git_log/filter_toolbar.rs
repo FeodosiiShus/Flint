@@ -1549,6 +1549,7 @@ impl LogFilterToolbar {
         };
         h_flex()
             .id(kind.element_id())
+            .debug_selector(move || kind.element_id().into())
             .track_focus(&focus_handle)
             .key_context(CHIP_KEY_CONTEXT)
             .relative()
@@ -2001,8 +2002,11 @@ impl Render for LogFilterToolbar {
             .child(text_field)
             .child(
                 h_flex()
-                    .min_w_0()
-                    .overflow_hidden()
+                    .id("git-log-filter-chips")
+                    .debug_selector(|| "git-log-filter-chips".into())
+                    // Never narrower than this, or there is nothing left to scroll in.
+                    .min_w(px(64.))
+                    .overflow_x_scroll()
                     .items_center()
                     .gap(px(2.))
                     .children(chips),

@@ -1,5 +1,5 @@
 use crate::{
-    BANNER_ACTION_GAP, BANNER_FILL_OPACITY, BANNER_PADDING_X, BANNER_PADDING_Y,
+    BANNER_ACTION_GAP, BANNER_FILL_OPACITY, BANNER_PADDING_X, BANNER_PADDING_Y, ButtonLink,
     GLASS_RADIUS_MEDIUM, danger_color, prelude::*, waiting_color,
 };
 use gpui::{AnyElement, IntoElement, ParentElement, Styled};
@@ -118,7 +118,9 @@ impl RenderOnce for Banner {
             // A control higher than the line must neither move the text nor make the
             // banner higher, so it is centered on the first line.
             .children(self.action_slot.map(|action| {
-                h_flex()
+                v_flex()
+                    .justify_center()
+                    .debug_selector(|| "BANNER_ACTION".into())
                     .flex_shrink_0()
                     .when(!self.wrap_content, |this| this.h(window.line_height()))
                     .child(action)
@@ -180,9 +182,7 @@ impl Component for Banner {
                             Banner::new()
                                 .severity(Severity::Warning)
                                 .child(Label::new("Your settings are out of date"))
-                                .action_slot(
-                                    Button::new("update", "Update").size(ButtonSize::Medium),
-                                )
+                                .action_slot(ButtonLink::action("update", "Update", |_, _, _| {}))
                                 .into_any_element(),
                         ),
                         single_example(
@@ -197,8 +197,7 @@ impl Component for Banner {
                                 )
                                 .action_slot(
                                     Button::new("open", "Open settings.json")
-                                        .style(ButtonStyle::Secondary)
-                                        .size(ButtonSize::Medium),
+                                        .style(ButtonStyle::Secondary),
                                 )
                                 .into_any_element(),
                         ),

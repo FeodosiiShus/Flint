@@ -63,6 +63,8 @@ impl MergeViewer {
         h_flex()
             .flex_1()
             .min_w_0()
+            // In a narrow window the words give way, and nothing is drawn under the status.
+            .overflow_hidden()
             .gap(px(TOOLBAR_GAP))
             .items_center()
             .child(
@@ -105,9 +107,15 @@ impl MergeViewer {
             )
             .child(
                 h_flex()
-                    .flex_none()
+                    .min_w_0()
                     .gap(px(4.))
-                    .child(Label::new(NON_CONFLICTING_TITLE).color(Color::Muted))
+                    .child(
+                        div().min_w_0().child(
+                            Label::new(NON_CONFLICTING_TITLE)
+                                .color(Color::Muted)
+                                .truncate(),
+                        ),
+                    )
                     .child(
                         Button::new("merge-apply-non-conflicting-left", "Left")
                             .style(ButtonStyle::Ghost)
@@ -150,6 +158,7 @@ impl MergeViewer {
             )
             .child(
                 h_flex()
+                    .debug_selector(|| "merge-resolve-buttons".into())
                     .flex_none()
                     .gap(px(2.))
                     .child(
@@ -190,6 +199,7 @@ impl MergeViewer {
             status.text().map(|text| text.to_string())
         };
         h_flex()
+            .debug_selector(|| "merge-status".into())
             .flex_none()
             .gap(px(6.))
             .items_center()

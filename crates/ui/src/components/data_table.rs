@@ -4,6 +4,7 @@
 )]
 use std::{ops::Range, rc::Rc};
 
+use super::redistributable_columns::{ColumnLine, column_resize_handles};
 use crate::{
     ActiveTheme as _, AnyElement, App, Context, Div, DraggedColumn, ElementId, FluentBuilder as _,
     HeaderResizeInfo, InteractiveElement, IntoElement, LIST_ROW_HEIGHT, ParentElement, Pixels,
@@ -11,8 +12,7 @@ use crate::{
     SELECTED_ROW_RADIUS, ScrollAxes, ScrollableHandle, Scrollbars, SharedString,
     StatefulInteractiveElement, Styled, StyledExt as _, StyledTypography, TableResizeBehavior,
     Window, WithScrollbar, bind_redistributable_columns, div, h_flex, px,
-    redistribute_hidden_widths, render_column_resize_divider,
-    render_redistributable_columns_resize_handles, separator_color,
+    redistribute_hidden_widths, render_column_resize_divider, separator_color,
     table_row::{IntoTableRow as _, TableRow},
     window_fills,
 };
@@ -944,6 +944,7 @@ fn build_resize_dividers(
             entity_id,
             on_reset,
             None,
+            ColumnLine::OnHover,
             window,
             cx,
         ));
@@ -1117,9 +1118,10 @@ impl RenderOnce for Table {
                     ColumnWidthConfig::Redistributable { columns_state, .. } => (
                         Some(columns_state.clone()),
                         None,
-                        Some(render_redistributable_columns_resize_handles(
+                        Some(column_resize_handles(
                             columns_state,
                             self.column_filter.as_ref(),
+                            ColumnLine::OnHover,
                             window,
                             cx,
                         )),

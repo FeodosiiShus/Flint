@@ -65,6 +65,8 @@ use crate::{
 
 const NO_ACTION_ARGUMENTS_TEXT: SharedString = SharedString::new_static("<no arguments>");
 const COLS: usize = 6;
+const FILTER_MIN_WIDTH: Pixels = px(200.);
+const TABLE_MIN_WIDTH: Pixels = px(640.);
 
 actions!(
     keymap_editor,
@@ -1989,6 +1991,7 @@ impl Render for KeymapEditor {
                     .gap(px(8.))
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .gap(px(8.))
                             .child(
                                 h_flex()
@@ -1997,8 +2000,9 @@ impl Render for KeymapEditor {
                                         context.add("BufferSearchBar");
                                         context
                                     })
+                                    .debug_selector(|| "keymap-filter".into())
                                     .flex_1()
-                                    .min_w_0()
+                                    .min_w(FILTER_MIN_WIDTH)
                                     .child(self.filter_editor.clone()),
                             )
                             .child(
@@ -2055,7 +2059,8 @@ impl Render for KeymapEditor {
                                     })
                             )
                             .child(
-                                Button::new("create", "Create Keybinding")
+                                div().debug_selector(|| "keymap-create".into()).child(
+                                    Button::new("create", "Create Keybinding")
                                     .size(ButtonSize::Medium)
                                     .style(ButtonStyle::Secondary)
                                     .key_binding(
@@ -2068,6 +2073,7 @@ impl Render for KeymapEditor {
                                             cx,
                                         );
                                     })
+                                ),
                             ),
                     )
                     .when(
@@ -2076,13 +2082,23 @@ impl Render for KeymapEditor {
                     ),
             )
             .child(
-                v_flex()
+                // A narrow pane scrolls sideways, or the columns of parts shrink to nothing.
+                h_flex()
+                    .id("keymap-table-scroll")
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .px(px(8.))
-                    .overflow_hidden()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
                     .child(
+                        v_flex()
+                            .debug_selector(|| "keymap-table".into())
+                            .h_full()
+                            .w_full()
+                            .min_w(TABLE_MIN_WIDTH)
+                            .flex_shrink_0()
+                            .child(
                         Table::new(COLS)
                     .hide_row_hover()
                     .interactable(&self.table_interaction_state)
@@ -2379,6 +2395,7 @@ impl Render for KeymapEditor {
                     ),
             )
             )
+                    )
             .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
                 // This ensures that the menu is not dismissed in cases where scroll events
                 // with a delta of zero are emitted
@@ -4012,6 +4029,33 @@ mod tests {
             });
             assert_eq!(keystrokes, vec!["ctrl-k".to_string()]);
         });
+    }
+
+    #[gpui::test]
+    async fn a_narrow_pane_keeps_the_field_clear_and_the_columns_wide(cx: &mut TestAppContext) {
+        let keymap_content = r#"[{"bindings": {"alt-cmd-shift-c": "zed::OpenKeymap"}}]"#;
+        let (_fs, keymap_editor, mut cx) = setup_keymap_editor(cx, keymap_content).await;
+        let workspace = keymap_editor.read_with(&cx, |editor, _| editor.workspace.clone());
+        workspace
+            .update_in(&mut cx, |workspace, window, cx| {
+                let item = Box::new(keymap_editor.clone());
+                workspace.add_item_to_active_pane(item, None, true, window, cx);
+            })
+            .expect("the workspace is open");
+        cx.simulate_resize(gpui::size(px(360.), px(800.)));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let filter = cx
+            .debug_bounds("keymap-filter")
+            .expect("the field is drawn");
+        let create = cx
+            .debug_bounds("keymap-create")
+            .expect("the button is drawn");
+        assert!(filter.size.width >= px(200.), "{filter:?}");
+        assert!(!filter.intersects(&create), "{create:?} over {filter:?}");
+        let table = cx.debug_bounds("keymap-table").expect("the table is drawn");
+        assert!(table.size.width >= px(640.), "{table:?}");
     }
 
     #[gpui::test]

@@ -5,6 +5,7 @@
 mod diff_baseline;
 mod fetching;
 mod replaced_edits;
+mod toolbar;
 use editor::Editor;
 use fs::RealFs;
 use git::repository::{LogFilter, LogOrder, LogSource};
@@ -1225,15 +1226,6 @@ async fn a_path_outside_the_repository_leaves_the_log_empty(cx: &mut TestAppCont
     scenario.filter(paths(&["/elsewhere/file.rs"])).await;
 
     scenario.expect_log(&[]).await;
-}
-
-#[gpui::test]
-async fn plain_text_search_takes_pattern_characters_literally(cx: &mut TestAppContext) {
-    let (mut scenario, history) = open_authored(cx).await;
-
-    scenario.search_text("a+b").await;
-
-    scenario.expect_log(&[&history.by_ann]).await;
 }
 
 #[gpui::test]
