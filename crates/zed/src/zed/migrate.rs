@@ -183,6 +183,8 @@ impl Render for MigrationBanner {
             .child(
                 Banner::new()
                     .severity(Severity::Warning)
+                    // In a narrow pane the button goes under the text.
+                    .wrap_content(true)
                     .when_some(self.text.clone(), |banner, text| {
                         banner.child(
                             div()

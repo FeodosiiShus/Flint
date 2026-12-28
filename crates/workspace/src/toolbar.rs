@@ -202,6 +202,8 @@ impl Render for Toolbar {
             .debug_selector(|| "pane_toolbar".into())
             .group("toolbar")
             .relative()
+            // The editor below takes what is left; it must not squeeze the rows here.
+            .flex_none()
             .child(
                 canvas(
                     move |bounds, window, cx| {
