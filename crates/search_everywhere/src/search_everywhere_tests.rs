@@ -1147,6 +1147,11 @@ async fn a_narrow_window_keeps_the_tabs_and_rows_inside(cx: &mut TestAppContext)
             "{selector} {part:?} leaves {surface:?}"
         );
     }
+    let directory = bounds(cx, "search_everywhere_directory");
+    assert!(
+        directory.size.width >= gpui::px(24.) && directory.right() <= surface.right(),
+        "the folder of a long name keeps room for its ellipsis: {directory:?}"
+    );
 }
 
 #[gpui::test]

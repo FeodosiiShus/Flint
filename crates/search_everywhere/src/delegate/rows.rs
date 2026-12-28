@@ -22,6 +22,7 @@ use super::{labels, toggles};
 // Under the 599 px of the results beside a preview, where tabs and box share one row.
 const NARROW_HEADER_WIDTH: Pixels = px(560.);
 const SIDE_PANEL_FIRST_TABS: usize = 5;
+const DIRECTORY_MIN_WIDTH: Pixels = px(24.);
 
 impl SearchEverywhereDelegate {
     fn header_is_narrow(&self, window: &Window) -> bool {
@@ -322,13 +323,20 @@ impl SearchEverywhereDelegate {
                 ),
             )
             .child(
-                HighlightedLabel::new(directory, directory_positions)
-                    .single_line()
-                    .size(LabelSize::Small)
-                    .color(Color::Placeholder)
+                // Room for the ellipsis, when a long name leaves the folder nothing.
+                h_flex()
+                    .debug_selector(|| "search_everywhere_directory".into())
                     .flex_1()
-                    .truncate_start()
-                    .highlight_style(highlight_style),
+                    .min_w(DIRECTORY_MIN_WIDTH)
+                    .child(
+                        HighlightedLabel::new(directory, directory_positions)
+                            .single_line()
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder)
+                            .flex_1()
+                            .truncate_start()
+                            .highlight_style(highlight_style),
+                    ),
             )
     }
 
