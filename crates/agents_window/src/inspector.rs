@@ -66,6 +66,9 @@ pub(crate) const INSPECTOR_MIN_WIDTH: f32 = 360.;
 const INSPECTOR_WIDTH_FRACTION: f32 = 0.44;
 const TREE_WIDTH: f32 = 200.;
 const TREE_MAX_FRACTION: f32 = 0.5;
+/// The tree gives way down to this width, so that a file beside it keeps room to be read.
+const TREE_MIN_WIDTH: f32 = 100.;
+const CONTENT_MIN_WIDTH: f32 = 240.;
 /// In a panel at least this wide the tree always shows.
 const TREE_VISIBLE_MIN_WIDTH: f32 = 560.;
 /// Files larger than this are not shown; they are rarely source code.
@@ -1549,7 +1552,9 @@ impl Render for Inspector {
             None => self.render_changes(cx),
         };
         let tab_strip = self.render_tab_strip(window, cx);
-        let tree_width = px(TREE_WIDTH).min(width * TREE_MAX_FRACTION);
+        let tree_width = px(TREE_WIDTH)
+            .min(width * TREE_MAX_FRACTION)
+            .min((width - px(CONTENT_MIN_WIDTH)).max(px(TREE_MIN_WIDTH)));
         let tree = show_tree.then(|| self.render_tree(tree_width, window, cx));
         let panel = v_flex()
             .size_full()
