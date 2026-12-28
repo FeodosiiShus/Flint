@@ -61,6 +61,10 @@ impl OpenConflictsDialog {
         self.dispatch(menu::Cancel);
     }
 
+    pub(crate) fn press_red_button(&mut self) {
+        self.update_in(|dialog, window, cx| dialog.answer_confirmation(true, window, cx));
+    }
+
     pub(crate) fn confirm(&mut self) {
         self.dispatch(menu::Confirm);
     }

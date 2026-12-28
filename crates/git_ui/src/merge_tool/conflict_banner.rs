@@ -300,20 +300,25 @@ impl Render for ConflictBanner {
             .iter()
             .map(|link| self.render_link(*link, cx))
             .collect::<Vec<_>>();
-        h_flex()
+        // A column, so that the banner takes the whole width and its links stay on it.
+        v_flex()
             .w_full()
             .flex_none()
             .px(px(8.))
             .pb(px(4.))
             .child(
-                Banner::new()
-                    .severity(kind.severity())
-                    .child(Label::new(kind.text()).truncate())
-                    .action_slot(
-                        h_flex()
-                            .flex_none()
-                            .gap(px(NOTIFICATION_LINK_GAP))
-                            .children(links),
+                div()
+                    .debug_selector(|| "merge-conflict-banner".into())
+                    .child(
+                        Banner::new()
+                            .severity(kind.severity())
+                            .child(Label::new(kind.text()).truncate())
+                            .action_slot(
+                                h_flex()
+                                    .flex_none()
+                                    .gap(px(NOTIFICATION_LINK_GAP))
+                                    .children(links),
+                            ),
                     ),
             )
             .into_any_element()

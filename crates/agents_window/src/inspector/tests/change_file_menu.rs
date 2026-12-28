@@ -129,3 +129,24 @@ async fn the_name_of_a_change_shows_no_tooltip_over_its_menu(cx: &mut TestAppCon
     assert_bounds(cx, "MENU_ITEM-Copy Path");
     assert!(cx.debug_bounds("open-file-tooltip").is_none());
 }
+
+#[gpui::test]
+async fn the_tree_gives_way_to_a_file_in_a_narrow_panel(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.placed_width = Some(px(342.));
+        inspector.request_tree(cx);
+        inspector.open_file(path("README.md"), window, cx);
+    });
+    cx.run_until_parked();
+    draw(cx);
+    let tree = assert_bounds(cx, "inspector-tree");
+    let file = assert_bounds(cx, "inspector-file-header");
+    assert!(
+        file.size.width >= px(240.),
+        "the file is squeezed: {file:?}"
+    );
+    assert!(tree.size.width >= px(90.), "the tree is gone: {tree:?}");
+}

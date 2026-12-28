@@ -1068,6 +1068,8 @@ impl Render for ProjectSearchView {
                     v_flex()
                         .id("project-search-landing-page")
                         .flex_none()
+                        .max_w_full()
+                        .px(px(8.))
                         .items_center()
                         .overflow_y_scroll()
                         .child(heading)

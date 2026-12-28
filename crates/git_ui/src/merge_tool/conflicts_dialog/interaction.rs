@@ -306,7 +306,8 @@ impl ConflictsDialog {
             .as_ref()
             .is_some_and(|overlay| overlay.is_confirmation())
         {
-            self.answer_confirmation(true, window, cx);
+            // Every question of this dialog throws work away, so Enter says no.
+            self.answer_confirmation(false, window, cx);
             return;
         }
         if self.input_blocked() {
