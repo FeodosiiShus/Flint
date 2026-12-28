@@ -32,9 +32,11 @@ pub(crate) fn render_confirmation(
         .title(text.title.clone())
         .child(text.message.clone())
         .footer(
-            ModalFooter::new()
-                .end_button(no_button)
-                .end_button(yes_button),
+            ModalFooter::new().end_button(no_button).end_button(
+                div()
+                    .debug_selector(|| "merge-confirmation-yes".into())
+                    .child(yes_button),
+            ),
         );
     if let Some(icon) = text.icon {
         modal = modal.icon(confirmation_icon(icon));

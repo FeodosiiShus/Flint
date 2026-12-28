@@ -162,16 +162,14 @@ fn dispatch(harness: &Harness, action: impl Action, cx: &mut TestAppContext) {
 }
 
 fn press_red_button(harness: &Harness, cx: &mut TestAppContext) {
-    harness
-        .window
-        .update(cx, |_, window, cx| {
-            harness.content.update(cx, |merge_window, cx| {
-                merge_window.accept_confirmation(window, cx);
-            })
-        })
-        .expect("the merge window is open")
-        .expect("the merge window shows its content");
-    cx.run_until_parked();
+    let mut window_cx = VisualTestContext::from_window(harness.window.into(), cx);
+    window_cx.update(|window, cx| window.simulate_next_frame(cx));
+    window_cx.run_until_parked();
+    let button = window_cx
+        .debug_bounds("merge-confirmation-yes")
+        .expect("the red button is drawn");
+    window_cx.simulate_click(button.center(), gpui::Modifiers::none());
+    window_cx.run_until_parked();
 }
 
 fn remove_window_without_asking(harness: &Harness, cx: &mut TestAppContext) {
