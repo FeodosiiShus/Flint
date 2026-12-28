@@ -2455,8 +2455,9 @@ impl GitGraph {
             .on_action(cx.listener(Self::confirm_search))
             .child(
                 div()
+                    .debug_selector(|| "git-graph-search-field".into())
                     .w(px(320.))
-                    .flex_none()
+                    .min_w_0()
                     .child(self.search_state.input.clone()),
             )
             .child(
@@ -7648,7 +7649,7 @@ mod tests {
         };
         draw(cx);
 
-        for width in [640., 920., 1600.] {
+        for width in [290., 640., 920., 1600.] {
             host.update(cx, |host, cx| {
                 host.width = px(width);
                 cx.notify();
@@ -7669,6 +7670,14 @@ mod tests {
                 assert!(
                     (heading.left() - cell.left()).abs() <= px(0.1),
                     "{cell_selector} at {width}: heading {heading:?}, cell {cell:?}"
+                );
+            }
+
+            for selector in ["git-graph-search-field", "git-graph-subject-0"] {
+                let bounds = cx.debug_bounds(selector).expect("it is painted");
+                assert!(
+                    bounds.right() <= px(width) && bounds.size.width >= px(90.),
+                    "{selector} at {width}: {bounds:?}"
                 );
             }
 
