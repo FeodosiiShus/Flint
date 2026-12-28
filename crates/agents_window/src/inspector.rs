@@ -117,10 +117,22 @@ enum FileTabPlace {
     Row(u32),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 enum FileTabBase {
     Text,
-    Committed(Option<Arc<str>>),
+    Committed(Arc<FileDiff>),
+}
+
+impl PartialEq for FileTabBase {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Text, Self::Text) => true,
+            (Self::Committed(one), Self::Committed(other)) => {
+                Arc::ptr_eq(one, other) || one.old_text == other.old_text
+            }
+            (Self::Text, Self::Committed(_)) | (Self::Committed(_), Self::Text) => false,
+        }
+    }
 }
 
 struct FileTab {

@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
 };
 
+use anyhow::Result;
 use collections::{HashMap, HashSet};
 use editor::{
     Addon, Bias, BufferOffset, Editor, EditorEvent, EditorSettings, HiddenDiffHunkRenderer,
@@ -15,8 +16,8 @@ use editor::{
 use fs::Fs;
 use git::status::{FileStatus, StatusCode, TrackedStatus};
 use gpui::{
-    App, AppContext as _, Context, Entity, EntityId, EventEmitter, Focusable as _, Subscription,
-    Task, WeakEntity, Window,
+    App, AppContext as _, AsyncWindowContext, Context, Entity, EntityId, EventEmitter,
+    Focusable as _, Subscription, Task, WeakEntity, Window,
 };
 use language::{
     Buffer, BufferId, Capability, LanguageRegistry, Point, language_settings::SoftWrap,
@@ -29,7 +30,7 @@ use util::rel_path::RelPath;
 use super::{
     ChangedFile, Inspector, InspectorEvent,
     file_actions::{PathMenuAction, PathMenuActions, extend_path_menu, reveal_in_file_manager},
-    text_diff::{TextDiff, note_buffer, relative_path},
+    text_diff::{NormalizedText, TextDiff, note_buffer, relative_path},
 };
 use crate::{
     open_in_editor,
@@ -102,9 +103,17 @@ struct DesiredFile {
 
 struct TextUpdate {
     desired: DesiredFile,
-    text_diff: TextDiff,
+    shown: Option<TextDiff>,
     remove_old_excerpt: Option<PathKey>,
     old_buffer_id: Option<BufferId>,
+}
+
+struct NewText(Arc<FileDiff>);
+
+impl AsRef<str> for NewText {
+    fn as_ref(&self) -> &str {
+        &self.0.new_text
+    }
 }
 
 enum Step {
@@ -371,32 +380,11 @@ impl ChangesView {
                         smol::future::yield_now().await;
                     }
                     Step::Text(update) => {
-                        let base_text = update
-                            .desired
-                            .diff
-                            .old_text
-                            .as_deref()
-                            .map(Arc::<str>::from);
-                        let Some(set_text) = cx
-                            .update(|_, cx| {
-                                update
-                                    .text_diff
-                                    .set_text(update.desired.diff.new_text.clone(), cx)
-                            })
-                            .ok()
-                        else {
+                        let Ok(text_diff) = Self::compare(&this, &update, cx).await else {
                             break;
                         };
-                        set_text.await;
-                        let Some(set_base_text) = cx
-                            .update(|_, cx| update.text_diff.set_base_text(base_text, cx))
-                            .ok()
-                        else {
-                            break;
-                        };
-                        set_base_text.await;
                         this.update_in(cx, |this, window, cx| {
-                            this.finish_update(update, window, cx);
+                            this.finish_update(update, text_diff, window, cx);
                         })
                         .ok();
                         smol::future::yield_now().await;
@@ -408,6 +396,46 @@ impl ChangesView {
             })
             .ok();
         }));
+    }
+
+    async fn compare(
+        this: &WeakEntity<Self>,
+        update: &TextUpdate,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<TextDiff> {
+        let diff = update.desired.diff.clone();
+        let text_diff = match update.shown.clone() {
+            Some(text_diff) => {
+                cx.update(|_, cx| text_diff.set_text(NewText(diff.clone()), cx))?
+                    .await;
+                text_diff
+            }
+            None => {
+                let text = cx
+                    .background_spawn({
+                        let diff = diff.clone();
+                        async move { NormalizedText::new(diff.new_text.clone()) }
+                    })
+                    .await;
+                this.update(cx, |this, cx| {
+                    let (text_diff, colors) = TextDiff::new(
+                        &update.desired.path,
+                        &this.directory,
+                        text,
+                        this.language_registry.clone(),
+                        cx,
+                    );
+                    colors.detach();
+                    text_diff
+                })?
+            }
+        };
+        let base_text = cx
+            .background_spawn(async move { diff.old_text.as_deref().map(Arc::<str>::from) })
+            .await;
+        cx.update(|_, cx| text_diff.set_base_text(base_text, cx))?
+            .await;
+        Ok(text_diff)
     }
 
     fn pending_desired(&self) -> Option<DesiredFile> {
@@ -451,37 +479,28 @@ impl ChangesView {
             Some(EntryContent::Note(note)) => Some(note.buffer.read(cx).remote_id()),
             Some(EntryContent::Text(_)) | None => None,
         });
-        let existing_text = index.and_then(|index| match self.files[index].content.as_ref() {
-            Some(EntryContent::Text(text)) => Some(TextDiff {
-                buffer: text.buffer.clone(),
-                diff: text.diff.clone(),
-            }),
+        let shown = index.and_then(|index| match self.files[index].content.as_ref() {
+            Some(EntryContent::Text(text)) => Some(text.clone()),
             Some(EntryContent::Note(_)) | None => None,
         });
-        let (text_diff, remove_old_excerpt) = match existing_text {
-            Some(text_diff) => (text_diff, None),
-            None => {
-                let (text_diff, colors) = TextDiff::new(
-                    &desired.path,
-                    &self.directory,
-                    desired.diff.new_text.clone(),
-                    self.language_registry.clone(),
-                    cx,
-                );
-                colors.detach();
-                let remove_old_excerpt = index.map(|index| self.files[index].key.clone());
-                (text_diff, remove_old_excerpt)
-            }
-        };
+        let remove_old_excerpt = index
+            .filter(|_| shown.is_none())
+            .map(|index| self.files[index].key.clone());
         Step::Text(TextUpdate {
             desired,
-            text_diff,
+            shown,
             remove_old_excerpt,
             old_buffer_id: existing_note,
         })
     }
 
-    fn finish_update(&mut self, update: TextUpdate, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_update(
+        &mut self,
+        update: TextUpdate,
+        text_diff: TextDiff,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let shows_text = self
             .wanted
             .iter()
@@ -490,16 +509,16 @@ impl ChangesView {
             return;
         }
         let editor = self.editor.clone();
-        let buffer_id = update.text_diff.buffer.read(cx).remote_id();
+        let buffer_id = text_diff.buffer.read(cx).remote_id();
         let was_folded = update
             .old_buffer_id
             .or(Some(buffer_id))
             .is_some_and(|id| is_folded(&editor, id, cx));
-        let ranges = update.text_diff.hunk_ranges(cx);
+        let ranges = text_diff.hunk_ranges(cx);
         let context = excerpt_context_lines(cx);
         let key = update.desired.key.clone();
-        let buffer = update.text_diff.buffer.clone();
-        let diff = update.text_diff.diff.clone();
+        let buffer = text_diff.buffer.clone();
+        let diff = text_diff.diff.clone();
         let remove_old = update.remove_old_excerpt.clone();
         editor.update(cx, |editor, cx| {
             if let Some(old_key) = remove_old {
@@ -525,7 +544,7 @@ impl ChangesView {
             self.files[index].key = update.desired.key.clone();
             self.files[index].diff = update.desired.diff.clone();
             self.files[index].kind = kind;
-            self.files[index].content = Some(EntryContent::Text(update.text_diff));
+            self.files[index].content = Some(EntryContent::Text(text_diff));
         } else {
             self.files.push(FileEntry {
                 path: update.desired.path.clone(),
@@ -533,7 +552,7 @@ impl ChangesView {
                 key: update.desired.key.clone(),
                 diff: update.desired.diff.clone(),
                 kind,
-                content: Some(EntryContent::Text(update.text_diff)),
+                content: Some(EntryContent::Text(text_diff)),
             });
         }
         self.files.sort_by(|left, right| left.key.cmp(&right.key));
