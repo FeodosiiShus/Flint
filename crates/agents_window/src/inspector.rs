@@ -45,6 +45,7 @@ use crate::{
     },
 };
 
+mod change_refresh;
 mod changes;
 mod disk_sync;
 mod disk_watch;
@@ -229,6 +230,10 @@ pub struct Inspector {
     fs: Arc<dyn Fs>,
     language_registry: Option<Arc<LanguageRegistry>>,
     changes: Vec<ChangedFile>,
+    changes_revision: u64,
+    tree_status: HashMap<PathBuf, bool>,
+    #[cfg(test)]
+    changes_reads: usize,
     collapsed_changes: HashSet<PathBuf>,
     tabs: Vec<FileTab>,
     /// The file tab shown; `None` shows the changes.
@@ -318,12 +323,17 @@ impl Inspector {
                 }
             }),
         ];
+        let changes_revision = thread.read(cx).changes_revision();
         let mut this = Self {
             directory: directory.clone(),
             thread,
             fs,
             language_registry,
             changes: Vec::new(),
+            changes_revision,
+            tree_status: HashMap::default(),
+            #[cfg(test)]
+            changes_reads: 0,
             collapsed_changes: HashSet::default(),
             tabs: Vec::new(),
             active_file: None,
@@ -369,55 +379,6 @@ impl Inspector {
         this.check_deleted_files(cx);
         this.load_directory(directory, cx);
         this
-    }
-
-    /// Brings what is kept for each changed file in line with the files.
-    fn sync_changes(&mut self) {
-        let paths = self
-            .changes
-            .iter()
-            .map(|change| change.diff.path.clone())
-            .collect::<HashSet<_>>();
-        self.diff_scrolls.retain(|path, _| paths.contains(path));
-        self.prepared_diffs.retain(|path, _| paths.contains(path));
-        for path in paths {
-            self.diff_scrolls.entry(path).or_default();
-        }
-        self.sync_changes_list();
-        self.tree_rows = None;
-    }
-
-    /// Leaves the files that stay as they were measured, so that the one being read stays in its
-    /// place.
-    fn sync_changes_list(&mut self) {
-        let listed = self
-            .changes
-            .iter()
-            .map(|change| (change.diff.path.clone(), change.lines.clone()))
-            .collect::<Vec<_>>();
-        let previous = std::mem::replace(&mut self.listed_changes, listed);
-        let paths_of = |changes: &[(PathBuf, Arc<[DiffLine]>)]| {
-            changes
-                .iter()
-                .map(|(path, _)| path.clone())
-                .collect::<Vec<_>>()
-        };
-        let previous_paths = paths_of(&previous);
-        let paths = paths_of(&self.listed_changes);
-        splice_changed_items(&self.changes_list, &previous_paths, &paths);
-
-        let previous_first = previous_paths.first();
-        let previous_lines = previous.into_iter().collect::<HashMap<_, _>>();
-        for (index, (path, lines)) in self.listed_changes.iter().enumerate() {
-            let has_same_lines = previous_lines
-                .get(path)
-                .is_some_and(|previous| Arc::ptr_eq(previous, lines));
-            // Only the first file has a gap above it.
-            let has_same_gap = (index == 0) == (previous_first == Some(path));
-            if !has_same_lines || !has_same_gap {
-                self.changes_list.remeasure_items(index..index + 1);
-            }
-        }
     }
 
     pub(crate) fn request_tree(&mut self, cx: &mut Context<Self>) {
@@ -497,18 +458,25 @@ impl Inspector {
             .map(|change| change.diff.path.clone())
             .collect::<Vec<_>>();
         if without_text.is_empty() {
+            let tree_changed = !self.deleted_files.is_empty() || !self.unchecked_files.is_empty();
             self.deleted_files.clear();
             self.unchecked_files.clear();
             self.checked_files.clear();
             self.deleted_files_check = Task::ready(());
+            if tree_changed {
+                self.tree_rows = None;
+            }
             return;
         }
-        self.unchecked_files = without_text
+        let unchecked_files = without_text
             .iter()
             .filter(|path| !self.checked_files.contains(*path))
             .cloned()
             .collect();
-        self.tree_rows = None;
+        if self.unchecked_files != unchecked_files {
+            self.unchecked_files = unchecked_files;
+            self.tree_rows = None;
+        }
         let fs = self.fs.clone();
         self.deleted_files_check = cx.spawn(async move |this, cx| {
             let mut deleted_files = HashSet::default();
@@ -627,95 +595,8 @@ impl Inspector {
         .detach_and_log_err(cx);
     }
 
-    /// A file whose lines are still the ones counted before keeps its counts.
-    fn read_changes(&self, cx: &App) -> Vec<ChangedFile> {
-        let thread = self.thread.read(cx);
-        thread
-            .changed_diffs()
-            .iter()
-            .zip(thread.changed_file_writes())
-            .map(|(computed, writes)| {
-                let diff = computed.file.clone();
-                let (added, removed) = self
-                    .changes
-                    .iter()
-                    .find(|previous| Arc::ptr_eq(&previous.lines, &computed.lines))
-                    .map(|previous| (previous.added, previous.removed))
-                    .unwrap_or((computed.added, computed.removed));
-                ChangedFile {
-                    diff,
-                    renamed_from: computed.renamed_from.clone(),
-                    lines: computed.lines.clone(),
-                    place: computed.place,
-                    added,
-                    removed,
-                    writes,
-                    state: computed.state,
-                }
-            })
-            .collect()
-    }
-
     fn total_line_counts(&self) -> Option<(usize, usize)> {
         total_line_counts(&self.changes)
-    }
-
-    fn refresh_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let changes = self.read_changes(cx);
-        let unchanged = changes.len() == self.changes.len()
-            && changes.iter().zip(&self.changes).all(|(change, previous)| {
-                Arc::ptr_eq(&change.diff, &previous.diff)
-                    && Arc::ptr_eq(&change.lines, &previous.lines)
-                    && change.writes == previous.writes
-            });
-        if unchanged {
-            return;
-        }
-        let mut written_files = Vec::new();
-        let mut edited_files = Vec::new();
-        for change in &changes {
-            let previous = self
-                .changes
-                .iter()
-                .find(|previous| previous.diff.path == change.diff.path);
-            match previous {
-                Some(previous) if previous.writes == change.writes => {
-                    if !Arc::ptr_eq(&previous.diff, &change.diff)
-                        && previous.diff.new_text != change.diff.new_text
-                    {
-                        edited_files.push(change.diff.path.clone());
-                    }
-                }
-                Some(_) | None => {
-                    written_files.push(change.diff.path.clone());
-                    edited_files.push(change.diff.path.clone());
-                }
-            }
-        }
-        let has_other_files = !written_files.is_empty() || changes.len() < self.changes.len();
-        self.changes = changes;
-        self.sync_changes();
-        self.check_deleted_files(cx);
-
-        let written_parents = written_files
-            .iter()
-            .filter_map(|path| {
-                path.ancestors()
-                    .skip(1)
-                    .find(|ancestor| self.listings.contains_key(*ancestor))
-            })
-            .map(Path::to_path_buf)
-            .collect::<HashSet<_>>();
-        for parent in written_parents {
-            self.load_directory(parent, cx);
-        }
-        for path in edited_files {
-            self.read_file_again(&path, window, cx);
-        }
-        if has_other_files {
-            self.rerun_filter(cx);
-        }
-        cx.notify();
     }
 
     fn set_content(&mut self, path: &Path, content: FileContent, cx: &mut Context<Self>) {

@@ -4,6 +4,7 @@
 )]
 use std::cell::Cell;
 
+use super::change_refresh::editing_agent;
 use super::*;
 use crate::{
     acp::{
@@ -18,7 +19,7 @@ use gpui::{TestAppContext, VisualTestContext, px};
 use serde_json::{Value, json};
 use workspace::AppState;
 
-const ROOT: &str = "/code/app";
+pub(super) const ROOT: &str = "/code/app";
 
 fn root() -> PathBuf {
     PathBuf::from(ROOT)
@@ -39,39 +40,6 @@ fn init(cx: &mut TestAppContext) {
         AppState::test(cx);
         editor::init(cx);
     });
-}
-
-/// An agent that edits `src/main.rs` and creates `notes.md` on every prompt.
-fn editing_agent() -> Arc<FakeLauncher> {
-    Arc::new(FakeLauncher::new(
-        |message: &Value, agent: &FakeAgentHandle| {
-            let id = &message["id"];
-            match method(message) {
-                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
-                Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
-                Some("session/prompt") => {
-                    agent.update(
-                        "session-1",
-                        json!({"sessionUpdate": "tool_call", "toolCallId": "edit-1",
-                            "title": "Edit main.rs", "kind": "edit", "status": "in_progress"}),
-                    );
-                    agent.update(
-                        "session-1",
-                        json!({"sessionUpdate": "tool_call_update", "toolCallId": "edit-1",
-                        "status": "completed", "content": [
-                            {"type": "diff", "path": format!("{ROOT}/src/main.rs"),
-                                "oldText": "fn main() {}\n",
-                                "newText": "fn main() {\n    run();\n}\n"},
-                            {"type": "diff", "path": format!("{ROOT}/notes.md"),
-                                "oldText": null, "newText": "# Notes\n"},
-                        ]}),
-                    );
-                    agent.respond(id, json!({"stopReason": "end_turn"}));
-                }
-                _ => {}
-            }
-        },
-    ))
 }
 
 fn start_thread(cx: &mut TestAppContext) -> Entity<AgentThread> {
@@ -456,19 +424,43 @@ async fn changes_mark_files_and_refresh_what_is_shown(cx: &mut TestAppContext) {
             Some("fn main() {\n    run();\n}\n")
         );
     });
+    inspector.update(cx, |inspector, _| {
+        let rows = inspector.tree_rows();
+        inspector.changes = vec![
+            changed_file("src/main.rs", Some("fn main() {}\n"), "x\n"),
+            changed_file("notes.md", None, "# Notes\n"),
+        ];
+        inspector.sync_changes();
+        assert!(Rc::ptr_eq(
+            &rows,
+            inspector.tree_rows.as_ref().expect("cached tree")
+        ));
+        inspector.changes = vec![
+            changed_file("src/main.rs", None, "x\n"),
+            changed_file("notes.md", None, "# Notes\n"),
+        ];
+        inspector.sync_changes();
+        assert!(
+            inspector.tree_rows.is_none(),
+            "same-path status change invalidates the tree"
+        );
+    });
 }
 
 #[gpui::test]
 async fn thread_updates_do_not_diff_unchanged_files_again(cx: &mut TestAppContext) {
     init(cx);
     let fs = project_fs(cx).await;
-    let thread = start_thread(cx);
+    let launcher = editing_agent();
+    let thread = start_thread_with(launcher.clone(), cx);
     let (inspector, cx) = cx.add_window_view({
         let thread = thread.clone();
         |window, cx| Inspector::new(root(), thread, fs, None, window, cx)
     });
     thread.update(cx, |thread, cx| thread.send("edit".to_string(), cx));
     cx.run_until_parked();
+    let revision = thread.read_with(cx, |thread, _| thread.changes_revision());
+    let reads = inspector.read_with(cx, |inspector, _| inspector.changes_reads);
 
     // Counts no diff could produce show whether a later update diffed the files again.
     inspector.update(cx, |inspector, _| {
@@ -479,9 +471,19 @@ async fn thread_updates_do_not_diff_unchanged_files_again(cx: &mut TestAppContex
         }
     });
     thread.update(cx, |_, cx| cx.notify());
+    launcher.agent().update(
+        "session-1",
+        json!({"sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": "streamed"}}),
+    );
     cx.run_until_parked();
+    assert_eq!(
+        thread.read_with(cx, |thread, _| thread.changes_revision()),
+        revision
+    );
 
     inspector.read_with(cx, |inspector, _| {
+        assert_eq!(inspector.changes_reads, reads);
         let counts = inspector
             .changes
             .iter()

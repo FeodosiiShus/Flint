@@ -1,4 +1,5 @@
 #![forbid(clippy::excessive_nesting, clippy::mod_module_files)]
+mod marks;
 pub mod project_panel_settings;
 mod prompts;
 mod restore;
@@ -232,7 +233,7 @@ pub struct ProjectPanel {
     rendered_entries_len: usize,
     folded_directory_drag_target: Option<FoldedDirectoryDragTarget>,
     drag_target_entry: Option<DragTarget>,
-    marked_entries: Vec<SelectedEntry>,
+    marked_entries: marks::Marks,
     selection: Option<SelectedEntry>,
     context_menu: Option<DeployedContextMenu>,
     filename_editor: Entity<Editor>,
@@ -662,7 +663,7 @@ pub fn init(cx: &mut App) {
                 panel.update(cx, |panel, cx| {
                     if let Some(first_marked) = panel.marked_entries.first() {
                         let first_marked = *first_marked;
-                        panel.marked_entries.clear();
+                        panel.clear_marks();
                         panel.selection = Some(first_marked);
                     }
                     panel.rename(action, window, cx);
@@ -1020,7 +1021,7 @@ impl ProjectPanel {
                             })
                             .unwrap_or(false);
                         if !is_active_item_file_diff_view {
-                            this.marked_entries.clear();
+                            this.clear_marks();
                         }
                     }
                     project::Event::RevealInProjectPanel(entry_id) => {
@@ -1245,8 +1246,8 @@ impl ProjectPanel {
                                 // Always select and mark the entry, regardless of whether it is opened or not.
                                 project_panel.update(cx, |project_panel, _| {
                                     let entry = SelectedEntry { worktree_id, entry_id };
-                                    project_panel.marked_entries.clear();
-                                    project_panel.marked_entries.push(entry);
+                                    project_panel.clear_marks();
+                                    project_panel.insert_mark(entry);
                                     project_panel.selection = Some(entry);
                                 });
                                 if !focus_opened_item {
@@ -2201,7 +2202,7 @@ impl ProjectPanel {
             };
             self.selection = Some(selection);
             if window.modifiers().shift {
-                self.marked_entries.push(selection);
+                self.push_mark(selection);
             }
             self.autoscroll(cx);
             cx.notify();
@@ -2489,7 +2490,7 @@ impl ProjectPanel {
                 Err(e) => {
                     project_panel
                         .update_in(cx, |project_panel, window, cx| {
-                            project_panel.marked_entries.clear();
+                            project_panel.clear_marks();
                             project_panel.update_visible_entries(None, false, false, window, cx);
                         })
                         .ok();
@@ -2512,7 +2513,7 @@ impl ProjectPanel {
                         {
                             selection.worktree_id = worktree_id;
                             selection.entry_id = new_entry.id;
-                            project_panel.marked_entries.clear();
+                            project_panel.clear_marks();
                             project_panel.expand_to_selection(cx);
                         }
                         project_panel.update_visible_entries(None, false, false, window, cx);
@@ -2528,7 +2529,7 @@ impl ProjectPanel {
                 Ok(CreatedEntry::Excluded { abs_path }) => {
                     if let Some(open_task) = project_panel
                         .update_in(cx, |project_panel, window, cx| {
-                            project_panel.marked_entries.clear();
+                            project_panel.clear_marks();
                             project_panel.update_visible_entries(None, false, false, window, cx);
 
                             if is_dir {
@@ -2637,7 +2638,7 @@ impl ProjectPanel {
             self.clear_drag_state(cx);
             return;
         }
-        self.marked_entries.clear();
+        self.clear_marks();
         cx.notify();
         self.discard_edit_state(window, cx);
         window.focus(&self.focus_handle, cx);
@@ -2744,7 +2745,7 @@ impl ProjectPanel {
             return;
         };
 
-        self.marked_entries.clear();
+        self.clear_marks();
         self.state.edit_state = Some(EditState {
             worktree_id,
             entry_id: directory_id,
@@ -3438,9 +3439,8 @@ impl ProjectPanel {
                 };
                 self.selection = Some(selection);
                 if window.modifiers().shift {
-                    self.marked_entries.push(selection);
+                    self.push_mark(selection);
                 }
-
                 self.autoscroll(cx);
                 cx.notify();
             }
@@ -3689,7 +3689,7 @@ impl ProjectPanel {
             };
             self.selection = Some(selection);
             if window.modifiers().shift {
-                self.marked_entries.push(selection);
+                self.push_mark(selection);
             }
             self.autoscroll(cx);
             cx.notify();
@@ -4129,26 +4129,6 @@ impl ProjectPanel {
         }
     }
 
-    fn file_abs_paths_to_diff(&self, cx: &Context<Self>) -> Option<(PathBuf, PathBuf)> {
-        let mut selections_abs_path = self
-            .marked_entries
-            .iter()
-            .filter_map(|entry| {
-                let project = self.project.read(cx);
-                let worktree = project.worktree_for_id(entry.worktree_id, cx)?;
-                let entry = worktree.read(cx).entry_for_id(entry.entry_id)?;
-                if !entry.is_file() {
-                    return None;
-                }
-                Some(worktree.read(cx).absolutize(&entry.path))
-            })
-            .rev();
-
-        let last_path = selections_abs_path.next()?;
-        let previous_to_last = selections_abs_path.next()?;
-        Some((previous_to_last, last_path))
-    }
-
     fn compare_marked_files(
         &mut self,
         _: &CompareMarkedFiles,
@@ -4391,37 +4371,6 @@ impl ProjectPanel {
         }
 
         sanitized_entries
-    }
-
-    fn effective_entries(&self) -> BTreeSet<SelectedEntry> {
-        if let Some(selection) = self.selection {
-            let selection = SelectedEntry {
-                entry_id: self.resolve_entry(selection.entry_id),
-                worktree_id: selection.worktree_id,
-            };
-
-            // Default to using just the selected item when nothing is marked.
-            if self.marked_entries.is_empty() {
-                return BTreeSet::from([selection]);
-            }
-
-            // Allow operating on the selected item even when something else is marked,
-            // making it easier to perform one-off actions without clearing a mark.
-            if self.marked_entries.len() == 1 && !self.marked_entries.contains(&selection) {
-                return BTreeSet::from([selection]);
-            }
-        }
-
-        // Return only marked entries since we've already handled special cases where
-        // only selection should take precedence. At this point, marked entries may or
-        // may not include the current selection, which is intentional.
-        self.marked_entries
-            .iter()
-            .map(|entry| SelectedEntry {
-                entry_id: self.resolve_entry(entry.entry_id),
-                worktree_id: entry.worktree_id,
-            })
-            .collect::<BTreeSet<_>>()
     }
 
     /// Finds the currently selected subentry for a given leaf entry id. If a given entry
@@ -5179,7 +5128,7 @@ impl ProjectPanel {
                         for &entry_id in &opened_entries {
                             this.expand_entry(worktree_id, entry_id, cx);
                         }
-                        this.marked_entries.clear();
+                        this.clear_marks();
                         this.update_visible_entries(new_selection, false, false, window, cx);
                     }
 
@@ -5539,7 +5488,7 @@ impl ProjectPanel {
                     if update_marks && !folded_selection_entries.is_empty() {
                         project_panel
                             .update(cx, |project_panel, cx| {
-                                project_panel.marked_entries.retain(|entry| {
+                                project_panel.retain_marks(|entry| {
                                     !folded_selection_entries.contains(entry)
                                         || *entry == active_selection
                                 });
@@ -5572,28 +5521,6 @@ impl ProjectPanel {
                 .map(|&ix| (worktree_ix, ix, total_ix + ix));
         }
         None
-    }
-
-    fn marked_neighbours(&self, entry_id: ProjectEntryId, worktree_id: WorktreeId) -> (bool, bool) {
-        let Some((worktree_ix, entry_ix, _)) = self.index_for_entry(entry_id, worktree_id) else {
-            return (false, false);
-        };
-        let Some(visible) = self.state.visible_entries.get(worktree_ix) else {
-            return (false, false);
-        };
-        let is_marked_at = |ix: Option<usize>| {
-            ix.and_then(|ix| visible.entries.get(ix))
-                .is_some_and(|entry| {
-                    self.marked_entries.contains(&SelectedEntry {
-                        worktree_id,
-                        entry_id: entry.id,
-                    })
-                })
-        };
-        (
-            is_marked_at(entry_ix.checked_sub(1)),
-            is_marked_at(entry_ix.checked_add(1)),
-        )
     }
 
     fn entry_at_index(&self, index: usize) -> Option<(WorktreeId, GitEntryRef<'_>)> {
@@ -5683,9 +5610,10 @@ impl ProjectPanel {
                 let snapshot = worktree.read(cx).snapshot();
                 let root_name = snapshot.root_name();
 
-                let entry_range = range.start.saturating_sub(ix)..end_ix - ix;
-                let entries = &visible.index.by_path;
-                for entry in visible.entries[entry_range].iter() {
+                let shown_entries = &visible.entries[range.start.saturating_sub(ix)..end_ix - ix];
+                #[cfg(test)]
+                marks::record_details_built(shown_entries.len());
+                for entry in shown_entries {
                     let status = git_status_setting
                         .then_some(entry.git_summary)
                         .unwrap_or_default();
@@ -5694,7 +5622,7 @@ impl ProjectPanel {
                         entry,
                         visible.worktree_id,
                         root_name,
-                        entries,
+                        &visible.index.by_path,
                         status,
                         None,
                         window,
@@ -6170,7 +6098,7 @@ impl ProjectPanel {
             entry_id,
         };
 
-        let is_marked = self.marked_entries.contains(&selection);
+        let is_marked = self.has_mark(&selection);
         let is_active = self
             .selection
             .is_some_and(|selection| selection.entry_id == entry_id);
@@ -6375,7 +6303,7 @@ impl ProjectPanel {
                                 return;
                             }
 
-                            this.marked_entries.clear();
+                            this.clear_marks();
 
                             let Some((entry_id, highlight_entry_id)) = maybe!({
                                 let target_worktree = this
@@ -6437,8 +6365,8 @@ impl ProjectPanel {
                             let drag_state = event.drag(cx);
 
                             if drag_state.items().count() == 1 {
-                                this.marked_entries.clear();
-                                this.marked_entries.push(drag_state.active_selection);
+                                this.clear_marks();
+                                this.push_mark(drag_state.active_selection);
                             }
 
                             let Some((entry_id, highlight_entry_id)) = maybe!({
@@ -6570,58 +6498,29 @@ impl ProjectPanel {
                     if let Some(selection) =
                         project_panel.selection.filter(|_| event.modifiers().shift)
                     {
-                        let current_selection = project_panel.index_for_selection(selection);
                         let clicked_entry = SelectedEntry {
                             entry_id,
                             worktree_id,
                         };
-                        let target_selection = project_panel.index_for_selection(clicked_entry);
-                        if let Some(((_, _, source_index), (_, _, target_index))) =
-                            current_selection.zip(target_selection)
+                        if let Some(((_, _, source_index), (_, _, target_index))) = project_panel
+                            .index_for_selection(selection)
+                            .zip(project_panel.index_for_selection(clicked_entry))
                         {
                             let range_start = source_index.min(target_index);
                             let range_end = source_index.max(target_index) + 1;
-                            let mut new_selections = Vec::new();
-                            project_panel.for_each_visible_entry(
-                                range_start..range_end,
-                                window,
-                                cx,
-                                &mut |entry_id, details, _, _| {
-                                    new_selections.push(SelectedEntry {
-                                        entry_id,
-                                        worktree_id: details.worktree_id,
-                                    });
-                                },
-                            );
-
-                            for selection in &new_selections {
-                                if !project_panel.marked_entries.contains(selection) {
-                                    project_panel.marked_entries.push(*selection);
-                                }
-                            }
-
+                            project_panel.mark_visible_range(range_start..range_end);
                             project_panel.selection = Some(clicked_entry);
-                            if !project_panel.marked_entries.contains(&clicked_entry) {
-                                project_panel.marked_entries.push(clicked_entry);
-                            }
+                            project_panel.insert_mark(clicked_entry);
                         }
                     } else if event.modifiers().secondary() {
                         if event.click_count() > 1 {
                             project_panel.split_entry(entry_id, false, None, cx);
                         } else {
                             project_panel.selection = Some(selection);
-                            if let Some(position) = project_panel
-                                .marked_entries
-                                .iter()
-                                .position(|e| *e == selection)
-                            {
-                                project_panel.marked_entries.remove(position);
-                            } else {
-                                project_panel.marked_entries.push(selection);
-                            }
+                            project_panel.toggle_mark(selection);
                         }
                     } else if kind.is_dir() {
-                        project_panel.marked_entries.clear();
+                        project_panel.clear_marks();
                         if is_sticky
                             && let Some((_, _, index)) =
                                 project_panel.index_for_entry(entry_id, worktree_id)
@@ -6965,8 +6864,8 @@ impl ProjectPanel {
                             // right-clicks on an entry that is not marked, they may not realize the
                             // action applies to multiple entries. To avoid inadvertent changes, all
                             // entries are unmarked.
-                            if !this.marked_entries.contains(&selection) {
-                                this.marked_entries.clear();
+                            if !this.has_mark(&selection) {
+                                this.clear_marks();
                             }
                             this.deploy_context_menu(
                                 ContextMenuPlacement::AtMouse(event.position),
@@ -7322,7 +7221,7 @@ impl ProjectPanel {
             worktree_id,
             entry_id: entry.id,
         };
-        let is_marked = self.marked_entries.contains(&selection);
+        let is_marked = self.has_mark(&selection);
         let is_selected = self.selection == Some(selection);
 
         let diagnostic_severity = self
@@ -7460,8 +7359,8 @@ impl ProjectPanel {
                 worktree_id,
                 entry_id,
             });
-            self.marked_entries.clear();
-            self.marked_entries.push(SelectedEntry {
+            self.clear_marks();
+            self.push_mark(SelectedEntry {
                 worktree_id,
                 entry_id,
             });
@@ -7481,8 +7380,8 @@ impl ProjectPanel {
 
         self.expand_entry(worktree_id, entry_id, cx);
         self.update_visible_entries(Some((worktree_id, entry_id)), false, true, window, cx);
-        self.marked_entries.clear();
-        self.marked_entries.push(SelectedEntry {
+        self.clear_marks();
+        self.push_mark(SelectedEntry {
             worktree_id,
             entry_id,
         });
@@ -7610,7 +7509,7 @@ impl ProjectPanel {
         let root_name = worktree.root_name();
 
         // already checked if non empty above
-        let marked_selections: Arc<[SelectedEntry]> = Arc::from(self.marked_entries.clone());
+        let marked_selections = self.marks_snapshot();
         sticky_parents
             .iter()
             .enumerate()
@@ -7877,8 +7776,7 @@ impl Render for ProjectPanel {
                                 cx.processor(|this, range: Range<usize>, window, cx| {
                                     this.rendered_entries_len = range.end - range.start;
                                     let mut items = Vec::with_capacity(this.rendered_entries_len);
-                                    let marked_selections: Arc<[SelectedEntry]> =
-                                        Arc::from(this.marked_entries.clone());
+                                    let marked_selections = this.marks_snapshot();
                                     this.for_each_visible_entry(
                                         range,
                                         window,
@@ -8254,7 +8152,7 @@ impl Render for ProjectPanel {
                                     }
                                     cx.stop_propagation();
                                     this.selection = None;
-                                    this.marked_entries.clear();
+                                    this.clear_marks();
                                     this.focus_handle(cx).focus(window, cx);
                                 }))
                                 .on_mouse_down(

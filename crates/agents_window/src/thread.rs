@@ -1064,6 +1064,16 @@ impl ComputedDiff {
         &self.file.path
     }
 
+    fn changes_with(&self, other: &Self) -> bool {
+        !Arc::ptr_eq(&self.file, &other.file)
+            || !Arc::ptr_eq(&self.lines, &other.lines)
+            || self.added != other.added
+            || self.removed != other.removed
+            || self.state != other.state
+            || self.place != other.place
+            || self.line != other.line
+    }
+
     fn has_texts(&self, old_text: Option<&str>, new_text: &str) -> bool {
         self.file.old_text.as_deref() == old_text && self.file.new_text == new_text
     }
@@ -1947,6 +1957,7 @@ pub struct AgentThread {
     changed_file_sources: Vec<ChangedFileSource>,
     /// The old paths of renamed files, which are not listed on their own.
     renamed_sources: Vec<(PathBuf, ChangedFileSource)>,
+    changes_revision: u64,
     /// Whether a tool changed so that the changed files may be others now.
     changed_files_are_stale: bool,
     subagents_changed: bool,
@@ -2219,6 +2230,7 @@ impl AgentThread {
             changed_files: Vec::new(),
             changed_file_sources: Vec::new(),
             renamed_sources: Vec::new(),
+            changes_revision: 0,
             changed_files_are_stale: false,
             subagents_changed: false,
             finished_subagent_work: (0, 0),
@@ -4599,6 +4611,10 @@ impl AgentThread {
         self.changed_files.len()
     }
 
+    pub(crate) fn changes_revision(&self) -> u64 {
+        self.changes_revision
+    }
+
     #[cfg(test)]
     pub(crate) fn command_change_count(&self) -> usize {
         self.command_changes.files.len()
@@ -4948,11 +4964,15 @@ impl AgentThread {
         let has_new_writes = !self
             .changed_file_writes()
             .eq(sources.iter().map(|source| source.writes));
-        if has_new_writes || self.changed_files != changed_files {
+        let diffs_changed = self.changed_files != changed_files;
+        if diffs_changed {
             self.changed_files = changed_files;
-            cx.notify();
         }
         self.changed_file_sources = sources;
+        if has_new_writes || diffs_changed {
+            self.changes_revision += 1;
+            cx.notify();
+        }
         self.schedule_diffs(pending, cx);
     }
 
@@ -5145,12 +5165,25 @@ impl AgentThread {
         });
         let children = self.children.update_tools(apply_to_tool);
         self.note_child_updates(children);
+        let mut changed_files_changed = false;
+        for diff in &mut self.changed_files {
+            let Some(computed) = computed.get(&Arc::as_ptr(&diff.file)) else {
+                continue;
+            };
+            changed_files_changed |= diff.changes_with(computed);
+            let renamed_from = diff.renamed_from.take();
+            *diff = computed.clone();
+            diff.renamed_from = renamed_from;
+        }
+        if changed_files_changed {
+            self.changes_revision += 1;
+        }
         let combined = self
             .changed_file_sources
             .iter_mut()
             .flat_map(|source| &mut source.excerpts)
             .filter_map(|excerpt| excerpt.combined.as_mut());
-        for diff in self.changed_files.iter_mut().chain(combined) {
+        for diff in combined {
             apply(diff);
         }
     }

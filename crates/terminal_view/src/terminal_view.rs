@@ -11,6 +11,8 @@ pub mod terminal_element;
 pub mod terminal_panel;
 mod terminal_path_like_target;
 pub mod terminal_scrollbar;
+#[cfg(test)]
+mod terminal_search_tests;
 
 use editor::{
     Editor, EditorSettings, actions::SelectAll, blink_manager::BlinkManager,
@@ -82,6 +84,35 @@ fn viewport_line_for_point(point: Point, display_offset: usize) -> Option<usize>
     } else {
         usize::try_from(line).ok()
     }
+}
+
+fn matches_are_sorted_and_disjoint(matches: &[Range]) -> bool {
+    matches.iter().all(|range| range.start() <= range.end())
+        && matches
+            .windows(2)
+            .all(|pair| pair[0].end() < pair[1].start())
+}
+
+fn viewport_matches(terminal: &Terminal) -> &[Range] {
+    let content = &terminal.last_content;
+    viewport_matches_in(
+        &terminal.matches,
+        content.display_offset,
+        content.screen_lines,
+    )
+}
+
+fn viewport_matches_in(matches: &[Range], display_offset: usize, screen_lines: usize) -> &[Range] {
+    if matches.is_empty() || screen_lines == 0 {
+        return &[];
+    }
+    let display_offset = i32::try_from(display_offset).unwrap_or(i32::MAX);
+    let screen_lines = i32::try_from(screen_lines).unwrap_or(i32::MAX);
+    let viewport_start = -display_offset;
+    let viewport_end = screen_lines - 1 - display_offset;
+    let start = matches.partition_point(|range| range.end().line < viewport_start);
+    let end = matches.partition_point(|range| range.start().line <= viewport_end);
+    matches.get(start..end).unwrap_or_default()
 }
 
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
@@ -1949,32 +1980,40 @@ impl SerializableItem for TerminalView {
         cx: &mut App,
     ) -> Task<anyhow::Result<Entity<Self>>> {
         window.spawn(cx, async move |cx| {
-            let (cwd, custom_title) = cx
-                .update(|_window, cx| {
-                    let db = TerminalDb::global(cx);
-                    let from_db = db
-                        .get_working_directory(item_id, workspace_id)
-                        .log_err()
-                        .flatten();
+            let (cwd, custom_title) = match cx.update(|_window, cx| {
+                let db = TerminalDb::global(cx);
+                let default_cwd = workspace
+                    .upgrade()
+                    .and_then(|workspace| default_working_directory(workspace.read(cx), cx));
+                (db, default_cwd)
+            }) {
+                Ok((db, default_cwd)) => {
+                    let (from_db, custom_title) = cx
+                        .background_spawn(async move {
+                            let from_db = db
+                                .get_working_directory(item_id, workspace_id)
+                                .log_err()
+                                .flatten();
+                            let custom_title = db
+                                .get_custom_title(item_id, workspace_id)
+                                .log_err()
+                                .flatten();
+                            (from_db, custom_title)
+                        })
+                        .await;
                     let cwd = if from_db
                         .as_ref()
                         .is_some_and(|from_db| !from_db.as_os_str().is_empty())
                     {
                         from_db
                     } else {
-                        workspace
-                            .upgrade()
-                            .and_then(|workspace| default_working_directory(workspace.read(cx), cx))
+                        default_cwd
                     };
-                    let custom_title = db
-                        .get_custom_title(item_id, workspace_id)
-                        .log_err()
-                        .flatten()
-                        .filter(|title| !title.trim().is_empty());
+                    let custom_title = custom_title.filter(|title| !title.trim().is_empty());
                     (cwd, custom_title)
-                })
-                .ok()
-                .unwrap_or((None, None));
+                }
+                Err(_) => (None, None),
+            };
 
             let terminal = project
                 .update(cx, |project, cx| project.create_terminal_shell(cwd, cx))
@@ -2028,6 +2067,7 @@ impl SearchableItem for TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        debug_assert!(matches_are_sorted_and_disjoint(matches));
         self.terminal()
             .update(cx, |term, _| term.matches = matches.to_vec())
     }
@@ -2087,6 +2127,7 @@ impl SearchableItem for TerminalView {
             self.running_search = Some(finished_rx);
             cx.background_spawn(async move {
                 let matches = matches.await;
+                debug_assert!(matches_are_sorted_and_disjoint(&matches));
                 drop(finished_tx);
                 matches
             })
@@ -2278,56 +2319,6 @@ mod tests {
 
     // CSI `1;2A` = cursor-up with the xterm Shift modifier (`1 + 1` for Shift).
     const SHIFT_UP_ESCAPE: &[u8] = b"\x1b[1;2A";
-
-    #[gpui::test]
-    async fn replacing_output_resets_view_scrolling_hover_and_search(cx: &mut TestAppContext) {
-        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
-        let (_pane, terminal, terminal_view) =
-            add_display_only_terminal(&project, window_handle, false, true, cx);
-        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
-        terminal.update(&mut cx, |terminal, cx| {
-            terminal.write_raw_output(b"\x1b[1 q", cx);
-        });
-        cx.run_until_parked();
-        assert!(terminal_view.read_with(&cx, |view, _| view.blinking_terminal_enabled));
-        cx.update(|_, cx| {
-            terminal_view.update(cx, |view, _| {
-                view.scroll_top = px(25.);
-                view.scroll_handle.future_display_offset.set(Some(3));
-                view.hover = Some(HoverTarget {
-                    tooltip: "stale".into(),
-                    hovered_word: HoveredWord {
-                        word: "stale".into(),
-                        word_match: Range::new(
-                            terminal::Point::new(0, 0),
-                            terminal::Point::new(0, 5),
-                        ),
-                        id: 0,
-                    },
-                });
-            });
-            terminal.update(cx, |terminal, cx| {
-                terminal.write_raw_output(b"old", cx);
-                terminal.matches.push(Range::new(
-                    terminal::Point::new(0, 0),
-                    terminal::Point::new(0, 3),
-                ));
-                terminal
-                    .replace_display_output(b"new", cx)
-                    .expect("replace");
-            });
-        });
-        cx.run_until_parked();
-        cx.update(|_, cx| {
-            let view = terminal_view.read(cx);
-            assert_eq!(view.scroll_top, Pixels::ZERO);
-            assert!(view.scroll_handle.future_display_offset.get().is_none());
-            assert!(view.hover.is_none());
-            assert!(view.is_read_only());
-            assert!(!view.blinking_terminal_enabled);
-            assert!(terminal.read(cx).matches.is_empty());
-        });
-    }
 
     #[gpui::test]
     async fn edit_menu_copy_and_paste_are_available_when_terminal_is_focused(
@@ -3770,69 +3761,6 @@ mod tests {
             .unwrap();
     }
 
-    #[gpui::test]
-    async fn search_keeps_up_with_output_without_restarting_on_every_chunk(
-        cx: &mut TestAppContext,
-    ) {
-        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
-        let (_pane, terminal, terminal_view) =
-            add_display_only_terminal(&project, window_handle, true, false, cx);
-        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
-
-        // Searches the way the search bar does: a new search replaces the one that is running.
-        let searches = Rc::new(std::cell::Cell::new(0));
-        let match_count = Rc::new(std::cell::Cell::new(0));
-        let running_search = Rc::new(std::cell::RefCell::new(None));
-        cx.update(|window, cx| {
-            let query = Arc::new(
-                SearchQuery::text(
-                    "needle",
-                    false,
-                    false,
-                    false,
-                    Default::default(),
-                    Default::default(),
-                    false,
-                    None,
-                )
-                .unwrap(),
-            );
-            let searches = searches.clone();
-            let match_count = match_count.clone();
-            window
-                .subscribe(&terminal_view, cx, move |view, event, window, cx| {
-                    if let SearchEvent::MatchesInvalidated = event {
-                        searches.set(searches.get() + 1);
-                        let matches = view
-                            .update(cx, |view, cx| view.find_matches(query.clone(), window, cx));
-                        let match_count = match_count.clone();
-                        running_search.replace(Some(cx.spawn(async move |_| {
-                            match_count.set(matches.await.len());
-                        })));
-                    }
-                })
-                .detach();
-        });
-
-        for _ in 0..100 {
-            terminal.update(&mut cx, |terminal, cx| {
-                terminal.write_output(b"needle\n", cx)
-            });
-            cx.executor().advance_clock(Duration::from_millis(5));
-            cx.run_until_parked();
-        }
-        assert!(
-            (2..=6).contains(&searches.get()),
-            "half a second of output started {} searches",
-            searches.get()
-        );
-        assert!(match_count.get() > 1, "no result while output arrives");
-
-        cx.executor().advance_clock(Duration::from_secs(1));
-        cx.run_until_parked();
-        assert_eq!(match_count.get(), 100);
-    }
-
     #[cfg(unix)]
     async fn assert_opens_in(terminal: &Entity<Terminal>, directory: &Path, cx: &TestAppContext) {
         let working_directory =
@@ -3908,6 +3836,53 @@ mod tests {
             .expect("the terminal is split");
         let split = split.read_with(cx, |view, _| view.terminal().clone());
         assert_opens_in(&split, &parent, cx).await;
+    }
+
+    #[gpui::test]
+    async fn deserialize_restores_saved_cwd_and_title(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let connection = db::AppDatabase::test_new().0;
+        cx.update(|cx| cx.set_global(db::AppDatabase(connection)));
+        let (project, workspace, window_handle) = init_test_with_window(cx).await;
+        let workspace_id = WorkspaceId::from_i64(77);
+        let item_id = 123;
+        let cwd = std::env::temp_dir().canonicalize().unwrap();
+        let db = cx.update(|cx| TerminalDb::global(cx));
+        let insert_workspace = format!(
+            "INSERT INTO workspaces(workspace_id, timestamp) VALUES ({}, CURRENT_TIMESTAMP)",
+            i64::from(workspace_id)
+        );
+        db.write(move |connection| connection.exec(&insert_workspace)?())
+            .await
+            .unwrap();
+        db.save_working_directory(item_id, workspace_id, cwd.clone())
+            .await
+            .unwrap();
+        db.save_custom_title(item_id, workspace_id, Some("Saved title".into()))
+            .await
+            .unwrap();
+        let deserialize = window_handle
+            .update(cx, |multi_workspace, window, cx| {
+                let workspace = multi_workspace.workspace().clone();
+                let project = workspace.read(cx).project().clone();
+                TerminalView::deserialize(
+                    project,
+                    workspace.downgrade(),
+                    workspace_id,
+                    item_id,
+                    window,
+                    cx,
+                )
+            })
+            .unwrap();
+        let terminal_view = deserialize.await.unwrap();
+        assert_eq!(
+            cx.read(|cx| terminal_view.read(cx).custom_title().map(str::to_string)),
+            Some("Saved title".to_string())
+        );
+        let terminal = cx.read(|cx| terminal_view.read(cx).terminal().clone());
+        assert_opens_in(&terminal, &cwd, cx).await;
+        let _ = (project, workspace);
     }
 
     // Terminal rename tests

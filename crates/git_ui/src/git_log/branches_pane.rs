@@ -4,6 +4,7 @@
 )]
 mod squeeze;
 
+mod filter;
 mod model;
 mod row_icon;
 
@@ -28,6 +29,7 @@ use ui_input::{ErasedEditorEvent, InputField};
 use util::ResultExt as _;
 use workspace::Workspace;
 
+use self::filter::FilterState;
 use self::model::{ModelInput, Node, NodeKind, RefInfo, TreeRow};
 use self::row_icon::render_row_icon;
 use super::properties::BranchesSingleClickAction;
@@ -37,7 +39,7 @@ use crate::branch_refs::{RefKind, RefTarget};
 use crate::branches_popup::ref_menu::{self, MenuContext, MenuRunner};
 use crate::branches_popup::state::{self, PopupState, SavedPopupStates};
 use crate::branches_popup::tree;
-use crate::ref_matcher::{BranchesTreeMatcher, Matching};
+use crate::ref_matcher::Matching;
 use crate::remote_output::{RemoteAction, format_output};
 
 actions!(
@@ -108,7 +110,7 @@ pub(crate) struct BranchesPane {
     shared_state: PopupState,
     shared_state_key: Option<String>,
     shared_state_loaded: bool,
-    tree: Vec<Node>,
+    filter: FilterState,
     visible: Vec<Node>,
     rows: Vec<TreeRow>,
     expanded_nodes: HashSet<SharedString>,
@@ -171,7 +173,7 @@ impl BranchesPane {
             shared_state: PopupState::default(),
             shared_state_key: None,
             shared_state_loaded: false,
-            tree: Vec::new(),
+            filter: FilterState::default(),
             visible: Vec::new(),
             rows: Vec::new(),
             expanded_nodes: HashSet::default(),
@@ -206,6 +208,7 @@ impl BranchesPane {
         self.selection.clear();
         self.selection_anchor = None;
         self.expanded_nodes.clear();
+        self.reset_filter_repository();
         self.tree_state_touched = false;
         self.shared_state = PopupState::default();
         self.shared_state_key = None;
@@ -393,8 +396,8 @@ impl BranchesPane {
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        if self.repository.is_none() {
-            self.tree.clear();
+        let nodes = if self.repository.is_none() {
+            Vec::new()
         } else {
             let defaults = self.favorite_defaults();
             let current = self.data.current_branch.clone();
@@ -446,137 +449,15 @@ impl BranchesPane {
             } else {
                 Vec::new()
             };
-            self.tree = model::build_nodes(&ModelInput {
+            model::build_nodes(&ModelInput {
                 local: &local,
                 remote: &remote,
                 tags: &tags,
                 group_by_directory: self.shared_state.toggles.group_by_directory,
-            });
-        }
-        self.apply_tree();
-        cx.notify();
-    }
-
-    fn apply_tree(&mut self) -> Option<(i32, SharedString)> {
-        let filtering = !self.applied_query.is_empty();
-        let best_match = if filtering {
-            let outcome =
-                model::filter_nodes(&self.tree, &BranchesTreeMatcher::new(&self.applied_query));
-            self.visible = outcome.nodes;
-            outcome.best_match
-        } else {
-            self.visible = self.tree.clone();
-            None
-        };
-        if filtering || !self.tree_state_touched {
-            let expand_everything =
-                filtering || model::count_nodes(&self.visible) <= model::MANY_NODES_THRESHOLD;
-            if expand_everything {
-                let mut ids = Vec::new();
-                model::container_ids(&self.visible, &mut ids);
-                self.expanded_nodes.extend(ids);
-            } else {
-                self.expanded_nodes.clear();
-            }
-        }
-        self.rows = model::flatten(&self.visible, &self.expanded_nodes);
-        let rows = &self.rows;
-        self.selection
-            .retain(|id| rows.iter().any(|row| &row.id == id));
-        best_match
-    }
-
-    fn schedule_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.query = self.search_input.read(cx).text(cx);
-        self._filter_task = cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(FILTER_DEBOUNCE).await;
-            this.update_in(cx, |this, _, cx| this.refilter(cx)).ok();
-        });
-    }
-
-    fn refilter(&mut self, cx: &mut Context<Self>) {
-        let pattern_changed = self.applied_query != self.query;
-        self.applied_query = self.query.clone();
-        let previous_selection = self.selection.clone();
-        let best_match = self.apply_tree();
-        let matcher = BranchesTreeMatcher::new(&self.applied_query);
-        match best_match {
-            Some((degree, id)) => {
-                if pattern_changed {
-                    let selection_degree = self
-                        .selection
-                        .first()
-                        .and_then(|id| self.row(id))
-                        .and_then(|row| row.match_text.clone())
-                        .map_or(i32::MIN, |text| matcher.degree_of(&text));
-                    if selection_degree < degree {
-                        self.select_only(id);
-                    }
-                }
-            }
-            None => self.select_default_match(&matcher),
-        }
-        if !self.applied_query.trim().is_empty() {
-            self.scroll_to_lead();
-        }
-        if self.selection != previous_selection {
-            self.selection_changed(cx);
-        }
-        cx.notify();
-    }
-
-    fn select_default_match(&mut self, matcher: &BranchesTreeMatcher) {
-        let current = self.selection.first().cloned();
-        let current_matching = current
-            .as_ref()
-            .map_or(Matching::None, |id| self.row_matching(id, matcher));
-        if current_matching == Matching::Full {
-            return;
-        }
-        if let Some(id) = self.next_matching_node(current.as_ref(), matcher, true) {
-            self.select_only(id);
-        } else if current_matching == Matching::None
-            && let Some(id) = self.next_matching_node(current.as_ref(), matcher, false)
-        {
-            self.select_only(id);
-        }
-    }
-
-    fn row(&self, id: &SharedString) -> Option<&TreeRow> {
-        self.rows.iter().find(|row| &row.id == id)
-    }
-
-    fn row_matching(&self, id: &SharedString, matcher: &BranchesTreeMatcher) -> Matching {
-        model::find_node(&self.visible, id).map_or(Matching::None, |node| {
-            model::node_matching(&node.kind, node.match_text().as_deref(), matcher)
-        })
-    }
-
-    fn next_matching_node(
-        &self,
-        start: Option<&SharedString>,
-        matcher: &BranchesTreeMatcher,
-        full: bool,
-    ) -> Option<SharedString> {
-        let mut ordered = Vec::new();
-        model::preorder_nodes(&self.visible, &mut ordered);
-        let start_index = start.and_then(|id| ordered.iter().position(|node| &node.id == id));
-        let count = ordered.len();
-        let offset = start_index.map_or(0, |index| index + 1);
-        (0..count)
-            .map(|step| (offset + step) % count)
-            .filter(|index| Some(*index) != start_index)
-            .filter_map(|index| ordered.get(index))
-            .find(|node| {
-                let matching =
-                    model::node_matching(&node.kind, node.match_text().as_deref(), matcher);
-                if full {
-                    matching == Matching::Full
-                } else {
-                    matching != Matching::None
-                }
             })
-            .map(|node| node.id.clone())
+        };
+        self.set_tree_and_filter(nodes, cx);
+        cx.notify();
     }
 
     fn select_only(&mut self, id: SharedString) {
@@ -586,7 +467,7 @@ impl BranchesPane {
 
     fn lead_index(&self) -> Option<usize> {
         let lead = self.selection.last()?;
-        self.rows.iter().position(|row| &row.id == lead)
+        self.filter.row_index(lead)
     }
 
     fn scroll_to_lead(&self) {
@@ -679,8 +560,8 @@ impl BranchesPane {
             self.selection_anchor = Some(id.clone());
         } else if event.modifiers.shift
             && let Some(anchor) = self.selection_anchor.clone()
-            && let Some(anchor_index) = self.rows.iter().position(|row| row.id == anchor)
-            && let Some(index) = self.rows.iter().position(|row| &row.id == id)
+            && let Some(anchor_index) = self.filter.row_index(&anchor)
+            && let Some(index) = self.filter.row_index(id)
         {
             let range = anchor_index.min(index)..=anchor_index.max(index);
             let mut selection: Vec<SharedString> = self.rows[range]
@@ -774,7 +655,8 @@ impl BranchesPane {
                 }
             }
         }
-        self.rows = model::flatten(&self.visible, &self.expanded_nodes);
+        self.filter.bump_expansion();
+        self.refresh_rows();
         cx.notify();
     }
 
@@ -783,7 +665,8 @@ impl BranchesPane {
         let mut ids = Vec::new();
         model::container_ids(&self.visible, &mut ids);
         self.expanded_nodes.extend(ids);
-        self.rows = model::flatten(&self.visible, &self.expanded_nodes);
+        self.filter.bump_expansion();
+        self.refresh_rows();
         self.scroll_to_lead();
         cx.notify();
     }
@@ -797,7 +680,8 @@ impl BranchesPane {
                 .find(|node| node.id == *lead || lead.starts_with(&format!("{}/", node.id)))
                 .map(|node| node.id.clone())
         });
-        self.rows = model::flatten(&self.visible, &self.expanded_nodes);
+        self.filter.bump_expansion();
+        self.refresh_rows();
         if let Some(top_level) = lead_top_level {
             self.select_only(top_level);
         } else {
@@ -819,7 +703,6 @@ impl BranchesPane {
                 None => 0,
             })
         } else {
-            let matcher = BranchesTreeMatcher::new(&self.applied_query);
             let count = self.rows.len();
             (1..=count)
                 .map(|step| match current {
@@ -829,10 +712,9 @@ impl BranchesPane {
                     None => count - step,
                 })
                 .find(|index| {
-                    self.rows.get(*index).is_some_and(|row| {
-                        model::node_matching(&row.kind, row.match_text.as_deref(), &matcher)
-                            != Matching::None
-                    })
+                    self.rows
+                        .get(*index)
+                        .is_some_and(|row| row.matching != Matching::None)
                 })
         };
         if let Some(target) = target {
@@ -1502,13 +1384,11 @@ impl BranchesPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let matcher = (!self.applied_query.trim().is_empty())
-            .then(|| BranchesTreeMatcher::new(&self.applied_query));
         range
             .filter_map(|index| {
                 self.rows
                     .get(index)
-                    .map(|row| self.render_row(index, row, matcher.as_ref(), window, cx))
+                    .map(|row| self.render_row(index, row, window, cx))
             })
             .collect()
     }
@@ -1517,7 +1397,6 @@ impl BranchesPane {
         &self,
         index: usize,
         row: &TreeRow,
-        matcher: Option<&BranchesTreeMatcher>,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -1530,15 +1409,11 @@ impl BranchesPane {
             ..Default::default()
         };
         let icon = render_row_icon(&row.kind, cx);
-        let highlights = matcher
-            .zip(row.match_text.as_ref())
-            .and_then(|(matcher, text)| {
-                matcher
-                    .match_fragments(text)
-                    .map(|fragments| (fragments, text))
-            })
-            .map(|(fragments, text)| highlight_positions(&row.display_name, text, &fragments))
-            .unwrap_or_default();
+        let highlights = if self.applied_query.trim().is_empty() {
+            Vec::new()
+        } else {
+            row.highlights.clone()
+        };
         let counters = match &row.kind {
             NodeKind::Ref(info) if info.incoming > 0 || info.outgoing > 0 => {
                 Some(render_counters(index, info))
@@ -1970,18 +1845,6 @@ fn render_counters(index: usize, info: &RefInfo) -> AnyElement {
         .into_any_element()
 }
 
-fn highlight_positions(label: &str, text: &str, fragments: &[Range<usize>]) -> Vec<usize> {
-    let label_length = label.chars().count();
-    let offset = text.chars().count().saturating_sub(label_length);
-    let byte_offsets: Vec<usize> = label.char_indices().map(|(offset, _)| offset).collect();
-    fragments
-        .iter()
-        .flat_map(|fragment| fragment.clone())
-        .filter_map(|position| position.checked_sub(offset))
-        .filter_map(|position| byte_offsets.get(position).copied())
-        .collect()
-}
-
 fn tracked_name(upstream: &Upstream) -> SharedString {
     let name = upstream
         .stripped_ref_name()
@@ -2087,6 +1950,7 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use settings::SettingsStore;
 
+    use super::model::highlight_positions;
     use super::*;
 
     fn init_test(cx: &mut TestAppContext) {

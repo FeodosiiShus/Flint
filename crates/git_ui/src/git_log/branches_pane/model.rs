@@ -1,6 +1,8 @@
 use std::cmp::Ordering;
+use std::ops::Range;
+use std::sync::atomic::{self, AtomicBool};
 
-use collections::HashSet;
+use collections::{HashMap, HashSet};
 use gpui::SharedString;
 
 use crate::branch_refs::{RefKind, RefTarget};
@@ -265,6 +267,12 @@ fn sort_nodes(nodes: &mut [Node]) {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RowMatch {
+    pub highlights: Vec<usize>,
+    pub matching: Matching,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TreeRow {
     pub id: SharedString,
     pub depth: usize,
@@ -273,36 +281,87 @@ pub(crate) struct TreeRow {
     pub has_children: bool,
     pub expanded: bool,
     pub match_text: Option<SharedString>,
+    pub highlights: Vec<usize>,
+    pub matching: Matching,
 }
 
+pub(crate) struct FlatRows {
+    pub rows: Vec<TreeRow>,
+    pub index: HashMap<SharedString, usize>,
+}
+
+#[cfg(test)]
 pub(crate) fn flatten(nodes: &[Node], expanded: &HashSet<SharedString>) -> Vec<TreeRow> {
-    let mut rows = Vec::new();
-    flatten_into(nodes, 0, expanded, &mut rows);
-    rows
+    flatten_layout(nodes, expanded, None).rows
+}
+
+pub(crate) fn flatten_layout(
+    nodes: &[Node],
+    expanded: &HashSet<SharedString>,
+    cache: Option<&HashMap<SharedString, RowMatch>>,
+) -> FlatRows {
+    flatten_layout_cancellable(nodes, expanded, cache, None)
+        .expect("flattening without cancellation never cancels")
+}
+
+pub(crate) fn flatten_layout_cancellable(
+    nodes: &[Node],
+    expanded: &HashSet<SharedString>,
+    cache: Option<&HashMap<SharedString, RowMatch>>,
+    cancelled: Option<&AtomicBool>,
+) -> Option<FlatRows> {
+    let mut flat = FlatRows {
+        rows: Vec::new(),
+        index: HashMap::default(),
+    };
+    flatten_into(nodes, 0, expanded, cache, cancelled, &mut flat).ok()?;
+    Some(flat)
+}
+
+fn is_cancelled(cancelled: Option<&AtomicBool>) -> bool {
+    cancelled.is_some_and(|cancelled| cancelled.load(atomic::Ordering::Relaxed))
 }
 
 fn flatten_into(
     nodes: &[Node],
     depth: usize,
     expanded: &HashSet<SharedString>,
-    rows: &mut Vec<TreeRow>,
-) {
+    cache: Option<&HashMap<SharedString, RowMatch>>,
+    cancelled: Option<&AtomicBool>,
+    flat: &mut FlatRows,
+) -> Result<(), ()> {
     for node in nodes {
+        if is_cancelled(cancelled) {
+            return Err(());
+        }
         let has_children = !node.children.is_empty();
         let is_expanded = has_children && expanded.contains(&node.id);
-        rows.push(TreeRow {
+        let match_text = node.match_text();
+        let (highlights, matching) = match match_text.as_ref() {
+            Some(_) => match cache.and_then(|cache| cache.get(&node.id)) {
+                Some(info) => (info.highlights.clone(), info.matching),
+                None => (Vec::new(), Matching::None),
+            },
+            None => (Vec::new(), Matching::None),
+        };
+        let index = flat.rows.len();
+        flat.index.entry(node.id.clone()).or_insert(index);
+        flat.rows.push(TreeRow {
             id: node.id.clone(),
             depth,
             display_name: node.display_name.clone(),
             kind: node.kind.clone(),
             has_children,
             expanded: is_expanded,
-            match_text: node.match_text(),
+            match_text,
+            highlights,
+            matching,
         });
         if is_expanded {
-            flatten_into(&node.children, depth + 1, expanded, rows);
+            flatten_into(&node.children, depth + 1, expanded, cache, cancelled, flat)?;
         }
     }
+    Ok(())
 }
 
 pub(crate) fn container_ids(nodes: &[Node], ids: &mut Vec<SharedString>) {
@@ -341,49 +400,115 @@ pub(crate) fn find_node<'a>(nodes: &'a [Node], id: &str) -> Option<&'a Node> {
 pub(crate) struct FilterOutcome {
     pub nodes: Vec<Node>,
     pub best_match: Option<(i32, SharedString)>,
+    pub cache: HashMap<SharedString, RowMatch>,
 }
 
+#[cfg(test)]
 pub(crate) fn filter_nodes(nodes: &[Node], matcher: &BranchesTreeMatcher) -> FilterOutcome {
+    filter_nodes_cancellable(nodes, matcher, None)
+        .expect("filtering without cancellation never cancels")
+}
+
+pub(crate) fn filter_nodes_cancellable(
+    nodes: &[Node],
+    matcher: &BranchesTreeMatcher,
+    cancelled: Option<&AtomicBool>,
+) -> Option<FilterOutcome> {
     let mut best_match = None;
-    let filtered: Vec<Node> = nodes
-        .iter()
-        .filter_map(|node| {
-            if node.match_text().is_none() {
-                let children = filter_children(&node.children, matcher, &mut best_match);
-                Some(node.with_children(children))
-            } else {
-                filter_node(node, matcher, &mut best_match)
-            }
-        })
-        .collect();
-    FilterOutcome {
+    let mut cache = HashMap::default();
+    let mut filtered = Vec::new();
+    for node in nodes {
+        if is_cancelled(cancelled) {
+            return None;
+        }
+        if node.match_text().is_none() {
+            let children = filter_children(
+                &node.children,
+                matcher,
+                &mut best_match,
+                &mut cache,
+                cancelled,
+            )
+            .ok()?;
+            filtered.push(node.with_children(children));
+        } else if let Some(node) =
+            filter_node(node, matcher, &mut best_match, &mut cache, cancelled).ok()?
+        {
+            filtered.push(node);
+        }
+    }
+    Some(FilterOutcome {
         nodes: filtered,
         best_match,
-    }
+        cache,
+    })
 }
 
 fn filter_children(
     children: &[Node],
     matcher: &BranchesTreeMatcher,
     best_match: &mut Option<(i32, SharedString)>,
-) -> Vec<Node> {
-    children
-        .iter()
-        .filter_map(|child| filter_node(child, matcher, best_match))
-        .collect()
+    cache: &mut HashMap<SharedString, RowMatch>,
+    cancelled: Option<&AtomicBool>,
+) -> Result<Vec<Node>, ()> {
+    let mut filtered = Vec::new();
+    for child in children {
+        if is_cancelled(cancelled) {
+            return Err(());
+        }
+        if let Some(node) = filter_node(child, matcher, best_match, cache, cancelled)? {
+            filtered.push(node);
+        }
+    }
+    Ok(filtered)
+}
+
+fn cache_node_match(
+    node: &Node,
+    text: &str,
+    fragments: Vec<Range<usize>>,
+    cache: &mut HashMap<SharedString, RowMatch>,
+) {
+    let highlights = highlight_positions(&node.display_name, text, &fragments);
+    let matching = if matches!(&node.kind, NodeKind::Group { .. }) {
+        Matching::None
+    } else {
+        classify(Some(fragments.as_slice()))
+    };
+    cache.insert(
+        node.id.clone(),
+        RowMatch {
+            highlights,
+            matching,
+        },
+    );
 }
 
 fn filter_node(
     node: &Node,
     matcher: &BranchesTreeMatcher,
     best_match: &mut Option<(i32, SharedString)>,
-) -> Option<Node> {
-    let children = filter_children(&node.children, matcher, best_match);
-    if !children.is_empty() {
-        return Some(node.with_children(children));
+    cache: &mut HashMap<SharedString, RowMatch>,
+    cancelled: Option<&AtomicBool>,
+) -> Result<Option<Node>, ()> {
+    if is_cancelled(cancelled) {
+        return Err(());
     }
-    let text = node.match_text()?;
-    let fragments = matcher.match_fragments(&text)?;
+    let children = filter_children(&node.children, matcher, best_match, cache, cancelled)?;
+    if !children.is_empty() {
+        if let Some(text) = node.match_text()
+            && let Some(fragments) = matcher.match_fragments(&text)
+        {
+            cache_node_match(node, &text, fragments, cache);
+        }
+        return Ok(Some(node.with_children(children)));
+    }
+    let Some(text) = node.match_text() else {
+        return Ok(None);
+    };
+    let Some(fragments) = matcher.match_fragments(&text) else {
+        return Ok(None);
+    };
     if let [fragment] = fragments.as_slice() {
         let degree = matcher.matching_degree(&text, Some(std::slice::from_ref(fragment)));
         let best_degree = best_match.as_ref().map_or(0, |(degree, _)| *degree);
@@ -391,7 +516,24 @@ fn filter_node(
             *best_match = Some((degree, node.id.clone()));
         }
     }
-    Some(node.with_children(Vec::new()))
+    cache_node_match(node, &text, fragments, cache);
+    Ok(Some(node.with_children(Vec::new())))
+}
+
+pub(crate) fn highlight_positions(
+    label: &str,
+    text: &str,
+    fragments: &[Range<usize>],
+) -> Vec<usize> {
+    let label_length = label.chars().count();
+    let offset = text.chars().count().saturating_sub(label_length);
+    let byte_offsets: Vec<usize> = label.char_indices().map(|(offset, _)| offset).collect();
+    fragments
+        .iter()
+        .flat_map(|fragment| fragment.clone())
+        .filter_map(|position| position.checked_sub(offset))
+        .filter_map(|position| byte_offsets.get(position).copied())
+        .collect()
 }
 
 pub(crate) fn node_matching(

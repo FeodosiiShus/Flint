@@ -2,37 +2,22 @@
     dylint_lib = "lints",
     expect(file_too_long, reason = "at most 3049 lines")
 )]
-use std::{collections::hash_map, ops::Range, sync::Arc, time::Duration};
+mod preparation;
 
-use collections::{HashMap, HashSet};
+use std::{ops::Range, sync::Arc, time::Duration};
+
+use collections::HashMap;
 use futures::future::join_all;
-use gpui::{
-    App, Context, FontStyle, FontWeight, HighlightStyle, StrikethroughStyle, Task, UnderlineStyle,
-};
-use itertools::Itertools;
-use language::{
-    BufferSnapshot, LanguageName, LanguageRegistry, language_settings::LanguageSettings,
-};
-use lsp::LanguageServerId;
+use gpui::{App, AppContext as _, Context, Task};
+use language::{BufferSnapshot, language_settings::LanguageSettings};
 use multi_buffer::MultiBufferSnapshot;
-use project::{
-    LspStore,
-    lsp_store::{BufferSemanticToken, BufferSemanticTokens, SemanticTokenStylizer, TokenType},
-    project_settings::ProjectSettings,
-};
-use settings::{
-    SemanticTokenColorOverride, SemanticTokenFontStyle, SemanticTokenFontWeight, SemanticTokenRule,
-    SemanticTokenRules, Settings as _,
-};
+use project::project_settings::ProjectSettings;
+use settings::{SemanticTokenRules, Settings as _};
 use text::BufferId;
-use theme::SyntaxTheme;
-use ui::ActiveTheme as _;
 
-use crate::{
-    Editor,
-    actions::ToggleSemanticHighlights,
-    display_map::{HighlightStyleInterner, SemanticTokenHighlight, TypedLetters},
-};
+use crate::{Editor, actions::ToggleSemanticHighlights, display_map::TypedLetters};
+
+use preparation::{CapturedPreparation, QueryStamp, apply_preparation, capture_preparation};
 
 pub(super) struct SemanticTokenState {
     rules: SemanticTokenRules,
@@ -41,6 +26,8 @@ pub(super) struct SemanticTokenState {
     fetched_for_buffers: HashMap<BufferId, clock::Global>,
     /// The version of each buffer that its displayed tokens were computed for.
     displayed_versions: HashMap<BufferId, clock::Global>,
+    generation: u64,
+    buffer_generations: HashMap<BufferId, u64>,
 }
 
 impl SemanticTokenState {
@@ -54,6 +41,8 @@ impl SemanticTokenState {
             update_task: Task::ready(()),
             fetched_for_buffers: HashMap::default(),
             displayed_versions: HashMap::default(),
+            generation: 0,
+            buffer_generations: HashMap::default(),
         }
     }
 
@@ -72,6 +61,54 @@ impl SemanticTokenState {
 
     pub(super) fn invalidate_buffer(&mut self, buffer_id: &BufferId) {
         self.fetched_for_buffers.remove(buffer_id);
+        *self.buffer_generations.entry(*buffer_id).or_default() += 1;
+    }
+
+    pub(super) fn clear_buffer(&mut self, buffer_id: &BufferId) {
+        self.invalidate_buffer(buffer_id);
+        self.displayed_versions.remove(buffer_id);
+    }
+
+    pub(super) fn invalidate_all(&mut self) {
+        self.fetched_for_buffers.clear();
+        self.generation += 1;
+    }
+
+    fn query_stamp(&self, buffer_id: &BufferId) -> QueryStamp {
+        QueryStamp {
+            global_generation: self.generation,
+            buffer_generation: self.buffer_generations.get(buffer_id).copied().unwrap_or(0),
+        }
+    }
+
+    fn query_stamp_is_current(&self, buffer_id: &BufferId, stamp: QueryStamp) -> bool {
+        self.generation == stamp.global_generation
+            && self.buffer_generations.get(buffer_id).copied().unwrap_or(0)
+                == stamp.buffer_generation
+    }
+
+    pub(super) fn query_can_replace(
+        &self,
+        buffer_id: &BufferId,
+        query_version: &clock::Global,
+    ) -> bool {
+        self.fetched_for_buffers
+            .get(buffer_id)
+            .is_none_or(|fetched| query_version.changed_since(fetched))
+    }
+
+    pub(super) fn query_can_clear(
+        &self,
+        buffer_id: &BufferId,
+        query_version: &clock::Global,
+    ) -> bool {
+        self.fetched_for_buffers
+            .get(buffer_id)
+            .is_none_or(|fetched| query_version == fetched || query_version.changed_since(fetched))
+    }
+
+    pub(super) fn clear_displayed_versions(&mut self) {
+        self.displayed_versions.clear();
     }
 
     pub(super) fn update_rules(&mut self, new_rules: SemanticTokenRules) -> bool {
@@ -118,7 +155,7 @@ impl Editor {
     pub(super) fn invalidate_semantic_tokens(&mut self, for_buffer: Option<BufferId>) {
         match for_buffer {
             Some(for_buffer) => self.semantic_token_state.invalidate_buffer(&for_buffer),
-            None => self.semantic_token_state.fetched_for_buffers.clear(),
+            None => self.semantic_token_state.invalidate_all(),
         }
     }
 
@@ -164,6 +201,7 @@ impl Editor {
     ) {
         if !self.lsp_data_enabled() || !self.semantic_token_state.enabled() {
             self.invalidate_semantic_tokens(None);
+            self.semantic_token_state.clear_displayed_versions();
             self.display_map.update(cx, |display_map, _| {
                 match Arc::get_mut(&mut display_map.semantic_token_highlights) {
                     Some(highlights) => highlights.clear(),
@@ -175,14 +213,8 @@ impl Editor {
             return;
         }
 
-        let mut invalidate_semantic_highlights_for_buffers = HashSet::default();
         if server_refreshed {
-            invalidate_semantic_highlights_for_buffers.extend(
-                self.semantic_token_state
-                    .fetched_for_buffers
-                    .drain()
-                    .map(|(buffer_id, _)| buffer_id),
-            );
+            self.semantic_token_state.invalidate_all();
         }
 
         let Some((sema, project)) = self
@@ -234,7 +266,7 @@ impl Editor {
             .collect::<Vec<_>>()
         {
             self.semantic_token_state
-                .invalidate_buffer(&buffer_with_disabled_tokens);
+                .clear_buffer(&buffer_with_disabled_tokens);
             self.display_map.update(cx, |display_map, _| {
                 display_map.invalidate_semantic_highlights(buffer_with_disabled_tokens);
             });
@@ -259,8 +291,10 @@ impl Editor {
                             }) {
                                 None
                             } else {
+                                let query_stamp =
+                                    editor.semantic_token_state.query_stamp(&buffer_id);
                                 sema.semantic_tokens(buffer, cx).map(|task| async move {
-                                    (buffer_id, query_version, task.await)
+                                    (buffer_id, query_version, query_stamp, task.await)
                                 })
                             }
                         })
@@ -272,119 +306,30 @@ impl Editor {
             };
 
             let all_semantic_tokens = join_all(all_semantic_tokens_task).await;
+            let Some(captured) = editor
+                .update(cx, |editor, cx| {
+                    capture_preparation(editor, all_semantic_tokens, &project, cx)
+                })
+                .ok()
+                .flatten()
+            else {
+                return;
+            };
+            let CapturedPreparation { clears, job } = captured;
+            let prepared = match job {
+                Some(job) => {
+                    cx.background_spawn(async move {
+                        #[cfg(test)]
+                        preparation::wait_at_preparation_gate().await;
+                        job.prepare()
+                    })
+                    .await
+                }
+                None => Vec::new(),
+            };
             editor
                 .update(cx, |editor, cx| {
-                    for buffer_id in invalidate_semantic_highlights_for_buffers {
-                        editor.semantic_token_state.invalidate_buffer(&buffer_id);
-                    }
-
-                    if all_semantic_tokens.is_empty() {
-                        return;
-                    }
-                    let multi_buffer_snapshot = editor.buffer().read(cx).snapshot(cx);
-
-                    for (buffer_id, query_version, tokens) in all_semantic_tokens {
-                        let tokens = match tokens {
-                            Ok(BufferSemanticTokens {
-                                tokens: Some(tokens),
-                                version,
-                            }) => {
-                                editor.semantic_token_state.displayed_versions.insert(
-                                    buffer_id,
-                                    version.unwrap_or_else(|| query_version.clone()),
-                                );
-                                tokens
-                            }
-                            Ok(BufferSemanticTokens { tokens: None, .. }) => {
-                                editor.display_map.update(cx, |display_map, _| {
-                                    display_map.invalidate_semantic_highlights(buffer_id);
-                                });
-                                continue;
-                            }
-                            Err(e) => {
-                                log::error!(
-                                    "Failed to fetch semantic tokens for buffer \
-                                    {buffer_id:?}: {e:#}"
-                                );
-                                continue;
-                            }
-                        };
-
-                        match editor
-                            .semantic_token_state
-                            .fetched_for_buffers
-                            .entry(buffer_id)
-                        {
-                            hash_map::Entry::Occupied(mut o) => {
-                                if query_version.changed_since(o.get()) {
-                                    o.insert(query_version);
-                                } else {
-                                    continue;
-                                }
-                            }
-                            hash_map::Entry::Vacant(v) => {
-                                v.insert(query_version);
-                            }
-                        }
-
-                        let language_name = editor
-                            .buffer()
-                            .read(cx)
-                            .buffer(buffer_id)
-                            .and_then(|buf| buf.read(cx).language().map(|l| l.name()));
-
-                        let Some(project) = project.upgrade() else {
-                            return;
-                        };
-                        let precedences = {
-                            let project = project.read(cx);
-                            server_precedences(
-                                project.lsp_store().read(cx),
-                                project.languages(),
-                                language_name.as_ref(),
-                                &tokens,
-                            )
-                        };
-                        editor.display_map.update(cx, |display_map, cx| {
-                            project.read(cx).lsp_store().update(cx, |lsp_store, cx| {
-                                let mut token_highlights = Vec::new();
-                                let mut interner = HighlightStyleInterner::default();
-                                for (server_id, server_tokens) in tokens {
-                                    let Some(stylizer) = lsp_store.get_or_create_token_stylizer(
-                                        server_id,
-                                        language_name.as_ref(),
-                                        cx,
-                                    ) else {
-                                        continue;
-                                    };
-                                    let theme = cx.theme().syntax();
-                                    token_highlights.reserve(2 * server_tokens.len());
-                                    token_highlights.extend(buffer_into_editor_highlights(
-                                        &server_tokens,
-                                        stylizer,
-                                        precedences.get(&server_id).copied().unwrap_or_default(),
-                                        &multi_buffer_snapshot,
-                                        &mut interner,
-                                        theme,
-                                    ));
-                                }
-
-                                token_highlights.sort_by(|a, b| {
-                                    a.range
-                                        .start
-                                        .cmp(&b.range.start, &multi_buffer_snapshot)
-                                        .then_with(|| a.precedence.cmp(&b.precedence))
-                                });
-                                Arc::make_mut(&mut display_map.semantic_token_highlights).insert(
-                                    buffer_id,
-                                    (Arc::from(token_highlights), Arc::new(interner)),
-                                );
-                            });
-                        });
-                        editor.update_letters_typed_at_semantic_tokens(Some(buffer_id), cx);
-                    }
-
-                    cx.notify();
+                    apply_preparation(editor, prepared, clears, cx);
                 })
                 .ok();
         });
@@ -445,169 +390,6 @@ fn typed_letters_since(
     typed_letters
 }
 
-fn server_precedences(
-    lsp_store: &LspStore,
-    languages: &LanguageRegistry,
-    language_name: Option<&LanguageName>,
-    tokens: &HashMap<LanguageServerId, Arc<[BufferSemanticToken]>>,
-) -> HashMap<LanguageServerId, u32> {
-    let ordered_adapters = language_name
-        .map(|language_name| languages.lsp_adapters(language_name))
-        .unwrap_or_default();
-
-    // We base this on the ids that are present rather than the adapter count,
-    // otherwise a server we can't resolve an adapter for outranks the
-    // configured ones and overrides them
-    let configured_base = tokens.keys().map(|id| id.0).max().map_or(0, |max| max + 1);
-
-    tokens
-        .keys()
-        .map(|&server_id| {
-            let configured_precedence = lsp_store
-                .language_server_adapter_for_id(server_id)
-                .and_then(|adapter| {
-                    ordered_adapters
-                        .iter()
-                        .position(|ordered_adapter| ordered_adapter.name == adapter.name)
-                });
-            let precedence = match configured_precedence {
-                Some(index) => configured_base + index,
-                None => server_id.0,
-            };
-            (server_id, precedence as u32)
-        })
-        .collect()
-}
-
-fn buffer_into_editor_highlights<'a, 'b>(
-    buffer_tokens: &'a [BufferSemanticToken],
-    stylizer: &'a SemanticTokenStylizer,
-    precedence: u32,
-    multi_buffer_snapshot: &'a multi_buffer::MultiBufferSnapshot,
-    interner: &'b mut HighlightStyleInterner,
-    theme: &'a SyntaxTheme,
-) -> impl Iterator<Item = SemanticTokenHighlight> + use<'a, 'b> {
-    multi_buffer_snapshot
-        .text_anchors_to_visible_anchors(
-            buffer_tokens
-                .iter()
-                .flat_map(|token| [token.range.start, token.range.end]),
-        )
-        .into_iter()
-        .tuples::<(_, _)>()
-        .zip(buffer_tokens)
-        .filter_map(move |((multi_buffer_start, multi_buffer_end), token)| {
-            let range = multi_buffer_start?..multi_buffer_end?;
-            let style = convert_token(stylizer, theme, token.token_type, token.token_modifiers)?;
-            let style = interner.intern(style);
-            Some(SemanticTokenHighlight {
-                range,
-                style,
-                token_type: token.token_type,
-                token_modifiers: token.token_modifiers,
-                server_id: stylizer.server_id(),
-                precedence,
-            })
-        })
-}
-
-fn convert_token(
-    stylizer: &SemanticTokenStylizer,
-    theme: &SyntaxTheme,
-    token_type: TokenType,
-    modifiers: u32,
-) -> Option<HighlightStyle> {
-    let rules = stylizer.rules_for_token(token_type)?;
-    let filter = |rule: &&SemanticTokenRule| {
-        rule.token_modifiers
-            .iter()
-            .all(|m| stylizer.has_modifier(modifiers, m))
-    };
-    let last = rules.last()?;
-    if last.no_style_defined() && filter(&last) {
-        return None;
-    }
-
-    let mut highlight = HighlightStyle::default();
-
-    for rule in rules.into_iter().filter(filter) {
-        let style = rule
-            .style
-            .iter()
-            .find_map(|style| theme.style_for_name(style));
-
-        macro_rules! overwrite {
-            (
-                highlight.$highlight_field:ident,
-                SemanticTokenRule::$rule_field:ident,
-                $transform:expr $(,)?
-            ) => {
-                highlight.$highlight_field = rule
-                    .$rule_field
-                    .map($transform)
-                    .or_else(|| style.as_ref().and_then(|s| s.$highlight_field))
-                    .or(highlight.$highlight_field)
-            };
-        }
-
-        overwrite!(
-            highlight.color,
-            SemanticTokenRule::foreground_color,
-            Into::into,
-        );
-
-        overwrite!(
-            highlight.background_color,
-            SemanticTokenRule::background_color,
-            Into::into,
-        );
-
-        overwrite!(
-            highlight.font_weight,
-            SemanticTokenRule::font_weight,
-            |w| match w {
-                SemanticTokenFontWeight::Normal => FontWeight::NORMAL,
-                SemanticTokenFontWeight::Bold => FontWeight::BOLD,
-            },
-        );
-
-        overwrite!(
-            highlight.font_style,
-            SemanticTokenRule::font_style,
-            |s| match s {
-                SemanticTokenFontStyle::Normal => FontStyle::Normal,
-                SemanticTokenFontStyle::Italic => FontStyle::Italic,
-            },
-        );
-
-        overwrite!(highlight.underline, SemanticTokenRule::underline, |u| {
-            UnderlineStyle {
-                thickness: 1.0.into(),
-                color: match u {
-                    SemanticTokenColorOverride::InheritForeground(true) => highlight.color,
-                    SemanticTokenColorOverride::InheritForeground(false) => None,
-                    SemanticTokenColorOverride::Replace(c) => Some(c.into()),
-                },
-                ..UnderlineStyle::default()
-            }
-        });
-
-        overwrite!(
-            highlight.strikethrough,
-            SemanticTokenRule::strikethrough,
-            |s| StrikethroughStyle {
-                thickness: 1.0.into(),
-                color: match s {
-                    SemanticTokenColorOverride::InheritForeground(true) => highlight.color,
-                    SemanticTokenColorOverride::InheritForeground(false) => None,
-                    SemanticTokenColorOverride::Replace(c) => Some(c.into()),
-                },
-            },
-        );
-    }
-    Some(highlight)
-}
-
 #[cfg(test)]
 mod tests {
     use std::{
@@ -615,9 +397,10 @@ mod tests {
         sync::atomic::{self, AtomicUsize},
     };
 
+    use collections::HashSet;
     use futures::StreamExt as _;
     use gpui::{
-        AppContext as _, Entity, Focusable as _, HighlightStyle, TestAppContext, UpdateGlobal as _,
+        Entity, Focusable as _, FontStyle, HighlightStyle, TestAppContext, UpdateGlobal as _,
         VisualTestContext,
     };
     use language::{
@@ -634,7 +417,8 @@ mod tests {
     use serde_json::json;
     use settings::{
         ConfiguredLanguageServer, GlobalLspSettingsContent, LanguageSettingsContent,
-        SemanticTokenRule, SemanticTokenRules, SemanticTokens, SettingsStore,
+        SemanticTokenFontStyle, SemanticTokenRule, SemanticTokenRules, SemanticTokens,
+        SettingsStore,
     };
     use workspace::{MultiWorkspace, WorkspaceHandle as _};
 
@@ -2057,7 +1841,7 @@ mod tests {
         );
     }
 
-    fn extract_semantic_highlights(
+    pub(super) fn extract_semantic_highlights(
         editor: &Entity<Editor>,
         cx: &TestAppContext,
     ) -> Vec<Range<MultiBufferOffset>> {
@@ -3006,7 +2790,117 @@ mod tests {
         );
     }
 
-    fn extract_painted_semantic_styles(
+    #[gpui::test]
+    async fn editing_during_preparation_keeps_anchors_and_typed_letters(cx: &mut TestAppContext) {
+        use gpui::{Hsla, Rgba};
+
+        init_test(cx, |_| {});
+        update_test_language_settings(cx, &|language_settings| {
+            language_settings.languages.0.insert(
+                "Rust".into(),
+                LanguageSettingsContent {
+                    semantic_tokens: Some(SemanticTokens::Full),
+                    ..LanguageSettingsContent::default()
+                },
+            );
+        });
+        let mut cx = EditorLspTestContext::new_rust(
+            lsp::ServerCapabilities {
+                semantic_tokens_provider: Some(
+                    lsp::SemanticTokensServerCapabilities::SemanticTokensOptions(
+                        lsp::SemanticTokensOptions {
+                            legend: lsp::SemanticTokensLegend {
+                                token_types: vec!["function".into()],
+                                token_modifiers: Vec::new(),
+                            },
+                            full: Some(lsp::SemanticTokensFullOptions::Delta { delta: None }),
+                            ..lsp::SemanticTokensOptions::default()
+                        },
+                    ),
+                ),
+                ..lsp::ServerCapabilities::default()
+            },
+            cx,
+        )
+        .await;
+        let red = Rgba {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
+        cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.global_lsp_settings = Some(GlobalLspSettingsContent {
+                        semantic_token_rules: Some(SemanticTokenRules {
+                            rules: vec![SemanticTokenRule {
+                                token_type: Some("function".to_string()),
+                                foreground_color: Some(red),
+                                ..SemanticTokenRule::default()
+                            }],
+                        }),
+                        ..GlobalLspSettingsContent::default()
+                    });
+                });
+            });
+        });
+        let mut full_request = cx
+            .set_request_handler::<lsp::request::SemanticTokensFullRequest, _, _>(
+                |_, _, _| async move {
+                    Ok(Some(lsp::SemanticTokensResult::Tokens(
+                        lsp::SemanticTokens {
+                            data: vec![0, 3, 4, 0, 0],
+                            result_id: None,
+                        },
+                    )))
+                },
+            );
+        cx.set_state("ˇfn main() {}");
+        assert!(full_request.next().await.is_some());
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(
+            extract_semantic_highlights(&cx.editor, &cx),
+            vec![MultiBufferOffset(3)..MultiBufferOffset(7)]
+        );
+
+        let (entered, release) = super::preparation::install_preparation_gate();
+        cx.set_state("ˇfn main() { }");
+        let stale_task =
+            cx.update_editor(|editor, _, _| editor.semantic_token_state.take_update_task());
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        entered.await.expect("preparation should pause at the gate");
+
+        cx.set_state("ˇfn mainx() { }");
+        release.send(()).ok();
+        stale_task.await;
+
+        assert_eq!(
+            extract_semantic_highlights(&cx.editor, &cx),
+            vec![MultiBufferOffset(3)..MultiBufferOffset(7)]
+        );
+        let editor = cx.editor.clone();
+        let styles = extract_painted_semantic_styles(&editor, &mut cx.cx.cx);
+        let red: Hsla = red.into();
+        for (offset, style) in styles.iter().enumerate().take(8).skip(3) {
+            assert_eq!(
+                style.and_then(|style| style.color),
+                Some(red),
+                "typed letter at offset {offset} should keep the token color"
+            );
+        }
+        assert_ne!(
+            styles[2].and_then(|style| style.color),
+            Some(red),
+            "a space before the word must not take the token color"
+        );
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+    }
+
+    pub(super) fn extract_painted_semantic_styles(
         editor: &Entity<Editor>,
         cx: &mut VisualTestContext,
     ) -> Vec<Option<HighlightStyle>> {
@@ -3030,7 +2924,7 @@ mod tests {
         })
     }
 
-    fn extract_semantic_highlight_styles(
+    pub(super) fn extract_semantic_highlight_styles(
         editor: &Entity<Editor>,
         cx: &TestAppContext,
     ) -> Vec<HighlightStyle> {

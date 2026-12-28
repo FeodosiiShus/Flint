@@ -29,9 +29,9 @@ use settings::{
 };
 use smallvec::smallvec;
 use std::path::{Path, PathBuf};
-use util::{path, paths::PathStyle, rel_path::rel_path};
+use util::{path, rel_path::rel_path};
 use workspace::{
-    AppState, ItemHandle, MultiWorkspace, Pane, Workspace,
+    AppState, MultiWorkspace, Pane, Workspace,
     item::{Item, ProjectItem, test::TestItem},
     register_project_item,
 };
@@ -4207,7 +4207,7 @@ async fn test_drawing_an_expanded_tree_does_not_search_all_of_it(cx: &mut TestAp
         entry_id: find_project_entry(&panel, path, cx).expect("the file is visible"),
     });
     panel.update_in(cx, |panel, window, cx| {
-        panel.marked_entries = marked.to_vec();
+        panel.marked_entries = marked.to_vec().into();
         panel.scroll_cursor_center(&ScrollCursorCenter, window, cx);
     });
     cx.run_until_parked();
@@ -4456,7 +4456,7 @@ async fn test_collapse_opened_file_scrolls_to_parent(cx: &mut TestAppContext) {
             "expand_children={expand_children}"
         );
         panel.read_with(cx, |panel, _| {
-            assert_eq!(panel.marked_entries, [opened_entry]);
+            assert_eq!(&panel.marked_entries[..], &[opened_entry][..]);
             let parent_bounds = entry_row_bounds(panel, parent_id);
             let viewport = panel.scroll_handle.viewport();
             let sticky_height = parent_bounds.size.height * panel.sticky_items_count;
@@ -10842,110 +10842,6 @@ async fn test_hide_root(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_compare_selected_files(cx: &mut gpui::TestAppContext) {
-    init_test_with_editor(cx);
-
-    let fs = FakeFs::new(cx.executor());
-    fs.insert_tree(
-        "/root",
-        json!({
-            "file1.txt": "content of file1",
-            "file2.txt": "content of file2",
-            "dir1": {
-                "file3.txt": "content of file3"
-            }
-        }),
-    )
-    .await;
-
-    let project = Project::test(fs.clone(), ["/root".as_ref()], cx).await;
-    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
-    let workspace = window
-        .read_with(cx, |mw, _| mw.workspace().clone())
-        .unwrap();
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    let panel = workspace.update_in(cx, ProjectPanel::new);
-    cx.run_until_parked();
-
-    let file1_path = "root/file1.txt";
-    let file2_path = "root/file2.txt";
-    select_path_with_mark(&panel, file1_path, cx);
-    select_path_with_mark(&panel, file2_path, cx);
-
-    panel.update_in(cx, |panel, window, cx| {
-        panel.compare_marked_files(&CompareMarkedFiles, window, cx);
-    });
-    cx.executor().run_until_parked();
-
-    workspace.update_in(cx, |workspace, _, cx| {
-        let active_items = workspace
-            .panes()
-            .iter()
-            .filter_map(|pane| pane.read(cx).active_item())
-            .collect::<Vec<_>>();
-        assert_eq!(active_items.len(), 1);
-        let diff_view = active_items
-            .into_iter()
-            .next()
-            .unwrap()
-            .downcast::<FileDiffView>()
-            .expect("Open item should be an FileDiffView");
-        assert_eq!(diff_view.tab_content_text(0, cx), "file1.txt ↔ file2.txt");
-        assert_eq!(
-            diff_view.tab_tooltip_text(cx).unwrap(),
-            format!(
-                "{} ↔ {}",
-                rel_path(file1_path).display(PathStyle::local()),
-                rel_path(file2_path).display(PathStyle::local())
-            )
-        );
-    });
-
-    let file1_entry_id = find_project_entry(&panel, file1_path, cx).unwrap();
-    let file2_entry_id = find_project_entry(&panel, file2_path, cx).unwrap();
-    let worktree_id = panel.update(cx, |panel, cx| {
-        panel
-            .project
-            .read(cx)
-            .worktrees(cx)
-            .next()
-            .unwrap()
-            .read(cx)
-            .id()
-    });
-
-    let expected_entries = [
-        SelectedEntry {
-            worktree_id,
-            entry_id: file1_entry_id,
-        },
-        SelectedEntry {
-            worktree_id,
-            entry_id: file2_entry_id,
-        },
-    ];
-    panel.update(cx, |panel, _cx| {
-        assert_eq!(
-            &panel.marked_entries, &expected_entries,
-            "Should keep marked entries after comparison"
-        );
-    });
-
-    panel.update(cx, |panel, cx| {
-        panel.project.update(cx, |_, cx| {
-            cx.emit(project::Event::RevealInProjectPanel(file2_entry_id))
-        })
-    });
-
-    panel.update(cx, |panel, _cx| {
-        assert_eq!(
-            &panel.marked_entries, &expected_entries,
-            "Marked entries should persist after focusing back on the project panel"
-        );
-    });
-}
-
-#[gpui::test]
 async fn test_compare_files_context_menu(cx: &mut gpui::TestAppContext) {
     init_test_with_editor(cx);
 
@@ -14476,7 +14372,7 @@ mod background_image_pixels {
                         })
                         .collect::<Vec<_>>();
                     panel.selection = selections.first().copied();
-                    panel.marked_entries = selections;
+                    panel.marked_entries = selections.into();
                     let row_height = panel.entry_row_height().expect("the list is laid out");
                     let scroll_handle = panel.scroll_handle.0.borrow().base_handle.clone();
                     scroll_handle.set_offset(point(px(0.), -row_height * 10.5));

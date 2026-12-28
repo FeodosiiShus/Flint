@@ -9978,7 +9978,7 @@ impl Editor {
                 );
                 for buffer_id in removed_buffer_ids {
                     self.registered_buffers.remove(buffer_id);
-                    self.semantic_token_state.invalidate_buffer(buffer_id);
+                    self.semantic_token_state.clear_buffer(buffer_id);
                     self.lsp_document_symbols.remove(buffer_id);
                     self.lsp_document_links.per_buffer.remove(buffer_id);
                     self.display_map.update(cx, |display_map, cx| {

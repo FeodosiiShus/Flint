@@ -655,13 +655,13 @@ pub struct BufferSemanticToken {
     pub token_modifiers: u32,
 }
 
+#[derive(Clone)]
 pub struct SemanticTokenStylizer {
     server_id: LanguageServerId,
-    rules_by_token_type: HashMap<TokenType, Vec<SemanticTokenRule>>,
-    token_type_names: HashMap<TokenType, SharedString>,
-    modifier_mask: HashMap<SharedString, u32>,
+    rules_by_token_type: Arc<HashMap<TokenType, Vec<SemanticTokenRule>>>,
+    token_type_names: Arc<HashMap<TokenType, SharedString>>,
+    modifier_mask: Arc<HashMap<SharedString, u32>>,
 }
-
 impl SemanticTokenStylizer {
     pub fn new(
         server_id: LanguageServerId,
@@ -715,9 +715,9 @@ impl SemanticTokenStylizer {
 
         SemanticTokenStylizer {
             server_id,
-            rules_by_token_type,
-            token_type_names: token_types,
-            modifier_mask,
+            rules_by_token_type: Arc::new(rules_by_token_type),
+            token_type_names: Arc::new(token_types),
+            modifier_mask: Arc::new(modifier_mask),
         }
     }
 

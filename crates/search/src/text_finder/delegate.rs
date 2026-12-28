@@ -57,6 +57,9 @@ use super::SearchMatch;
 use crate::project_search::{ActiveSettings, ProjectSearch};
 use crate::{ProjectSearchView, SearchOption, SearchOptions};
 
+mod entries;
+pub(crate) use entries::Entry;
+
 pub struct Delegate {
     pub(crate) project_search_view: Entity<ProjectSearchView>,
     pub(crate) focus_handle: FocusHandle,
@@ -80,13 +83,15 @@ pub struct Delegate {
     pub(crate) imported_from_project_search: bool,
     /// When `is_ready` there is not a search in progress
     pub(crate) in_progress_search: InProgressSearch,
-    pub(crate) unique_files: HashSet<ProjectPath>,
     /// Largest line number across [`Self::matches`], used to size the line-number
     /// column so every row's number right-aligns to the widest one. Recomputed in
     /// [`Delegate::rebuild_entries`].
     pub(crate) max_line_number: u32,
     pub(crate) selected_matches: Vec<SelectedMatch>,
     pub(crate) collapsed_paths: HashSet<ProjectPath>,
+    pub(crate) tail_header_index: Option<usize>,
+    pub(crate) pinned_dirty: bool,
+    pub(crate) pinned_index: HashSet<(ProjectPath, Range<usize>)>,
     pub(crate) query_editor: Option<Entity<Editor>>,
     pub(crate) regex_language: Option<Arc<Language>>,
 }
@@ -107,16 +112,6 @@ impl PartialEq<SearchMatch> for SelectedMatch {
     fn eq(&self, other: &SearchMatch) -> bool {
         self.0.path == other.path && self.0.range == other.range
     }
-}
-
-#[derive(Debug)]
-pub(crate) enum Entry {
-    Header {
-        path: ProjectPath,
-        match_count: usize,
-    },
-    Match(usize),
-    Separator,
 }
 
 async fn get_ongoing_search(
@@ -203,11 +198,7 @@ async fn stream_plunder_to_picker(
             };
 
             let delegate = &mut picker.delegate;
-            delegate
-                .unique_files
-                .extend(new_matches.iter().map(|m| m.path.clone()));
-            delegate.matches.extend(new_matches);
-            delegate.rebuild_entries();
+            delegate.append_matches(new_matches, false);
             cx.notify();
             ControlFlow::Continue(())
         });
@@ -328,10 +319,12 @@ impl Delegate {
                 active_query,
                 imported_from_project_search,
                 in_progress_search,
-                unique_files: HashSet::default(),
                 max_line_number: 0,
                 selected_matches: Vec::new(),
                 collapsed_paths: HashSet::default(),
+                tail_header_index: None,
+                pinned_dirty: false,
+                pinned_index: HashSet::default(),
                 query_editor: None,
                 regex_language: None,
             });
@@ -363,136 +356,6 @@ impl Delegate {
         &self.project_search_view.read(cx).entity.read(cx).project
     }
 
-    /// Rebuilds the grouped [`Self::entries`] display list from the flat
-    /// [`Self::matches`]. Matches arrive grouped per file (one search result
-    /// per buffer), so consecutive matches share a path; we emit one header per
-    /// group and a separator before every group after the first.
-    ///
-    /// Selection is preserved across rebuilds: if a match was selected it stays
-    /// selected at its new row, otherwise we snap to the first selectable row.
-    pub(crate) fn rebuild_entries(&mut self) {
-        let previously_selected_match = match self.entries.get(self.selected_index) {
-            Some(Entry::Match(match_index)) => Some(*match_index),
-            _ => None,
-        };
-
-        let mut entries = Vec::with_capacity(self.matches.len());
-        let mut last_path: Option<&ProjectPath> = None;
-        let mut current_header = None;
-        let mut current_count = 0usize;
-        for (match_index, search_match) in self.matches.iter().enumerate() {
-            if last_path != Some(&search_match.path) {
-                if let Some(header_index) = current_header
-                    && let Entry::Header { match_count, .. } = &mut entries[header_index]
-                {
-                    *match_count = current_count;
-                }
-                if last_path.is_some() {
-                    entries.push(Entry::Separator);
-                }
-                current_header = Some(entries.len());
-                entries.push(Entry::Header {
-                    path: search_match.path.clone(),
-                    match_count: 0,
-                });
-                last_path = Some(&search_match.path);
-                current_count = 0;
-            }
-            if !self.collapsed_paths.contains(&search_match.path) {
-                entries.push(Entry::Match(match_index));
-            }
-            current_count += 1;
-        }
-        if let Some(header_index) = current_header
-            && let Entry::Header { match_count, .. } = &mut entries[header_index]
-        {
-            *match_count = current_count;
-        }
-        self.entries = entries;
-        self.max_line_number = self
-            .matches
-            .iter()
-            .map(|search_match| search_match.line_number)
-            .max()
-            .unwrap_or(0);
-
-        self.selected_index = previously_selected_match
-            .and_then(|match_index| {
-                self.entries
-                    .iter()
-                    .position(|entry| matches!(entry, Entry::Match(other) if *other == match_index))
-            })
-            .or_else(|| self.first_selectable_index())
-            .unwrap_or(0);
-    }
-
-    fn first_selectable_index(&self) -> Option<usize> {
-        self.entries
-            .iter()
-            .position(|entry| matches!(entry, Entry::Match(_)))
-    }
-
-    pub(crate) fn toggle_group_collapsed(&mut self, path: &ProjectPath) {
-        if !self.collapsed_paths.remove(path) {
-            self.collapsed_paths.insert(path.clone());
-        }
-        self.rebuild_entries();
-    }
-
-    pub(crate) fn set_selected_group_collapsed(
-        &mut self,
-        collapsed: bool,
-        cx: &mut Context<Picker<Self>>,
-    ) {
-        let path = match self.entries.get(self.selected_index) {
-            Some(Entry::Match(match_index)) => self
-                .matches
-                .get(*match_index)
-                .map(|search_match| search_match.path.clone()),
-            Some(Entry::Header { path, .. }) => Some(path.clone()),
-            Some(Entry::Separator) | None => None,
-        };
-        let Some(path) = path else {
-            return;
-        };
-        if collapsed == self.collapsed_paths.contains(&path) {
-            return;
-        }
-
-        self.toggle_group_collapsed(&path);
-
-        if let Some(index) = self.entries.iter().position(|entry| match entry {
-            Entry::Header {
-                path: header_path, ..
-            } => collapsed && *header_path == path,
-            Entry::Match(match_index) => {
-                !collapsed
-                    && self
-                        .matches
-                        .get(*match_index)
-                        .is_some_and(|search_match| search_match.path == path)
-            }
-            Entry::Separator => false,
-        }) {
-            self.selected_index = index;
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn toggle_all_collapsed(&mut self, cx: &mut Context<Picker<Self>>) {
-        if self.collapsed_paths.is_empty() {
-            self.collapsed_paths = self
-                .matches
-                .iter()
-                .map(|search_match| search_match.path.clone())
-                .collect();
-        } else {
-            self.collapsed_paths.clear();
-        }
-        self.rebuild_entries();
-        cx.notify();
-    }
-
     fn selected_search_match(&self) -> Option<&SearchMatch> {
         self.search_match_for_entry(self.selected_index)
     }
@@ -502,23 +365,6 @@ impl Delegate {
             Entry::Match(match_index) => self.matches.get(*match_index),
             Entry::Header { .. } | Entry::Separator => None,
         }
-    }
-
-    pub(crate) fn prepend_selected_matches(&mut self) {
-        if self.selected_matches.is_empty() {
-            return;
-        }
-        self.matches
-            .retain(|m| !self.selected_matches.iter().any(|selected| selected == m));
-        let mut matches: Vec<SearchMatch> = self
-            .selected_matches
-            .iter()
-            .map(|selected| selected.0.clone())
-            .collect();
-        self.unique_files
-            .extend(matches.iter().map(|m| m.path.clone()));
-        matches.append(&mut self.matches);
-        self.matches = matches;
     }
 
     fn open_match(
@@ -571,6 +417,7 @@ impl Delegate {
                 return;
             };
             let selected = std::mem::take(&mut self.selected_matches);
+            self.pinned_dirty = false;
             let new_pane = workspace.update(cx, |workspace, cx| {
                 workspace.split_pane(workspace.active_pane().clone(), direction, window, cx)
             });
@@ -903,11 +750,7 @@ impl PickerDelegate for Delegate {
             if query.is_empty() && imported_from_project_search {
                 return Task::ready(());
             }
-            self.matches.clear();
-            self.entries.clear();
-            self.unique_files.clear();
-            self.collapsed_paths.clear();
-            self.selected_index = 0;
+            self.reset_results();
             self.active_query = None;
             self.prepend_selected_matches();
             self.rebuild_entries();
@@ -1033,6 +876,7 @@ impl PickerDelegate for Delegate {
         } else {
             self.selected_matches.push(selected);
         }
+        self.pinned_dirty = true;
         cx.notify();
     }
 
@@ -1042,6 +886,7 @@ impl PickerDelegate for Delegate {
 
     fn clear_selection(&mut self, _cx: &mut Context<Picker<Self>>) {
         self.selected_matches.clear();
+        self.pinned_dirty = false;
     }
 
     fn confirm_multi(
@@ -1051,6 +896,7 @@ impl PickerDelegate for Delegate {
         cx: &mut Context<Picker<Self>>,
     ) {
         let selected = std::mem::take(&mut self.selected_matches);
+        self.pinned_dirty = false;
         if selected.is_empty() {
             return;
         }
@@ -1163,23 +1009,11 @@ async fn stream_results_to_picker(
                 let delegate = &mut picker.delegate;
 
                 if clear_existing {
-                    delegate.matches.clear();
-                    delegate.entries.clear();
-                    delegate.unique_files.clear();
-                    delegate.collapsed_paths.clear();
-                    delegate.selected_index = 0;
+                    delegate.reset_results();
                     clear_existing = false;
                 }
 
-                delegate
-                    .unique_files
-                    .extend(batch_matches.iter().map(|m| &m.path).cloned());
-                delegate.matches.extend(batch_matches);
-                delegate.prepend_selected_matches();
-                // Rebuild the grouped view and resnap the selection onto a
-                // selectable row (the header/separator rows are not selectable).
-                delegate.rebuild_entries();
-
+                delegate.append_matches(batch_matches, true);
                 cx.notify();
             })
             .log_err();

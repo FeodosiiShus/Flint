@@ -1805,18 +1805,16 @@ impl AgentThread {
     /// Empties what the transcript shows for a session, returning its
     /// entries.
     pub(in crate::thread) fn reset_transcript(&mut self) -> super::TranscriptState {
+        self.changes_revision += 1;
         let kiro = self.kiro.as_ref().map(|kiro| kiro.session_snapshot());
         self.reset_kiro_session();
         self.joining_messages.clear();
         self.followed_changes = Default::default();
-        let user_images = self.entries.take_user_images();
-        let user_image_numbers = self.entries.take_user_image_numbers();
-        let attachments = self.entries.take_attachments();
         super::TranscriptState {
+            user_images: self.entries.take_user_images(),
+            user_image_numbers: self.entries.take_user_image_numbers(),
+            attachments: self.entries.take_attachments(),
             entries: self.entries.take(),
-            user_images,
-            user_image_numbers,
-            attachments,
             plan: std::mem::take(&mut self.plan),
             permissions: std::mem::take(&mut self.permissions),
             elicitations: std::mem::take(&mut self.elicitations),
@@ -1841,6 +1839,7 @@ impl AgentThread {
     }
 
     pub(in crate::thread) fn restore_transcript(&mut self, state: super::TranscriptState) {
+        self.changes_revision += 1;
         self.entries.replace(state.entries);
         self.entries.replace_user_images(state.user_images);
         self.entries
