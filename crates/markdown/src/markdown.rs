@@ -2716,7 +2716,14 @@ impl Element for MarkdownElement {
                             builder.table.start_row();
                         }
                         MarkdownTag::TableCell => {
-                            push_table_cell(self, &mut builder, range, markdown_end, cx);
+                            push_table_cell(
+                                self,
+                                &mut builder,
+                                range,
+                                markdown_end,
+                                &parsed_markdown.source,
+                                cx,
+                            );
                         }
                         _ => log::debug!("unsupported markdown tag {:?}", tag),
                     }

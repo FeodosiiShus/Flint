@@ -477,3 +477,19 @@ fn inline_code_padding_between_cyrillic_text_maps_to_code_boundaries(cx: &mut Te
         }
     }
 }
+
+#[gpui::test]
+fn reading_table_columns_do_not_depend_on_the_bytes_of_a_letter(cx: &mut TestAppContext) {
+    let widths = |word: &str, cx: &mut TestAppContext| {
+        let source = format!(
+            "| a | b |\n| --- | --- |\n| {word} | {} |\n",
+            "long word ".repeat(40)
+        );
+        let (_, _, cx) = render_in_window(&source, reading_style(), px(300.), cx);
+        cx.debug_bounds("markdown_table_cell_0_0")
+            .expect("the cell is rendered")
+            .size
+            .width
+    };
+    assert_eq!(widths("abcdefghij", cx), widths("абвгдежзик", cx));
+}

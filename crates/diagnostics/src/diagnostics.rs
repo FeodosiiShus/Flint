@@ -26,6 +26,9 @@ mod project_diagnostics_panel_tests;
 #[cfg(test)]
 mod diagnostics_extra_tests;
 
+#[cfg(test)]
+mod diagnostics_narrow_tests;
+
 use anyhow::Result;
 use buffer_diagnostics::BufferDiagnosticsEditor;
 use collections::{BTreeSet, HashMap, HashSet};
