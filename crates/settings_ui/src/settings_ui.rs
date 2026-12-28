@@ -6,6 +6,7 @@
 pub mod components;
 mod field_controls;
 mod page_data;
+mod title_inset;
 
 use anyhow::{Context as _, Result};
 use editor::Editor;
@@ -2724,11 +2725,7 @@ impl SettingsWindow {
         cx: &mut Context<SettingsWindow>,
     ) -> impl IntoElement {
         let hides_controls = window.is_fullscreen() || window.is_simple_fullscreen();
-        let label_inset = if PlatformStyle::platform() == PlatformStyle::Mac && !hides_controls {
-            px(ui::utils::TRAFFIC_LIGHT_PADDING)
-        } else {
-            TITLE_ROW_SIDE_PADDING
-        };
+        let label_inset = title_inset::title_inset(PlatformStyle::platform(), hides_controls);
         let show_close = PlatformStyle::platform() != PlatformStyle::Mac;
         let title_row_height = platform_title_bar::title_bar_extent(window, cx);
 
