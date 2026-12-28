@@ -1220,6 +1220,7 @@ fn notify_settings_errors(result: settings::SettingsParseResult, is_user: bool, 
                 show_app_notification(id, cx, move |cx| {
                     cx.new(|cx| {
                         MessageNotification::new(format!("Invalid user settings file\n{error}"), cx)
+                            .content_icon(IconName::Warning, Color::Warning)
                             .primary_message("Open Settings File")
                             .primary_on_click(|window, cx| {
                                 window.dispatch_action(
@@ -1255,6 +1256,7 @@ fn notify_settings_errors(result: settings::SettingsParseResult, is_user: bool, 
                             ),
                             cx,
                         )
+                        .content_icon(IconName::Warning, Color::Warning)
                         .primary_message("Open Settings File")
                         .primary_on_click(|window, cx| {
                             window.dispatch_action(zed_actions::OpenSettingsFile.boxed_clone(), cx);
@@ -1464,6 +1466,7 @@ fn show_keymap_file_json_error(
     show_app_notification(notification_id, cx, move |cx| {
         cx.new(|cx| {
             MessageNotification::new(message.clone(), cx)
+                .content_icon(IconName::Warning, Color::Warning)
                 .primary_message("Open Keymap File")
                 .primary_on_click(|window, cx| {
                     window.dispatch_action(zed_actions::OpenKeymapFile.boxed_clone(), cx);
@@ -1516,6 +1519,7 @@ fn show_markdown_app_notification<F>(
                     )))
                     .into_any()
             })
+            .content_icon(IconName::Warning, Color::Warning)
             .primary_message(primary_button_message)
             .primary_on_click_arc(primary_button_on_click)
         })
