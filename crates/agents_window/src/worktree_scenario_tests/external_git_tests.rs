@@ -9,7 +9,7 @@ use serde_json::json;
 use super::{AgentsTest, Fixture, git, text};
 use crate::{AppState, ToggleReview};
 
-const CHANGED_FILE: &str = "inspector-change-name-0";
+const CHANGED_FILE: &str = "file-head-file-name";
 const NO_CHANGES: &str = "inspector-changes-empty";
 
 pub(super) async fn session_with_changes_shown(

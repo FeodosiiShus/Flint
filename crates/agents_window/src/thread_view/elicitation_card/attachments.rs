@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{ExternalPaths, Image, Task};
+use gpui::{Image, Task};
 use ui::Chip;
 use workspace::AppState;
 
@@ -275,13 +275,8 @@ impl ElicitationCard {
                 .children(strip)
                 .children(self.render_chips(field_index, cx))
                 .child(row),
-            cx.listener(move |this, paths: &ExternalPaths, window, cx| {
-                this.attach_to(
-                    field_index,
-                    Incoming::Files(paths.paths().to_vec()),
-                    window,
-                    cx,
-                )
+            cx.listener(move |this, paths: &[PathBuf], window, cx| {
+                this.attach_to(field_index, Incoming::Files(paths.to_vec()), window, cx)
             }),
         )
         .capture_action(cx.listener(
@@ -325,13 +320,8 @@ impl ElicitationCard {
         };
         accept_file_drops(
             card,
-            cx.listener(move |this, paths: &ExternalPaths, window, cx| {
-                this.attach_to(
-                    field_index,
-                    Incoming::Files(paths.paths().to_vec()),
-                    window,
-                    cx,
-                )
+            cx.listener(move |this, paths: &[PathBuf], window, cx| {
+                this.attach_to(field_index, Incoming::Files(paths.to_vec()), window, cx)
             }),
         )
     }

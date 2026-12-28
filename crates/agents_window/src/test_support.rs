@@ -115,6 +115,7 @@ pub fn open_with_working_agent(
         Arc::new(SilentLauncher),
         "work",
         Vec::new(),
+        PathBuf::from("/"),
         code_window,
         cx,
     )
@@ -124,10 +125,19 @@ pub fn open_with_conversation(
     code_window: AnyWindowHandle,
     cx: &mut App,
 ) -> anyhow::Result<AnyWindowHandle> {
+    open_with_conversation_in(PathBuf::from("/"), code_window, cx)
+}
+
+pub fn open_with_conversation_in(
+    directory: PathBuf,
+    code_window: AnyWindowHandle,
+    cx: &mut App,
+) -> anyhow::Result<AnyWindowHandle> {
     open_with(
         Arc::new(ConversationLauncher),
         "Fix the sum and run the tests",
         Vec::new(),
+        directory,
         code_window,
         cx,
     )
@@ -137,6 +147,7 @@ fn open_with(
     launcher: Arc<dyn AgentLauncher>,
     prompt: &str,
     arguments: Vec<String>,
+    directory: PathBuf,
     code_window: AnyWindowHandle,
     cx: &mut App,
 ) -> anyhow::Result<AnyWindowHandle> {
@@ -145,7 +156,6 @@ fn open_with(
     agents_window.update(cx, |this, window, cx| {
         this.services.launcher = launcher;
         let harness = Harness::Omp;
-        let directory = PathBuf::from("/");
         let thread = this.start_thread(
             StartOptions {
                 harness,
@@ -416,6 +426,7 @@ pub fn open_design_parts(
         "See what else we can prepare",
         // Without this omp runs every command unasked, and no question would show.
         vec!["--approval-mode=write".into()],
+        PathBuf::from("/"),
         code_window,
         cx,
     )

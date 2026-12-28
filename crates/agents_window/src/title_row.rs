@@ -5,8 +5,8 @@ use ui::{
 
 /// What the panel beside the conversation of `view` shows: whether it is open, and whether the
 /// folder's files are in it.
-pub(super) fn open_panels(view: &ThreadView, window: &Window, cx: &App) -> (bool, bool) {
-    (view.review_open, view.shows_files_now(window, cx))
+pub(super) fn open_panels(view: &ThreadView, _window: &Window, cx: &App) -> (bool, bool) {
+    (view.review_open, view.shows_files_now(cx))
 }
 
 /// The title and the actions take their presses, so that these neither move the window nor
@@ -76,7 +76,7 @@ impl AgentsWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let title = self.render_session_title(cx);
-        let actions = self.render_session_actions(window, cx);
+        let actions = self.render_session_actions(cx);
         let gap = IslandMetrics::current(cx).column_gap;
         let sidebar_width =
             (!self.sidebar_hidden).then(|| self.fitted_sidebar_width(window, cx) + gap * 2.);
@@ -148,7 +148,7 @@ impl AgentsWindow {
         )
     }
 
-    fn render_session_actions(&self, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    fn render_session_actions(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         self.active_session?;
         // While a session is read, the buttons look as they did, but do nothing: what is on screen
         // is another session.
@@ -159,8 +159,7 @@ impl AgentsWindow {
         let changed_files =
             session.map_or(0, |session| session.thread.read(cx).changed_file_count());
         let review_open = session.is_some_and(|session| session.view.read(cx).review_open);
-        let room = self.content_width(window, cx);
-        let files_shown = session.is_some_and(|it| it.view.read(cx).shows_files(room, window, cx));
+        let files_shown = session.is_some_and(|it| it.view.read(cx).shows_files(cx));
         let button = |name: &'static str, icon, label: &'static str| {
             ActionGroupButton::new(name, icon, label)
         };

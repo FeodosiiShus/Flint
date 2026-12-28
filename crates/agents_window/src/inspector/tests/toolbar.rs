@@ -1,0 +1,302 @@
+use super::*;
+use crate::sidebar::tests::TestWindow;
+
+fn init_with_keymap(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        let bindings = match settings::KeymapFile::load(
+            include_str!("../../../../../assets/keymaps/default-macos.json"),
+            cx,
+        ) {
+            settings::KeymapFileLoadResult::Success { key_bindings }
+            | settings::KeymapFileLoadResult::SomeFailedToLoad { key_bindings, .. } => key_bindings,
+            settings::KeymapFileLoadResult::JsonParseFailure { error } => {
+                panic!("the default keymap does not parse: {error}")
+            }
+        };
+        cx.bind_keys(bindings);
+    });
+}
+
+async fn open_changes(
+    fs: Arc<FakeFs>,
+    changes: Vec<crate::thread::ComputedDiff>,
+    cx: &mut TestAppContext,
+) -> (Entity<Inspector>, &mut VisualTestContext) {
+    let thread = start_thread(cx);
+    let (inspector, cx) = open_inspector_with_thread(fs, thread.clone(), cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    thread.update(cx, |thread, cx| {
+        thread.set_folder_changes(folder_changes(changes), cx);
+    });
+    cx.run_until_parked();
+    draw(cx);
+    (inspector, cx)
+}
+
+fn click_document(cx: &mut VisualTestContext) {
+    draw(cx);
+    let bounds = assert_bounds(cx, "agents-inspector");
+    cx.simulate_click(
+        gpui::point(bounds.left() + px(160.), bounds.top() + px(300.)),
+        gpui::Modifiers::none(),
+    );
+    cx.run_until_parked();
+    draw(cx);
+}
+
+fn selection_path(editor: &Entity<SplittableEditor>, cx: &App) -> Option<String> {
+    let rhs_editor = editor.read(cx).rhs_editor().read(cx);
+    let anchor = rhs_editor.selections.newest_anchor().head();
+    let buffer_id = anchor.buffer_id()?;
+    let snapshot = rhs_editor.buffer().read(cx).snapshot(cx);
+    snapshot
+        .path_for_buffer(buffer_id)
+        .map(|path| path.path.as_unix_str().to_string())
+}
+
+fn selected_text(editor: &Entity<SplittableEditor>, cx: &App) -> String {
+    let rhs_editor = editor.read(cx).rhs_editor().read(cx);
+    let range = rhs_editor.selections.newest_anchor().range();
+    let snapshot = rhs_editor.buffer().read(cx).snapshot(cx);
+    snapshot.text_for_range(range).collect()
+}
+
+fn is_focused(editor: &Entity<SplittableEditor>, cx: &mut VisualTestContext) -> bool {
+    let handle = editor.read_with(cx, |editor, cx| editor.focus_handle(cx));
+    cx.update(|window, _| handle.is_focused(window))
+}
+
+#[gpui::test]
+async fn cmd_f_in_the_changes_tab_finds_across_files_and_escape_gives_the_keyboard_back(
+    cx: &mut TestAppContext,
+) {
+    init_with_keymap(cx);
+    let fs = project_fs(cx).await;
+    fs.insert_file(path("b.txt"), b"new needle\n".to_vec())
+        .await;
+    fs.insert_file(path("src/main.rs"), b"new needle\n".to_vec())
+        .await;
+    let (inspector, cx) = open_changes(
+        fs,
+        vec![
+            computed_file("b.txt", Some("old text\n"), "new needle\n"),
+            computed_file("src/main.rs", Some("old text\n"), "new needle\n"),
+        ],
+        cx,
+    )
+    .await;
+    let editor = inspector.read_with(cx, |inspector, cx| {
+        inspector.changes_view.read(cx).editor().clone()
+    });
+
+    click_document(cx);
+    cx.simulate_keystrokes("cmd-f");
+    draw(cx);
+    assert!(inspector.read_with(cx, |inspector, cx| inspector.toolbar.is_searching(cx)));
+    assert_bounds(cx, "buffer-search-query");
+    let query_handle = inspector.read_with(cx, |inspector, cx| {
+        inspector.toolbar.search_bar.read(cx).focus_handle(cx)
+    });
+    assert!(
+        cx.update(|window, _| query_handle.is_focused(window)),
+        "cmd-f puts the keyboard in the search field"
+    );
+
+    cx.simulate_input("needle");
+    cx.run_until_parked();
+    draw(cx);
+    let first = inspector.read_with(cx, |_, cx| selection_path(&editor, cx));
+    assert!(first.is_some(), "the search selects a match");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    let second = inspector.read_with(cx, |_, cx| selection_path(&editor, cx));
+    assert!(second.is_some());
+    assert_ne!(
+        first, second,
+        "the word in both files is counted and Enter moves to the other file"
+    );
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    let third = inspector.read_with(cx, |_, cx| selection_path(&editor, cx));
+    assert_eq!(third, first, "the two matches alternate between the files");
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(!inspector.read_with(cx, |inspector, cx| inspector.toolbar.is_searching(cx)));
+    assert!(!has_bounds(cx, "buffer-search-query"));
+    assert!(
+        is_focused(&editor, cx),
+        "Escape returns the keyboard to the document"
+    );
+}
+
+#[gpui::test]
+async fn cmd_f_in_the_message_field_still_finds_in_the_conversation(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    window.add("/code/app", "one");
+    window.draw();
+    window.press("cmd-f");
+    assert!(
+        !window.filter_is_focused(),
+        "cmd-f in the message field is not the session filter"
+    );
+    window.expect_bounds("thread-find");
+}
+
+#[gpui::test]
+async fn cmd_w_closes_the_active_tab(cx: &mut TestAppContext) {
+    init_with_keymap(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_changes(
+        fs,
+        vec![computed_file("b.txt", Some("old text\n"), "new text\n")],
+        cx,
+    )
+    .await;
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.open_file(path("b.txt"), window, cx);
+    });
+    cx.run_until_parked();
+    draw(cx);
+
+    click_document(cx);
+    cx.dispatch_action(crate::CloseSession);
+    cx.run_until_parked();
+    draw(cx);
+    inspector.read_with(cx, |inspector, _| assert_eq!(inspector.active_file, None));
+    assert_bounds(cx, "inspector-changes-tab");
+}
+
+#[gpui::test]
+async fn next_change_goes_over_file_borders(cx: &mut TestAppContext) {
+    init_with_keymap(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_changes(
+        fs,
+        vec![
+            computed_file("b.txt", Some("old text\n"), "new text\n"),
+            computed_file("src/main.rs", Some("old text\n"), "new text\n"),
+        ],
+        cx,
+    )
+    .await;
+    let editor = inspector.read_with(cx, |inspector, cx| {
+        inspector.changes_view.read(cx).editor().clone()
+    });
+
+    click_at(cx, "inspector-next-change");
+    let first = inspector.read_with(cx, |_, cx| selection_path(&editor, cx));
+    click_at(cx, "inspector-next-change");
+    let second = inspector.read_with(cx, |_, cx| selection_path(&editor, cx));
+    assert!(first.is_some() && second.is_some());
+    assert_ne!(
+        first, second,
+        "Next Change moves from one file's change to the next file's change"
+    );
+}
+
+#[gpui::test]
+async fn collapse_all_folds_every_file_and_expand_all_opens_them(cx: &mut TestAppContext) {
+    init_with_keymap(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_changes(
+        fs,
+        vec![
+            computed_file("b.txt", Some("old text\n"), "new text\n"),
+            computed_file("src/main.rs", Some("old text\n"), "new text\n"),
+        ],
+        cx,
+    )
+    .await;
+    let editor = inspector.read_with(cx, |inspector, cx| {
+        inspector.changes_view.read(cx).editor().clone()
+    });
+
+    click_at(cx, "inspector-toggle-all-changes");
+    let collapsed = inspector.read_with(cx, |_, cx| {
+        let rhs_editor = editor.read(cx).rhs_editor().read(cx);
+        (
+            rhs_editor.has_any_buffer_folded(cx),
+            rhs_editor.folded_buffers(cx).len(),
+        )
+    });
+    assert!(collapsed.0, "Collapse All folds the files");
+    assert_eq!(collapsed.1, 2, "every file is folded");
+    assert_bounds(cx, "inspector-toggle-all-changes");
+
+    click_at(cx, "inspector-toggle-all-changes");
+    let expanded = inspector.read_with(cx, |_, cx| {
+        let rhs_editor = editor.read(cx).rhs_editor().read(cx);
+        (
+            rhs_editor.has_any_buffer_folded(cx),
+            rhs_editor.folded_buffers(cx).len(),
+        )
+    });
+    assert!(!expanded.0, "Expand All opens the files");
+    assert_eq!(expanded.1, 0);
+}
+
+#[gpui::test]
+async fn switching_from_the_changes_tab_to_a_file_searches_the_file(cx: &mut TestAppContext) {
+    init_with_keymap(cx);
+    let fs = project_fs(cx).await;
+    let new_main = "fn main() {\n    let needle = 1;\n}\n";
+    fs.insert_file(path("src/main.rs"), new_main.as_bytes().to_vec())
+        .await;
+    let (inspector, cx) = open_changes(
+        fs,
+        vec![computed_file(
+            "src/main.rs",
+            Some("fn main() {\n    let old = 1;\n}\n"),
+            new_main,
+        )],
+        cx,
+    )
+    .await;
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.open_file(path("src/main.rs"), window, cx);
+    });
+    cx.run_until_parked();
+    click_at(cx, "inspector-changes-tab");
+
+    click_document(cx);
+    cx.simulate_keystrokes("cmd-f");
+    draw(cx);
+    cx.simulate_input("needle");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(inspector.read_with(cx, |inspector, cx| inspector.toolbar.is_searching(cx)));
+
+    click_at(cx, "inspector-file-tab-0");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(
+        inspector.read_with(cx, |inspector, cx| inspector.toolbar.is_searching(cx)),
+        "the search stays open on the file tab"
+    );
+    assert_eq!(
+        inspector.read_with(cx, |inspector, cx| {
+            inspector.toolbar.search_bar.read(cx).query(cx)
+        }),
+        "needle"
+    );
+    let file_editor = inspector.read_with(cx, |inspector, _| match &inspector.tabs[0].content {
+        FileContent::Loaded { editor, .. } => editor.clone(),
+        FileContent::Loading
+        | FileContent::Image(_)
+        | FileContent::Video(_)
+        | FileContent::Failed(_) => panic!("the file is loaded"),
+    });
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        inspector.read_with(cx, |_, cx| selected_text(&file_editor, cx)),
+        "needle",
+        "the search now selects a match in the file"
+    );
+}

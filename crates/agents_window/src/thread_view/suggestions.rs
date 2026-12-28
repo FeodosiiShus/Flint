@@ -100,6 +100,16 @@ pub(crate) struct Completion {
 }
 
 impl Completion {
+    pub(crate) fn set_mention_index(&mut self, index: Arc<FileIndex>, built: Instant) {
+        self.mention_index = Some(index);
+        self.mention_index_built = Some(built);
+    }
+
+    pub(crate) fn clear_mention_index(&mut self) {
+        self.mention_index = None;
+        self.mention_index_built = None;
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             suggestions: None,

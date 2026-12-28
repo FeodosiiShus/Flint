@@ -1,6 +1,12 @@
 //! Reading the files of the panel's tabs, and showing pictures and videos among them.
 
+use super::file_view::{base_text, configure_file_editor, desired_file_base, setup_file_editor};
 use super::*;
+use editor::{EditorSettings, MultiBuffer};
+use futures::future::Either;
+use settings::Settings as _;
+
+const COLORS_DEADLINE: Duration = Duration::from_millis(100);
 
 impl Inspector {
     /// Shows a picture or a video in the viewer the editor has for it, which reads the file itself.
@@ -78,25 +84,41 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<()> {
-        match FileKind::of(&path) {
-            // An SVG is also read as the text it is.
-            kind @ (FileKind::Image | FileKind::Video)
-                if !path.extension().is_some_and(|extension| extension == "svg") =>
-            {
-                return self.load_media(path, kind, cx);
-            }
-            FileKind::Image | FileKind::Video | FileKind::Audio | FileKind::Other => {}
-        }
-        let unsaved = editor_files::unsaved_text(&path, cx);
-        let text = cx.background_spawn({
-            let (fs, path) = (self.fs.clone(), path.clone());
-            async move {
-                match unsaved {
-                    Some(text) => Ok(text.to_string()),
-                    None => load_text(fs.as_ref(), &path).await,
+        let is_deleted = self
+            .tabs
+            .iter()
+            .find(|tab| tab.path == path)
+            .is_some_and(|tab| tab.is_deleted);
+        let deleted_change = is_deleted
+            && self
+                .changes
+                .iter()
+                .any(|change| change.diff.path.as_path() == path.as_path());
+        if !deleted_change {
+            match FileKind::of(&path) {
+                // An SVG is also read as the text it is.
+                kind @ (FileKind::Image | FileKind::Video)
+                    if !path.extension().is_some_and(|extension| extension == "svg") =>
+                {
+                    return self.load_media(path, kind, cx);
                 }
+                FileKind::Image | FileKind::Video | FileKind::Audio | FileKind::Other => {}
             }
-        });
+        }
+        let text: Task<Result<String>> = if deleted_change {
+            Task::ready(Ok(String::new()))
+        } else {
+            let unsaved = editor_files::unsaved_text(&path, cx);
+            cx.background_spawn({
+                let (fs, path) = (self.fs.clone(), path.clone());
+                async move {
+                    match unsaved {
+                        Some(text) => Ok(text.to_string()),
+                        None => load_text(fs.as_ref(), &path).await,
+                    }
+                }
+            })
+        };
         cx.spawn_in(window, async move |this, cx| {
             let text = match text.await {
                 Ok(text) => text,
@@ -115,49 +137,125 @@ impl Inspector {
                     return;
                 }
             };
-            let shown = this
-                .read_with(cx, |this, _| {
-                    let tab = this.tabs.iter().find(|tab| tab.path == path)?;
-                    match &tab.content {
-                        FileContent::Loaded { buffer, .. } => Some(buffer.clone()),
-                        FileContent::Loading
-                        | FileContent::Image(_)
-                        | FileContent::Video(_)
-                        | FileContent::Failed(_) => None,
-                    }
-                })
-                .ok()
-                .flatten();
-            if let Some(buffer) = shown {
-                // Only what changed is replaced, so the rest keeps its colors and its place.
-                let diff = buffer.update(cx, |buffer, cx| buffer.diff(text, cx)).await;
-                buffer.update(cx, |buffer, cx| buffer.apply_diff(diff, cx));
+            let is_loaded = this
+                .read_with(cx, |this, _| this.is_loaded(&path))
+                .unwrap_or(false);
+            if is_loaded {
+                let set_text = this
+                    .update(cx, |this, cx| this.replace_text(&path, text, cx))
+                    .ok()
+                    .flatten();
+                if let Some(set_text) = set_text {
+                    set_text.await;
+                    this.update(cx, |this, _| {
+                        if let Some(tab) = this.tabs.iter_mut().find(|tab| tab.path == path) {
+                            tab.text_revision += 1;
+                        }
+                    })
+                    .ok();
+                }
+                this.update_in(cx, |this, window, cx| this.sync_file_diffs(window, cx))
+                    .ok();
                 return;
             }
-
-            let buffer = cx.new(|cx| Buffer::local(text, cx));
-            let Ok(colored) =
-                this.update(cx, |this, cx| this.color(buffer.clone(), path.clone(), cx))
-            else {
+            let prepared = this
+                .update(cx, |this, cx| {
+                    let has_entry = this
+                        .changes
+                        .iter()
+                        .any(|change| change.diff.path.as_path() == path.as_path());
+                    let (text_diff, colors) = TextDiff::new(
+                        &path,
+                        &this.directory,
+                        text,
+                        this.language_registry.clone(),
+                        cx,
+                    );
+                    let base = desired_file_base(&this.changes, &path).unwrap_or(FileTabBase::Text);
+                    let compared =
+                        text_diff.set_base_text(base_text(&base, &text_diff.buffer, cx), cx);
+                    (has_entry, text_diff, colors, base, compared)
+                })
+                .ok();
+            let Some((has_entry, text_diff, colors, base, compared)) = prepared else {
                 return;
             };
-            // The colors come with the text unless they take longer than a reader would wait.
+            compared.await;
             let deadline = cx.background_executor().timer(COLORS_DEADLINE);
-            let late_colors = match futures::future::select(colored, deadline).await {
+            let late_colors = match futures::future::select(colors, deadline).await {
                 Either::Left(_) => None,
-                Either::Right((_, colored)) => Some(colored),
+                Either::Right((_, colors)) => Some(colors),
             };
             this.update_in(cx, |this, window, cx| {
-                let editor = cx.new(|cx| read_only_editor(buffer.clone(), window, cx));
-                let content = FileContent::Loaded { buffer, editor };
-                this.set_content(&path, content, cx);
+                this.show_text(&path, text_diff, base, has_entry, window, cx);
             })
             .ok();
-            // Not a part of this task, which ends early when the file is read again.
-            if let Some(colored) = late_colors {
-                colored.detach();
+            if let Some(colors) = late_colors {
+                colors.detach();
             }
         })
+    }
+
+    fn is_loaded(&self, path: &Path) -> bool {
+        self.tabs
+            .iter()
+            .any(|tab| tab.path == path && matches!(tab.content, FileContent::Loaded { .. }))
+    }
+
+    fn replace_text(&self, path: &Path, text: String, cx: &mut App) -> Option<Task<()>> {
+        let tab = self.tabs.iter().find(|tab| tab.path == path)?;
+        let FileContent::Loaded { text_diff, .. } = &tab.content else {
+            return None;
+        };
+        (text_diff.buffer.read(cx).text() != text).then(|| text_diff.set_text(text, cx))
+    }
+
+    fn show_text(
+        &mut self,
+        path: &Path,
+        text_diff: TextDiff,
+        base: FileTabBase,
+        is_changed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let multibuffer = cx.new(|cx| {
+            let mut multibuffer = MultiBuffer::singleton(text_diff.buffer.clone(), cx);
+            if is_changed {
+                multibuffer.add_diff(text_diff.diff.clone(), cx);
+            }
+            multibuffer
+        });
+        let editor = cx.new(|cx| {
+            SplittableEditor::without_workspace(
+                EditorSettings::get_global(cx).diff_view_style,
+                multibuffer,
+                window,
+                cx,
+            )
+        });
+        setup_file_editor(&editor, cx);
+        let subscription = cx.observe(&editor, {
+            let mut configured_left = None;
+            move |_, editor, cx| {
+                let Some(left) = editor.read(cx).lhs_editor().cloned() else {
+                    configured_left = None;
+                    return;
+                };
+                if configured_left == Some(left.entity_id()) {
+                    return;
+                }
+                configured_left = Some(left.entity_id());
+                configure_file_editor(&left, cx);
+            }
+        });
+        self.set_content(path, FileContent::Loaded { text_diff, editor }, cx);
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) {
+            tab._editor_sides = Some(subscription);
+            tab.synced_base = Some(base);
+            tab.synced_text = tab.text_revision;
+        }
+        self.sync_file_diffs(window, cx);
     }
 
     /// Gives the text the colors of the language that the file's name stands for.

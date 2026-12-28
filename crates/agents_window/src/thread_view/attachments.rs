@@ -1,7 +1,3 @@
-#![cfg_attr(
-    dylint_lib = "lints",
-    expect(file_too_long, reason = "at most 1052 lines")
-)]
 mod mention;
 use mention::{mention_needs_space, mentioned_path};
 use std::{
@@ -19,9 +15,8 @@ use editor::{Editor, MultiBufferOffset, ToOffset as _};
 use fs::Fs;
 use gpui::{
     App, AppContext as _, ClickEvent, ClipboardEntry, ClipboardItem, Context, Div, Entity,
-    ExternalPaths, Focusable as _, Hsla, Image, ImageFormat, PathPromptOptions, Window,
+    Focusable as _, Hsla, Image, ImageFormat, PathPromptOptions, Window,
 };
-use theme::ActiveTheme as _;
 use ui::{CloseButton, CloseButtonSize, Tooltip, prelude::*};
 use util::ResultExt as _;
 use workspace::{AppState, notifications::DetachAndPromptErr as _};
@@ -421,6 +416,8 @@ pub(crate) fn hide_image_markers(
 mod refused;
 mod thumbnails;
 
+mod drops;
+pub(crate) use drops::accept_file_drops;
 pub(in crate::thread_view) use thumbnails::sent_images;
 use thumbnails::{thumbnail, viewed};
 
@@ -436,19 +433,6 @@ pub(crate) fn attach_button(
             .tooltip(Tooltip::text("Attach Files"))
             .on_click(on_click),
     )
-}
-
-pub(crate) fn accept_file_drops(
-    card: Div,
-    on_drop: impl Fn(&ExternalPaths, &mut Window, &mut App) + 'static,
-) -> Div {
-    card.drag_over::<ExternalPaths>(|style, _, _, cx| {
-        let colors = cx.theme().colors();
-        style
-            .border_color(colors.border_focused)
-            .bg(colors.drop_target_background)
-    })
-    .on_drop::<ExternalPaths>(on_drop)
 }
 
 pub(crate) fn attached_images_strip(

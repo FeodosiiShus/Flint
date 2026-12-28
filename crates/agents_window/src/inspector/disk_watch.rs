@@ -1,12 +1,12 @@
 //! Watches the folders whose files the panel shows, and collects what changed in them.
 
 use std::{
-    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
+use collections::{HashMap, HashSet};
 use fs::{Fs, PathEvent, PathEventKind, Watcher};
 use futures::StreamExt as _;
 use parking_lot::Mutex;
@@ -92,7 +92,7 @@ impl WatchedFolders {
 
     async fn collect(&self, events: Vec<PathEvent>, changes: &ChangeCollector) {
         let mut found = Changes::default();
-        let mut replaced = HashSet::new();
+        let mut replaced = HashSet::default();
         for event in &events {
             for (shown, resolved) in &self.resolved {
                 if event.path.parent() == Some(resolved)
@@ -146,7 +146,7 @@ pub(super) async fn watch_folders(
     let mut folders = WatchedFolders {
         fs,
         watcher,
-        resolved: HashMap::new(),
+        resolved: HashMap::default(),
     };
     loop {
         futures::select_biased! {

@@ -5,6 +5,9 @@
 use std::cell::Cell;
 
 use super::change_refresh::editing_agent;
+use super::file_tree::{
+    TREE_WIDTH, TREE_WIDTH_KEY, TREE_WIDTH_SAVE_DELAY, TreeEntry, TreeRow, sort_entries,
+};
 use super::*;
 use crate::{
     acp::{
@@ -32,8 +35,14 @@ fn path(relative: &str) -> PathBuf {
 mod changed_files;
 use changed_files::{changed, changed_file, computed_file, folder_changes};
 mod change_file_menu;
+mod change_stats;
+mod changes_view;
 mod disk;
+mod file_actions;
+mod file_tree;
+mod file_view;
 mod media;
+mod toolbar;
 mod worktree_changes;
 fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -99,7 +108,9 @@ fn open_inspector(
 ) -> (Entity<Inspector>, &mut VisualTestContext) {
     let thread = start_thread(cx);
     cx.add_window_view(|window, cx| {
-        Inspector::new(root(), thread, fs, language_registry, window, cx)
+        let mut inspector = Inspector::new(root(), thread, fs, language_registry, window, cx);
+        inspector.request_tree(cx);
+        inspector
     })
 }
 
@@ -121,8 +132,17 @@ fn names(entries: &[TreeEntry]) -> Vec<String> {
         .collect()
 }
 
+fn filter_paths(inspector: &Inspector) -> Vec<PathBuf> {
+    inspector
+        .file_tree
+        .filter_results
+        .iter()
+        .map(|found| found.path.clone())
+        .collect()
+}
+
 fn listing(inspector: &Inspector, directory: &Path) -> Vec<String> {
-    match inspector.listings.get(directory) {
+    match inspector.file_tree.listings.get(directory) {
         Some(Listing::Loaded(entries)) => names(entries),
         Some(Listing::Loading) => vec!["<loading>".to_string()],
         Some(Listing::Failed(error)) => vec![format!("<failed: {error}>")],
@@ -133,7 +153,7 @@ fn listing(inspector: &Inspector, directory: &Path) -> Vec<String> {
 fn tab_text(inspector: &Inspector, file: &Path, cx: &App) -> Option<String> {
     let tab = inspector.tabs.iter().find(|tab| tab.path == file)?;
     match &tab.content {
-        FileContent::Loaded { editor, .. } => Some(editor.read(cx).text(cx)),
+        FileContent::Loaded { text_diff, .. } => Some(text_diff.buffer.read(cx).text()),
         FileContent::Loading => Some("<loading>".to_string()),
         FileContent::Failed(error) => Some(format!("<failed: {error}>")),
         FileContent::Image(_) => Some("<image>".to_string()),
@@ -176,15 +196,14 @@ async fn expanding_a_folder_loads_its_children(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     inspector.update(cx, |inspector, cx| {
-        assert!(!inspector.listings.contains_key(&path("src")));
         inspector.toggle_directory(path("src"), cx);
     });
     cx.run_until_parked();
     inspector.update(cx, |inspector, cx| {
-        assert!(inspector.expanded.contains(&path("src")));
+        assert!(inspector.file_tree.expanded.contains(&path("src")));
         assert_eq!(listing(inspector, &path("src")), ["deep/", "main.rs"]);
         inspector.toggle_directory(path("src"), cx);
-        assert!(!inspector.expanded.contains(&path("src")));
+        assert!(!inspector.file_tree.expanded.contains(&path("src")));
     });
 }
 
@@ -195,36 +214,28 @@ async fn the_filter_finds_nested_files_outside_skipped_folders(cx: &mut TestAppC
     let (inspector, cx) = open_inspector(fs, None, cx);
     cx.run_until_parked();
 
-    let filter_editor = inspector.read_with(cx, |inspector, _| inspector.filter_editor.clone());
+    let filter_editor =
+        inspector.read_with(cx, |inspector, _| inspector.file_tree.filter_editor.clone());
     filter_editor.update_in(cx, |editor, window, cx| {
         editor.set_text("Widget", window, cx)
     });
     cx.run_until_parked();
     inspector.read_with(cx, |inspector, _| {
-        assert!(!inspector.filter_searching);
-        assert_eq!(inspector.filter_results, [path("src/deep/widget.rs")]);
+        assert!(!inspector.file_tree.filter_searching);
+        assert_eq!(filter_paths(inspector), [path("src/deep/widget.rs")]);
     });
 
     filter_editor.update_in(cx, |editor, window, cx| editor.set_text("sdw", window, cx));
     cx.run_until_parked();
     inspector.read_with(cx, |inspector, _| {
-        assert_eq!(inspector.filter_results, [path("src/deep/widget.rs")]);
+        assert_eq!(filter_paths(inspector), [path("src/deep/widget.rs")]);
     });
 
     filter_editor.update_in(cx, |editor, window, cx| editor.set_text("", window, cx));
     cx.run_until_parked();
     inspector.read_with(cx, |inspector, _| {
-        assert!(inspector.filter_results.is_empty());
+        assert!(filter_paths(inspector).is_empty());
     });
-}
-
-#[test]
-fn matches_in_file_names_rank_above_matches_in_folders() {
-    assert_eq!(match_score("src/deep/widget.rs", "widget"), Some(0));
-    assert_eq!(match_score("widget/index.js", "widget"), Some(1));
-    assert_eq!(match_score("src/deep/widget.rs", "sdw"), Some(2));
-    assert_eq!(match_score("src/deep/widget.rs", "src deep"), Some(2));
-    assert_eq!(match_score("src/deep/widget.rs", "zz"), None);
 }
 
 #[gpui::test]
@@ -246,14 +257,15 @@ async fn opening_a_file_shows_its_text_with_its_language(cx: &mut TestAppContext
             tab_text(inspector, &path("src/main.rs"), cx).as_deref(),
             Some("fn main() {}\n")
         );
-        let Some(FileContent::Loaded { buffer, editor }) =
+        let Some(FileContent::Loaded { text_diff, editor }) =
             inspector.tabs.first().map(|tab| &tab.content)
         else {
             panic!("the file did not load");
         };
-        assert!(editor.read(cx).read_only(cx));
+        assert!(editor.read(cx).rhs_editor().read(cx).read_only(cx));
         assert_eq!(
-            buffer
+            text_diff
+                .buffer
                 .read(cx)
                 .language()
                 .map(|language| language.name().to_string()),
@@ -419,8 +431,6 @@ async fn changes_mark_files_and_refresh_what_is_shown(cx: &mut TestAppContext) {
             Some(Color::Created)
         );
         assert_eq!(inspector.change_status(&path("b.txt")), None);
-        assert!(inspector.contains_changes(&path("src")));
-        assert!(!inspector.contains_changes(&path("Docs")));
         assert!(listing(inspector, &root()).contains(&"notes.md".to_string()));
         assert_eq!(
             tab_text(inspector, &path("src/main.rs"), cx).as_deref(),
@@ -430,21 +440,31 @@ async fn changes_mark_files_and_refresh_what_is_shown(cx: &mut TestAppContext) {
     inspector.update(cx, |inspector, _| {
         let rows = inspector.tree_rows();
         inspector.changes = vec![
-            changed_file("src/main.rs", Some("fn main() {}\n"), "x\n"),
+            changed_file("src/main.rs", Some("fn main() {}\n"), main_text),
             changed_file("notes.md", None, "# Notes\n"),
         ];
         inspector.sync_changes();
         assert!(Rc::ptr_eq(
             &rows,
-            inspector.tree_rows.as_ref().expect("cached tree")
+            inspector.file_tree.tree_rows.as_ref().expect("cached tree")
         ));
+        inspector.changes = vec![
+            changed_file("src/main.rs", Some("fn main() {}\n"), "x\n"),
+            changed_file("notes.md", None, "# Notes\n"),
+        ];
+        inspector.sync_changes();
+        assert!(
+            inspector.file_tree.tree_rows.is_none(),
+            "the rows show the new counts"
+        );
+        inspector.tree_rows();
         inspector.changes = vec![
             changed_file("src/main.rs", None, "x\n"),
             changed_file("notes.md", None, "# Notes\n"),
         ];
         inspector.sync_changes();
         assert!(
-            inspector.tree_rows.is_none(),
+            inspector.file_tree.tree_rows.is_none(),
             "same-path status change invalidates the tree"
         );
     });
@@ -551,62 +571,6 @@ async fn thread_updates_share_the_threads_diffs_instead_of_copying_them(cx: &mut
     });
 }
 
-#[test]
-fn created_and_modified_files_are_told_apart() {
-    let changes = [
-        changed("/code/app/new.rs", None, 3, 0),
-        changed("/code/app/old.rs", Some("x"), 1, 1),
-    ];
-    assert_eq!(
-        change_status(&changes, Path::new("/code/app/new.rs")),
-        Some(Color::Created)
-    );
-    assert_eq!(
-        change_status(&changes, Path::new("/code/app/old.rs")),
-        Some(Color::Modified)
-    );
-    assert_eq!(
-        change_status(&changes, Path::new("/code/app/other.rs")),
-        None
-    );
-    assert_eq!(change_status(&[], Path::new("/code/app/new.rs")), None);
-}
-
-#[test]
-fn an_emptied_file_still_counts_as_modified() {
-    let changes = [changed("/a.rs", Some(""), 0, 0)];
-    assert_eq!(
-        change_status(&changes, Path::new("/a.rs")),
-        Some(Color::Modified)
-    );
-}
-
-#[test]
-fn folders_holding_changes_are_marked() {
-    let changes = [changed("/code/app/src/deep/x.rs", None, 1, 0)];
-    assert!(contains_changes(&changes, Path::new("/code/app")));
-    assert!(contains_changes(&changes, Path::new("/code/app/src/deep")));
-    assert!(contains_changes(
-        &changes,
-        Path::new("/code/app/src/deep/x.rs")
-    ));
-    assert!(!contains_changes(&changes, Path::new("/code/app/tests")));
-    assert!(
-        !contains_changes(&changes, Path::new("/code/app/sr")),
-        "whole folder names only"
-    );
-    assert!(!contains_changes(&[], Path::new("/")));
-}
-
-#[test]
-fn total_counts_add_every_change() {
-    assert_eq!(total_line_counts(&[]), Some((0, 0)));
-    assert_eq!(
-        total_line_counts(&[changed("/a", None, 3, 0), changed("/b", Some("x"), 2, 5)]),
-        Some((5, 5))
-    );
-}
-
 fn entry(path: &str, is_dir: bool) -> TreeEntry {
     TreeEntry {
         path: PathBuf::from(path),
@@ -665,52 +629,45 @@ fn sorting_nothing_or_one_entry_is_fine() {
     assert_eq!(sorted(vec![entry("/", true)]), ["/"]);
 }
 
-#[test]
-fn an_empty_query_matches_every_name() {
-    assert_eq!(match_score("src/a.rs", ""), Some(0));
+fn set_inspector_changes(
+    inspector: &Entity<Inspector>,
+    changes: Vec<ChangedFile>,
+    cx: &mut VisualTestContext,
+) {
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.changes = changes.clone();
+        inspector.sync_changes();
+        let view = inspector.changes_view.clone();
+        let deleted = inspector.file_tree.deleted_files.clone();
+        view.update(cx, |view, cx| {
+            view.set_changes(&changes, &deleted, window, cx);
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
 }
 
-#[test]
-fn matching_ignores_the_paths_case_but_not_the_queries() {
-    assert_eq!(match_score("Src/Widget.RS", "widget"), Some(0));
-    assert_eq!(
-        match_score("src/widget.rs", "Widget"),
-        None,
-        "the caller lowercases the query"
-    );
+fn set_changes_view(
+    inspector: &Entity<Inspector>,
+    changes: Vec<ChangedFile>,
+    cx: &mut VisualTestContext,
+) {
+    inspector.update_in(cx, |inspector, window, cx| {
+        let view = inspector.changes_view.clone();
+        let deleted = inspector.file_tree.deleted_files.clone();
+        view.update(cx, |view, cx| {
+            view.set_changes(&changes, &deleted, window, cx);
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
 }
 
-#[test]
-fn letters_in_order_match_across_folders() {
-    assert_eq!(match_score("crates/ui/src/button.rs", "cubt"), Some(2));
-    assert_eq!(match_score("crates/ui/src/button.rs", "tbuc"), None);
-}
-
-#[test]
-fn a_match_in_a_folder_name_ranks_below_one_in_the_file_name() {
-    assert_eq!(match_score("tests/fixtures/data.json", "fixtures"), Some(1));
-    assert_eq!(
-        match_score("tests/fixtures/fixtures.json", "fixtures"),
-        Some(0)
-    );
-}
-
-#[test]
-fn unicode_paths_match() {
-    assert_eq!(match_score("доки/Заметки.md", "заметки"), Some(0));
-    assert_eq!(match_score("доки/Заметки.md", "дз"), Some(2));
-}
-
-#[test]
-fn whitespace_in_a_query_is_skipped_only_for_letters_in_order() {
-    assert_eq!(match_score("a b/c.rs", "a b"), Some(1));
-    assert_eq!(match_score("ab/c.rs", "a b"), Some(2));
-    assert_eq!(match_score("x.rs", "   "), Some(2));
-}
-
-#[test]
-fn a_query_longer_than_the_path_does_not_match() {
-    assert_eq!(match_score("a.rs", "a.rs.bak"), None);
+fn scroll_y(editor: &Entity<SplittableEditor>, cx: &mut VisualTestContext) -> f64 {
+    editor.update(cx, |editor, cx| {
+        let rhs = editor.rhs_editor().clone();
+        rhs.update(cx, |rhs, cx| rhs.scroll_position(cx).y)
+    })
 }
 
 fn draw(cx: &mut VisualTestContext) {
@@ -773,6 +730,7 @@ async fn find_file_button_focuses_filter_without_terminal_button(cx: &mut TestAp
         assert!(
             inspector
                 .read(cx)
+                .file_tree
                 .filter_editor
                 .focus_handle(cx)
                 .is_focused(window)
@@ -819,7 +777,11 @@ fn open_inspector_with_thread(
     thread: Entity<AgentThread>,
     cx: &mut TestAppContext,
 ) -> (Entity<Inspector>, &mut VisualTestContext) {
-    cx.add_window_view(move |window, cx| Inspector::new(root(), thread, fs, None, window, cx))
+    cx.add_window_view(move |window, cx| {
+        let mut inspector = Inspector::new(root(), thread, fs, None, window, cx);
+        inspector.request_tree(cx);
+        inspector
+    })
 }
 
 #[gpui::test]
@@ -832,7 +794,7 @@ async fn changes_panel_is_wide_readable_and_scrolls_long_diffs(cx: &mut TestAppC
     cx.run_until_parked();
     let long_line = format!("let value = {};", "x".repeat(300));
     let mut main_text = String::from("fn main() {\n");
-    for index in 0..60 {
+    for index in 0..120 {
         if index == 5 {
             main_text.push_str(&format!("    {long_line}\n"));
         } else {
@@ -840,84 +802,27 @@ async fn changes_panel_is_wide_readable_and_scrolls_long_diffs(cx: &mut TestAppC
         }
     }
     main_text.push_str("}\n");
-    inspector.update(cx, |inspector, cx| {
-        inspector.changes = vec![
+    set_inspector_changes(
+        &inspector,
+        vec![
             changed_file("src/main.rs", Some("fn main() {}\n"), &main_text),
             changed_file("notes.md", None, "# Notes\n\nBody\n"),
-        ];
-        inspector.sync_changes();
-        cx.notify();
-    });
-    cx.run_until_parked();
+        ],
+        cx,
+    );
     draw(cx);
-
     let inspector_bounds = assert_bounds(cx, "agents-inspector");
     assert!(inspector_bounds.size.width.as_f32() >= 560.);
-    assert!(inspector_bounds.size.width.as_f32() <= INSPECTOR_WIDTH);
-    let card0 = assert_bounds(cx, "inspector-change-card-0");
-    assert!(card0.size.width.as_f32() > 380.);
-    assert!(card0.right() <= inspector_bounds.right());
     assert_bounds(cx, "inspector-changes-header");
-    assert_bounds(cx, "inspector-change-0");
-    assert_bounds(cx, "inspector-change-diff-0");
-    assert!(
-        !has_bounds(cx, "inspector-change-1"),
-        "files far below the panel are not drawn"
-    );
-    let tree = assert_bounds(cx, "inspector-tree");
-    assert!(tree.right() <= inspector_bounds.right());
-    let diff_scroll = assert_bounds(cx, "diff-scroll");
-    assert!(diff_scroll.size.width <= card0.size.width + px(2.));
-    let scroll_position = gpui::point(diff_scroll.center().x, diff_scroll.top() + px(40.));
-
-    let before_x = inspector.read_with(cx, |inspector, _| {
-        inspector
-            .diff_scrolls
-            .get(&path("src/main.rs"))
-            .map(|handle| handle.offset().x)
-            .unwrap_or(px(0.))
+    assert_bounds(cx, "inspector-changes");
+    let editor = inspector.read_with(cx, |inspector, cx| {
+        inspector.changes_view.read(cx).editor().clone()
     });
-    scroll_wheel(cx, scroll_position, -240., 0.);
-    let after_x = inspector.read_with(cx, |inspector, _| {
-        inspector
-            .diff_scrolls
-            .get(&path("src/main.rs"))
-            .map(|handle| handle.offset().x)
-            .unwrap_or(px(0.))
-    });
-    assert!(
-        after_x < before_x,
-        "long diff lines should scroll horizontally: {before_x:?} -> {after_x:?}"
-    );
-
-    let before_changes_y = inspector.read_with(cx, |inspector, _| {
-        inspector.changes_list.scroll_px_offset_for_scrollbar().y
-    });
-    scroll_wheel(cx, scroll_position, 0., -180.);
-    let after_changes_y = inspector.read_with(cx, |inspector, _| {
-        inspector.changes_list.scroll_px_offset_for_scrollbar().y
-    });
-    let after_x2 = inspector.read_with(cx, |inspector, _| {
-        inspector
-            .diff_scrolls
-            .get(&path("src/main.rs"))
-            .map(|handle| handle.offset().x)
-            .unwrap_or(px(0.))
-    });
-    assert!(
-        after_changes_y < before_changes_y,
-        "vertical wheel over a diff should scroll the changes list: {before_changes_y:?} -> {after_changes_y:?}"
-    );
-    assert_eq!(
-        after_x2, after_x,
-        "vertical wheel over a diff must not scroll it sideways"
-    );
-
-    scroll_wheel(cx, scroll_position, 0., -5000.);
+    let before = scroll_y(&editor, cx);
+    let position = assert_bounds(cx, "inspector-changes").center();
+    scroll_wheel(cx, position, 0., -180.);
     draw(cx);
-    let card1 = assert_bounds(cx, "inspector-change-card-1");
-    assert!(card1.right() <= inspector_bounds.right());
-    assert_bounds(cx, "inspector-change-1");
+    assert_ne!(scroll_y(&editor, cx), before, "the diff scrolls");
 }
 
 #[gpui::test]
@@ -944,12 +849,7 @@ async fn changes_and_tree_scroll_handles_move_and_stay_bounded(cx: &mut TestAppC
             changed_file(&format!("src/file_{index}.rs"), None, &text)
         })
         .collect::<Vec<_>>();
-    inspector.update(cx, |inspector, cx| {
-        inspector.changes = changes;
-        inspector.sync_changes();
-        cx.notify();
-    });
-    cx.run_until_parked();
+    set_inspector_changes(&inspector, changes, cx);
     draw(cx);
 
     let viewport = cx.update(|window, _| window.viewport_size());
@@ -961,45 +861,44 @@ async fn changes_and_tree_scroll_handles_move_and_stay_bounded(cx: &mut TestAppC
     assert!(tree_bounds.size.height < viewport.height);
     assert_bounds(cx, "inspector-tree-row");
 
-    let before_changes = inspector.read_with(cx, |inspector, _| {
-        inspector.changes_list.scroll_px_offset_for_scrollbar().y
+    let editor = inspector.read_with(cx, |inspector, cx| {
+        inspector.changes_view.read(cx).editor().clone()
     });
+    let before_changes = scroll_y(&editor, cx);
     scroll_wheel(cx, changes_bounds.center(), 0., -300.);
-    let after_changes = inspector.read_with(cx, |inspector, _| {
-        inspector.changes_list.scroll_px_offset_for_scrollbar().y
-    });
-    assert!(
-        after_changes < before_changes,
-        "changes scroll handle should move: {before_changes:?} -> {after_changes:?}"
-    );
+    draw(cx);
+    assert_ne!(scroll_y(&editor, cx), before_changes);
 
     let before_tree = inspector.read_with(cx, |inspector, _| {
-        inspector.tree_scroll.0.borrow().base_handle.offset().y
+        inspector
+            .file_tree
+            .tree_scroll
+            .0
+            .borrow()
+            .base_handle
+            .offset()
+            .y
     });
     scroll_wheel(cx, tree_bounds.center(), 0., -300.);
     let after_tree = inspector.read_with(cx, |inspector, _| {
-        inspector.tree_scroll.0.borrow().base_handle.offset().y
+        inspector
+            .file_tree
+            .tree_scroll
+            .0
+            .borrow()
+            .base_handle
+            .offset()
+            .y
     });
-    assert!(
-        after_tree < before_tree,
-        "tree scroll handle should move: {before_tree:?} -> {after_tree:?}"
-    );
+    assert!(after_tree < before_tree);
 
     cx.simulate_resize(gpui::size(px(800.), px(600.)));
     cx.run_until_parked();
     draw(cx);
     let narrow_inspector = assert_bounds(cx, "agents-inspector");
     assert!(narrow_inspector.size.width.as_f32() <= 380.);
-    assert!(!has_bounds(cx, "inspector-tree"));
-    let narrow_changes = assert_bounds(cx, "inspector-changes");
-    let before_narrow = inspector.read_with(cx, |inspector, _| {
-        inspector.changes_list.scroll_px_offset_for_scrollbar().y
-    });
-    scroll_wheel(cx, narrow_changes.center(), 0., 120.);
-    let after_narrow = inspector.read_with(cx, |inspector, _| {
-        inspector.changes_list.scroll_px_offset_for_scrollbar().y
-    });
-    assert!(after_narrow != before_narrow);
+    assert_bounds(cx, "inspector-tree");
+    assert_bounds(cx, "inspector-changes");
 }
 
 #[gpui::test]
@@ -1023,54 +922,39 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
         new_text: String::new(),
     });
     assert_eq!(too_large.state, DiffState::TooLarge);
-    assert!(matches!(
-        too_large.lines.first(),
-        Some(DiffLine::Hunk(note)) if note.contains("Too large")
-    ));
     let pending = ComputedDiff::deferred(FileDiff {
         path: path("pending.bin"),
         old_text: Some("a".repeat(80 * 1024)),
         new_text: "b".repeat(80 * 1024),
     });
     assert_eq!(pending.state, DiffState::Pending);
-    assert!(matches!(
-        pending.lines.first(),
-        Some(DiffLine::Hunk(note)) if note.contains("Comparing")
-    ));
+    let files = vec![
+        ChangedFile {
+            diff: too_large.file,
+            lines: too_large.lines,
+            added: too_large.added,
+            removed: too_large.removed,
+            version: 1,
+            state: too_large.state,
+        },
+        ChangedFile {
+            diff: pending.file,
+            lines: pending.lines,
+            added: pending.added,
+            removed: pending.removed,
+            version: 1,
+            state: pending.state,
+        },
+    ];
     inspector.update(cx, |inspector, cx| {
-        inspector.changes = vec![
-            ChangedFile {
-                renamed_from: None,
-                diff: too_large.file,
-                lines: too_large.lines,
-                place: too_large.place,
-                added: too_large.added,
-                removed: too_large.removed,
-                version: 1,
-                state: too_large.state,
-            },
-            ChangedFile {
-                renamed_from: None,
-                diff: pending.file,
-                lines: pending.lines,
-                place: pending.place,
-                added: pending.added,
-                removed: pending.removed,
-                version: 1,
-                state: pending.state,
-            },
-        ];
+        inspector.changes = files.clone();
         inspector.sync_changes();
         assert_eq!(inspector.total_line_counts(), None);
         cx.notify();
     });
-    cx.run_until_parked();
+    set_changes_view(&inspector, files, cx);
     draw(cx);
-    assert_bounds(cx, "inspector-change-card-0");
-    assert_bounds(cx, "inspector-change-card-1");
-    let card = assert_bounds(cx, "inspector-change-card-0");
-    assert!(card.right() <= inspector_bounds.right());
-    assert!(card.size.width.as_f32() > 380.);
+    assert_bounds(cx, "inspector-changes");
 
     inspector.update_in(cx, |inspector, window, cx| {
         inspector.open_file(path("src/main.rs"), window, cx);
@@ -1089,55 +973,6 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
     cx.run_until_parked();
     draw(cx);
     assert_bounds(cx, "inspector-changes");
-    assert_bounds(cx, "inspector-change-card-0");
-}
-
-#[test]
-fn match_score_file_name_with_extension_scores_best() {
-    assert_eq!(match_score("src/main.rs", "main.rs"), Some(0));
-}
-
-#[test]
-fn match_score_folder_component_scores_one() {
-    assert_eq!(match_score("src/main.rs", "src/"), Some(1));
-}
-
-#[test]
-fn match_score_subsequence_across_slash_scores_two() {
-    assert_eq!(match_score("src/main.rs", "smr"), Some(2));
-}
-
-#[test]
-fn match_score_repeated_query_characters_need_enough_occurrences() {
-    assert_eq!(match_score("abc", "aa"), None);
-    assert_eq!(match_score("aab", "aa"), Some(0));
-}
-
-#[test]
-fn match_score_empty_query_matches_any_path() {
-    assert_eq!(match_score("", ""), Some(0));
-    assert_eq!(match_score("a/b.rs", ""), Some(0));
-}
-
-#[test]
-fn match_score_query_with_space_ignores_space_in_subsequence() {
-    assert_eq!(match_score("src/a.rs", "s a"), Some(2));
-}
-
-#[test]
-fn match_score_case_folds_path_only() {
-    assert_eq!(match_score("A/B.RS", "b.rs"), Some(0));
-    assert_eq!(match_score("A/B.RS", "B"), None);
-}
-
-#[test]
-fn match_score_trailing_slash_has_no_name_component() {
-    assert_eq!(match_score("src/", "src"), Some(1));
-}
-
-#[test]
-fn match_score_unicode_subsequence() {
-    assert_eq!(match_score("доки/файл.md", "дф"), Some(2));
 }
 
 #[test]
@@ -1172,72 +1007,21 @@ fn sort_entries_unicode_folders_before_files() {
     );
 }
 
-#[test]
-fn change_status_duplicate_path_uses_first_entry() {
-    let changes = [
-        changed("/a.rs", None, 1, 0),
-        changed("/a.rs", Some("x"), 2, 1),
-    ];
-    assert_eq!(
-        change_status(&changes, Path::new("/a.rs")),
-        Some(Color::Created)
-    );
-}
-
-#[test]
-fn change_status_matches_exact_path_only() {
-    let changes = [changed("/code/app/a.rs", None, 1, 0)];
-    assert_eq!(change_status(&changes, Path::new("/code/app")), None);
-    assert_eq!(change_status(&changes, Path::new("/code/app/b.rs")), None);
-}
-
-#[test]
-fn contains_changes_nested_file_marks_all_ancestor_folders() {
-    let changes = [changed("/code/app/src/deep/x.rs", None, 1, 0)];
-    assert!(contains_changes(&changes, Path::new("/code")));
-    assert!(contains_changes(&changes, Path::new("/code/app/src")));
-    assert!(contains_changes(
-        &changes,
-        Path::new("/code/app/src/deep/x.rs")
-    ));
-}
-
-#[test]
-fn contains_changes_does_not_match_partial_folder_name() {
-    let changes = [changed("/code/app/src/x.rs", None, 1, 0)];
-    assert!(!contains_changes(&changes, Path::new("/code/app/s")));
-}
-
-#[test]
-fn total_line_counts_single_change() {
-    assert_eq!(
-        total_line_counts(&[changed("/a", None, 7, 3)]),
-        Some((7, 3))
-    );
-}
-
-#[test]
-fn total_line_counts_zero_counts() {
-    assert_eq!(
-        total_line_counts(&[changed("/a", None, 0, 0), changed("/b", None, 0, 0)]),
-        Some((0, 0))
-    );
-}
-
 #[gpui::test]
 async fn filtering_with_no_matches_leaves_results_empty(cx: &mut TestAppContext) {
     init(cx);
     let fs = project_fs(cx).await;
     let (inspector, cx) = open_inspector(fs, None, cx);
     cx.run_until_parked();
-    let filter_editor = inspector.read_with(cx, |inspector, _| inspector.filter_editor.clone());
+    let filter_editor =
+        inspector.read_with(cx, |inspector, _| inspector.file_tree.filter_editor.clone());
     filter_editor.update_in(cx, |editor, window, cx| {
         editor.set_text("zzzz-no-such-file", window, cx)
     });
     cx.run_until_parked();
     inspector.read_with(cx, |inspector, _| {
-        assert!(!inspector.filter_searching);
-        assert!(inspector.filter_results.is_empty());
+        assert!(!inspector.file_tree.filter_searching);
+        assert!(filter_paths(inspector).is_empty());
     });
 }
 
@@ -1247,13 +1031,14 @@ async fn filter_ignores_skipped_directories(cx: &mut TestAppContext) {
     let fs = project_fs(cx).await;
     let (inspector, cx) = open_inspector(fs, None, cx);
     cx.run_until_parked();
-    let filter_editor = inspector.read_with(cx, |inspector, _| inspector.filter_editor.clone());
+    let filter_editor =
+        inspector.read_with(cx, |inspector, _| inspector.file_tree.filter_editor.clone());
     filter_editor.update_in(cx, |editor, window, cx| {
         editor.set_text("index.js", window, cx)
     });
     cx.run_until_parked();
     inspector.read_with(cx, |inspector, _| {
-        assert!(inspector.filter_results.is_empty());
+        assert!(filter_paths(inspector).is_empty());
     });
 }
 
@@ -1263,20 +1048,21 @@ async fn filter_results_are_bounded_and_deduplicated_across_queries(cx: &mut Tes
     let fs = project_fs(cx).await;
     let (inspector, cx) = open_inspector(fs, None, cx);
     cx.run_until_parked();
-    let filter_editor = inspector.read_with(cx, |inspector, _| inspector.filter_editor.clone());
+    let filter_editor =
+        inspector.read_with(cx, |inspector, _| inspector.file_tree.filter_editor.clone());
     filter_editor.update_in(cx, |editor, window, cx| {
         editor.set_text("widget", window, cx)
     });
     cx.run_until_parked();
     inspector.read_with(cx, |inspector, _| {
-        assert_eq!(inspector.filter_results, [path("src/deep/widget.rs")]);
+        assert_eq!(filter_paths(inspector), [path("src/deep/widget.rs")]);
     });
     filter_editor.update_in(cx, |editor, window, cx| {
         editor.set_text("guide", window, cx)
     });
     cx.run_until_parked();
     inspector.read_with(cx, |inspector, _| {
-        assert_eq!(inspector.filter_results, [path("Docs/guide.md")]);
+        assert_eq!(filter_paths(inspector), [path("Docs/guide.md")]);
     });
 }
 
@@ -1390,27 +1176,6 @@ async fn show_changes_switches_back_from_a_file_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn diff_scroll_handles_track_current_changes(cx: &mut TestAppContext) {
-    init(cx);
-    let fs = project_fs(cx).await;
-    let thread = start_thread(cx);
-    let (inspector, cx) = open_inspector_with_thread(fs, thread, cx);
-    cx.run_until_parked();
-    inspector.update(cx, |inspector, cx| {
-        inspector.changes = vec![changed_file("src/a.rs", None, "a\n")];
-        inspector.sync_changes();
-        inspector.changes = vec![changed_file("src/b.rs", None, "b\n")];
-        inspector.sync_changes();
-        cx.notify();
-    });
-    inspector.read_with(cx, |inspector, _| {
-        assert!(!inspector.diff_scrolls.contains_key(&path("src/a.rs")));
-        assert!(inspector.diff_scrolls.contains_key(&path("src/b.rs")));
-        assert_eq!(inspector.diff_scrolls.len(), 1);
-    });
-}
-
-#[gpui::test]
 async fn exiting_folder_expansion_keeps_loaded_listing(cx: &mut TestAppContext) {
     init(cx);
     let fs = project_fs(cx).await;
@@ -1422,9 +1187,9 @@ async fn exiting_folder_expansion_keeps_loaded_listing(cx: &mut TestAppContext) 
     cx.run_until_parked();
     inspector.update(cx, |inspector, cx| {
         inspector.toggle_directory(path("src"), cx);
-        assert!(!inspector.expanded.contains(&path("src")));
+        assert!(!inspector.file_tree.expanded.contains(&path("src")));
         inspector.toggle_directory(path("src"), cx);
-        assert!(inspector.expanded.contains(&path("src")));
+        assert!(inspector.file_tree.expanded.contains(&path("src")));
         assert_eq!(listing(inspector, &path("src")), ["deep/", "main.rs"]);
     });
 }
@@ -1441,6 +1206,7 @@ async fn changes_status_colors_created_and_modified_tabs(cx: &mut TestAppContext
             changed("/code/app/new.rs", None, 2, 0),
             changed("/code/app/mod.rs", Some("x"), 1, 1),
         ];
+        inspector.sync_changes();
         cx.notify();
     });
     inspector.read_with(cx, |inspector, _| {
@@ -1461,44 +1227,19 @@ async fn changes_status_colors_created_and_modified_tabs(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-async fn a_changed_files_diff_can_be_copied(cx: &mut TestAppContext) {
-    init(cx);
-    let fs = project_fs(cx).await;
-    let (inspector, cx) = open_inspector(fs, None, cx);
-    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
-    inspector.update(cx, |inspector, cx| {
-        inspector.changes = vec![changed_file("notes.md", Some("old\n"), "new\n")];
-        inspector.sync_changes();
-        cx.notify();
-    });
-    draw(cx);
-    let copy = assert_bounds(cx, "copy-inspector-diff-0");
-    cx.simulate_mouse_move(
-        copy.center(),
-        None::<gpui::MouseButton>,
-        gpui::Modifiers::none(),
-    );
-    cx.run_until_parked();
-    cx.simulate_click(copy.center(), gpui::Modifiers::none());
-    let copied = cx
-        .update(|_, cx| cx.read_from_clipboard())
-        .and_then(|item| item.text())
-        .expect("the diff is copied");
-    assert!(copied.contains("-old\n+new\n"), "{copied}");
-}
-
-#[gpui::test]
 async fn files_are_opened_shown_and_closed_with_clicks(cx: &mut TestAppContext) {
     init(cx);
     let fs = project_fs(cx).await;
     let (inspector, cx) = open_inspector(fs, None, cx);
     cx.simulate_resize(gpui::size(px(1400.), px(760.)));
     cx.run_until_parked();
+    let change = changed_file("b.txt", Some("old\n"), "new\n");
     inspector.update(cx, |inspector, cx| {
-        inspector.changes = vec![changed_file("b.txt", Some("old\n"), "new\n")];
+        inspector.changes = vec![change.clone()];
         inspector.sync_changes();
         cx.notify();
     });
+    set_changes_view(&inspector, vec![change], cx);
     let click = |cx: &mut VisualTestContext, selector: &str| {
         draw(cx);
         let bounds = assert_bounds(cx, selector);
@@ -1512,11 +1253,7 @@ async fn files_are_opened_shown_and_closed_with_clicks(cx: &mut TestAppContext) 
         })
     };
 
-    click(cx, "inspector-change-0");
-    assert!(!has_bounds(cx, "inspector-change-diff-0"));
-    click(cx, "inspector-change-0");
-    assert_bounds(cx, "inspector-change-diff-0");
-    let name = assert_bounds(cx, "inspector-change-name-0");
+    let name = assert_bounds(cx, "file-head-file-name");
     cx.simulate_click(
         name.left_center() + gpui::point(px(4.), px(0.)),
         gpui::Modifiers::none(),
@@ -1567,8 +1304,11 @@ async fn a_folder_that_takes_long_to_read_says_so_and_a_quick_one_does_not(
     cx.run_until_parked();
     let read_again = |cx: &mut VisualTestContext| {
         inspector.update(cx, |inspector, cx| {
-            inspector.listings.insert(root(), Listing::Loading);
-            inspector.tree_rows = None;
+            inspector
+                .file_tree
+                .listings
+                .insert(root(), Listing::Loading);
+            inspector.file_tree.tree_rows = None;
             cx.notify();
         });
         cx.run_until_parked();
@@ -1585,9 +1325,10 @@ async fn a_folder_that_takes_long_to_read_says_so_and_a_quick_one_does_not(
 
     inspector.update(cx, |inspector, cx| {
         inspector
+            .file_tree
             .listings
             .insert(root(), Listing::Loaded(Vec::new()));
-        inspector.tree_rows = None;
+        inspector.file_tree.tree_rows = None;
         cx.notify();
     });
     cx.run_until_parked();
@@ -1650,48 +1391,6 @@ fn right_click_at(cx: &mut VisualTestContext, selector: &str) {
 fn clipboard_text(cx: &mut VisualTestContext) -> Option<String> {
     cx.update(|_, cx| cx.read_from_clipboard())
         .and_then(|item| item.text())
-}
-
-#[gpui::test]
-async fn the_review_shows_a_long_diff_to_its_last_line(cx: &mut TestAppContext) {
-    init(cx);
-    let fs = project_fs(cx).await;
-    let (inspector, cx) = open_inspector(fs, None, cx);
-    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
-    cx.run_until_parked();
-    let text = |word: &str| {
-        (0..501)
-            .map(|line| format!("{word} {line}\n"))
-            .collect::<String>()
-    };
-    let last_row = inspector.update(cx, |inspector, cx| {
-        let change = changed_file("src/main.rs", Some(&text("old")), &text("new"));
-        let last_row = PreparedDiff::whole_with_file(
-            change.lines.clone(),
-            Some(change.diff.clone()),
-            change.place,
-        )
-        .row_count()
-            - 1;
-        inspector.changes = vec![change];
-        inspector.sync_changes();
-        cx.notify();
-        last_row
-    });
-    assert!(last_row >= 1000);
-    draw(cx);
-    let assert_only_shown_rows_are_drawn = |cx: &mut VisualTestContext| {
-        let drawn = cx.debug_bounds_with_prefix("diff-row-").len();
-        assert!((10..100).contains(&drawn), "{drawn} rows are drawn");
-    };
-    assert_only_shown_rows_are_drawn(cx);
-
-    let list = assert_bounds(cx, "inspector-changes");
-    scroll_wheel(cx, list.center(), 0., -100_000.);
-    draw(cx);
-    let last = assert_bounds(cx, &format!("diff-row-{last_row}"));
-    assert!(last.top() >= list.top() && last.bottom() <= list.bottom());
-    assert_only_shown_rows_are_drawn(cx);
 }
 
 #[gpui::test]
@@ -1888,12 +1587,20 @@ async fn clicking_a_tree_row_makes_it_the_selected_row(cx: &mut TestAppContext) 
     cx.run_until_parked();
     draw(cx);
     assert_eq!(
-        inspector.read_with(cx, |inspector, _| inspector.selected_row.clone()),
+        inspector.read_with(cx, |inspector, _| inspector
+            .file_tree
+            .selection
+            .focused
+            .clone()),
         Some(path("src/main.rs"))
     );
     click_at(cx, "inspector-tree-widget.rs");
     assert_eq!(
-        inspector.read_with(cx, |inspector, _| inspector.selected_row.clone()),
+        inspector.read_with(cx, |inspector, _| inspector
+            .file_tree
+            .selection
+            .focused
+            .clone()),
         Some(path("src/deep/widget.rs"))
     );
     assert_eq!(
@@ -1931,7 +1638,11 @@ async fn a_filtered_tree_shows_the_new_files_and_keeps_the_selected_one(cx: &mut
     assert_bounds(cx, "inspector-tree-widget.rs");
     click_at(cx, "inspector-tree-widget.rs");
     assert_eq!(
-        inspector.read_with(cx, |inspector, _| inspector.selected_row.clone()),
+        inspector.read_with(cx, |inspector, _| inspector
+            .file_tree
+            .selection
+            .focused
+            .clone()),
         Some(path("src/deep/widget.rs"))
     );
 
@@ -1951,7 +1662,11 @@ async fn a_filtered_tree_shows_the_new_files_and_keeps_the_selected_one(cx: &mut
     assert_bounds(cx, "inspector-tree-made.rs");
     assert_bounds(cx, "inspector-tree-widget.rs");
     assert_eq!(
-        inspector.read_with(cx, |inspector, _| inspector.selected_row.clone()),
+        inspector.read_with(cx, |inspector, _| inspector
+            .file_tree
+            .selection
+            .focused
+            .clone()),
         Some(path("src/deep/widget.rs")),
         "the selected file stays selected when it is still found"
     );
@@ -1964,55 +1679,6 @@ async fn a_filtered_tree_shows_the_new_files_and_keeps_the_selected_one(cx: &mut
         Some(path("src/deep/widget.rs")),
         "Enter still opens the row that was selected"
     );
-}
-
-#[gpui::test]
-async fn a_filtered_tree_keeps_its_rows_until_the_new_search_is_done(cx: &mut TestAppContext) {
-    init(cx);
-    let fs = project_fs(cx).await;
-    let (inspector, cx) = open_inspector(fs.clone(), None, cx);
-    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
-    cx.run_until_parked();
-    click_at(cx, "inspector-find-file");
-    cx.simulate_input("later");
-    cx.run_until_parked();
-    draw(cx);
-    let rows_are_old = |cx: &mut VisualTestContext| {
-        let rows = inspector.update(cx, |inspector, _| inspector.tree_rows());
-        matches!(&rows[..], [TreeRow::Message { text, .. }] if text.as_ref() == "No matching files")
-    };
-    assert!(rows_are_old(cx));
-
-    fs.insert_file(path("Docs/later.rs"), Vec::new()).await;
-    let (send, blocked) = futures::channel::oneshot::channel::<()>();
-    fs.before_read_dir(
-        path("Docs"),
-        Box::pin(async move {
-            blocked.await.ok();
-        }),
-    );
-    inspector.update_in(cx, |inspector, window, cx| {
-        inspector.read_disk_again(window, cx)
-    });
-    cx.run_until_parked();
-    draw(cx);
-    assert!(
-        rows_are_old(cx),
-        "the old rows stay until the new search has its files"
-    );
-    fs.insert_file(path("Docs/later_still.rs"), Vec::new())
-        .await;
-    inspector.update_in(cx, |inspector, window, cx| {
-        inspector.read_disk_again(window, cx)
-    });
-    cx.run_until_parked();
-    assert!(rows_are_old(cx), "the running search is not started over");
-
-    send.send(()).ok();
-    cx.run_until_parked();
-    draw(cx);
-    assert_bounds(cx, "inspector-tree-later.rs");
-    assert_bounds(cx, "inspector-tree-later_still.rs");
 }
 
 #[gpui::test]
@@ -2083,86 +1749,6 @@ async fn opening_a_folder_again_shows_the_files_that_came_and_went(cx: &mut Test
 }
 
 #[gpui::test]
-async fn the_review_stays_at_the_file_being_read(cx: &mut TestAppContext) {
-    init(cx);
-    let fs = project_fs(cx).await;
-    let (inspector, cx) = open_inspector(fs, None, cx);
-    cx.simulate_resize(gpui::size(px(1400.), px(600.)));
-    cx.run_until_parked();
-    let change = |name: &str, lines: usize| {
-        let text = (0..lines)
-            .map(|line| format!("line {line} of {name}\n"))
-            .collect::<String>();
-        changed_file(name, None, &text)
-    };
-    let update = |cx: &mut VisualTestContext, change: &dyn Fn(&mut Vec<ChangedFile>)| {
-        inspector.update(cx, |inspector, cx| {
-            change(&mut inspector.changes);
-            inspector.sync_changes();
-            cx.notify();
-        });
-        cx.run_until_parked();
-        draw(cx);
-    };
-    let place_of = |cx: &mut VisualTestContext, name: &str| {
-        let index = inspector.read_with(cx, |inspector, _| {
-            inspector
-                .changes
-                .iter()
-                .position(|change| change.diff.path == path(name))
-        });
-        let index = index.expect("the file is in the review");
-        bounds_for(cx, &format!("inspector-change-card-{index}")).map(|card| card.top())
-    };
-    update(cx, &|changes| {
-        changes.extend((0..24).map(|index| change(&format!("file_{index}.rs"), 30)))
-    });
-    inspector.update(cx, |inspector, cx| {
-        inspector.changes_list.scroll_to(ListOffset {
-            item_ix: 5,
-            offset_in_item: px(40.),
-        });
-        cx.notify();
-    });
-    draw(cx);
-    let place = place_of(cx, "file_5.rs");
-    assert!(place.is_some());
-
-    update(cx, &|changes| {
-        changes.drain(..2);
-    });
-    assert_eq!(place_of(cx, "file_5.rs"), place, "two files were committed");
-    update(cx, &|changes| {
-        let changed_again = changes.remove(0);
-        changes.push(changed_again);
-    });
-    assert_eq!(place_of(cx, "file_5.rs"), place, "a file moved to the end");
-    update(cx, &|changes| {
-        changes.insert(0, change("first.rs", 10));
-        changes.push(change("last.rs", 80));
-    });
-    assert_eq!(place_of(cx, "file_5.rs"), place, "files were added");
-    update(cx, &|changes| {
-        if let Some(above) = changes.get_mut(1) {
-            *above = change("file_3.rs", 90);
-        }
-    });
-    assert_eq!(place_of(cx, "file_5.rs"), place, "a file above grew");
-
-    let list = assert_bounds(cx, "inspector-changes");
-    scroll_wheel(cx, list.center(), 0., -100_000.);
-    draw(cx);
-    let last_row = inspector.read_with(cx, |inspector, _| {
-        let last = inspector.changes.last().expect("there are changes");
-        PreparedDiff::whole_with_file(last.lines.clone(), Some(last.diff.clone()), last.place)
-            .row_count()
-            - 1
-    });
-    let row = assert_bounds(cx, &format!("diff-row-{last_row}"));
-    assert!(row.bottom() <= list.bottom(), "the end can be reached");
-}
-
-#[gpui::test]
 async fn the_file_search_ignores_enter_until_it_has_the_files_of_what_was_typed(
     cx: &mut TestAppContext,
 ) {
@@ -2176,18 +1762,19 @@ async fn the_file_search_ignores_enter_until_it_has_the_files_of_what_was_typed(
     draw(cx);
     assert_bounds(cx, "inspector-tree-main.rs");
 
-    let filter_editor = inspector.read_with(cx, |inspector, _| inspector.filter_editor.clone());
+    let filter_editor =
+        inspector.read_with(cx, |inspector, _| inspector.file_tree.filter_editor.clone());
     filter_editor.update_in(cx, |editor, window, cx| {
         editor.set_text("widget", window, cx)
     });
     inspector.read_with(cx, |inspector, _| {
-        assert!(inspector.filter_searching);
-        assert_eq!(inspector.filter_results, [path("src/main.rs")]);
+        assert!(inspector.file_tree.filter_searching);
+        assert!(filter_paths(inspector).is_empty());
     });
     cx.dispatch_action(menu::Confirm);
     cx.run_until_parked();
     inspector.read_with(cx, |inspector, _| {
-        assert!(!inspector.filter_searching);
+        assert!(!inspector.file_tree.filter_searching);
         assert!(
             inspector.tabs.is_empty(),
             "the file of the last search stays closed"
@@ -2199,51 +1786,6 @@ async fn the_file_search_ignores_enter_until_it_has_the_files_of_what_was_typed(
     inspector.read_with(cx, |inspector, _| {
         assert_eq!(inspector.active_file(), Some(&*path("src/deep/widget.rs")));
     });
-}
-
-#[gpui::test]
-async fn a_search_that_does_not_show_everything_says_so(cx: &mut TestAppContext) {
-    init(cx);
-    let fs = project_fs(cx).await;
-    let (_inspector, cx) = open_inspector(fs.clone(), None, cx);
-    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
-    cx.run_until_parked();
-    let search = |cx: &mut VisualTestContext, query: &str| {
-        click_at(cx, "inspector-find-file");
-        cx.dispatch_action(editor::actions::SelectAll);
-        cx.dispatch_action(editor::actions::Backspace);
-        cx.simulate_input(query);
-        draw(cx);
-    };
-    search(cx, "nowhere");
-    assert!(!has_bounds(cx, "inspector-search-note"));
-
-    for index in 0..=MAX_FILTER_RESULTS {
-        fs.insert_file(path(&format!("Docs/{index}.log")), Vec::new())
-            .await;
-    }
-    search(cx, "log");
-    assert_bounds(cx, "inspector-search-note");
-    search(cx, "7.log");
-    assert!(!has_bounds(cx, "inspector-search-note"));
-
-    fs.create_dir(&path("vendor")).await.expect("a new folder");
-    for index in 0..MAX_WALK_ENTRIES {
-        fs.insert_file(path(&format!("vendor/{index}.txt")), Vec::new())
-            .await;
-    }
-    fs.insert_file(path("zeta/late.rs"), Vec::new()).await;
-    search(cx, "guide");
-    assert_bounds(cx, "inspector-tree-guide.md");
-    let note = assert_bounds(cx, "inspector-search-note");
-    let tree = assert_bounds(cx, "inspector-tree");
-    assert!(note.size.width <= tree.size.width && note.bottom() <= tree.top());
-
-    search(cx, "late");
-    assert!(!has_bounds(cx, "inspector-tree-late.rs"));
-    assert_bounds(cx, "inspector-search-note");
-    search(cx, "");
-    assert!(!has_bounds(cx, "inspector-search-note"));
 }
 
 #[gpui::test]
@@ -2266,9 +1808,6 @@ async fn a_deleted_file_is_marked_and_has_nothing_to_open(cx: &mut TestAppContex
     thread.update(cx, |thread, cx| thread.set_folder_changes(changes, cx));
     cx.run_until_parked();
     draw(cx);
-    assert_bounds(cx, "inspector-change-status-0-D");
-    assert_bounds(cx, "inspector-change-status-1-M");
-    assert_bounds(cx, "inspector-change-status-2-A");
     inspector.read_with(cx, |inspector, _| {
         assert_eq!(
             inspector.change_status(&path("b.txt")),
@@ -2278,22 +1817,31 @@ async fn a_deleted_file_is_marked_and_has_nothing_to_open(cx: &mut TestAppContex
             inspector.change_status(&path("A.md")),
             Some(Color::Modified)
         );
+        assert_eq!(
+            inspector.change_status(&path("new.md")),
+            Some(Color::Created)
+        );
     });
-
-    let reveal = ui::utils::reveal_in_file_manager_label(false);
-    for entry in ["Open", "Open in Flint", reveal] {
-        right_click_at(cx, "inspector-change-0");
-        click_at(cx, &format!("MENU_ITEM-{entry}"));
-        click_at(cx, "inspector-changes-header");
-    }
-    assert!(cx.revealed_paths().is_empty());
-    inspector.read_with(cx, |inspector, _| assert!(inspector.tabs.is_empty()));
-    right_click_at(cx, "inspector-change-0");
-    click_at(cx, "MENU_ITEM-Copy Path");
-    assert_eq!(
-        clipboard_text(cx),
-        path("b.txt").to_str().map(str::to_string)
-    );
+    let editor = inspector.read_with(cx, |inspector, cx| {
+        inspector.changes_view.read(cx).editor().clone()
+    });
+    let deleted_status = editor.read_with(cx, |editor, cx| {
+        let rhs = editor.rhs_editor();
+        let snapshot = rhs.read(cx).buffer().read(cx).snapshot(cx);
+        let buffer_id = snapshot
+            .excerpts()
+            .find_map(|excerpt| {
+                let buffer = snapshot.buffer_for_id(excerpt.context.start.buffer_id);
+                buffer.filter(|buffer| {
+                    buffer
+                        .file()
+                        .is_some_and(|file| file.full_path(cx) == path("b.txt"))
+                })
+            })
+            .map(|buffer| buffer.remote_id());
+        buffer_id.and_then(|id| rhs.read(cx).status_for_buffer_id(id, cx))
+    });
+    assert!(deleted_status.is_some_and(|status| status.is_deleted()));
 }
 
 #[gpui::test]
@@ -2339,7 +1887,7 @@ async fn going_back_to_a_session_shows_its_files_as_they_are_now(cx: &mut TestAp
             .advance_clock(Duration::from_millis(400));
         window.draw();
     };
-    window.click("toggle-review");
+    window.click("browse-session-files");
     settle_motion(&mut window);
     window.expect_bounds("inspector-tree-a.rs");
     window.add(ROOT, "two");

@@ -1,0 +1,264 @@
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use anyhow::{Result, anyhow};
+use buffer_diff::BufferDiff;
+use gpui::{App, AppContext as _, Entity, Task, WeakEntity};
+use language::{
+    Anchor, Buffer, Capability, DiskState, File, LanguageRegistry, LineEnding, LocalFile,
+    OffsetRangeExt as _, Point, ReplicaId, Rope, TextBuffer,
+};
+use settings::WorktreeId;
+use util::{
+    ResultExt as _,
+    paths::PathStyle,
+    rel_path::{RelPath, RelPathBuf},
+};
+
+pub(super) struct TextDiff {
+    pub(super) buffer: Entity<Buffer>,
+    pub(super) diff: Entity<BufferDiff>,
+}
+
+impl TextDiff {
+    pub(super) fn new(
+        path: &Path,
+        directory: &Path,
+        text: String,
+        language_registry: Option<Arc<LanguageRegistry>>,
+        cx: &mut App,
+    ) -> (Self, Task<()>) {
+        let file: Arc<dyn File> = Arc::new(DiffFile::for_path(path, directory));
+        let buffer_languages = language_registry.clone();
+        let buffer = cx.new(move |cx| {
+            let mut text = text;
+            let line_ending = LineEnding::detect(&text);
+            LineEnding::normalize(&mut text);
+            let text_buffer = TextBuffer::new_normalized(
+                ReplicaId::LOCAL,
+                cx.entity_id().as_non_zero_u64().into(),
+                line_ending,
+                Rope::from(text),
+            );
+            let buffer = Buffer::build(text_buffer, Some(file), Capability::ReadWrite, cx);
+            if let Some(registry) = buffer_languages.clone() {
+                buffer.set_language_registry(registry);
+            }
+            buffer
+        });
+        let diff = cx.new(|cx| {
+            let snapshot = buffer.read(cx).snapshot();
+            BufferDiff::new(&snapshot.text, None, language_registry.clone(), cx)
+        });
+        let colors = load_language(
+            buffer.downgrade(),
+            diff.read(cx).base_text_buffer().downgrade(),
+            path.to_path_buf(),
+            language_registry,
+            cx,
+        );
+        (Self { buffer, diff }, colors)
+    }
+
+    pub(super) fn set_base_text(&self, base_text: Option<Arc<str>>, cx: &mut App) -> Task<()> {
+        let buffer = self.buffer.read(cx).snapshot().text;
+        self.diff
+            .update(cx, |diff, cx| diff.set_base_text(base_text, buffer, cx))
+    }
+
+    pub(super) fn set_text(&self, text: String, cx: &mut App) -> Task<()> {
+        let buffer = self.buffer.clone();
+        if buffer.read(cx).text() == text {
+            return Task::ready(());
+        }
+        let diff = buffer.update(cx, |buffer, cx| buffer.diff(text, cx));
+        cx.spawn(async move |cx| {
+            let diff = diff.await;
+            buffer.update(cx, |buffer, cx| {
+                buffer.apply_diff(diff, cx);
+            });
+        })
+    }
+
+    pub(super) fn hunk_ranges(&self, cx: &App) -> Vec<Range<Point>> {
+        let buffer = self.buffer.clone();
+        let buffer = buffer.read(cx);
+        let snapshot = buffer.snapshot();
+        self.diff
+            .read(cx)
+            .snapshot(cx)
+            .hunks_intersecting_range(
+                Anchor::min_for_buffer(buffer.remote_id())
+                    ..Anchor::max_for_buffer(buffer.remote_id()),
+                &snapshot,
+            )
+            .map(|hunk| hunk.buffer_range.to_point(&snapshot))
+            .collect()
+    }
+}
+
+pub(super) fn relative_path(path: &Path, directory: &Path) -> Arc<RelPath> {
+    if let Ok(relative) = path.strip_prefix(directory)
+        && let Ok(relative) = RelPath::new(relative, PathStyle::local())
+    {
+        return Arc::from(&*relative);
+    }
+    let mut relative = RelPathBuf::new();
+    for component in path.components() {
+        let std::path::Component::Normal(part) = component else {
+            continue;
+        };
+        let Some(part) = part.to_str() else {
+            continue;
+        };
+        if relative.push_component(part).is_err() {
+            continue;
+        }
+    }
+    if relative.is_empty() {
+        let name = DiffFile::name_of(path);
+        if !name.is_empty() {
+            relative.push_component(&name).ok();
+        }
+    }
+    Arc::from(relative.as_rel_path())
+}
+
+fn load_language(
+    buffer: WeakEntity<Buffer>,
+    base_text_buffer: WeakEntity<Buffer>,
+    path: PathBuf,
+    language_registry: Option<Arc<LanguageRegistry>>,
+    cx: &mut App,
+) -> Task<()> {
+    let Some(registry) = language_registry else {
+        return Task::ready(());
+    };
+    if registry.language_for_file_path(&path).is_none() {
+        return Task::ready(());
+    }
+    cx.spawn(async move |cx| {
+        let Some(language) = registry.load_language_for_file_path(&path).await.log_err() else {
+            return;
+        };
+        buffer
+            .update(cx, |buffer, cx| {
+                buffer.set_language_registry(registry.clone());
+                buffer.set_language_async(Some(language.clone()), cx);
+            })
+            .ok();
+        base_text_buffer
+            .update(cx, |base_text_buffer, cx| {
+                base_text_buffer.set_language_registry(registry.clone());
+                base_text_buffer.set_language_async(Some(language), cx);
+            })
+            .ok();
+    })
+}
+
+pub(super) fn note_buffer(
+    path: &Path,
+    directory: &Path,
+    text: String,
+    cx: &mut App,
+) -> Entity<Buffer> {
+    let file: Arc<dyn File> = Arc::new(DiffFile::for_path(path, directory));
+    cx.new(move |cx| {
+        let mut text = text;
+        let line_ending = LineEnding::detect(&text);
+        LineEnding::normalize(&mut text);
+        let text_buffer = TextBuffer::new_normalized(
+            ReplicaId::LOCAL,
+            cx.entity_id().as_non_zero_u64().into(),
+            line_ending,
+            Rope::from(text),
+        );
+        Buffer::build(text_buffer, Some(file), Capability::ReadWrite, cx)
+    })
+}
+
+pub(super) struct DiffFile {
+    relative: Arc<RelPath>,
+    absolute: PathBuf,
+}
+
+impl DiffFile {
+    pub(super) fn for_path(path: &Path, directory: &Path) -> Self {
+        Self {
+            relative: relative_path(path, directory),
+            absolute: path.to_path_buf(),
+        }
+    }
+
+    fn name_of(path: &Path) -> String {
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+}
+
+impl File for DiffFile {
+    fn as_local(&self) -> Option<&dyn LocalFile> {
+        Some(self)
+    }
+
+    fn disk_state(&self) -> DiskState {
+        DiskState::Historic { was_deleted: false }
+    }
+
+    fn path(&self) -> &Arc<RelPath> {
+        &self.relative
+    }
+
+    fn full_path(&self, _: &App) -> PathBuf {
+        self.absolute.clone()
+    }
+
+    fn path_style(&self, _: &App) -> PathStyle {
+        PathStyle::local()
+    }
+
+    fn file_name<'a>(&'a self, _: &'a App) -> &'a str {
+        self.relative.file_name().unwrap_or_default()
+    }
+
+    fn worktree_id(&self, _: &App) -> WorktreeId {
+        WorktreeId::from_usize(0)
+    }
+
+    fn to_proto(&self, _: &App) -> language::proto::File {
+        language::proto::File {
+            worktree_id: WorktreeId::from_usize(0).to_proto(),
+            entry_id: None,
+            path: self.relative.as_unix_str().to_owned(),
+            mtime: None,
+            is_deleted: false,
+            is_historic: true,
+        }
+    }
+
+    fn is_private(&self) -> bool {
+        false
+    }
+
+    fn can_open(&self) -> bool {
+        true
+    }
+}
+
+impl LocalFile for DiffFile {
+    fn abs_path(&self, _: &App) -> PathBuf {
+        self.absolute.clone()
+    }
+
+    fn load(&self, _: &App) -> Task<Result<String>> {
+        Task::ready(Err(anyhow!("The changes view keeps its own text.")))
+    }
+
+    fn load_bytes(&self, _: &App) -> Task<Result<Vec<u8>>> {
+        Task::ready(Err(anyhow!("The changes view keeps its own text.")))
+    }
+}

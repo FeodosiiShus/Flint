@@ -5,15 +5,15 @@
 mod islands;
 mod jump_to_latest;
 pub(crate) use islands::{needs_ticks, present_island};
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 use agent_client_protocol_schema::v1::PermissionOptionKind;
 use editor::Editor;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Context, DismissEvent, Element, ElementId, Entity,
-    ExternalPaths, FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement,
-    KeyDownEvent, LayoutId, Pixels, SharedString, Style, StyleRefinement, Subscription, Task,
-    WeakEntity, Window, actions, point, px, relative, size,
+    FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement, KeyDownEvent,
+    LayoutId, Pixels, SharedString, Style, StyleRefinement, Subscription, Task, WeakEntity, Window,
+    actions, point, px, relative, size,
 };
 use settings::{Settings as _, SettingsStore};
 use theme_settings::ThemeSettings;
@@ -69,16 +69,16 @@ mod tool_body;
 mod tool_card;
 mod turn;
 
-pub(crate) use code_blocks::{PreparedDiff, copyable, render_diff};
 pub(crate) use composer::paint_keywords;
 #[cfg(test)]
 pub(crate) use format::tool_label;
 pub(crate) use format::{
-    KnownCounts, change_name, files_changed_label, line_counts, relative_path, sum_of_counts,
+    KnownCounts, files_changed_label, line_counts, relative_path, sum_of_counts,
 };
 
 use child_session_view::SubagentClocks;
-use composer::{ComposerArea, ComposerEvent};
+pub(crate) use composer::ComposerArea;
+use composer::ComposerEvent;
 use find::FindBar;
 use permission_prompts::{AllowAlways, AllowOnce, PermissionPrompts, RejectOnce};
 use pulse::Pulses;
@@ -257,7 +257,9 @@ impl ThreadView {
                         this.show_panel(window, cx);
                         if let Some((file, inspector)) = file.as_ref().zip(this.inspector.as_ref())
                         {
-                            inspector.update(cx, |inspector, cx| inspector.show_change(file, cx));
+                            inspector.update(cx, |inspector, cx| {
+                                inspector.show_change(file, window, cx)
+                            });
                         }
                     }
                     ComposerEvent::OpenFile(path) => {
@@ -407,13 +409,8 @@ impl ThreadView {
     }
 
     /// A drop on the conversation is a drop on the message field.
-    fn attach_dropped(
-        &mut self,
-        paths: &ExternalPaths,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let incoming = attachments::Incoming::Files(paths.paths().to_vec());
+    fn attach_dropped(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let incoming = attachments::Incoming::Files(paths.to_vec());
         self.composer_area
             .update(cx, |composer, cx| composer.attach(incoming, window, cx));
     }
@@ -620,15 +617,18 @@ impl ThreadView {
         let app_state = AppState::try_global(cx)?;
         let directory = self.thread.read(cx).directory.clone();
         let thread = self.thread.clone();
+        let composer_area = self.composer_area.downgrade();
         let inspector = cx.new(|cx| {
-            Inspector::new(
+            let mut inspector = Inspector::new(
                 directory,
                 thread,
                 app_state.fs.clone(),
                 Some(app_state.languages.clone()),
                 window,
                 cx,
-            )
+            );
+            inspector.share_composer(composer_area);
+            inspector
         });
         self._inspector_events = Some(cx.subscribe_in(
             &inspector,
@@ -639,6 +639,7 @@ impl ThreadView {
                 }
                 InspectorEvent::Close => this.toggle_review(&ToggleReview, window, cx),
                 InspectorEvent::ToggleExpanded => this.toggle_review_expanded(cx),
+                InspectorEvent::AddToMessage(paths) => this.attach_dropped(paths, window, cx),
             },
         ));
         if let Some(folder) = self.folder.take() {
