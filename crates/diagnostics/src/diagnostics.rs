@@ -11,9 +11,9 @@ mod diagnostic_header_counts;
 mod diagnostic_renderer;
 
 #[cfg(test)]
-mod hidden_tab_bar_tests;
-#[cfg(test)]
 mod diagnostics_tests;
+#[cfg(test)]
+mod hidden_tab_bar_tests;
 
 #[cfg(test)]
 mod diagnostics_fold_tests;
