@@ -1,0 +1,9 @@
+id: no-todo-macro
+language: Rust
+severity: error
+message: "Replace the todo macro; workspace lints deny todo."
+rule:
+  kind: macro_invocation
+  has:
+    field: macro
+    regex: "^(?:std::|core::)?todo$"

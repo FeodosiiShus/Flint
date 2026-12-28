@@ -1,0 +1,13 @@
+id: no-todo-macro
+valid:
+  - |
+    fn main() {
+        let todo = 1;
+        println!("{todo}");
+    }
+  - "fn main() {\n    let text = \"todo\x21()\";\n    println!(\"{text}\");\n}\n"
+  - "macro_rules! my_todo {\n    () => {};\n}\nfn main() {\n    my_todo\x21();\n    unimplemented!();\n}\n"
+  - "macro_rules! deferred {\n    () => {\n        todo\x21();\n    };\n}\n"
+invalid:
+  - "fn main() {\n    todo\x21();\n}\n"
+  - "fn main() {\n    std::todo\x21(\"later\");\n}\n"

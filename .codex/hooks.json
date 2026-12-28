@@ -12,13 +12,26 @@
         ]
       }
     ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "root=\"$(git rev-parse --show-toplevel)\" || exit 2; hook=\"$root/tooling/fast-lints/bin/check.js\"; [ ! -f \"$hook\" ] || bun --no-install \"$hook\" || exit 2",
+            "timeout": 20,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "hook=\"$(git rev-parse --show-toplevel)/script/lint-changed\"; [ ! -f \"$hook\" ] || \"$hook\" turn",
-            "timeout": 150
+            "command": "root=\"$(git rev-parse --show-toplevel)\" || exit 2; hook=\"$root/tooling/fast-lints/bin/check.js\"; [ ! -f \"$hook\" ] || bun --no-install \"$hook\" || exit 2",
+            "timeout": 20,
+            "onFailure": "block"
           }
         ]
       }

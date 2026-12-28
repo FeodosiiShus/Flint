@@ -1,0 +1,38 @@
+id: no-dbg-macro
+valid:
+  - |
+    fn main() {
+        let value = 1;
+        println!("{value}");
+    }
+  - |
+    fn main() {
+        let text = "dbg!(value)";
+        println!("{text}");
+    }
+  - |
+    macro_rules! my_dbg {
+        () => {};
+    }
+    fn main() {
+        my_dbg!();
+    }
+  - |
+    macro_rules! log_debug {
+        ($value:expr) => {
+            dbg!($value);
+        };
+    }
+invalid:
+  - |
+    fn main() {
+        dbg!(1);
+    }
+  - |
+    fn main() {
+        std::dbg!(1, 2);
+    }
+  - |
+    fn main() {
+        dbg! { 1 }
+    }
