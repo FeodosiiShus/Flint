@@ -323,6 +323,16 @@ fn update_conflict_highlighting(
     );
 }
 
+// Longer names would push the other buttons out of a narrow editor.
+const BRANCH_LABEL_MAX_CHARS: usize = 28;
+
+fn use_branch_label(branch_name: &str) -> String {
+    format!(
+        "Use {}",
+        util::truncate_and_trailoff(branch_name, BRANCH_LABEL_MAX_CHARS)
+    )
+}
+
 fn render_conflict_buttons(
     conflict: &ConflictRegion,
     editor: WeakEntity<Editor>,
@@ -343,7 +353,7 @@ fn render_conflict_buttons(
                 .flex_none()
                 .gap(px(2.))
                 .child(
-                    Button::new("head", format!("Use {}", conflict.ours_branch_name))
+                    Button::new("head", use_branch_label(&conflict.ours_branch_name))
                         .style(ButtonStyle::Ghost)
                         .on_click({
                             let editor = editor.clone();
@@ -362,7 +372,7 @@ fn render_conflict_buttons(
                         }),
                 )
                 .child(
-                    Button::new("origin", format!("Use {}", conflict.theirs_branch_name))
+                    Button::new("origin", use_branch_label(&conflict.theirs_branch_name))
                         .style(ButtonStyle::Ghost)
                         .on_click({
                             let editor = editor.clone();
@@ -447,4 +457,19 @@ pub(crate) fn resolve_conflict(
             })
             .ok();
     })
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::use_branch_label;
+
+    #[test]
+    fn a_long_branch_name_is_shortened_on_its_button() {
+        assert_eq!(use_branch_label("HEAD"), "Use HEAD");
+        let label = use_branch_label(&"feature/long-name-".repeat(5));
+        assert!(
+            label.ends_with('…') && label.chars().count() <= 33,
+            "{label}"
+        );
+    }
 }
