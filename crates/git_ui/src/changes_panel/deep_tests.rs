@@ -503,6 +503,41 @@ async fn a_scan_error_is_reported_and_the_list_returns_when_scanning_recovers(
     assert_eq!(rendered_rows(cx).len(), 1);
 }
 
+#[gpui::test]
+async fn a_scan_error_goes_away_with_the_repository_it_came_from(cx: &mut TestAppContext) {
+    let file_names = numbered_file_names(1);
+    let (workspace, cx) = open_changes_panel(&file_names, cx).await;
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let repository = repository_of(&project, cx);
+    repository.update(cx, |_, cx| {
+        cx.emit(RepositoryEvent::ScanError(Some(
+            "index file smaller than expected".into(),
+        )));
+    });
+    cx.run_until_parked();
+
+    let fs = project.read_with(cx, |project, _| project.fs().clone());
+    fs.remove_dir(
+        Path::new(path!("/project/.git")),
+        fs::RemoveOptions {
+            recursive: true,
+            ignore_if_not_exists: false,
+        },
+    )
+    .await
+    .expect("the git directory is removed");
+    cx.run_until_parked();
+
+    workspace.read_with(cx, |workspace, cx| {
+        let panel = workspace
+            .panel::<ChangesPanel>(cx)
+            .expect("the panel is added");
+        let panel = panel.read(cx);
+        assert!(panel.repository.is_none());
+        assert_eq!(panel.scan_error, None);
+    });
+}
+
 /// The Changes panel over one modified file, in a project that gets no more file events, as
 /// when the system drops those of the git directory.
 async fn open_one_change_without_file_events(
