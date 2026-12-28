@@ -12,6 +12,9 @@ What it does depends on a word in the message:
   steps       makes many calls, one with a long output and one that fails
   subagent    runs a subagent until it is stopped
   long        names the session at length and answers with every kind of text
+  form        asks three questions at once, with long texts
+  approval    asks to run a tool, with its long arguments
+  crash       ends the process
   anything else: thinks, reads a file, and answers
 """
 
@@ -217,6 +220,32 @@ def answer_at_length(session):
     )
 
 
+def answer_form(session):
+    long = "a choice with a description long enough to go on to a second line in a narrow window"
+    fields = {
+        "unit": {"type": "string", "title": "Which unit should every forecast of the project use", "enum": ["Celsius", long]},
+        "days": {"type": "array", "title": "Days", "items": {"type": "string", "enum": ["today", "tomorrow"]}},
+        "note": {"type": "string", "title": "Anything else"},
+    }
+    ask(
+        "elicitation/create",
+        {"mode": "form", "sessionId": session, "message": "Three questions before I change how the forecast is worded",
+         "requestedSchema": {"type": "object", "properties": fields, "required": ["unit"]}},
+    )
+    say(session, "Noted.")
+
+
+def ask_approval(session):
+    arguments = json.dumps({"command": "cargo test --workspace --all-features -- --nocapture " * 3, "directory": "/a/long/path/" * 8})
+    ask(
+        "elicitation/create",
+        {"mode": "form", "sessionId": session,
+         "message": f"Allow tool: run_every_test_of_the_whole_workspace_again\nArguments:\n{arguments}",
+         "requestedSchema": {"type": "object", "properties": {"value": {"type": "string", "enum": ["Approve", "Approve for this session", "Deny"]}}, "required": ["value"]}},
+    )
+    say(session, "Done.")
+
+
 def prompt(request_id, params, folders):
     session = params["sessionId"]
     cancelled.discard(session)
@@ -224,7 +253,13 @@ def prompt(request_id, params, folders):
     if "fail" in text:
         send({"id": request_id, "error": {"code": INTERNAL_ERROR, "message": "The fake agent failed as asked"}})
         return
-    if "question" in text:
+    if "crash" in text:
+        os._exit(3)
+    if "approval" in text:
+        ask_approval(session)
+    elif "form" in text:
+        answer_form(session)
+    elif "question" in text:
         answer_question(session)
     elif "permission" in text:
         answer_permission(session)

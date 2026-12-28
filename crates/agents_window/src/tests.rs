@@ -5728,6 +5728,7 @@ pub(crate) mod window {
 /// Drives the window with the shortcuts of the shipped keymap, so a binding
 /// that another one shadows fails here.
 mod keyboard {
+    mod enter_in_a_new_worktree;
     use super::super::*;
     use super::TestServices;
     use crate::acp::tests::{FakeAgentHandle, FakeLauncher, method};
