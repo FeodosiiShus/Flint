@@ -115,6 +115,36 @@ async fn loading_placeholder_renders_and_handles_keys(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn completion_menu_shows_only_whole_rows(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorLspTestContext::new_rust(completion_capabilities(), cx).await;
+    let _completion_requests =
+        cx.set_request_handler::<lsp::request::Completion, _, _>(|_, _, _| async move {
+            Ok(Some(lsp::CompletionResponse::Array(
+                (0..40)
+                    .map(|index| lsp::CompletionItem {
+                        label: format!("item_{index:02}"),
+                        ..Default::default()
+                    })
+                    .collect(),
+            )))
+        });
+
+    cx.set_state("ˇ");
+    cx.dispatch_action(ShowCompletions);
+    cx.run_until_parked();
+    cx.condition(|editor, _| editor.context_menu_visible())
+        .await;
+    draw_window(&mut cx);
+
+    let list = cx
+        .debug_bounds("completion-list")
+        .expect("the completions are painted");
+    let rows = list.size.height / ui::DENSE_ROW_HEIGHT;
+    assert_eq!(rows.fract(), 0., "a row is cut: {rows} rows are visible");
+}
+
+#[gpui::test]
 async fn no_suggestions_placeholder_renders_and_handles_keys(cx: &mut TestAppContext) {
     init_test(cx, |settings| {
         settings.defaults.show_completion_documentation = Some(true);
