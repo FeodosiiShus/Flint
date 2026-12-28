@@ -2117,8 +2117,11 @@ impl GitRepository for FakeGitRepository {
     }
 
     fn branches(&self) -> BoxFuture<'_, Result<git::repository::BranchesScanResult>> {
+        let linked_branch = self.checked_out_in_linked_worktree();
         self.with_state_async(false, move |state| {
-            let current_branch = &state.current_branch_name;
+            let current_branch = linked_branch
+                .as_ref()
+                .or(state.current_branch_name.as_ref());
             let mut branches = state
                 .branches
                 .iter()
@@ -2133,8 +2136,8 @@ impl GitRepository for FakeGitRepository {
                     let local_name = branch_name
                         .strip_prefix("refs/heads/")
                         .or_else(|| (!branch_name.contains('/')).then_some(branch_name.as_str()));
-                    let is_head = current_branch.as_deref().is_some_and(|current| {
-                        local_name == Some(current) || branch_name == current
+                    let is_head = current_branch.is_some_and(|current| {
+                        local_name == Some(current.as_str()) || branch_name == current
                     });
                     Branch {
                         slashed_remote: None,

@@ -5211,7 +5211,7 @@ impl AgentsWindow {
                         let entries = thread.read(cx).shown_entries();
                         if entries
                             .get(*row)
-                            .is_some_and(thread::ThreadEntry::may_have_run_a_command)
+                            .is_some_and(thread::ThreadEntry::may_have_changed_files)
                         {
                             this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                         }

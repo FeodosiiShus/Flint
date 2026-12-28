@@ -315,14 +315,35 @@ async fn git_run_by_another_program_changes_both_lists_alike(cx: &mut TestAppCon
         ["new.txt"]
     );
     names_after(&["switch", "--quiet", "-c", "topic"], cx).await;
-    let branch = windows.changes.read_with(cx, |changes, cx| {
-        let repository = changes.repository().read(cx);
-        repository
-            .branch
-            .as_ref()
-            .map(|branch| branch.name().to_string())
+    windows.changes.read_with(cx, |changes, _| {
+        assert_eq!(
+            changes.branch().map(|branch| branch.as_ref()),
+            Some("topic")
+        );
     });
-    assert_eq!(branch.as_deref(), Some("topic"));
+}
+
+#[gpui::test]
+async fn a_checkout_that_changes_no_file_is_told(cx: &mut TestAppContext) {
+    let checkout = Checkout::new(&[("a.txt", b"one\n")]);
+    cx.executor().allow_parking();
+    let changes = open_changes(&checkout.root, cx).await;
+    let told = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _subscription = cx.update(|cx| {
+        cx.observe(&changes, {
+            let told = told.clone();
+            move |_, _| told.set(told.get() + 1)
+        })
+    });
+
+    refreshed(&changes, Refresh::Everything, cx).await;
+    cx.run_until_parked();
+    assert_eq!(told.get(), 0, "nothing changed");
+
+    git(&checkout.root, &["switch", "--quiet", "-c", "topic"]);
+    refreshed(&changes, Refresh::Everything, cx).await;
+    cx.run_until_parked();
+    assert!(told.get() > 0, "the window hears of the other branch");
 }
 
 #[gpui::test]

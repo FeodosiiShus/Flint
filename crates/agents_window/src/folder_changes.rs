@@ -83,6 +83,7 @@ pub(crate) struct FolderChanges {
     real_work_directory: PathBuf,
     files: Vec<FolderFile>,
     nested_folders: Vec<PathBuf>,
+    branch: Option<SharedString>,
     error: Option<SharedString>,
     is_read: bool,
     is_shown: bool,
@@ -117,6 +118,7 @@ impl FolderChanges {
             real_work_directory,
             files: Vec::new(),
             nested_folders: Vec::new(),
+            branch: None,
             error: None,
             is_read: false,
             is_shown: false,
@@ -149,6 +151,10 @@ impl FolderChanges {
 
     pub(crate) fn is_read(&self) -> bool {
         self.is_read
+    }
+
+    pub(crate) fn branch(&self) -> Option<&SharedString> {
+        self.branch.as_ref()
     }
 
     pub(crate) fn repository(&self) -> &Entity<Repository> {
@@ -198,6 +204,7 @@ impl FolderChanges {
         });
         scanned.await.context("the repository was closed")?;
         let snapshot = repository.read_with(cx, |repository, _| repository.snapshot());
+        this.update(cx, |this, cx| this.show_branch(&snapshot, cx))?;
         let scan = cx
             .background_spawn({
                 let fs = fs.clone();
@@ -209,6 +216,17 @@ impl FolderChanges {
         };
         let compared = compare(&repository, waiting, fs, cx).await?;
         this.update(cx, |this, cx| this.show_texts(compared, cx))
+    }
+
+    fn show_branch(&mut self, snapshot: &RepositorySnapshot, cx: &mut Context<Self>) {
+        let branch = snapshot
+            .branch
+            .as_ref()
+            .map(|branch| SharedString::from(branch.name().to_string()));
+        if self.branch != branch {
+            self.branch = branch;
+            cx.notify();
+        }
     }
 
     fn list(&mut self, scan: Scan, cx: &mut Context<Self>) -> Option<Vec<ScannedFile>> {

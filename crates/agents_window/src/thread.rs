@@ -147,8 +147,8 @@ pub enum ThreadEntry {
 }
 
 impl ThreadEntry {
-    pub(crate) fn may_have_run_a_command(&self) -> bool {
-        matches!(self, ThreadEntry::Tool(tool) if tool.may_have_run_a_command())
+    pub(crate) fn may_have_changed_files(&self) -> bool {
+        matches!(self, ThreadEntry::Tool(tool) if tool.may_have_changed_files())
     }
 
     pub(crate) fn holds_subagents(&self) -> bool {
@@ -491,12 +491,18 @@ impl ToolEntry {
         }
     }
 
-    fn may_have_run_a_command(&self) -> bool {
-        matches!(self.kind, ToolKind::Execute | ToolKind::Other)
-            && matches!(
-                self.status,
-                ToolCallStatus::Completed | ToolCallStatus::Failed
-            )
+    fn may_have_changed_files(&self) -> bool {
+        matches!(
+            self.kind,
+            ToolKind::Execute
+                | ToolKind::Edit
+                | ToolKind::Delete
+                | ToolKind::Move
+                | ToolKind::Other
+        ) && matches!(
+            self.status,
+            ToolCallStatus::Completed | ToolCallStatus::Failed
+        )
     }
 
     pub fn subagents(&self) -> Vec<Subagent> {
@@ -3378,7 +3384,7 @@ impl AgentThread {
             .children
             .iter()
             .flat_map(|child| child.tools())
-            .filter(|tool| tool.may_have_run_a_command())
+            .filter(|tool| tool.may_have_changed_files())
             .count();
         let subagents = self
             .children

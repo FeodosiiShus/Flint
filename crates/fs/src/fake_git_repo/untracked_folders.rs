@@ -17,7 +17,21 @@ impl FakeGitRepository {
             return Vec::new();
         };
         let ignores = gitignores(&self.fs, workdir_path);
-        self.folders_of_worktree(|path| is_ignored(&ignores, path).then_some(path))
+        self.folders_of_worktree(|path| {
+            (path.starts_with(workdir_path) && is_ignored(&ignores, path)).then_some(path)
+        })
+    }
+
+    pub(super) fn checked_out_in_linked_worktree(&self) -> Option<String> {
+        if self.repository_dir_path == self.common_dir_path {
+            return None;
+        }
+        let head = self
+            .fs
+            .read_file_sync(self.repository_dir_path.join("HEAD"))
+            .ok()?;
+        let head = String::from_utf8(head).ok()?;
+        Some(head.trim().strip_prefix("ref: refs/heads/")?.to_string())
     }
 
     fn folders_of_worktree(&self, folder: impl Fn(&Path) -> Option<&Path>) -> Vec<RepoPath> {

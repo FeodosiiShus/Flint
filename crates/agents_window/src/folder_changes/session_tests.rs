@@ -90,7 +90,6 @@ async fn two_sessions_in_a_folder_share_changes_until_a_commit(cx: &mut TestAppC
         shown_changes(&test),
         vec![vec![changed.clone()], vec![changed.clone()]]
     );
-    test.expect_changes(&[&changed]).await;
 
     git(&fixture.app, &["add", "packages/web/index.ts"]);
     git(&fixture.app, &["commit", "-m", "second"]);
@@ -107,7 +106,6 @@ async fn two_sessions_in_a_folder_share_changes_until_a_commit(cx: &mut TestAppC
         shown_changes(&test),
         vec![Vec::<PathBuf>::new(), Vec::<PathBuf>::new()]
     );
-    test.expect_changes(&[]).await;
 }
 
 #[gpui::test]

@@ -298,12 +298,9 @@ impl AgentsWindow {
             .then(|| session.followed.repository_of(&session.directory))
             .flatten()
             .map(|home| {
-                let repository = home.read(cx).repository().read(cx);
-                let branch = repository
-                    .branch
-                    .as_ref()
-                    .map(|branch| SharedString::from(branch.name().to_string()));
-                (branch, repository.is_linked_worktree())
+                let home = home.read(cx);
+                let is_linked_worktree = home.repository().read(cx).is_linked_worktree();
+                (home.branch().cloned(), is_linked_worktree)
             });
         let thread = session.thread.clone();
         thread.update(cx, |thread, cx| thread.set_folder_changes(changes, cx));

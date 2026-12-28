@@ -267,7 +267,7 @@ impl Inspector {
         let may_have_changed_files = match event {
             ThreadEvent::NewEntry(row) | ThreadEvent::EntryUpdated(row) => entries
                 .get(*row)
-                .is_some_and(ThreadEntry::may_have_run_a_command),
+                .is_some_and(ThreadEntry::may_have_changed_files),
             ThreadEvent::EntriesReset
             | ThreadEvent::SessionChanged { .. }
             | ThreadEvent::TurnFinished

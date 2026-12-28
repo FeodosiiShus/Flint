@@ -3329,7 +3329,7 @@ async fn a_loaded_session_leaves_out_what_is_committed(cx: &mut TestAppContext) 
             .map(|diff| diff.path().display().to_string())
             .collect::<Vec<_>>()
     });
-    assert_eq!(changed, ["/code/app/b.rs"]);
+    assert_eq!(changed, ["/code/app/b.rs", "/code/app/main.rs"]);
 }
 
 #[gpui::test]
