@@ -51,8 +51,8 @@ use crate::git_log::{
 };
 use columns::{
     ColumnBounds, HASH_WIDTH_SAMPLE, MAX_ROWS_TO_CALCULATE_WIDTH, TEXT_HORIZONTAL_PADDING,
-    TEXT_LEFT_PADDING, column_gaps, data_width, is_dynamic, layout_columns, merge_widths,
-    persisted_width, reset_target, resizable_borders, resize_border, visible_columns,
+    TEXT_LEFT_PADDING, automatic_text_width, column_gaps, data_width, is_dynamic, layout_columns,
+    merge_widths, persisted_width, reset_target, resizable_borders, resize_border, visible_columns,
     without_width,
 };
 use context_menu::{CommitMenuRequest, MenuCommit};
@@ -104,6 +104,15 @@ const LABELS_RIGHT_PADDING: Pixels = px(4.);
 const LABELS_GAP: Pixels = px(8.);
 const FOCUS_RING_WIDTH: Pixels = px(2.);
 const DEFAULT_COLUMN_WIDTH: Pixels = px(75.);
+const SUBJECT_ROOM: Pixels = px(160.);
+/// Enough for one label with the number of the others.
+const LABELS_MINIMUM_ROOM: Pixels = px(40.);
+
+/// A third of the cell, and less where the subject would get too little.
+fn labels_room(text_and_labels_width: Pixels) -> Pixels {
+    let beside_subject = text_and_labels_width - SUBJECT_ROOM - LABELS_GAP;
+    (text_and_labels_width / 3.).min(beside_subject.max(LABELS_MINIMUM_ROOM))
+}
 const ERROR_TEXT_MAX_LENGTH: usize = 150;
 const LOADING_SUBJECT: &str = "Loading\u{2026}";
 const DEFAULT_STATUS: &str = "Changes log";
@@ -1745,9 +1754,8 @@ impl CommitTable {
             let (leading, trailing) = column_gaps(index, visible.len());
             let gaps = leading + trailing;
             if *column == LogColumn::Hash {
-                let width = text_width(HASH_WIDTH_SAMPLE, buffer_font, label_font_size, window)
-                    + TEXT_HORIZONTAL_PADDING
-                    + gaps;
+                let sample = text_width(HASH_WIDTH_SAMPLE, buffer_font, label_font_size, window);
+                let width = automatic_text_width(*column, sample) + TEXT_HORIZONTAL_PADDING + gaps;
                 results.push((*column, width, true));
                 continue;
             }
@@ -1788,7 +1796,7 @@ impl CommitTable {
             }
             results.push((
                 *column,
-                data_width(max_width, gaps),
+                data_width(automatic_text_width(*column, max_width), gaps),
                 unloaded * 2 <= checked,
             ));
         }
@@ -2171,7 +2179,7 @@ impl CommitTable {
             .then(|| {
                 ref_labels::layout_ref_labels(
                     &groups,
-                    text_and_labels_width / 3.,
+                    labels_room(text_and_labels_width),
                     &frame.label_style,
                     frame.colors.reference,
                     window,

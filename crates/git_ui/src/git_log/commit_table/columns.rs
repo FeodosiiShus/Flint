@@ -8,7 +8,8 @@ pub(super) const ADDITIONAL_GAP: Pixels = px(8.);
 pub(super) const TEXT_HORIZONTAL_PADDING: Pixels = px(16.);
 pub(super) const TEXT_LEFT_PADDING: Pixels = px(8.);
 pub(super) const MINIMUM_COLUMN_WIDTH: Pixels = px(15.);
-const SUBJECT_MINIMUM_WIDTH: Pixels = px(160.);
+/// The room of the subject and of the graph before it.
+const COMMIT_MINIMUM_WIDTH: Pixels = px(200.);
 pub(super) const BORDER_THICKNESS: Pixels = px(3.);
 pub(super) const HASH_WIDTH_SAMPLE: &str = "eeeeeeee";
 const FIRST_DATA_COLUMN_INDEX: usize = 1;
@@ -82,46 +83,59 @@ pub(super) fn persisted_width(
         .filter(|width| *width > Pixels::ZERO && *width <= table_width)
 }
 
+/// The text widths of the design; a column the user has resized keeps its own width.
+pub(super) fn automatic_text_width(column: LogColumn, text_width: Pixels) -> Pixels {
+    let cap = match column {
+        LogColumn::Author => px(104.),
+        LogColumn::Date => px(116.),
+        LogColumn::Hash => px(64.),
+        LogColumn::Root | LogColumn::Commit => MAX_DYNAMIC_COLUMN_WIDTH,
+    };
+    text_width.min(cap)
+}
+
+/// The columns that fit. In a narrow table they leave one by one so that the subject can still
+/// be read; their widths are not touched, so they come back as they were.
 pub(super) fn layout_columns(
     columns: &[LogColumn],
     table_width: Pixels,
     mut width_of: impl FnMut(usize, LogColumn) -> Pixels,
 ) -> Vec<ColumnBounds> {
-    let mut widths: Vec<Option<Pixels>> = columns
+    let mut shown: Vec<(LogColumn, Option<Pixels>)> = columns
         .iter()
         .enumerate()
         .map(|(index, column)| match column {
-            LogColumn::Root => Some(Pixels::ZERO),
-            LogColumn::Commit => None,
-            column => Some(width_of(index, *column)),
+            LogColumn::Root => (*column, Some(Pixels::ZERO)),
+            LogColumn::Commit => (*column, None),
+            LogColumn::Author | LogColumn::Date | LogColumn::Hash => {
+                (*column, Some(width_of(index, *column)))
+            }
         })
         .collect();
-    let fixed_width = widths
-        .iter()
-        .flatten()
-        .fold(Pixels::ZERO, |total, width| total + *width);
-    // In a narrow table the other columns give way, so that the subject can still be read.
-    let subject_room = SUBJECT_MINIMUM_WIDTH.min(table_width * 0.5);
-    let mut commit_width = table_width - fixed_width;
-    if commit_width < subject_room && fixed_width > Pixels::ZERO {
-        let scale = f32::from(table_width - subject_room) / f32::from(fixed_width);
-        for width in widths.iter_mut().flatten() {
-            *width = *width * scale;
+    let taken = |shown: &[(LogColumn, Option<Pixels>)]| {
+        shown
+            .iter()
+            .filter_map(|(_, width)| *width)
+            .fold(Pixels::ZERO, |total, width| total + width)
+    };
+    for hidden in [LogColumn::Hash, LogColumn::Date, LogColumn::Author] {
+        if table_width - taken(&shown) >= COMMIT_MINIMUM_WIDTH {
+            break;
         }
-        commit_width = subject_room;
+        shown.retain(|(column, _)| *column != hidden);
     }
-    let commit_width = commit_width.max(MINIMUM_COLUMN_WIDTH);
+    let commit_width = (table_width - taken(&shown)).max(MINIMUM_COLUMN_WIDTH);
+    let column_count = shown.len();
     let mut left = Pixels::ZERO;
-    columns
+    shown
         .iter()
-        .zip(widths)
         .enumerate()
         .map(|(index, (column, width))| {
             let width = width.unwrap_or(commit_width);
             let (leading_gap, trailing_gap) = if *column == LogColumn::Root {
                 (Pixels::ZERO, Pixels::ZERO)
             } else {
-                column_gaps(index, columns.len())
+                column_gaps(index, column_count)
             };
             let bounds = ColumnBounds {
                 column: *column,
@@ -326,11 +340,28 @@ mod tests {
     }
 
     #[test]
-    fn a_narrow_table_keeps_room_for_the_subject() {
-        let columns = [LogColumn::Commit, LogColumn::Author, LogColumn::Date];
-        let bounds = layout_columns(&columns, px(200.), |_, _| px(120.));
-        let widths: Vec<Pixels> = bounds.iter().map(|column| column.width).collect();
-        assert_eq!(widths, [px(100.), px(50.), px(50.)]);
+    fn a_narrow_table_hides_hash_date_and_author_to_keep_the_subject() {
+        let columns = [
+            LogColumn::Commit,
+            LogColumn::Author,
+            LogColumn::Date,
+            LogColumn::Hash,
+        ];
+        let width_of = |_, column| match column {
+            LogColumn::Author => px(120.),
+            LogColumn::Date => px(132.),
+            _ => px(80.),
+        };
+        for (table_width, shown) in [(290., 1), (480., 3), (640., 4), (920., 4), (1600., 4)] {
+            let bounds = layout_columns(&columns, px(table_width), width_of);
+            let names: Vec<LogColumn> = bounds.iter().map(|column| column.column).collect();
+            assert_eq!(names, columns[..shown], "at {table_width}");
+            let subject = bounds.first().map(|column| column.width);
+            assert!(subject >= Some(px(200.)), "{subject:?} at {table_width}");
+            assert_eq!(
+                bounds.last().map(ColumnBounds::right),
+                Some(px(table_width))
+            );
+        }
     }
 }
-
