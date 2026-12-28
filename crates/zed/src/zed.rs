@@ -17,6 +17,8 @@ mod open_url_modal;
 mod quick_action_bar;
 #[cfg(test)]
 mod random_use_tests;
+#[cfg(test)]
+mod terminal_search_tests;
 pub mod ui_script;
 #[cfg(test)]
 mod ui_standard_tests;
