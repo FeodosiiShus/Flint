@@ -549,7 +549,7 @@ mod tests {
             gpui::TestDispatcher::new(0),
             None,
             std::sync::Arc::new(gpui::NoopTextSystem::new()),
-            std::sync::Arc::new(()),
+            std::sync::Arc::new(assets::Assets),
             gpui_platform::current_headless_renderer,
         );
         init_theme(&mut cx);
