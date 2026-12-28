@@ -122,6 +122,12 @@ impl CommitModal {
                         this.answer_completion(Ok(()));
                         cx.emit(DismissEvent);
                     }
+                    // The batch skips a commit whose resolution left nothing to commit, so
+                    // it has to get this error instead of the dialog waiting for a retry.
+                    Some(_) if this.batch_commit && is_empty_commit(&result) => {
+                        this.answer_completion(result);
+                        cx.emit(DismissEvent);
+                    }
                     Some(message) => {
                         this.commit_error = Some(message.into());
                         this.commit_error_output = error_output.map(SharedString::from);
@@ -933,6 +939,10 @@ const COMMIT_OPTIONS_ICON: IconName = IconName::Settings;
 fn repository_name(path: &std::path::Path) -> Option<SharedString> {
     path.file_name()
         .map(|name| SharedString::from(name.to_string_lossy().into_owned()))
+}
+
+fn is_empty_commit(result: &anyhow::Result<()>) -> bool {
+    matches!(result, Err(error) if error.is::<git::repository::EmptyCommit>())
 }
 
 /// IntelliJ's `action.commit.and.push.text` ("Commit and Push…") and
