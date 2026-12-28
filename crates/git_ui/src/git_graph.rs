@@ -1590,10 +1590,10 @@ impl GitGraph {
                 RedistributableColumnsState::new(
                     4,
                     vec![
-                        DefiniteLength::Fraction(0.72),
-                        DefiniteLength::Fraction(0.1),
+                        DefiniteLength::Fraction(0.65),
                         DefiniteLength::Fraction(0.12),
-                        DefiniteLength::Fraction(0.06),
+                        DefiniteLength::Fraction(0.15),
+                        DefiniteLength::Fraction(0.08),
                     ],
                     vec![
                         TableResizeBehavior::Resizable,
@@ -1608,11 +1608,11 @@ impl GitGraph {
                 RedistributableColumnsState::new(
                     5,
                     vec![
-                        DefiniteLength::Fraction(0.14),
-                        DefiniteLength::Fraction(0.6192),
-                        DefiniteLength::Fraction(0.086),
-                        DefiniteLength::Fraction(0.1032),
-                        DefiniteLength::Fraction(0.0516),
+                        DefiniteLength::Fraction(0.1),
+                        DefiniteLength::Fraction(0.55),
+                        DefiniteLength::Fraction(0.12),
+                        DefiniteLength::Fraction(0.15),
+                        DefiniteLength::Fraction(0.08),
                     ],
                     vec![
                         TableResizeBehavior::Resizable,
@@ -7648,7 +7648,7 @@ mod tests {
         };
         draw(cx);
 
-        for width in [640., 1000., 1600.] {
+        for width in [640., 920., 1600.] {
             host.update(cx, |host, cx| {
                 host.width = px(width);
                 cx.notify();
@@ -7670,6 +7670,21 @@ mod tests {
                     (heading.left() - cell.left()).abs() <= px(0.1),
                     "{cell_selector} at {width}: heading {heading:?}, cell {cell:?}"
                 );
+            }
+
+            // Beside the details of a commit the table is about 900 px wide.
+            if width > 640. {
+                for (cell_selector, room) in [
+                    ("GIT_GRAPH_CELL-Author", px(90.)),
+                    ("GIT_GRAPH_CELL-Date", px(120.)),
+                    ("GIT_GRAPH_CELL-Commit", px(56.)),
+                ] {
+                    let cell = cx.debug_bounds(cell_selector).expect("the cell is painted");
+                    assert!(
+                        cell.size.width >= room,
+                        "{cell_selector} at {width} has no room for its text: {cell:?}"
+                    );
+                }
             }
 
             let graph_heading = cx
