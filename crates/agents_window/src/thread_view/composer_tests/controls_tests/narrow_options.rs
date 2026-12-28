@@ -227,3 +227,45 @@ async fn omps_menu_stays_in_every_window_width(cx: &mut TestAppContext) {
         draw(cx);
     }
 }
+
+#[gpui::test]
+async fn a_short_folder_name_stays_whole_beside_a_long_branch(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = agent(json!([]), json!([]));
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let branch = "feature/a-branch-name-much-longer-than-the-line".repeat(3);
+    view.update(cx, |view, cx| {
+        view.composer_area.update(cx, |area, cx| {
+            area.branch = Some(branch.into());
+            cx.notify();
+        });
+    });
+    let width_of_folder = |width: f32, cx: &mut VisualTestContext| {
+        cx.simulate_resize(gpui::size(px(width), px(800.)));
+        settle_motion(cx);
+        draw(cx);
+        assert_bounds(cx, "footer-folder").size.width
+    };
+    let whole = width_of_folder(1512., cx);
+    for width in [720., 560.] {
+        assert_eq!(width_of_folder(width, cx), whole, "cut at {width}");
+    }
+}
+
+#[gpui::test]
+async fn a_kiro_prompt_says_its_whole_description_on_hover(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let launcher = kiro();
+    let (_view, cx) = open(Harness::KiroCli, &launcher, &app_state, cx);
+    press_composer_menu(cx, "Context");
+    click_at(cx, "kiro-tab-Steering");
+    settle_motion(cx);
+    draw(cx);
+    let row = assert_bounds(cx, "kiro-prompt-0");
+    cx.simulate_mouse_move(row.center(), None, Modifiers::none());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "kiro-prompt-description");
+}

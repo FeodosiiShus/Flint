@@ -184,7 +184,6 @@ pub(super) fn render_sources(
 #[cfg(test)]
 mod todo_tests {
     use gpui::{Context, IntoElement, Render, TestAppContext, Window, px};
-    use ui::prelude::*;
 
     use crate::thread::omp::{TodoPhase, TodoStatus, TodoTask};
 
