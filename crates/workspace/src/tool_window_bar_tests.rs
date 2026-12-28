@@ -563,11 +563,11 @@ async fn a_narrow_row_keeps_its_content_and_puts_nothing_under_the_more_button(
     let (setup, cx) = setup(&DESIGN_PANELS, cx).await;
     open(&setup, DockPosition::Left, cx);
     let header_content = cx.new(|_| HeaderContent);
-    setup.panels[3].update(cx, |panel, cx| {
+    setup.panels[5].update(cx, |panel, cx| {
         panel.header_content = Some(header_content);
         cx.notify();
     });
-    cx.dispatch_action(ToggleNumberedPanel(4));
+    cx.dispatch_action(ToggleNumberedPanel(6));
     cx.run_until_parked();
 
     for width in [560., 1512.] {
@@ -578,6 +578,12 @@ async fn a_narrow_row_keeps_its_content_and_puts_nothing_under_the_more_button(
         let content = bounds(cx, "tool_window_header_content_bottom");
         assert!(content.size.width >= px(120.), "{width}: {content:?}");
         assert!(content.right() <= px(width), "{width}: {content:?}");
+        let open_word = bounds(cx, "tool_window_tab_bottom_3");
+        assert!(
+            // The focus outline of a word stands a little around it.
+            words.left() <= open_word.left() && open_word.right() <= words.right() + px(4.),
+            "{width}: the open window is named: {open_word:?} {words:?}"
+        );
         if let Some(more) = cx.debug_bounds("tool_window_more_bottom") {
             assert!(words.right() <= more.left(), "{width}: {words:?} {more:?}");
             assert!(

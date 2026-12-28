@@ -1,12 +1,13 @@
 use crate::ToggleZoom;
 use crate::dock::{Dock, DockPosition, PanelHandle, PanelHeaderAction, add_panel_context_entries};
 use crate::tool_window_bar::{more_tool_windows_button, tool_window_tabs};
-use gpui::{Action as _, Anchor, ElementId, Entity};
+use gpui::{Action as _, Anchor, ElementId, Entity, ScrollHandle, canvas};
 use std::sync::Arc;
 use ui::{
     ChromeRegion, ContextMenu, IconButtonShape, IconPosition, PopoverMenu, Tooltip, prelude::*,
     right_click_menu,
 };
+use util::ResultExt as _;
 
 pub(crate) const TOOL_WINDOW_GROUP: &str = "tool-window";
 const PANEL_NAME_SUFFIX: &str = " Panel";
@@ -209,6 +210,44 @@ fn render_header_actions(
 /// The row of a side: its tool windows as tabs, then, after a thin line, the tabs of the shown
 /// window itself. A side at the left or right also shows that window's buttons while the mouse is
 /// over it; the bottom side has them in the row's menu only.
+fn is_cut(scroll_handle: &ScrollHandle, tab: usize) -> bool {
+    let row = scroll_handle.bounds();
+    scroll_handle.bounds_for_item(tab).is_some_and(|bounds| {
+        let shift = scroll_handle.offset().x;
+        bounds.left() + shift < row.left() || bounds.right() + shift > row.right()
+    })
+}
+
+/// Scrolls the row to the open tool window once for each new tab or width, so that the row can
+/// still be scrolled away by hand. Only after the layout are the sizes of this frame known.
+fn reveal_tab(
+    tab: usize,
+    scroll_handle: ScrollHandle,
+    cx: &Context<Dock>,
+) -> impl IntoElement + use<> {
+    let dock = cx.entity().downgrade();
+    canvas(
+        move |_, _, cx| {
+            let room = (
+                tab,
+                scroll_handle.bounds().size.width,
+                scroll_handle.max_offset().x,
+            );
+            dock.update(cx, |dock, cx| {
+                let changed = dock.revealed_tab.replace(Some(room)) != Some(room);
+                if changed && is_cut(&scroll_handle, tab) {
+                    scroll_handle.scroll_to_item(tab);
+                    let dock = cx.entity_id();
+                    cx.defer(move |cx| cx.notify(dock));
+                }
+            })
+            .log_err();
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+}
+
 /// The last button of the row while its side fills the window.
 fn zoom_out_button(
     panel: &Arc<dyn PanelHandle>,
@@ -254,7 +293,7 @@ pub(crate) fn render_tool_window_header(
     let position_key = position.key();
     let panel_id = panel.panel_id();
     let dock_entity = cx.entity();
-    let (tabs, has_hidden) = tool_window_tabs(dock, &dock_entity, window, cx);
+    let (tabs, has_hidden, shown_tab) = tool_window_tabs(dock, &dock_entity, window, cx);
     let scroll_handle = dock.tabs_scroll_handle();
 
     let actions = render_header_actions(
@@ -322,6 +361,7 @@ pub(crate) fn render_tool_window_header(
                         .track_scroll(&scroll_handle)
                         .children(tabs),
                 )
+                .children(shown_tab.map(|tab| reveal_tab(tab, scroll_handle.clone(), cx)))
                 .child(more_tool_windows_button(
                     dock_entity.clone(),
                     position_key,

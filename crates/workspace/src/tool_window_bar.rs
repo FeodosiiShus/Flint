@@ -142,7 +142,7 @@ pub(crate) fn tool_window_tabs(
     dock_entity: &Entity<Dock>,
     window: &mut Window,
     cx: &mut App,
-) -> (Vec<AnyElement>, bool) {
+) -> (Vec<AnyElement>, bool, Option<usize>) {
     let mut panels = dock
         .panel_handles()
         .cloned()
@@ -151,11 +151,15 @@ pub(crate) fn tool_window_tabs(
     panels.sort_by_key(|(_, panel)| tab_rank(panel.as_ref(), window, cx));
     let mut tabs = Vec::new();
     let mut has_hidden = false;
+    let mut shown_tab = None;
     for (index, panel) in panels {
         let shown = dock.is_open() && dock.active_panel_index() == Some(index);
         if panel.icon(window, cx).is_none() && !shown {
             has_hidden |= panel.enabled(cx);
             continue;
+        }
+        if shown {
+            shown_tab = Some(tabs.len());
         }
         tabs.push(tool_window_tab(
             dock,
@@ -166,7 +170,7 @@ pub(crate) fn tool_window_tabs(
             cx,
         ));
     }
-    (tabs, has_hidden)
+    (tabs, has_hidden, shown_tab)
 }
 
 pub(crate) fn more_tool_windows_menu(
