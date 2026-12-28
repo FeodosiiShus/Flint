@@ -618,8 +618,8 @@ mod tests {
 
         let buffer = cx.new(|cx| Buffer::local("a = 1\n", cx));
         let buffer_snapshot = buffer.read_with(cx, |buffer, _| buffer.text_snapshot());
-        let token = BufferSemanticToken {
-            range: buffer_snapshot.anchor_range_inside(0..1),
+        let token_at = |start: usize, end: usize| BufferSemanticToken {
+            range: buffer_snapshot.anchor_range_inside(start..end),
             token_type: TokenType(0),
             token_modifiers: 0,
         };
@@ -648,56 +648,67 @@ mod tests {
                 SemanticTokenStylizer::new(LanguageServerId(2), &number_legend, None, cx),
             )
         });
-        let server =
-            |server_id: LanguageServerId, stylizer: SemanticTokenStylizer, precedence: u32| {
-                let mut tokens = HashMap::default();
-                tokens.insert(server_id, Arc::from(vec![token.clone()]));
-                let mut stylizers = HashMap::default();
-                stylizers.insert(server_id, stylizer);
-                let mut precedences = HashMap::default();
-                precedences.insert(server_id, precedence);
-                BufferPreparation {
-                    buffer_id: buffer_snapshot.remote_id(),
-                    query_version: version.clone(),
-                    displayed_version: version.clone(),
-                    stamp: QueryStamp {
-                        global_generation: 0,
-                        buffer_generation: 0,
-                    },
-                    tokens,
-                    stylizers,
-                    precedences,
-                }
-            };
+        let mut tokens = HashMap::default();
+        tokens.insert(
+            LanguageServerId(0),
+            Arc::from(vec![token_at(0, 1), token_at(4, 5)]),
+        );
+        tokens.insert(LanguageServerId(1), Arc::from(vec![token_at(0, 1)]));
+        tokens.insert(LanguageServerId(2), Arc::from(vec![token_at(0, 1)]));
+        let mut stylizers = HashMap::default();
+        stylizers.insert(LanguageServerId(0), property_stylizer);
+        stylizers.insert(LanguageServerId(1), muted_stylizer);
+        stylizers.insert(LanguageServerId(2), number_stylizer);
+        let mut precedences = HashMap::default();
+        precedences.insert(LanguageServerId(0), 5);
+        precedences.insert(LanguageServerId(1), 4);
+        precedences.insert(LanguageServerId(2), 3);
         let job = PreparationJob {
             multi_buffer_snapshot: multi_buffer_snapshot.clone(),
             theme,
-            buffers: vec![
-                server(LanguageServerId(0), property_stylizer, 5),
-                server(LanguageServerId(1), muted_stylizer, 4),
-                server(LanguageServerId(2), number_stylizer, 3),
-            ],
+            buffers: vec![BufferPreparation {
+                buffer_id: buffer_snapshot.remote_id(),
+                query_version: version.clone(),
+                displayed_version: version.clone(),
+                stamp: QueryStamp {
+                    global_generation: 0,
+                    buffer_generation: 0,
+                },
+                tokens,
+                stylizers,
+                precedences,
+            }],
         };
         let prepared = job.prepare();
+        assert_eq!(prepared.len(), 1);
         let highlights = prepared[0].highlights.clone();
         let interner = prepared[0].interner.as_ref();
-        assert_eq!(highlights.len(), 2, "muted tokens must stay unstyled");
+        assert_eq!(highlights.len(), 3, "muted tokens must stay unstyled");
         assert_eq!(highlights[0].precedence, 3);
         assert_eq!(highlights[0].server_id, LanguageServerId(2));
         assert_eq!(interner[highlights[0].style].color, Some(Hsla::from(blue)));
         assert_eq!(highlights[1].precedence, 5);
         assert_eq!(highlights[1].server_id, LanguageServerId(0));
         assert_eq!(interner[highlights[1].style].color, Some(Hsla::from(red)));
-        for highlight in highlights.iter() {
-            assert_eq!(
-                highlight.range.start.to_offset(&multi_buffer_snapshot),
-                MultiBufferOffset(0)
-            );
-            assert_eq!(
-                highlight.range.end.to_offset(&multi_buffer_snapshot),
-                MultiBufferOffset(1)
-            );
-        }
+        assert_eq!(highlights[2].precedence, 5);
+        assert_eq!(highlights[2].server_id, LanguageServerId(0));
+        assert_eq!(highlights[2].style, highlights[1].style);
+        let offsets = highlights
+            .iter()
+            .map(|highlight| {
+                let range = &highlight.range;
+                range.start.to_offset(&multi_buffer_snapshot)
+                    ..range.end.to_offset(&multi_buffer_snapshot)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            offsets,
+            vec![
+                MultiBufferOffset(0)..MultiBufferOffset(1),
+                MultiBufferOffset(0)..MultiBufferOffset(1),
+                MultiBufferOffset(4)..MultiBufferOffset(5),
+            ]
+        );
     }
 
     #[gpui::test]
