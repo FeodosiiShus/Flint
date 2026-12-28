@@ -384,6 +384,35 @@ async fn a_failed_commit_keeps_the_dialog_open_and_shows_the_error_banner(cx: &m
 }
 
 #[gpui::test]
+async fn an_empty_commit_keeps_the_ordinary_dialog_open_with_the_message(cx: &mut TestAppContext) {
+    let (directory, root) = new_repository(cx);
+    commit_file(&root, "a.txt", "a\n", "base");
+    write(&root, "a.txt", "changed\n");
+    git(&root, &["add", "a.txt"]);
+    let before = head(&root);
+    let mut harness = Harness::open(cx, directory).await;
+    harness.wait_for_changes(1).await;
+    harness.set_message("Nothing left of it");
+    harness.open_commit_modal().await;
+    git(&root, &["reset", "--hard", "HEAD"]);
+    harness.click(COMMIT_BUTTON);
+    harness.wait_for_idle().await;
+    harness.cx.run_until_parked();
+    harness.cx.update(|window, _| window.refresh());
+    harness.cx.run_until_parked();
+
+    assert_eq!(head(&root), before);
+    assert!(
+        harness
+            .cx
+            .debug_bounds("commit-modal-error-banner")
+            .is_some(),
+        "the dialog stays open and shows why nothing was committed"
+    );
+    assert_eq!(harness.message(), "Nothing left of it");
+}
+
+#[gpui::test]
 async fn a_batch_commit_gets_exactly_one_answer_on_success_failure_and_escape(
     cx: &mut TestAppContext,
 ) {
