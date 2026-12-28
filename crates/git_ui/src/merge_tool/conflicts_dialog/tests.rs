@@ -1431,3 +1431,64 @@ async fn merge_tool_tab_reaches_the_red_button_of_a_question_and_enter_presses_i
     assert_eq!(shown_confirmation(&open), None);
     assert!(open.dialog.resolved_files().is_empty());
 }
+
+fn press(open: &OpenDialog, keystrokes: &str) {
+    let mut dialog_cx = VisualTestContext::from_window(open.dialog.window.into(), &open.harness.cx);
+    dialog_cx.simulate_keystrokes(keystrokes);
+    dialog_cx.run_until_parked();
+}
+
+async fn ask_to_revert(cx: &mut TestAppContext) -> OpenDialog {
+    let mut open = open_dialog(
+        &[
+            conflict("a.txt", AUTO_BASE, AUTO_OURS, AUTO_THEIRS),
+            conflict("b.txt", AUTO_BASE, AUTO_OURS, AUTO_THEIRS),
+        ],
+        cx,
+    )
+    .await;
+    open.harness.cx.update(|_, cx| {
+        let mut bindings = settings::KeymapFile::load_asset_allow_partial_failure(
+            "keymaps/default-macos.json",
+            cx,
+        )
+        .expect("the shipped keymap should load");
+        for binding in &mut bindings {
+            binding.set_meta(settings::KeybindSource::Default.meta());
+        }
+        cx.bind_keys(bindings);
+    });
+    open.dialog.resolve_all_simple_conflicts();
+    select_file(&mut open, "a.txt");
+    open.dialog
+        .update_in(|dialog, window, cx| dialog.revert_selected_resolution(window, cx));
+    assert!(shown_confirmation(&open).is_some());
+    open
+}
+
+fn assert_keyboard_still_works(open: &OpenDialog) {
+    let selected = selected_row_ids(open);
+    press(open, "down");
+    assert_ne!(selected_row_ids(open), selected);
+    press(open, "escape");
+    assert!(!is_dialog_open(open));
+}
+
+#[gpui::test]
+async fn merge_tool_keys_accept_a_question_and_keep_working(cx: &mut TestAppContext) {
+    let open = ask_to_revert(cx).await;
+    press(&open, "tab tab enter");
+    assert_eq!(shown_confirmation(&open), None);
+    assert!(!open.dialog.resolved_files().contains(&"a.txt".to_string()));
+    assert_keyboard_still_works(&open);
+}
+
+#[gpui::test]
+async fn merge_tool_keys_decline_a_question_and_keep_working(cx: &mut TestAppContext) {
+    let open = ask_to_revert(cx).await;
+    let resolved = open.dialog.resolved_files();
+    press(&open, "tab enter");
+    assert_eq!(shown_confirmation(&open), None);
+    assert_eq!(open.dialog.resolved_files(), resolved);
+    assert_keyboard_still_works(&open);
+}

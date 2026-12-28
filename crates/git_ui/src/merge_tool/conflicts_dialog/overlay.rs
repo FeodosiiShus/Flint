@@ -1,4 +1,5 @@
 use crate::merge_tool::merge_window::AnswerFocus;
+use gpui::Focusable as _;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -137,12 +138,14 @@ impl ConflictsDialog {
     pub(super) fn answer_confirmation(
         &mut self,
         accepted: bool,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !matches!(self.overlay, Some(Overlay::Confirm(_))) {
             return;
         }
+        // Tab may have moved the focus onto a button that is about to disappear.
+        window.focus(&self.focus_handle(cx), cx);
         if let Some(Overlay::Confirm(mut confirmation)) = self.overlay.take()
             && let Some(reply) = confirmation.reply.take()
         {
