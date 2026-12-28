@@ -83,6 +83,8 @@ pub(super) fn open_about_window(cx: &mut App) {
     fn fact_row(name: &'static str, value: SharedString, cx: &App) -> impl IntoElement {
         h_flex()
             .flex_none()
+            .w_full()
+            .min_w_0()
             .gap(px(12.))
             .child(
                 h_flex().w(px(56.)).flex_none().justify_end().child(
@@ -91,7 +93,14 @@ pub(super) fn open_about_window(cx: &mut App) {
                         .color(Color::Placeholder),
                 ),
             )
-            .child(Label::new(value).size(LabelSize::Small).buffer_font(cx))
+            .child(
+                div().min_w_0().child(
+                    Label::new(value)
+                        .size(LabelSize::Small)
+                        .buffer_font(cx)
+                        .truncate(),
+                ),
+            )
     }
 
     impl Render for AboutWindow {
@@ -147,6 +156,8 @@ pub(super) fn open_about_window(cx: &mut App) {
                             .child(
                                 v_flex()
                                     .flex_none()
+                                    .max_w_full()
+                                    .px(px(12.))
                                     .pt(px(16.))
                                     .gap(px(4.))
                                     .child(fact_row("Version", self.full_version.clone(), cx))
