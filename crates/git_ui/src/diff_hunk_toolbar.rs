@@ -1,12 +1,15 @@
 use std::rc::Rc;
 
 use crate::project_diff::ProjectDiffToolbar;
+use editor::actions::{GoToHunk, GoToPreviousHunk};
 use git::Commit;
-use gpui::{Action, Anchor, Context, Focusable as _, Pixels, WeakEntity, Window, px};
+use gpui::{Action, Anchor, Context, FocusHandle, Focusable as _, Pixels, WeakEntity, Window, px};
 use ui::{ContextMenu, PopoverMenu, Tooltip, prelude::*};
 use util::ResultExt as _;
 
 const NARROW_TOOLBAR_WIDTH: Pixels = px(560.);
+/// Below this the buttons on the left of the row have no room left beside all of ours.
+const TIGHT_TOOLBAR_WIDTH: Pixels = px(420.);
 
 pub(crate) struct ToolbarWidth {
     width: Pixels,
@@ -23,10 +26,14 @@ impl ToolbarWidth {
         self.width > Pixels::ZERO && self.width < NARROW_TOOLBAR_WIDTH
     }
 
+    pub(crate) fn is_tight(&self) -> bool {
+        self.width > Pixels::ZERO && self.width < TIGHT_TOOLBAR_WIDTH
+    }
+
     pub(crate) fn update(&mut self, width: Pixels) -> bool {
-        let was_narrow = self.is_narrow();
+        let before = (self.is_narrow(), self.is_tight());
         self.width = width;
-        was_narrow != self.is_narrow()
+        before != (self.is_narrow(), self.is_tight())
     }
 }
 
@@ -68,11 +75,70 @@ impl ProjectDiffToolbar {
     }
 }
 
+// n.b. the only reason these arrows are here is because we don't
+// support "undo" for staging so we need a way to go back.
+pub(crate) fn hunk_arrows(
+    enabled: bool,
+    focus_handle: &FocusHandle,
+    cx: &mut Context<ProjectDiffToolbar>,
+) -> impl IntoElement + use<> {
+    h_group_sm()
+        .child(
+            IconButton::new("up", IconName::ArrowUp)
+                .icon_size(IconSize::Small)
+                .disabled(!enabled)
+                .tooltip(Tooltip::for_action_title_in(
+                    "Go to Previous Hunk",
+                    &GoToPreviousHunk,
+                    focus_handle,
+                ))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.dispatch_action(&GoToPreviousHunk, window, cx)
+                })),
+        )
+        .child(
+            IconButton::new("down", IconName::ArrowDown)
+                .icon_size(IconSize::Small)
+                .disabled(!enabled)
+                .tooltip(Tooltip::for_action_title_in(
+                    "Go to Next Hunk",
+                    &GoToHunk,
+                    focus_handle,
+                ))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.dispatch_action(&GoToHunk, window, cx)),
+                ),
+        )
+}
+
+pub(crate) fn hunk_navigation_entries<T: 'static>(
+    menu: ContextMenu,
+    toolbar: WeakEntity<T>,
+    dispatch: fn(&T, &dyn Action, &mut Window, &mut Context<T>),
+) -> ContextMenu {
+    let next_toolbar = toolbar.clone();
+    menu.entry("Previous Hunk", None, move |window, cx| {
+        toolbar
+            .update(cx, |this, cx| dispatch(this, &GoToPreviousHunk, window, cx))
+            .log_err();
+    })
+    .entry("Next Hunk", None, move |window, cx| {
+        next_toolbar
+            .update(cx, |this, cx| dispatch(this, &GoToHunk, window, cx))
+            .log_err();
+    })
+}
+
 pub(crate) fn project_diff_more_actions(
     toolbar: WeakEntity<ProjectDiffToolbar>,
     unstage_all: bool,
+    with_hunk_navigation: bool,
 ) -> impl IntoElement {
     more_actions_popover("project-diff-more-actions", move |mut menu| {
+        if with_hunk_navigation {
+            menu =
+                hunk_navigation_entries(menu, toolbar.clone(), ProjectDiffToolbar::dispatch_action);
+        }
         let stage = !unstage_all;
         let stage_toolbar = toolbar.clone();
         menu = menu.entry(

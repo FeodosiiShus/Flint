@@ -1,5 +1,5 @@
 use super::StagedDiff;
-use crate::diff_hunk_toolbar::{ToolbarWidth, more_actions_popover};
+use crate::diff_hunk_toolbar::{ToolbarWidth, hunk_navigation_entries, more_actions_popover};
 use editor::actions::{GoToHunk, GoToPreviousHunk};
 use git::{Commit, UnstageAll, UnstageAndNext};
 use gpui::{
@@ -110,9 +110,18 @@ impl Render for StagedDiffToolbar {
         let (additions, deletions) = diff.calculate_changed_lines(cx);
         let is_multibuffer_empty = diff.multibuffer().read(cx).is_empty();
         let is_narrow = self.width.is_narrow();
+        let is_tight = self.width.is_tight();
         let menu_toolbar = cx.entity().downgrade();
         let menu_unstage_all = button_states.unstage_all;
+        let navigation_toolbar = cx.entity().downgrade();
         let more_actions = more_actions_popover("staged-diff-more-actions", move |mut menu| {
+            if is_tight {
+                menu = hunk_navigation_entries(
+                    menu,
+                    navigation_toolbar.clone(),
+                    StagedDiffToolbar::dispatch_action,
+                );
+            }
             if menu_unstage_all {
                 let menu_toolbar = menu_toolbar.clone();
                 menu = menu.entry("Unstage All", None, move |_, cx| {
@@ -130,9 +139,9 @@ impl Render for StagedDiffToolbar {
         });
 
         h_flex()
-            .gap(px(16.))
+            .gap(px(if is_tight { 4. } else { 16. }))
             .justify_between()
-            .when(!is_multibuffer_empty, |this| {
+            .when(!is_multibuffer_empty && !is_tight, |this| {
                 this.child(DiffStat::new(
                     "staged-diff-stat",
                     additions as usize,
@@ -141,35 +150,38 @@ impl Render for StagedDiffToolbar {
             })
             // n.b. the only reason these arrows are here is because we don't
             // support "undo" for staging so we need a way to go back.
-            .child(
-                h_group_sm()
-                    .child(
-                        IconButton::new("up", IconName::ArrowUp)
-                            .icon_size(IconSize::Small)
-                            .disabled(!button_states.prev_next)
-                            .tooltip(Tooltip::for_action_title_in(
-                                "Go to Previous Hunk",
-                                &GoToPreviousHunk,
-                                &focus_handle,
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.dispatch_action(&GoToPreviousHunk, window, cx)
-                            })),
-                    )
-                    .child(
-                        IconButton::new("down", IconName::ArrowDown)
-                            .icon_size(IconSize::Small)
-                            .disabled(!button_states.prev_next)
-                            .tooltip(Tooltip::for_action_title_in(
-                                "Go to Next Hunk",
-                                &GoToHunk,
-                                &focus_handle,
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.dispatch_action(&GoToHunk, window, cx)
-                            })),
-                    ),
-            )
+            .when(!is_tight, |this| {
+                this.child(
+                    h_group_sm()
+                        .debug_selector(|| "staged-diff-navigation".into())
+                        .child(
+                            IconButton::new("up", IconName::ArrowUp)
+                                .icon_size(IconSize::Small)
+                                .disabled(!button_states.prev_next)
+                                .tooltip(Tooltip::for_action_title_in(
+                                    "Go to Previous Hunk",
+                                    &GoToPreviousHunk,
+                                    &focus_handle,
+                                ))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.dispatch_action(&GoToPreviousHunk, window, cx)
+                                })),
+                        )
+                        .child(
+                            IconButton::new("down", IconName::ArrowDown)
+                                .icon_size(IconSize::Small)
+                                .disabled(!button_states.prev_next)
+                                .tooltip(Tooltip::for_action_title_in(
+                                    "Go to Next Hunk",
+                                    &GoToHunk,
+                                    &focus_handle,
+                                ))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.dispatch_action(&GoToHunk, window, cx)
+                                })),
+                        ),
+                )
+            })
             .child(
                 h_group_sm()
                     .when(button_states.selection, |this| {
