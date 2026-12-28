@@ -68,8 +68,8 @@ impl TableState {
     }
 }
 
-/// A cell with no more source text than this is about 120 px wide at most.
-const SHORT_CELL_BYTES: usize = 18;
+/// A cell with no more source characters than this is about 120 px wide at most.
+const SHORT_CELL_CHARS: usize = 18;
 
 pub(crate) fn push_table(
     element: &MarkdownElement,
@@ -187,6 +187,7 @@ pub(crate) fn push_table_cell(
     builder: &mut MarkdownElementBuilder,
     range: &Range<usize>,
     markdown_end: usize,
+    source: &str,
     cx: &mut App,
 ) {
     builder.table.start_cell();
@@ -308,7 +309,11 @@ pub(crate) fn push_table_cell(
         .text_align(text_align);
     if let Some(min_width) = min_wrap_width {
         // A short cell stays on one line; a long one may wrap down to the minimum.
-        content_div = if range.len() > SHORT_CELL_BYTES {
+        // Characters, not bytes, of which a Cyrillic letter takes two. Stops at the limit.
+        let is_long = source
+            .get(range.clone())
+            .is_some_and(|cell| cell.chars().nth(SHORT_CELL_CHARS).is_some());
+        content_div = if is_long {
             content_div.min_w(min_width)
         } else {
             content_div.whitespace_nowrap()

@@ -3346,7 +3346,7 @@ impl Pane {
             .children(icon)
             .name(move |window, cx| content_item.tab_content(content_params, window, cx))
             .name_debug_selector(move || format!("TAB_CONTENT-{ix}"))
-            .when_some(trailing_read_only, |tab, toggle| tab.end_slot(toggle))
+            .when_some(trailing_read_only, |tab, toggle| tab.end_control(toggle))
             .when_some(close_slot, |tab, slot| tab.close_slot(slot));
 
         let pane = cx.weak_entity();

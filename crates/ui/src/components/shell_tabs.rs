@@ -222,7 +222,7 @@ impl TabCloseSlot {
 
     /// The content over the end of the name, as far from the edge as in a slot with room of its
     /// own.
-    fn into_overlay(self, always_shown: bool) -> Option<Div> {
+    fn into_overlay(self, always_shown: bool, before_control: bool) -> Option<Div> {
         let side = self.side();
         let at_start = self.at_start;
         let content = self.content?;
@@ -241,7 +241,12 @@ impl TabCloseSlot {
             .flex()
             .items_center()
             .when(!always_shown, |this| this.visible_on_hover(PILL_TAB_GROUP));
-        Some(if at_start {
+        Some(if before_control {
+            overlay
+                .right(relative(1.))
+                .mr(TAB_CONTENT_GAP - CLOSE_SLOT_OVERHANG)
+                .child(button)
+        } else if at_start {
             overlay.left(edge).child(button)
         } else {
             overlay.right(edge).child(button)
@@ -264,6 +269,7 @@ pub struct PillTab {
     fill: bool,
     min_shrunk_width: Option<Pixels>,
     end_slot: Option<AnyElement>,
+    end_slot_stays: bool,
     close_slot: Option<TabCloseSlot>,
     menu_open: bool,
     children: SmallVec<[PillTabChild; 1]>,
@@ -279,6 +285,7 @@ impl PillTab {
             fill: false,
             min_shrunk_width: None,
             end_slot: None,
+            end_slot_stays: false,
             close_slot: None,
             menu_open: false,
             children: SmallVec::new(),
@@ -327,6 +334,13 @@ impl PillTab {
     pub fn end_slot(mut self, element: impl IntoElement) -> Self {
         self.end_slot = Some(element.into_any_element());
         self
+    }
+
+    /// An end slot that is clicked, such as the lock of a read-only file. It stays under the
+    /// mouse, and a cross over the name stands before it.
+    pub fn end_control(mut self, element: impl IntoElement) -> Self {
+        self.end_slot_stays = true;
+        self.end_slot(element)
     }
 
     pub fn close_slot(mut self, slot: TabCloseSlot) -> Self {
@@ -450,6 +464,7 @@ impl RenderOnce for PillTab {
             fill,
             min_shrunk_width,
             end_slot,
+            end_slot_stays,
             close_slot,
             menu_open,
             children,
@@ -478,26 +493,19 @@ impl RenderOnce for PillTab {
             (None, None) => None,
         };
         let cross = slot_under_mouse.as_ref().filter(|slot| slot.has_content());
+        let cross_at_end = end_slot.is_some() && cross.is_some_and(|slot| !slot.at_start);
         // At the end of a tab with a mark the cross takes the place of the mark, which is at
         // least as wide, so the name has nothing to give up.
-        let covers_mark = end_slot.is_some() && cross.is_some_and(|slot| !slot.at_start);
+        let covers_mark = cross_at_end && !end_slot_stays;
         let giving_way = cross
             .filter(|_| !covers_mark)
             .map(|slot| (slot.gives_way(), slot.at_start));
-        let end_slot = end_slot.map(|mark| {
-            if !covers_mark {
-                return mark;
-            }
-            let place = div().flex().flex_none().items_center().child(mark);
-            if menu_open {
-                place.invisible().into_any_element()
-            } else {
-                place
-                    .group_hover(PILL_TAB_GROUP, |style| style.invisible())
-                    .into_any_element()
-            }
-        });
-        let overlay = slot_under_mouse.and_then(|slot| slot.into_overlay(menu_open));
+        let (end_slot, overlay) = place_cross(
+            end_slot,
+            slot_under_mouse,
+            cross_at_end.then_some(end_slot_stays),
+            menu_open,
+        );
         let content = children
             .into_iter()
             .map(|child| render_pill_tab_child(child, giving_way, menu_open, window, cx))
@@ -531,6 +539,44 @@ impl RenderOnce for PillTab {
             .children(end_slot)
             .children(trailing_slot)
             .children(overlay)
+    }
+}
+
+/// The end slot of a tab and the cross that lies over the tab. `beside_slot` is set when the
+/// cross stands at the end, where the slot is: whether the slot then stays or gives the cross
+/// its place.
+fn place_cross(
+    end_slot: Option<AnyElement>,
+    cross: Option<TabCloseSlot>,
+    beside_slot: Option<bool>,
+    menu_open: bool,
+) -> (Option<AnyElement>, Option<Div>) {
+    match (end_slot, beside_slot) {
+        (Some(control), Some(true)) => {
+            let overlay = cross.and_then(|cross| cross.into_overlay(menu_open, true));
+            let place = div()
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .child(control)
+                .children(overlay);
+            (Some(place.into_any_element()), None)
+        }
+        (Some(mark), Some(false)) => {
+            let place = div().flex().flex_none().items_center().child(mark);
+            let place = if menu_open {
+                place.invisible()
+            } else {
+                place.group_hover(PILL_TAB_GROUP, |style| style.invisible())
+            };
+            let overlay = cross.and_then(|cross| cross.into_overlay(menu_open, false));
+            (Some(place.into_any_element()), overlay)
+        }
+        (end_slot, _) => {
+            let overlay = cross.and_then(|cross| cross.into_overlay(menu_open, false));
+            (end_slot, overlay)
+        }
     }
 }
 
