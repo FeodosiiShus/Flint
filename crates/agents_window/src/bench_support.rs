@@ -431,7 +431,8 @@ impl AgentsScenario {
                 return;
             };
             if let Some(session) = this.session_mut(id) {
-                session.followed = Default::default();
+                let folder = session.directory.clone();
+                session.followed.leave_unread(folder);
             }
             if let Some(session) = this.active_session() {
                 session.thread.clone().update(cx, move |thread, cx| {

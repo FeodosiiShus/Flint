@@ -50,6 +50,15 @@ impl FollowedFolder {
 }
 
 impl FollowedFolders {
+    #[cfg(feature = "bench-support")]
+    pub(crate) fn leave_unread(&mut self, folder: PathBuf) {
+        self.folders = vec![FollowedFolder {
+            folder,
+            state: FolderState::Opening,
+            _opening: Task::ready(()),
+        }];
+    }
+
     fn repositories(&self) -> impl Iterator<Item = &Entity<FolderChanges>> {
         self.folders.iter().filter_map(FollowedFolder::changes)
     }
