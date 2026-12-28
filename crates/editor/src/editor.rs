@@ -96,6 +96,8 @@ mod rewrap;
 mod scroll_unit_tests;
 mod selection;
 mod signature_help;
+#[cfg(test)]
+mod signature_help_narrow_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
 
