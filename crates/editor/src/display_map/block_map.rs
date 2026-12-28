@@ -8,7 +8,7 @@ use super::{
     wrap_map::{self, WrapEdit, WrapPatch, WrapPoint, WrapSnapshot},
 };
 use crate::{
-    EditorStyle, GutterDimensions,
+    EditorStyle,
     display_map::{Companion, dimensions::RowDelta, wrap_map::WrapRow},
 };
 use collections::{Bound, HashMap, HashSet};
@@ -316,12 +316,8 @@ pub enum BlockStyle {
     Sticky,
 }
 
-#[derive(Debug, Default, Copy, Clone)]
-pub struct EditorMargins {
-    pub gutter: GutterDimensions,
-    pub right: Pixels,
-    pub extended_right: Pixels,
-}
+mod margins;
+pub use margins::EditorMargins;
 
 #[derive(gpui::AppContext, gpui::VisualContext)]
 pub struct BlockContext<'a, 'b> {
