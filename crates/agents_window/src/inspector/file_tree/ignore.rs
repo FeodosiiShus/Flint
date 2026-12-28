@@ -20,9 +20,12 @@ impl Inspector {
         let fs = self.fs.clone();
         let root = self.directory.clone();
         self.file_tree.ignored_task = Some(cx.spawn(async move |this, cx| {
-            let ignored = cx
+            let Some(ignored) = cx
                 .background_spawn(async move { ignored_paths(&fs, &root).await })
-                .await;
+                .await
+            else {
+                return;
+            };
             this.update(cx, |this, cx| {
                 if this.file_tree.ignored != ignored {
                     this.file_tree.ignored = ignored;
@@ -35,11 +38,12 @@ impl Inspector {
     }
 }
 
-pub(crate) async fn ignored_paths(fs: &Arc<dyn Fs>, root: &Path) -> HashSet<PathBuf> {
-    mentions::git_listing(fs, root, &IGNORED_PATHS)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|path| root.join(path.trim_end_matches('/')))
-        .collect()
+pub(crate) async fn ignored_paths(fs: &Arc<dyn Fs>, root: &Path) -> Option<HashSet<PathBuf>> {
+    let paths = mentions::git_listing(fs, root, &IGNORED_PATHS).await?;
+    Some(
+        paths
+            .into_iter()
+            .map(|path| root.join(path.trim_end_matches('/')))
+            .collect(),
+    )
 }

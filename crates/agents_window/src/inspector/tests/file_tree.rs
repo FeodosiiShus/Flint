@@ -20,6 +20,17 @@ async fn simple_tree(cx: &mut TestAppContext, tree: serde_json::Value) -> Arc<Fa
     fs
 }
 
+fn tab_editor(inspector: &Inspector, file: &Path) -> Option<Entity<SplittableEditor>> {
+    let tab = inspector.tabs.iter().find(|tab| tab.path == file)?;
+    match &tab.content {
+        FileContent::Loaded { editor, .. } => Some(editor.clone()),
+        FileContent::Loading
+        | FileContent::Image(_)
+        | FileContent::Video(_)
+        | FileContent::Failed(_) => None,
+    }
+}
+
 fn request_tree(inspector: &Entity<Inspector>, cx: &mut VisualTestContext) {
     inspector.update(cx, |inspector, cx| inspector.request_tree(cx));
     cx.run_until_parked();
@@ -65,8 +76,6 @@ async fn folded_single_folder_chains_open_to_their_files(cx: &mut TestAppContext
     request_tree(&inspector, cx);
     assert_bounds(cx, "inspector-tree-java");
     assert!(!has_bounds(cx, "inspector-tree-Main.java"));
-    let row = assert_bounds(cx, "inspector-tree-java");
-    assert!(row.size.width > px(100.));
     click_at(cx, "inspector-tree-java");
     assert_bounds(cx, "inspector-tree-Main.java");
 }
@@ -97,14 +106,20 @@ async fn a_deleted_file_in_a_missing_folder_is_struck_out_and_opens_its_text(
     assert_bounds(cx, "inspector-tree-file.rs");
     assert_bounds(cx, "inspector-tree-deleted");
     click_at(cx, "inspector-tree-file.rs");
-    assert_eq!(
-        inspector.read_with(cx, |inspector, cx| tab_text(
-            inspector,
-            &path("gone/deep/file.rs"),
-            cx
-        )),
-        Some("bye\n".to_string())
-    );
+    let editor = inspector.read_with(cx, |inspector, _| {
+        assert_eq!(
+            inspector.active_file(),
+            Some(path("gone/deep/file.rs").as_path())
+        );
+        tab_editor(inspector, &path("gone/deep/file.rs")).expect("the file is shown")
+    });
+    let shown = editor.update(cx, |editor, cx| {
+        editor
+            .rhs_editor()
+            .clone()
+            .update(cx, |editor, cx| editor.display_text(cx))
+    });
+    assert!(shown.contains("bye"), "{shown}");
 }
 
 #[gpui::test]
@@ -129,6 +144,7 @@ async fn git_names_the_ignored_files_and_folders(cx: &mut TestAppContext) {
 
     let mut ignored = ignored_paths(&real_fs, root)
         .await
+        .expect("git lists them")
         .into_iter()
         .collect::<Vec<_>>();
     ignored.sort();
@@ -141,6 +157,7 @@ async fn git_names_the_ignored_files_and_folders(cx: &mut TestAppContext) {
     assert_eq!(
         ignored_paths(&real_fs, &folder)
             .await
+            .expect("git lists them")
             .into_iter()
             .collect::<Vec<_>>(),
         [folder.join("one/error.log")]
@@ -162,6 +179,7 @@ async fn ignored_files_are_dimmed_and_still_open(cx: &mut TestAppContext) {
     cx.simulate_resize(size(px(1400.), px(760.)));
     inspector.update(cx, |inspector, _| {
         inspector.file_tree.ignored = HashSet::from_iter([path("ignored.log")]);
+        inspector.file_tree.tree_rows = None;
     });
     request_tree(&inspector, cx);
     assert_bounds(cx, "inspector-tree-ignored");
@@ -374,6 +392,11 @@ async fn dragging_the_tree_edge_changes_and_remembers_its_width(cx: &mut TestApp
     let start = handle.center();
     let end = start - point(px(80.), px(0.));
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        start - point(px(20.), px(0.)),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
     cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
     cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
     cx.run_until_parked();

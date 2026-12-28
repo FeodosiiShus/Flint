@@ -171,7 +171,7 @@ impl Inspector {
                         this.language_registry.clone(),
                         cx,
                     );
-                    let base = desired_file_base(&this.changes, &path);
+                    let base = desired_file_base(&this.changes, &path).unwrap_or(FileTabBase::Text);
                     let compared =
                         text_diff.set_base_text(base_text(&base, &text_diff.buffer, cx), cx);
                     (has_entry, text_diff, colors, base, compared)

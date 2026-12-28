@@ -607,8 +607,12 @@ impl Inspector {
     }
 
     fn toggle_tree_mark(&mut self, path: &Path) {
-        if !self.file_tree.selection.marked.remove(path) {
-            self.file_tree.selection.marked.insert(path.to_path_buf());
+        let selection = &mut self.file_tree.selection;
+        if selection.marked.is_empty() {
+            selection.marked.extend(selection.focused.clone());
+        }
+        if !selection.marked.remove(path) {
+            selection.marked.insert(path.to_path_buf());
         }
     }
 

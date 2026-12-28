@@ -83,8 +83,10 @@ impl ThreadView {
             // Here and not on closing, so that the panel does not change while it goes.
             if let Some(inspector) = &self.inspector {
                 inspector.update(cx, |inspector, cx| {
-                    inspector.forget_tree_request(window, cx);
-                    inspector.forget_browse_open();
+                    if inspector.opened_by_browse_files() {
+                        inspector.forget_tree_request(window, cx);
+                        inspector.forget_browse_open();
+                    }
                 });
             }
             self.sync_panel_on_screen(cx);

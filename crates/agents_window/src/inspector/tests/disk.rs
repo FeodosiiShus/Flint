@@ -30,7 +30,7 @@ async fn window_with_a_reviewed_file(
         .executor()
         .advance_clock(Duration::from_millis(400));
     window.draw();
-    window.click("toggle-review");
+    window.click("browse-session-files");
     window
         .cx
         .executor()

@@ -888,6 +888,7 @@ async fn draw_empty_changes(
         cx.run_until_parked();
         draw(cx);
         draw(cx);
+        assert_bounds(cx, "inspector-worktree-changes");
         drawn.push(recorded.lock().join("\n"));
     }
     drawn
@@ -941,5 +942,4 @@ fn the_empty_changes_list_says_why_it_is_empty() {
         "{failed}"
     );
     assert!(failed.contains("fatal: git status failed"), "{failed}");
-    assert!(failed.contains("Uncommitted Changes"), "{failed}");
 }

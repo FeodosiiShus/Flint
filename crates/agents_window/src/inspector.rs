@@ -226,6 +226,7 @@ impl Inspector {
                     }
                 },
             ),
+            cx.observe(&changes_view, |_, _, cx| cx.notify()),
             cx.observe_self(Self::pause_hidden_videos),
             cx.observe_in(&thread, window, |this, _, window, cx| {
                 this.refresh_changes(window, cx)

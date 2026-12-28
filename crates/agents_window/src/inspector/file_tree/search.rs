@@ -93,9 +93,15 @@ impl Inspector {
                     Arc::new(FileIndex::build(fs, root.clone(), mentions::MAX_INDEXED_FILES).await)
                 }
             };
-            let found = index
+            let mut found = index
                 .search(&query, MAX_FILTER_RESULTS, &cancel, executor)
                 .await;
+            found.sort_by(|left, right| {
+                right
+                    .score
+                    .total_cmp(&left.score)
+                    .then(left.candidate_id.cmp(&right.candidate_id))
+            });
             if cancel.load(Ordering::Relaxed) {
                 return;
             }

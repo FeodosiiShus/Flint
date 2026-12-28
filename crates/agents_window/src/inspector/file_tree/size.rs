@@ -6,7 +6,8 @@ use gpui::{App, Global, Task, px};
 use super::*;
 
 pub(crate) const TREE_WIDTH: f32 = 260.;
-pub(crate) const TREE_MIN_WIDTH: f32 = 120.;
+pub(crate) const TREE_MIN_WIDTH: f32 = 100.;
+const FILE_MIN_WIDTH: f32 = 240.;
 const TREE_MAX_FRACTION: f32 = 0.5;
 const TREE_DEFAULT_FRACTION: f32 = 0.38;
 pub(crate) const TREE_WIDTH_KEY: &str = "agents_window_tree_width";
@@ -65,7 +66,9 @@ fn choose_tree_width(width: Option<Pixels>, cx: &mut App) {
 }
 
 pub(crate) fn clamped_tree_width(width: Pixels, panel_width: Pixels) -> Pixels {
-    let maximum = (panel_width * TREE_MAX_FRACTION).max(px(TREE_MIN_WIDTH));
+    let maximum = (panel_width * TREE_MAX_FRACTION)
+        .min(panel_width - px(FILE_MIN_WIDTH))
+        .max(px(TREE_MIN_WIDTH));
     width.clamp(px(TREE_MIN_WIDTH), maximum)
 }
 

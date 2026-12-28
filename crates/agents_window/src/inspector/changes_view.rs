@@ -8,7 +8,7 @@ use std::{
 use collections::{HashMap, HashSet};
 use editor::{
     Addon, Bias, BufferOffset, Editor, EditorEvent, EditorSettings, HiddenDiffHunkRenderer,
-    SplittableEditor,
+    SelectionEffects, SplittableEditor,
     actions::ToggleGitBlameInline,
     display_map::{Block, DisplayRow},
 };
@@ -125,6 +125,7 @@ pub(super) struct ChangesView {
     _load_task: Option<Task<()>>,
     configured_left: Option<EntityId>,
     pending_reveal: Option<PathBuf>,
+    is_cursor_placed: bool,
     _subscription: Subscription,
 }
 
@@ -188,12 +189,33 @@ impl ChangesView {
             _load_task: None,
             configured_left: None,
             pending_reveal: None,
+            is_cursor_placed: false,
             _subscription: subscription,
         }
     }
 
     pub(super) fn editor(&self) -> &Entity<SplittableEditor> {
         &self.editor
+    }
+
+    pub(super) fn has_files(&self) -> bool {
+        !self.files.is_empty()
+    }
+
+    fn place_cursor_at_start(&mut self, window: &mut Window, cx: &mut App) {
+        if self.is_cursor_placed == self.has_files() {
+            return;
+        }
+        self.is_cursor_placed = self.has_files();
+        if !self.is_cursor_placed {
+            return;
+        }
+        let editor = self.editor.read(cx).rhs_editor().clone();
+        editor.update(cx, |editor, cx| {
+            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                selections.select_ranges([Point::zero()..Point::zero()]);
+            });
+        });
     }
 
     pub(super) fn set_changes(
@@ -606,6 +628,7 @@ impl ChangesView {
     }
 
     fn after_editor_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.place_cursor_at_start(window, cx);
         let editor = self.editor.clone();
         editor.update(cx, |editor, cx| {
             editor.update_split(window, cx);

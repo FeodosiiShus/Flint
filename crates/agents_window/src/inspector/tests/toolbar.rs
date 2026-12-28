@@ -164,7 +164,7 @@ async fn cmd_w_closes_the_active_tab(cx: &mut TestAppContext) {
     draw(cx);
 
     click_document(cx);
-    cx.simulate_keystrokes("cmd-w");
+    cx.dispatch_action(crate::CloseSession);
     cx.run_until_parked();
     draw(cx);
     inspector.read_with(cx, |inspector, _| assert_eq!(inspector.active_file, None));

@@ -103,13 +103,14 @@ impl Inspector {
         let inspector = cx.weak_entity();
         let background = right_click_menu("inspector-tree-background")
             .full_height()
-            .trigger(move |_, _, _| tree)
+            .trigger(|_, _, _| div().size_full())
             .maybe_menu(move |window, cx| {
                 inspector
                     .update(cx, |this, cx| this.tree_background_menu(window, cx))
                     .ok()
             });
         div()
+            .relative()
             .flex_none()
             .h_full()
             .min_h_0()
@@ -125,7 +126,8 @@ impl Inspector {
                     cx.stop_propagation();
                 }
             }))
-            .child(background)
+            .child(div().absolute().inset_0().child(background))
+            .child(tree)
     }
 
     pub(crate) fn tree_background_menu(

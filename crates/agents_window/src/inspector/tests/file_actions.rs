@@ -440,7 +440,7 @@ async fn add_to_message_inserts_the_same_text_as_dropping_the_file(cx: &mut Test
         .executor()
         .advance_clock(Duration::from_millis(400));
     window.draw();
-    window.click("toggle-review");
+    window.click("browse-session-files");
     window
         .cx
         .executor()
@@ -535,7 +535,7 @@ async fn unsaved_editor_changes_refuse_rename_and_trash(cx: &mut TestAppContext)
         .executor()
         .advance_clock(Duration::from_millis(400));
     window.draw();
-    window.click("toggle-review");
+    window.click("browse-session-files");
     window
         .cx
         .executor()

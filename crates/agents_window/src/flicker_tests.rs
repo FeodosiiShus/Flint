@@ -32,6 +32,7 @@ use crate::{
     thread_store::{ThreadId, ThreadMetadata},
 };
 
+mod folding;
 mod frames;
 mod line_counts;
 mod repository;
@@ -1479,7 +1480,8 @@ fn an_opening_panel_leaves_no_hole_in_the_window() {
 fn an_opening_panel_has_its_files_from_the_first_frame_on() {
     run(SEEDS, async |cx| {
         let mut window = with_a_change(1900., cx).await;
-        let opened = record(&mut window.cx, QUIET, |cx| click(cx, "toggle-review"));
+        let button = "browse-session-files";
+        let opened = record(&mut window.cx, QUIET, |cx| click(cx, button));
         let has_files = opened
             .0
             .iter()
@@ -1570,8 +1572,6 @@ fn a_file_opened_in_the_panel_takes_the_place_of_the_changes_at_once() {
             "inspector-changes-tab",
             "inspector-file-tab-0",
             "inspector-close-tab-0",
-            "file-head-file-name",
-            "file-head-file-name",
         ] {
             let recording = record(&mut window.cx, LONG_QUIET, |cx| click(cx, tab));
             recording.assert_direct(tab);

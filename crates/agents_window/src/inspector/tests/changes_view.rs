@@ -287,8 +287,8 @@ async fn updating_one_file_keeps_scroll_selection_and_fold_of_another(cx: &mut T
     let mut new_main = String::new();
     for row in 0..120 {
         old_main.push_str(&format!("line {row}\n"));
-        if row == 80 {
-            new_main.push_str("changed line\n");
+        if row % 6 == 0 {
+            new_main.push_str(&format!("changed line {row}\n"));
         } else {
             new_main.push_str(&format!("line {row}\n"));
         }
@@ -489,13 +489,15 @@ async fn clicking_a_file_name_opens_its_tab_at_that_line(cx: &mut TestAppContext
     init(cx);
     use_unified_view(cx);
     let fs = project_fs(cx).await;
-    let (inspector, cx) = open_inspector(fs, None, cx);
-    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
-    cx.run_until_parked();
     let old_text = (0..40)
         .map(|row| format!("line {row}\n"))
         .collect::<String>();
     let new_text = old_text.replace("line 20\n", "line twenty\n");
+    fs.insert_file(path("src/main.rs"), new_text.clone().into_bytes())
+        .await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
     set_inspector_changes(
         &inspector,
         vec![changed_file(
@@ -505,7 +507,7 @@ async fn clicking_a_file_name_opens_its_tab_at_that_line(cx: &mut TestAppContext
         )],
         cx,
     );
-    click_line(&inspector, &path("src/main.rs"), 2, 0, cx);
+    click_line(&inspector, &path("src/main.rs"), 18, 0, cx);
     click_at(cx, "file-head-file-name");
     assert_eq!(
         inspector.read_with(cx, |inspector, _| inspector
@@ -534,7 +536,7 @@ async fn clicking_a_file_name_opens_its_tab_at_that_line(cx: &mut TestAppContext
             rhs.selections.newest::<Point>(&snapshot).head().row
         })
     });
-    assert_eq!(cursor_row, 2);
+    assert_eq!(cursor_row, 18);
 }
 
 #[gpui::test]

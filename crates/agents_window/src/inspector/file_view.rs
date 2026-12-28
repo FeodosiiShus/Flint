@@ -168,7 +168,9 @@ impl Inspector {
                 continue;
             };
             let path = tab.path.clone();
-            let base = desired_file_base(&self.changes, &path);
+            let base = desired_file_base(&self.changes, &path)
+                .or_else(|| tab.synced_base.clone())
+                .unwrap_or(FileTabBase::Text);
             let revision = tab.text_revision;
             if tab.synced_base.as_ref() == Some(&base) && tab.synced_text == revision {
                 if tab.place.is_some() {
@@ -259,18 +261,20 @@ pub(super) fn base_text(base: &FileTabBase, buffer: &Entity<Buffer>, cx: &App) -
     }
 }
 
-pub(super) fn desired_file_base(changes: &[ChangedFile], path: &Path) -> FileTabBase {
+pub(super) fn desired_file_base(changes: &[ChangedFile], path: &Path) -> Option<FileTabBase> {
     let Some(change) = changes
         .iter()
         .find(|change| change.diff.path.as_path() == path)
     else {
-        return FileTabBase::Text;
+        return Some(FileTabBase::Text);
     };
     let has_note = matches!(change.lines.as_ref(), [DiffLine::Hunk(_)]);
-    if change.state == DiffState::Ready && !has_note {
-        FileTabBase::Committed(change.diff.old_text.as_deref().map(Arc::from))
-    } else {
-        FileTabBase::Text
+    match change.state {
+        DiffState::Pending => None,
+        DiffState::Ready if !has_note => Some(FileTabBase::Committed(
+            change.diff.old_text.as_deref().map(Arc::from),
+        )),
+        DiffState::Ready | DiffState::TooLarge => Some(FileTabBase::Text),
     }
 }
 

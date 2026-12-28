@@ -21,7 +21,9 @@ impl Inspector {
     pub(crate) fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
         let counts = self.total_line_counts();
         let directory = self.directory.clone();
-        let editor = self.changes_view.read(cx).editor().clone();
+        let changes_view = self.changes_view.read(cx);
+        let editor = changes_view.editor().clone();
+        let has_files = changes_view.has_files();
         let header = h_flex()
             .debug_selector(|| "inspector-changes-header".into())
             .w_full()
@@ -80,7 +82,7 @@ impl Inspector {
             div()
                 .debug_selector(|| "inspector-changes-document".into())
                 .size_full()
-                .child(editor)
+                .when(has_files, |document| document.child(editor))
                 .into_any_element()
         };
 
