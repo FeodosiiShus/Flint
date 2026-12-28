@@ -121,3 +121,21 @@ async fn omps_terminal_note_keeps_its_button_in_every_window_width(cx: &mut Test
         );
     }
 }
+
+#[gpui::test]
+async fn the_choices_start_under_a_wrapped_question_name(cx: &mut TestAppContext) {
+    let app_state = init(cx);
+    let title = "Which unit should every forecast of the whole project use from now on";
+    let request = form(json!({
+        "unit": {"type": "string", "title": title, "enum": ["Celsius", "Kelvin"]},
+        "note": {"type": "string", "title": "Note"},
+    }));
+    let (_launcher, _view, cx) = open_asking(request, &app_state, cx);
+    cx.simulate_resize(gpui::size(px(380.), px(900.)));
+    settle_motion(cx);
+    draw(cx);
+    let name = assert_bounds(cx, "elicitation-field-title-0");
+    let choice = assert_bounds(cx, "elicitation-option-0-0");
+    assert!(name.size.height > px(24.), "the name wraps: {name:?}");
+    assert!(choice.top() >= name.bottom(), "{choice:?} lies on {name:?}");
+}

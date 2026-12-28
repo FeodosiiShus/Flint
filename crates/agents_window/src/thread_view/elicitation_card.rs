@@ -785,7 +785,9 @@ impl ElicitationCard {
                 .debug_selector(move || format!("elicitation-field-title-{field_index}"))
                 .w_full()
                 .min_w_0()
-                .h(px(24.))
+                // A long name wraps, and the choices have to start under it.
+                .min_h(px(24.))
+                .items_center()
                 .gap(px(4.))
                 .child(
                     div()
