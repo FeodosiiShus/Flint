@@ -365,13 +365,13 @@ impl LanguageServicesPanel {
                     .child(restart_button)
                     .children(stop_button),
             );
-        if let Some(tooltip) = tooltip_text {
-            item = item.tooltip(Tooltip::text(tooltip));
-        }
-
         let panel = cx.entity();
         right_click_menu(("language-server-row-menu", server_id))
-            .trigger(move |_, _, _| item)
+            .trigger(move |is_menu_open, _, _| match tooltip_text {
+                // The tooltip would lie on the menu of the row.
+                Some(tooltip) if !is_menu_open => item.tooltip(Tooltip::text(tooltip)),
+                _ => item,
+            })
             .menu(Self::server_row_menu(
                 panel,
                 menu_message,

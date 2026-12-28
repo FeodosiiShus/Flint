@@ -136,8 +136,11 @@ impl MarkdownElementBuilder {
                     .items_start()
                     .child(
                         div()
-                            .w(reading.list_marker_width)
+                            .debug_selector(|| "markdown_footnote_label".into())
+                            .min_w(reading.list_marker_width)
                             .flex_none()
+                            .whitespace_nowrap()
+                            .pr(px(4.))
                             .child(format!("{label}.")),
                     ),
                 range,

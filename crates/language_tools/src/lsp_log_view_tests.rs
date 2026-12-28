@@ -897,3 +897,51 @@ fn init_test(cx: &mut gpui::TestAppContext) {
         release_channel::init(semver::Version::new(0, 0, 0), cx);
     });
 }
+
+struct LogRoot(gpui::Entity<LspLogView>);
+
+impl gpui::Render for LogRoot {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        self.0.clone()
+    }
+}
+
+#[gpui::test]
+async fn toolbar_of_a_narrow_log_keeps_its_buttons_apart(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (project, log_store, key, mut cx) = rpc_registration_fixture(cx).await;
+    let log_view = cx.new_window_entity(|window, cx| {
+        LspLogView::new(project.clone(), log_store.clone(), window, cx)
+    });
+    cx.update(|window, cx| {
+        log_view.update(cx, |view, cx| {
+            view.show_entry_for_test(key.clone(), LogKind::Logs, window, cx);
+        });
+        window.replace_root(cx, |_, _| LogRoot(log_view.clone()));
+    });
+    cx.simulate_resize(gpui::size(gpui::px(140.), gpui::px(400.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let level = cx
+        .debug_bounds("lsp-log-level")
+        .expect("the log level menu is painted");
+    let clear = cx
+        .debug_bounds("lsp-log-clear")
+        .expect("the clear button is painted");
+    let view = cx
+        .debug_bounds("lsp-log-view")
+        .expect("the view menu is painted");
+    assert!(
+        view.right() <= clear.left() || view.bottom() <= clear.top(),
+        "the view menu lies on the button: {view:?} and {clear:?}"
+    );
+    assert!(
+        level.right() <= clear.left() || level.bottom() <= clear.top(),
+        "the menu lies on the button: {level:?} and {clear:?}"
+    );
+}
