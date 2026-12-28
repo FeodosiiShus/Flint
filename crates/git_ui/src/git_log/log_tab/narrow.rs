@@ -1,19 +1,56 @@
 use ui::prelude::*;
 use util::ResultExt as _;
 
-use super::{COMMITS_MINIMUM_SIZE, GitLogTab, splitter::DIVIDER_WIDTH};
+use super::{
+    COMMITS_MINIMUM_SIZE, GitLogTab, PropertiesSource,
+    splitter::{DIVIDER_WIDTH, Splitter, SplitterKind, SplitterSize},
+};
 
 const BRANCHES_MINIMUM_TAB_WIDTH: Pixels = px(640.);
 /// Room for the search field and for scrolling the filters beside it.
 const NARROW_COMMITS_MINIMUM_SIZE: Pixels = px(320.);
 /// Room for the branch names of a tree the user opened over a narrow log.
-pub(super) const NARROW_BRANCHES_SIZE: Pixels = px(160.);
+const NARROW_BRANCHES_SIZE: Pixels = px(160.);
 /// The commits keep their subjects beside that tree.
 const BESIDE_TREE_COMMITS_MINIMUM_SIZE: Pixels = px(240.);
 
 impl GitLogTab {
     pub(super) fn tree_is_over_narrow_log(&self, cx: &App) -> bool {
         self.branches_pane.read(cx).is_shown_while_squeezed()
+    }
+
+    pub(super) fn set_splitter_size(
+        &mut self,
+        kind: SplitterKind,
+        size: SplitterSize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Dragging the tree of a narrow log must not change the width saved for a wide one.
+        if kind == SplitterKind::Branches && self.tree_is_over_narrow_log(cx) {
+            return;
+        }
+        let properties = kind.with_size(&self.app_properties, size);
+        self.set_app_properties(properties, PropertiesSource::Frame, window, cx);
+    }
+
+    pub(super) fn branches_splitter(&self, cx: &App) -> Splitter {
+        let kind = SplitterKind::Branches;
+        if self.tree_is_over_narrow_log(cx) {
+            Splitter {
+                kind,
+                size: SplitterSize::Pixels(NARROW_BRANCHES_SIZE),
+                first_minimum: NARROW_BRANCHES_SIZE,
+                second_minimum: Pixels::ZERO,
+            }
+        } else {
+            Splitter {
+                kind,
+                size: kind.size(&self.app_properties),
+                first_minimum: Pixels::ZERO,
+                second_minimum: COMMITS_MINIMUM_SIZE,
+            }
+        }
     }
 
     /// In a narrow tab the changes give way to the commits as well, but the commits never ask for

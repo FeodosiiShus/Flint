@@ -22,7 +22,7 @@ use util::ResultExt as _;
 use workspace::Workspace;
 
 use self::cached_views::{cached_pane, cached_stripe};
-use self::splitter::{DraggedLogSplitter, Splitter, SplitterBounds, SplitterKind, SplitterSize};
+use self::splitter::{DraggedLogSplitter, Splitter, SplitterBounds, SplitterKind};
 use super::branches_pane::{BranchesPane, BranchesPaneEvent};
 use super::changes_browser::{ChangesBrowser, ChangesBrowserEvent};
 use super::commit_details::CommitDetailsPanel;
@@ -559,21 +559,6 @@ impl GitLogTab {
             .update(cx, |browser, cx| browser.set_toolbar_height(height, cx));
     }
 
-    fn set_splitter_size(
-        &mut self,
-        kind: SplitterKind,
-        size: SplitterSize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Dragging the tree of a narrow log must not change the width saved for a wide one.
-        if kind == SplitterKind::Branches && self.tree_is_over_narrow_log(cx) {
-            return;
-        }
-        let properties = kind.with_size(&self.app_properties, size);
-        self.set_app_properties(properties, PropertiesSource::Frame, window, cx);
-    }
-
     fn drag_splitter(
         &mut self,
         splitter: Splitter,
@@ -957,25 +942,7 @@ impl Render for GitLogTab {
         self.sync_toolbar_height(toolbar_height, cx);
         let main_frame = self.render_main_frame(toolbar_height, cx);
         let content = if self.branches_pane.read(cx).is_expanded() {
-            let narrow = self.tree_is_over_narrow_log(cx);
-            let branches_splitter = Splitter {
-                kind: SplitterKind::Branches,
-                size: if narrow {
-                    SplitterSize::Pixels(narrow::NARROW_BRANCHES_SIZE)
-                } else {
-                    SplitterKind::Branches.size(&self.app_properties)
-                },
-                first_minimum: if narrow {
-                    narrow::NARROW_BRANCHES_SIZE
-                } else {
-                    Pixels::ZERO
-                },
-                second_minimum: if narrow {
-                    Pixels::ZERO
-                } else {
-                    COMMITS_MINIMUM_SIZE
-                },
-            };
+            let branches_splitter = self.branches_splitter(cx);
             self.render_splitter(
                 branches_splitter,
                 cached_pane(self.branches_pane.clone().into()).into_any_element(),
