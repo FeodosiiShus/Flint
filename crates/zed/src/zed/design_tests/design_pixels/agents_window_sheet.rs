@@ -184,7 +184,9 @@ fn changes_and_files() {
                 &capture_window(&mut agents),
                 &format!("agents-window-panel-{name}-changes"),
             );
-            click_selector(&mut agents, "browse-session-files");
+            if agents.debug_bounds("inspector-tree").is_none() {
+                click_selector(&mut agents, "browse-session-files");
+            }
             save(
                 &capture_window(&mut agents),
                 &format!("agents-window-panel-{name}-files"),

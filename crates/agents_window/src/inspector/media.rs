@@ -1,6 +1,7 @@
 //! Reading the files of the panel's tabs, and showing pictures and videos among them.
 
 use super::file_view::{base_text, configure_file_editor, desired_file_base, setup_file_editor};
+use super::text_diff::NormalizedText;
 use super::*;
 use editor::{EditorSettings, MultiBuffer};
 use futures::future::Either;
@@ -158,6 +159,9 @@ impl Inspector {
                     .ok();
                 return;
             }
+            let text = cx
+                .background_spawn(async move { NormalizedText::new(text) })
+                .await;
             let prepared = this
                 .update(cx, |this, cx| {
                     let has_entry = this
@@ -207,7 +211,7 @@ impl Inspector {
         let FileContent::Loaded { text_diff, .. } = &tab.content else {
             return None;
         };
-        (text_diff.buffer.read(cx).text() != text).then(|| text_diff.set_text(text, cx))
+        (!text_diff.has_text(&text, cx)).then(|| text_diff.set_text(text, cx))
     }
 
     fn show_text(

@@ -257,7 +257,7 @@ impl Inspector {
 pub(super) fn base_text(base: &FileTabBase, buffer: &Entity<Buffer>, cx: &App) -> Option<Arc<str>> {
     match base {
         FileTabBase::Text => Some(Arc::from(buffer.read(cx).text())),
-        FileTabBase::Committed(text) => text.clone(),
+        FileTabBase::Committed(diff) => diff.old_text.as_deref().map(Arc::from),
     }
 }
 
@@ -271,9 +271,7 @@ pub(super) fn desired_file_base(changes: &[ChangedFile], path: &Path) -> Option<
     let has_note = matches!(change.lines.as_ref(), [DiffLine::Hunk(_)]);
     match change.state {
         DiffState::Pending => None,
-        DiffState::Ready if !has_note => Some(FileTabBase::Committed(
-            change.diff.old_text.as_deref().map(Arc::from),
-        )),
+        DiffState::Ready if !has_note => Some(FileTabBase::Committed(change.diff.clone())),
         DiffState::Ready | DiffState::TooLarge => Some(FileTabBase::Text),
     }
 }

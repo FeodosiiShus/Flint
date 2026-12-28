@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Result, anyhow};
 use buffer_diff::BufferDiff;
-use gpui::{App, AppContext as _, Entity, Task, WeakEntity};
+use gpui::{App, AppContext as _, Context, Entity, Task, WeakEntity};
 use language::{
     Anchor, Buffer, Capability, DiskState, File, LanguageRegistry, LineEnding, LocalFile,
     OffsetRangeExt as _, Point, ReplicaId, Rope, TextBuffer,
@@ -18,6 +18,32 @@ use util::{
     rel_path::{RelPath, RelPathBuf},
 };
 
+pub(super) struct NormalizedText {
+    line_ending: LineEnding,
+    rope: Rope,
+}
+
+impl NormalizedText {
+    pub(super) fn new(mut text: String) -> Self {
+        let line_ending = LineEnding::detect(&text);
+        LineEnding::normalize(&mut text);
+        Self {
+            line_ending,
+            rope: Rope::from(text),
+        }
+    }
+
+    fn into_buffer(self, cx: &Context<Buffer>) -> TextBuffer {
+        TextBuffer::new_normalized(
+            ReplicaId::LOCAL,
+            cx.entity_id().as_non_zero_u64().into(),
+            self.line_ending,
+            self.rope,
+        )
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct TextDiff {
     pub(super) buffer: Entity<Buffer>,
     pub(super) diff: Entity<BufferDiff>,
@@ -27,22 +53,14 @@ impl TextDiff {
     pub(super) fn new(
         path: &Path,
         directory: &Path,
-        text: String,
+        text: NormalizedText,
         language_registry: Option<Arc<LanguageRegistry>>,
         cx: &mut App,
     ) -> (Self, Task<()>) {
         let file: Arc<dyn File> = Arc::new(DiffFile::for_path(path, directory));
         let buffer_languages = language_registry.clone();
         let buffer = cx.new(move |cx| {
-            let mut text = text;
-            let line_ending = LineEnding::detect(&text);
-            LineEnding::normalize(&mut text);
-            let text_buffer = TextBuffer::new_normalized(
-                ReplicaId::LOCAL,
-                cx.entity_id().as_non_zero_u64().into(),
-                line_ending,
-                Rope::from(text),
-            );
+            let text_buffer = text.into_buffer(cx);
             let buffer = Buffer::build(text_buffer, Some(file), Capability::ReadWrite, cx);
             if let Some(registry) = buffer_languages.clone() {
                 buffer.set_language_registry(registry);
@@ -69,11 +87,17 @@ impl TextDiff {
             .update(cx, |diff, cx| diff.set_base_text(base_text, buffer, cx))
     }
 
-    pub(super) fn set_text(&self, text: String, cx: &mut App) -> Task<()> {
+    pub(super) fn has_text(&self, text: &str, cx: &App) -> bool {
+        let rope = self.buffer.read(cx).as_rope();
+        rope.len() == text.len() && rope.starts_with(text)
+    }
+
+    pub(super) fn set_text(
+        &self,
+        text: impl AsRef<str> + Send + 'static,
+        cx: &mut App,
+    ) -> Task<()> {
         let buffer = self.buffer.clone();
-        if buffer.read(cx).text() == text {
-            return Task::ready(());
-        }
         let diff = buffer.update(cx, |buffer, cx| buffer.diff(text, cx));
         cx.spawn(async move |cx| {
             let diff = diff.await;
@@ -167,15 +191,7 @@ pub(super) fn note_buffer(
 ) -> Entity<Buffer> {
     let file: Arc<dyn File> = Arc::new(DiffFile::for_path(path, directory));
     cx.new(move |cx| {
-        let mut text = text;
-        let line_ending = LineEnding::detect(&text);
-        LineEnding::normalize(&mut text);
-        let text_buffer = TextBuffer::new_normalized(
-            ReplicaId::LOCAL,
-            cx.entity_id().as_non_zero_u64().into(),
-            line_ending,
-            Rope::from(text),
-        );
+        let text_buffer = NormalizedText::new(text).into_buffer(cx);
         Buffer::build(text_buffer, Some(file), Capability::ReadWrite, cx)
     })
 }
