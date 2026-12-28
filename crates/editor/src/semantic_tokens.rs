@@ -1571,13 +1571,15 @@ mod tests {
             });
         });
 
+        let toml_buffer_id = toml_buffer.read_with(cx, |buffer, _| buffer.remote_id());
         let highlights_before = super::preparation::semantic_highlights_arc(&editor, &cx);
         release.send(()).ok();
         stale_task.await;
         cx.run_until_parked();
+        let highlights_after = super::preparation::semantic_highlights_arc(&editor, &cx);
         assert!(Arc::ptr_eq(
-            &highlights_before,
-            &super::preparation::semantic_highlights_arc(&editor, &cx)
+            &highlights_before[&toml_buffer_id].0,
+            &highlights_after[&toml_buffer_id].0
         ));
 
         // Wait for semantic tokens to be re-fetched after expansion.
