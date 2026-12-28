@@ -11,7 +11,7 @@
 //!   project's files, so Flint doesn't yet receive it.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -94,9 +94,24 @@ impl AgentThread {
         self.work_trail.evidence.as_ref()
     }
 
-    /// The folder to remember before the agent's commands change something there.
-    pub(super) fn reported_folder(&self) -> Option<&PathBuf> {
-        self.work_trail.reported.as_ref()
+    pub(crate) fn subagent_folders(&self) -> impl Iterator<Item = &PathBuf> {
+        self.children.iter().filter_map(|child| child.cwd.as_ref())
+    }
+
+    pub(crate) fn edited_folders(&self) -> BTreeSet<PathBuf> {
+        let own_tools = self.entries.iter().filter_map(|entry| match entry {
+            ThreadEntry::Tool(tool) => Some(tool),
+            _ => None,
+        });
+        own_tools
+            .chain(self.children.iter().flat_map(|child| child.tools()))
+            .flat_map(|tool| &tool.diffs)
+            .filter_map(|diff| Some(self.directory.join(diff.path()).parent()?.to_path_buf()))
+            .collect()
+    }
+
+    pub(crate) fn turn_started(&self) -> Option<std::time::Instant> {
+        self.turn.as_ref().map(|turn| turn.started)
     }
 
     pub(crate) fn shell_folder_file(&self) -> Option<&Path> {

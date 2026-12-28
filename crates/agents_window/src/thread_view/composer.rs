@@ -6,6 +6,7 @@
     expect(file_too_long, reason = "at most 2505 lines")
 )]
 
+mod checkout;
 mod column_edges;
 mod keyword_paint;
 mod option_triggers;
@@ -609,20 +610,6 @@ impl ComposerArea {
         if matches!(thread.status, ThreadStatus::Working { .. }) || thread.children.any_running() {
             cx.notify();
         }
-    }
-
-    pub(crate) fn set_working_folder(
-        &mut self,
-        working: Option<WorkingFolder>,
-        cx: &mut Context<Self>,
-    ) {
-        self.working = working;
-        cx.notify();
-    }
-
-    pub(crate) fn set_branch(&mut self, branch: Option<SharedString>, cx: &mut Context<Self>) {
-        self.branch = branch;
-        cx.notify();
     }
 
     pub(super) fn set_opened_subagent(&mut self, key: Option<EntryKey>, cx: &mut Context<Self>) {

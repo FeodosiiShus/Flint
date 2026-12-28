@@ -85,6 +85,8 @@ async fn stash_and_pop_show_in_changes(folder: &Path, cx: &mut TestAppContext) {
                 "path": text(&file), "oldText": "export {}\n", "newText": new_text}]}),
     );
     test.cx.run_until_parked();
+    crate::sidebar::tests::end_turn(&test.launcher.agent());
+    test.cx.run_until_parked();
     test.wait_until_painted(CHANGED_FILE, "the agent's change")
         .await;
     test.settle_reads().await;
@@ -246,6 +248,8 @@ async fn a_commit_taken_back_shows_in_changes(
             "kind": "edit", "status": "completed", "content": [{"type": "diff",
                 "path": text(&file), "oldText": "export {}\n", "newText": new_text}]}),
     );
+    test.cx.run_until_parked();
+    crate::sidebar::tests::end_turn(&test.launcher.agent());
     test.cx.run_until_parked();
     test.wait_until_painted(CHANGED_FILE, "the agent's change")
         .await;

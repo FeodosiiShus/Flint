@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use acp::{AgentEvent, AgentTransport};
-use thread::ThreadEntry;
+use thread::{ChangesState, ComputedDiff, FileDiff, FolderChangeSet, ThreadEntry};
 use thread_view::composer::ComposerEvent;
 
 const SESSION_ID: &str = "session";
@@ -18,7 +18,8 @@ const SESSION_ID: &str = "session";
 const LONG_TASK: &str = "Work on it";
 const FILES_IN_CONVERSATION: usize = 20;
 const STORED_PROJECTS: usize = 20;
-const LONG_FILE: &str = "/src/long.rs";
+const FOLDER: &str = "/code/app";
+const LONG_FILE: &str = "/code/app/src/long.rs";
 const LONG_FILE_LINES: usize = 40_000;
 const ANSWER: &str = "The function subtracted its arguments. `add(2, 3)` returns `5` now.\n\n\
     ```rust\nfn add(a: i64, b: i64) -> i64 {\n    a + b\n}\n```\n\n\
@@ -93,7 +94,7 @@ fn session_update(update: Value) -> Value {
 }
 
 fn step(index: usize) -> [Value; 5] {
-    let path = format!("/src/file_{}.rs", index % FILES_IN_CONVERSATION);
+    let path = format!("{FOLDER}/src/file_{}.rs", index % FILES_IN_CONVERSATION);
     [
         json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text",
             "text": format!("Step {index} needs the sum, so I read the function first.")}}),
@@ -110,21 +111,33 @@ fn step(index: usize) -> [Value; 5] {
     ]
 }
 
-fn edit(path: &str, index: usize) -> Value {
+fn edit_parts(index: usize) -> (String, String) {
     let body = (0..20)
         .map(|line| format!("    let value_{index}_{line} = compute({line});\n"))
         .collect::<String>();
+    let new_text = format!("{body}    changed_{index}();\n");
+    (body, new_text)
+}
+
+fn edit_update(path: &str, index: usize, old_text: &str, new_text: &str) -> Value {
     json!({"sessionUpdate": "tool_call", "toolCallId": format!("edit-{index}"),
         "title": format!("Edit {path}"), "kind": "edit", "status": "completed",
         "locations": [{"path": path}],
-        "content": [{"type": "diff", "path": path, "oldText": &body,
-            "newText": format!("{body}    changed_{index}();\n")}]})
+        "content": [{"type": "diff", "path": path, "oldText": old_text,
+            "newText": new_text}]})
+}
+
+fn edit(path: &str, index: usize) -> Value {
+    let (old_text, new_text) = edit_parts(index);
+    edit_update(path, index, &old_text, &new_text)
 }
 
 /// An agents window with sessions whose agents have finished their first turn.
 pub struct AgentsScenario {
     window: WindowHandle<AgentsWindow>,
     edits: usize,
+    changes: Vec<ComputedDiff>,
+    versions: Vec<usize>,
 }
 
 impl AgentsScenario {
@@ -157,6 +170,8 @@ impl AgentsScenario {
         Ok(Self {
             window,
             edits: steps,
+            changes: Vec::new(),
+            versions: Vec::new(),
         })
     }
 
@@ -198,11 +213,33 @@ impl AgentsScenario {
         })
     }
 
+    fn put_change(&mut self, diff: ComputedDiff) {
+        if let Some(index) = self
+            .changes
+            .iter()
+            .position(|change| change.path() == diff.path())
+        {
+            self.changes[index] = diff;
+            self.versions[index] += 1;
+        } else {
+            self.changes.push(diff);
+            self.versions.push(1);
+        }
+    }
+
+    fn folder_changes(&self) -> FolderChangeSet {
+        FolderChangeSet {
+            diffs: self.changes.clone(),
+            versions: self.versions.clone(),
+            state: ChangesState::Read,
+        }
+    }
+
     /// Starts a session and shows it.
     pub fn add_session(&self, cx: &mut App) -> Result<()> {
         self.window.update(cx, |this, window, cx| {
             let harness = Harness::Codex;
-            let directory = PathBuf::from("/code/app");
+            let directory = PathBuf::from(FOLDER);
             let thread = this.start_thread(
                 StartOptions {
                     harness,
@@ -269,18 +306,25 @@ impl AgentsScenario {
 
     /// Has the agent of the shown session edit one of the files it edited before.
     pub fn edit_file(&mut self, cx: &mut App) -> Result<()> {
-        let path = format!("/src/file_{}.rs", self.edits % FILES_IN_CONVERSATION);
-        let update = json!({"sessionId": SESSION_ID, "update": edit(&path, self.edits)});
+        let index = self.edits;
+        let path = format!("{FOLDER}/src/file_{}.rs", index % FILES_IN_CONVERSATION);
         self.edits += 1;
+        let (old_text, new_text) = edit_parts(index);
+        let update = json!({"sessionId": SESSION_ID, "update":
+            edit_update(&path, index, &old_text, &new_text)});
+        self.put_change(ComputedDiff::new(FileDiff {
+            path: PathBuf::from(&path),
+            old_text: Some(old_text),
+            new_text,
+        }));
         let event = AgentEvent::Update(Box::new(serde_json::from_value(update)?));
-        self.update_shown_thread(cx, |thread, cx| {
-            thread.handle_events(vec![event], cx);
-        })
+        let changes = self.folder_changes();
+        self.update_shown_changes(cx, event, changes)
     }
 
     /// Has the agent of the shown session change a line near each end of a long file. The other
     /// lines are all different, or with `is_repetitive` all the same.
-    pub fn edit_long_file(&self, is_repetitive: bool, cx: &mut App) -> Result<()> {
+    pub fn edit_long_file(&mut self, is_repetitive: bool, cx: &mut App) -> Result<()> {
         let line = |index: usize| match is_repetitive {
             true => "    }\n".to_string(),
             false => format!("    value_{index}();\n"),
@@ -297,11 +341,15 @@ impl AgentsScenario {
             "sessionUpdate": "tool_call", "toolCallId": "edit-long", "title": "Edit long.rs",
             "kind": "edit", "status": "completed", "locations": [{"path": LONG_FILE}],
             "content": [{"type": "diff", "path": LONG_FILE,
-                "oldText": old_text, "newText": new_text}]}});
+                "oldText": old_text.as_str(), "newText": new_text.as_str()}]}});
+        self.put_change(ComputedDiff::new(FileDiff {
+            path: PathBuf::from(LONG_FILE),
+            old_text: Some(old_text),
+            new_text,
+        }));
         let event = AgentEvent::Update(Box::new(serde_json::from_value(update)?));
-        self.update_shown_thread(cx, |thread, cx| {
-            thread.handle_events(vec![event], cx);
-        })
+        let changes = self.folder_changes();
+        self.update_shown_changes(cx, event, changes)
     }
 
     /// Opens the diff of the long file in the review.
@@ -369,6 +417,28 @@ impl AgentsScenario {
                 answer_bytes,
                 thread.changed_file_count(),
             )
+        })
+    }
+
+    fn update_shown_changes(
+        &self,
+        cx: &mut App,
+        event: AgentEvent,
+        changes: FolderChangeSet,
+    ) -> Result<()> {
+        self.window.update(cx, |this, _, cx| {
+            let Some(id) = this.active_session else {
+                return;
+            };
+            if let Some(session) = this.session_mut(id) {
+                session.followed = Default::default();
+            }
+            if let Some(session) = this.active_session() {
+                session.thread.clone().update(cx, move |thread, cx| {
+                    thread.handle_events(vec![event], cx);
+                    thread.set_folder_changes(changes, cx);
+                });
+            }
         })
     }
 

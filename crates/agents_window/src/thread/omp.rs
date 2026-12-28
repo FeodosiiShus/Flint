@@ -30,7 +30,6 @@ use super::{
 use crate::{acp::AgentCommand, harness::Harness};
 
 pub(crate) mod catalog;
-pub(crate) mod change_log;
 pub(crate) mod session_file;
 mod settled_subagents;
 pub(crate) mod subagent_transcript;
@@ -203,14 +202,6 @@ pub(super) fn written_file(tool: &ToolEntry) -> Option<FileDiff> {
         old_text,
         new_text: string_at(input, "content")?.to_string(),
     })
-}
-
-pub(super) fn applied_in_part(tool: &ToolEntry) -> bool {
-    let details = tool
-        .raw_output
-        .as_ref()
-        .and_then(|output| output.get("details"));
-    tool.tool_name.as_deref() == Some("edit") && string_at(details, "rejected").is_some()
 }
 
 /// Whether omp's async job in `raw_output` still runs.

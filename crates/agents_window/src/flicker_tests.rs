@@ -34,8 +34,10 @@ use crate::{
 
 mod frames;
 mod line_counts;
+mod repository;
 
 use frames::{Frame, Recording, click, point_at, press, record, run, run_moving};
+use repository::{insert_repository, write_lines, write_main};
 
 /// Longer than the pauses that answer typing, such as the search for files.
 const QUIET: Duration = Duration::from_millis(120);
@@ -117,14 +119,7 @@ fn a_flicker_made_on_purpose_is_found() {
 /// A window with a session whose agent works on "work" until the test ends the turn.
 async fn working(harness: Harness, cx: &mut TestAppContext) -> TestWindow {
     let app_state = init(cx);
-    app_state
-        .fs
-        .as_fake()
-        .insert_tree(
-            "/code/app",
-            json!({"src": {"main.rs": "", "menu.rs": "", "lib.rs": ""}, "README.md": ""}),
-        )
-        .await;
+    insert_repository(&app_state).await;
     cx.update(|cx| workspace::AppState::set_global(app_state.clone(), cx));
     let mut window = TestWindow::open_with(app_state, silent_agent(), cx);
     add_session(&window.view, harness, "work", &mut window.cx);
@@ -698,6 +693,7 @@ fn the_strip_above_the_message_field_comes_in_one_step() {
         let mut window = working(Harness::ClaudeCode, cx).await;
         stream(&window, "Editing.");
         settle(&mut window);
+        write_main(&window, 6).await;
         let recording = record(&mut window.cx, LONG_QUIET, |_| {
             window
                 .launcher
@@ -963,6 +959,8 @@ async fn with_stored_session(
     cx: &mut TestAppContext,
 ) -> (TestWindow, ThreadId) {
     let app_state = app(cx).await;
+    insert_repository(&app_state).await;
+    write_lines(&app_state, "src/main.rs", 6).await;
     let mut window = open(app_state, slow_to_load(loads.clone()), cx);
     let id = add_session(
         &window.view,

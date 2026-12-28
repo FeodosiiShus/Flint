@@ -9,6 +9,21 @@ use super::*;
 use crate::thread::{AgentQuota, ThreadStatus, TurnStats};
 use crate::thread_view::omp_panel::OmpTab;
 
+pub(super) fn change_files(view: &Entity<ThreadView>, names: &[&str], cx: &mut VisualTestContext) {
+    let text = "line\n".repeat(60);
+    let paths = names
+        .iter()
+        .map(|name| format!("/code/app/{name}"))
+        .collect::<Vec<_>>();
+    let files = paths
+        .iter()
+        .map(|path| (path.as_str(), None, text.as_str()))
+        .collect::<Vec<_>>();
+    let thread = view.read_with(cx, |view, _| view.thread.clone());
+    thread.update(cx, |thread, cx| thread.set_changed_texts(&files, cx));
+    cx.run_until_parked();
+}
+
 fn working_agent() -> Arc<FakeLauncher> {
     Arc::new(FakeLauncher::new(|message, agent| {
         let id = &message["id"];
@@ -79,13 +94,11 @@ async fn the_strip_shows_the_working_turn_background_and_changes(cx: &mut TestAp
         );
         background.background = true;
         push_entries(&view, cx, vec![ThreadEntry::Tool(background)]);
-        launcher.agent().update(
-            "session-1",
-            json!({"sessionUpdate": "tool_call", "toolCallId": "edit-a",
-                "title": "Edit a.rs", "kind": "edit", "status": "completed",
-                "content": [{"type": "diff", "path": "/code/app/a.rs",
-                    "oldText": null, "newText": "line\n"}]}),
-        );
+        view.update(cx, |view, cx| {
+            view.thread.update(cx, |thread, cx| {
+                thread.set_changed_texts(&[("/code/app/a.rs", None, "line\n")], cx);
+            });
+        });
         cx.run_until_parked();
         draw(cx);
 

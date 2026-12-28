@@ -55,6 +55,7 @@ pub use forced_checkout::{DiscardedChanges, ForcedCheckout};
 
 mod staged_changes;
 mod stash_diff;
+mod untracked_folders;
 mod worktree_merge;
 use worktree_merge::merge_in_worktree;
 
@@ -3099,6 +3100,7 @@ pub trait GitRepository: ForcedCheckout {
     /// The folders of the repositories that are neither tracked nor ignored, which
     /// [`Self::status`] leaves out.
     fn untracked_repositories(&self, path_prefixes: &[RepoPath]) -> Task<Result<Vec<RepoPath>>>;
+    fn ignored_folders(&self) -> Task<Result<Vec<RepoPath>>>;
     fn diff_tree(&self, request: DiffTreeType) -> BoxFuture<'_, Result<TreeDiff>>;
 
     fn stash_entries(&self) -> BoxFuture<'static, Result<GitStash>>;
@@ -4371,29 +4373,17 @@ impl GitRepository for RealGitRepository {
 
     fn untracked_repositories(&self, path_prefixes: &[RepoPath]) -> Task<Result<Vec<RepoPath>>> {
         let git = self.git_binary_in_worktree();
-        let mut args = ["ls-files", "--others", "--exclude-standard", "-z", "--"]
-            .map(OsString::from)
-            .to_vec();
-        args.extend(git_pathspecs(path_prefixes));
+        let path_prefixes = path_prefixes.to_vec();
         self.executor.spawn(async move {
-            let git = git?;
-            let output = git
-                .build_command(&args)
-                .env(LITERAL_PATHSPECS_ENV, "1")
-                .output()
-                .await?;
-            anyhow::ensure!(
-                output.status.success(),
-                "git ls-files failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
             // Git lists a repository as a folder, and every other untracked file by itself.
-            Ok(String::from_utf8_lossy(&output.stdout)
-                .split('\0')
-                .filter_map(|entry| entry.strip_suffix('/'))
-                .filter_map(|path| RelPath::from_unix_str(path).log_err())
-                .map(RepoPath::from_rel_path)
-                .collect())
+            untracked_folders::untracked_folders(&git?, &[], &path_prefixes).await
+        })
+    }
+
+    fn ignored_folders(&self) -> Task<Result<Vec<RepoPath>>> {
+        let git = self.git_binary_in_worktree();
+        self.executor.spawn(async move {
+            untracked_folders::untracked_folders(&git?, &["--ignored", "--directory"], &[]).await
         })
     }
 

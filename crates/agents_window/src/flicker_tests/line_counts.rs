@@ -6,12 +6,14 @@ use serde_json::json;
 fn line_counts_stay_while_an_edit_goes_on() {
     run(SEEDS, async |cx| {
         let mut window = working(Harness::ClaudeCode, cx).await;
+        write_main(&window, 6).await;
         update(&window, edit("edit", &lines(0..4), &lines(0..6)));
         settle(&mut window);
         let before = Frame::take(&mut window.cx);
         assert!(before.text_in("thread-tool-header-1").contains("+2"));
         assert!(before.text_in("thread-edits-header").contains("+2"));
 
+        write_main(&window, 8).await;
         let recording = record(&mut window.cx, LONG_QUIET, |_| {
             window
                 .launcher
@@ -31,8 +33,10 @@ fn line_counts_stay_while_an_edit_goes_on() {
 fn line_counts_stay_while_another_file_is_compared() {
     run(SEEDS, async |cx| {
         let mut window = working(Harness::ClaudeCode, cx).await;
+        write_main(&window, 6).await;
         update(&window, edit("edit", &lines(0..4), &lines(0..6)));
         settle(&mut window);
+        write_lines(&window.app_state, "src/lib.rs", 5).await;
         let recording = record(&mut window.cx, LONG_QUIET, |_| {
             let mut other = edit("other", &lines(0..4), &lines(0..5));
             other["content"][0]["path"] = json!("/code/app/src/lib.rs");
@@ -44,15 +48,17 @@ fn line_counts_stay_while_another_file_is_compared() {
 }
 
 #[test]
-fn line_counts_stay_while_edits_of_one_file_are_joined() {
+fn line_counts_stay_while_one_file_is_edited_again() {
     run(SEEDS, async |cx| {
         let mut window = working(Harness::ClaudeCode, cx).await;
+        write_main(&window, 5).await;
         update(&window, edit("first", "one\n", "one\ntwo\n"));
         settle(&mut window);
-        for (id, old_text, new_text) in [
-            ("second", "ten\n", "ten\neleven\n"),
-            ("third", "two\n", "two\nthree\n"),
+        for (id, old_text, new_text, count) in [
+            ("second", "ten\n", "ten\neleven\n", 6),
+            ("third", "two\n", "two\nthree\n", 7),
         ] {
+            write_main(&window, count).await;
             let recording = record(&mut window.cx, LONG_QUIET, |_| {
                 window
                     .launcher
@@ -70,10 +76,12 @@ fn the_changes_panel_keeps_its_counts_while_an_edit_goes_on() {
     run(SEEDS, async |cx| {
         let mut window = working(Harness::ClaudeCode, cx).await;
         window.cx.simulate_resize(size(px(1900.), px(900.)));
+        write_main(&window, 6).await;
         update(&window, edit("edit", &lines(0..4), &lines(0..6)));
         settle(&mut window);
         click(&mut window.cx, "toggle-review");
         settle(&mut window);
+        write_main(&window, 8).await;
         let recording = record(&mut window.cx, LONG_QUIET, |_| {
             window
                 .launcher

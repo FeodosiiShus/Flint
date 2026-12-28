@@ -45,9 +45,11 @@ mod forced_checkout;
 
 mod line_stats;
 mod tracked_commit;
+mod untracked_folders;
 mod worktree_entry;
 
 use line_stats::{gitignores, is_ignored};
+use untracked_folders::branch_of_linked_worktree;
 
 #[derive(Clone)]
 pub struct FakeGitRepository {
@@ -1991,22 +1993,11 @@ impl GitRepository for FakeGitRepository {
     }
 
     fn untracked_repositories(&self, path_prefixes: &[RepoPath]) -> Task<Result<Vec<RepoPath>>> {
-        let Some(workdir_path) = self.dot_git_path.parent() else {
-            return Task::ready(Ok(Vec::new()));
-        };
-        let repositories = self
-            .fs
-            .directories(true)
-            .iter()
-            .filter(|path| path.file_name() == Some(std::ffi::OsStr::new(".git")))
-            .filter_map(|path| path.parent()?.strip_prefix(workdir_path).ok())
-            .filter_map(|path| RelPath::new(path, PathStyle::local()).ok())
-            .map(|path| RepoPath::from_rel_path(&path))
-            .filter(|path| {
-                !path.is_empty() && path_prefixes.iter().any(|prefix| path.starts_with(prefix))
-            })
-            .collect();
-        Task::ready(Ok(repositories))
+        Task::ready(Ok(self.fake_untracked_repositories(path_prefixes)))
+    }
+
+    fn ignored_folders(&self) -> Task<Result<Vec<RepoPath>>> {
+        Task::ready(Ok(self.fake_ignored_folders()))
     }
 
     #[expect(clippy::unwrap_used, reason = "Has to return an error")]
@@ -2127,8 +2118,11 @@ impl GitRepository for FakeGitRepository {
     }
 
     fn branches(&self) -> BoxFuture<'_, Result<git::repository::BranchesScanResult>> {
+        let linked_branch = self.checked_out_in_linked_worktree();
         self.with_state_async(false, move |state| {
-            let current_branch = &state.current_branch_name;
+            let current_branch = linked_branch
+                .as_ref()
+                .or(state.current_branch_name.as_ref());
             let mut branches = state
                 .branches
                 .iter()
@@ -2143,8 +2137,8 @@ impl GitRepository for FakeGitRepository {
                     let local_name = branch_name
                         .strip_prefix("refs/heads/")
                         .or_else(|| (!branch_name.contains('/')).then_some(branch_name.as_str()));
-                    let is_head = current_branch.as_deref().is_some_and(|current| {
-                        local_name == Some(current) || branch_name == current
+                    let is_head = current_branch.is_some_and(|current| {
+                        local_name == Some(current.as_str()) || branch_name == current
                     });
                     Branch {
                         slashed_remote: None,
@@ -2157,6 +2151,7 @@ impl GitRepository for FakeGitRepository {
                     }
                 })
                 .collect::<Vec<_>>();
+            branches.extend(branch_of_linked_worktree(linked_branch, &branches));
             // compute snapshot expects these to be sorted by ref_name
             // because that's what git itself does
             branches.sort_by(|a, b| a.ref_name.cmp(&b.ref_name));

@@ -8,6 +8,7 @@ mod acp;
 mod adapter_install;
 mod checkout_watch;
 mod design;
+mod folder_changes;
 mod harness;
 mod history;
 mod inspector;
@@ -33,7 +34,7 @@ mod worktree;
 use crate::thread::working_folder::{self, WorkingFolder};
 use std::{
     cell::Cell,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -78,6 +79,7 @@ pub use zed_actions::agents_window::{
 use acp::{AgentCommand, AgentLauncher, AgentProcesses, ProcessLauncher};
 use adapter_install::{Adapters, NpmSource};
 use checkout_watch::FolderCheckouts;
+use folder_changes::{FolderChanges, FollowedFolders, Refresh};
 use harness::Harness;
 use open_timer::OpenTimer;
 use opening::StoredConversation;
@@ -89,17 +91,17 @@ use sidebar::{
 use start_mode::StartModes;
 use thread::{
     AgentOffer, AgentThread, OptionCategory, OptionChoice, SessionChange, StartOptions,
-    ThreadEvent, ThreadOption, ThreadStatus, command_changes::Checkout, message_queue::UserMessage,
-    sessions::PastSession, transcript_tail::TranscriptTail,
+    ThreadEvent, ThreadOption, ThreadStatus, message_queue::UserMessage, sessions::PastSession,
+    transcript_tail::TranscriptTail,
 };
 use thread_store::{ModelCatalog, ThreadId, ThreadMetadata, ThreadStore, WindowState};
+use thread_view::ThreadView;
 use thread_view::attachments::{
     Attachment, Incoming, PastedImage, append_written, attach, hide_image_markers,
     images_still_marked, insert_written, written_attachments,
 };
 use thread_view::composer::ComposerDraft;
 use thread_view::model_picker::{ModelPickerDelegate, ModelsProblem, OnPick, model_button_label};
-use thread_view::{KnownCounts, ThreadView};
 use usage::{CommandRunner, SystemCommandRunner, UsageEnvironment, UsageMonitor, UsageSources};
 use worktree::{CheckoutChoice, FolderWorktreeFormBackend};
 
@@ -524,22 +526,6 @@ fn is_alive(status: &ThreadStatus) -> bool {
     !matches!(status, ThreadStatus::Failed(_) | ThreadStatus::Closed(_))
 }
 
-/// The lines added and removed in the session, `None` until every change has been compared.
-fn changed_lines(thread: &AgentThread) -> Option<(usize, usize)> {
-    let mut sum = (0, 0);
-    for diff in thread.changed_diffs() {
-        match KnownCounts::of(diff) {
-            KnownCounts::Lines(added, removed) => {
-                sum.0 += added;
-                sum.1 += removed;
-            }
-            KnownCounts::NotYet => return None,
-            KnownCounts::TooLarge => {}
-        }
-    }
-    Some(sum)
-}
-
 struct AgentSession {
     id: ThreadId,
     activity_id: AgentActivityId,
@@ -550,8 +536,7 @@ struct AgentSession {
     branch: Option<SharedString>,
     /// Where the agent works, when that is outside the session's checkout.
     working: Option<WorkingFolder>,
-    /// Reads again when the head of [`Self::working`] moves.
-    _working_checkout_watch: Task<()>,
+    followed: FollowedFolders,
     /// The checkout the sidebar names, when it is a linked worktree.
     worktree: Option<SessionWorktree>,
     history: SessionHistory,
@@ -564,13 +549,9 @@ struct AgentSession {
     /// The stored session the agent opened last.
     opened_session: Option<SharedString>,
     checkout_read: Option<CheckoutRead>,
-    checkout_read_is_queued: bool,
     /// How often Git was asked about the checkout, for tests.
     #[cfg(test)]
     checkout_reads: usize,
-    _checkout_watch: Task<()>,
-    /// The repositories that changed files were found in, which may be gone by now.
-    changed_repositories: HashSet<PathBuf>,
     /// The last of the Git calls in the background, which waits for those before it.
     git_work: Task<()>,
     followed_turn: Option<std::time::Instant>,
@@ -850,6 +831,7 @@ pub struct AgentsWindow {
     window_visible: bool,
     /// The sessions with an agent. The store has the others.
     sessions: Vec<AgentSession>,
+    folder_changes: HashMap<PathBuf, WeakEntity<FolderChanges>>,
     active_session: Option<ThreadId>,
     session_load: Option<SessionLoad>,
     early_enter: Option<EarlyEnter>,
@@ -1126,6 +1108,7 @@ impl AgentsWindow {
             is_window_active: window.is_window_active(),
             window_visible: window.is_visible(),
             sessions: Vec::new(),
+            folder_changes: HashMap::new(),
             active_session: None,
             session_load: None,
             early_enter: None,
@@ -1482,6 +1465,7 @@ impl AgentsWindow {
                 .view
                 .update(cx, |view, cx| view.set_on_screen(on_screen, cx));
         }
+        self.sync_shown_folders(cx);
     }
 
     fn idle_timeout(&self, id: ThreadId) -> Option<Duration> {
@@ -2829,9 +2813,11 @@ impl AgentsWindow {
             Some((shown.lines_added, shown.lines_removed))
         };
         let lines = if is_loaded {
-            changed_lines(thread).or_else(shown).or_else(stored)
+            self.changed_lines(session, cx)
+                .or_else(shown)
+                .or_else(stored)
         } else {
-            stored().or_else(|| changed_lines(thread))
+            stored().or_else(|| self.changed_lines(session, cx))
         };
         let (lines_added, lines_removed) = lines.unwrap_or_default();
         SessionSummary {
@@ -2913,7 +2899,7 @@ impl AgentsWindow {
         let lines = self.session(id).and_then(|session| {
             let thread = session.thread.read(cx);
             let is_idle = thread.status == ThreadStatus::Idle && thread.session_id().is_some();
-            is_idle.then(|| changed_lines(thread)).flatten()
+            is_idle.then(|| self.changed_lines(session, cx)).flatten()
         });
         if let Some((added, removed)) = lines {
             self.store.update(cx, |store, cx| {
@@ -5203,7 +5189,6 @@ impl AgentsWindow {
                         return;
                     }
                     ThreadEvent::NewEntry(row) | ThreadEvent::EntryUpdated(row) => {
-                        this.read_subagent_checkouts(id, cx);
                         if let Some(file) = thread.update(cx, |thread, _| {
                             thread.shell_folder_of_finished_command(*row)
                         }) {
@@ -5212,7 +5197,7 @@ impl AgentsWindow {
                         let entries = thread.read(cx).shown_entries();
                         if entries
                             .get(*row)
-                            .is_some_and(thread::ThreadEntry::may_have_run_a_command)
+                            .is_some_and(thread::ThreadEntry::may_have_changed_files)
                         {
                             this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                         }
@@ -5220,7 +5205,6 @@ impl AgentsWindow {
                     }
                     ThreadEvent::EntriesRemoved(_) | ThreadEvent::EntriesReset => return,
                     ThreadEvent::WorkingFolderMoved => {
-                        this.read_subagent_checkouts(id, cx);
                         this.locate_working_folder(id, cx);
                         return;
                     }
@@ -5304,14 +5288,9 @@ impl AgentsWindow {
                 // While another session loads, the title may already be that one's.
                 if thread.status != ThreadStatus::Starting {
                     let title = thread.title.clone();
-                    // One that did not load knows of no changes, though there may be some.
-                    let lines = thread.session_id().and_then(|_| changed_lines(thread));
-                    this.store.update(cx, |store, cx| {
-                        store.set_title(id, title, cx);
-                        if let Some((added, removed)) = lines {
-                            store.set_changed_lines(id, added, removed, cx);
-                        }
-                    });
+                    this.store
+                        .update(cx, |store, cx| store.set_title(id, title, cx));
+                    this.store_changed_lines(id, cx);
                 }
                 let is_quiet = status.is_some_and(|status| !status.is_running());
                 if is_quiet || matches!(event, ThreadEvent::TurnFinished) {
@@ -5329,33 +5308,11 @@ impl AgentsWindow {
             // A thread and its view change with every streamed word, so what they show elsewhere
             // is compared before anything else is redrawn.
             cx.observe(&thread, {
-                let mut changed_files = thread.read(cx).changed_file_count();
-                let mut has_loaded_changes = false;
                 let project = new_session.project.clone();
                 move |this, thread, cx| {
                     start_prompt::remember_commands(&thread, &project, cx);
-                    let id = this.session_of(&thread);
-                    if let Some(id) = id {
+                    if let Some(id) = this.session_of(&thread) {
                         this.sync_changed_session(id, cx);
-                    }
-                    let previous = changed_files;
-                    changed_files = thread.read(cx).changed_file_count();
-                    if changed_files != previous
-                        && id.is_some_and(|id| this.active_session == Some(id))
-                    {
-                        cx.notify();
-                    }
-                    let status = &thread.read(cx).status;
-                    has_loaded_changes |= changed_files > previous;
-                    if matches!(status, ThreadStatus::Working { .. }) {
-                        // The end of the turn asks for all of its changes.
-                        has_loaded_changes = false;
-                    }
-                    if !status.is_running()
-                        && std::mem::take(&mut has_loaded_changes)
-                        && let Some(id) = id
-                    {
-                        this.read_checkout(id, CHECKOUT_MAX_AGE, cx);
                     }
                 }
             }),
@@ -5376,7 +5333,6 @@ impl AgentsWindow {
                 }
             }),
         ];
-        let checkout_watch = self.watch_checkout(id, new_session.directory.clone(), cx);
         let project: Arc<Path> = new_session.project.into();
         let worktree = new_session
             .is_linked_worktree
@@ -5399,18 +5355,16 @@ impl AgentsWindow {
                 model: None,
                 opened_session: None,
                 checkout_read: None,
-                checkout_read_is_queued: false,
                 #[cfg(test)]
                 checkout_reads: 0,
                 working: None,
-                _working_checkout_watch: Task::ready(()),
-                _checkout_watch: checkout_watch,
-                changed_repositories: HashSet::default(),
+                followed: FollowedFolders::default(),
                 git_work: Task::ready(()),
                 followed_turn: None,
                 _subscriptions: subscriptions,
             },
         );
+        self.follow_folders(id, cx);
         self.follow_turn(id, cx);
         self.watch_usage_of_live_sessions(cx);
         self.schedule_hibernation(cx);
@@ -5430,13 +5384,18 @@ impl AgentsWindow {
             }
             Some(_) | None => Duration::ZERO,
         };
+        let refresh = if min_age.is_zero() {
+            Refresh::Everything
+        } else {
+            Refresh::Files
+        };
         let task = if wait.is_zero() {
-            self.queue_checkout_read(id, cx);
+            self.refresh_checkout(id, refresh, cx);
             Task::ready(())
         } else {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
-                this.update(cx, |this, cx| this.queue_checkout_read(id, cx))
+                this.update(cx, |this, cx| this.refresh_checkout(id, refresh, cx))
                     .ok();
             })
         };
@@ -5448,173 +5407,13 @@ impl AgentsWindow {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    fn queue_checkout_read(&mut self, id: ThreadId, cx: &mut Context<Self>) {
-        let Some(session) = self.session_mut(id) else {
-            return;
-        };
-        if std::mem::replace(&mut session.checkout_read_is_queued, true) {
-            return;
-        }
+    fn refresh_checkout(&mut self, id: ThreadId, refresh: Refresh, cx: &mut Context<Self>) {
         #[cfg(test)]
-        {
+        if let Some(session) = self.session_mut(id) {
             session.checkout_reads += 1;
         }
-        let directory = session.directory.clone();
-        let thread = session.thread.downgrade();
-        let fs = self.app_state.fs.clone();
-        let git_binary = self.services.git_binary.clone();
-        self.queue_git_work(id, cx, async move |this, cx| {
-            let mut seen_repositories = this
-                .update(cx, |this, _| {
-                    this.session_mut(id)
-                        .map(|session| {
-                            session.checkout_read_is_queued = false;
-                            session.changed_repositories.clone()
-                        })
-                        .unwrap_or_default()
-                })
-                .unwrap_or_default();
-            let Ok(files) = thread.read_with(cx, |thread, _| thread.uncommitted_files()) else {
-                return;
-            };
-            let Ok(hidden) = thread.read_with(cx, |thread, _| thread.hidden_files()) else {
-                return;
-            };
-            let Ok(taken_back) = thread.read_with(cx, |thread, _| thread.taken_back()) else {
-                return;
-            };
-            let heads = taken_back
-                .iter()
-                .map(|file| (file.path.clone(), file.head.clone()))
-                .collect::<HashMap<_, _>>();
-            let paths = files
-                .iter()
-                .map(|file| file.path.clone())
-                .chain(hidden.iter().map(|file| file.path().to_path_buf()))
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>();
-            let (mut committed_texts, seen_repositories, branch) = cx
-                .background_spawn({
-                    let fs = fs.clone();
-                    let directory = directory.clone();
-                    let git_binary = git_binary.clone();
-                    async move {
-                        let git_binary = git_binary.as_deref();
-                        let committed = worktree::committed_files(
-                            fs.as_ref(),
-                            &directory,
-                            git_binary,
-                            &paths,
-                            &heads,
-                            &mut seen_repositories,
-                        )
-                        .await;
-                        let branch = checked_out_branch(fs.as_ref(), &directory, git_binary).await;
-                        (committed, seen_repositories, branch)
-                    }
-                })
-                .await;
-            this.update(cx, |this, _| {
-                if let Some(session) = this.session_mut(id) {
-                    session.changed_repositories = seen_repositories;
-                }
-            })
-            .ok();
-            let (uncommitted, committed, put_back) = cx
-                .background_spawn({
-                    let fs = fs.clone();
-                    async move {
-                        let mut uncommitted = Vec::new();
-                        for file in hidden {
-                            let Some(head) = committed_texts
-                                .get(file.path())
-                                .and_then(worktree::Committed::uncommitted_text)
-                            else {
-                                continue;
-                            };
-                            match worktree::text_on_disk(fs.as_ref(), file.path()).await {
-                                Ok(disk) => uncommitted
-                                    .extend(file.uncommitted_again(head, disk.as_deref())),
-                                Err(error) => log::debug!("{error:#}"),
-                            }
-                        }
-                        let committed = files
-                            .into_iter()
-                            .filter_map(|file| match committed_texts.remove(&file.path)? {
-                                worktree::Committed::Whole(text) => {
-                                    Some(file.as_committed(text.as_deref()))
-                                }
-                                worktree::Committed::Text(text) => file.committed_in(&text),
-                                worktree::Committed::Unlike(_) => None,
-                            })
-                            .collect::<Vec<_>>();
-                        let mut put_back = HashSet::new();
-                        for file in taken_back {
-                            match worktree::text_on_disk(fs.as_ref(), &file.path).await {
-                                Ok(disk) if disk == file.before => {
-                                    put_back.insert(file.path);
-                                }
-                                Ok(_) => {}
-                                Err(error) => log::debug!("{error:#}"),
-                            }
-                        }
-                        (uncommitted, committed, put_back)
-                    }
-                })
-                .await;
-            if !put_back.is_empty() {
-                thread
-                    .update(cx, |thread, cx| thread.note_put_back(&put_back, cx))
-                    .ok();
-            }
-            if !uncommitted.is_empty() {
-                thread
-                    .update(cx, |thread, cx| thread.note_uncommitted(uncommitted, cx))
-                    .ok();
-            }
-            if !committed.is_empty() {
-                thread
-                    .update(cx, |thread, cx| thread.note_committed(committed, cx))
-                    .ok();
-            }
-            match branch {
-                Ok(Some(branch)) => {
-                    this.update(cx, |this, cx| this.set_branch(id, branch, cx))
-                        .ok();
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    log::debug!("reading the checkout of {}: {error:#}", directory.display())
-                }
-            }
-            Self::find_working_folder(&this, id, cx).await;
-            let Ok(Some(check)) = thread.read_with(cx, |thread, _| thread.command_check()) else {
-                return;
-            };
-            let found = cx
-                .background_spawn({
-                    let directory = directory.clone();
-                    async move {
-                        check
-                            .run(fs.as_ref(), &directory, git_binary.as_deref())
-                            .await
-                    }
-                })
-                .await;
-            match found {
-                Ok(found) => {
-                    thread
-                        .update(cx, |thread, cx| thread.note_command_changes(found, cx))
-                        .ok();
-                }
-                Err(error) => log::warn!(
-                    "looking for what commands changed in {}: {error:#}",
-                    directory.display()
-                ),
-            }
-        });
+        self.refresh_folders(id, refresh, cx);
+        self.locate_working_folder(id, cx);
     }
 
     /// Runs `work` after the Git calls that the session already waits for, never beside them.
@@ -5634,115 +5433,41 @@ impl AgentsWindow {
         });
     }
 
-    /// Reads the checkout when a turn has ended, and remembers how it is when one starts.
+    /// Reads the checkout when a turn has ended.
     fn follow_turn(&mut self, id: ThreadId, cx: &mut Context<Self>) {
         let Some(session) = self.session_mut(id) else {
             return;
         };
         let turn = session.thread.read(cx).turn_started();
         let previous = std::mem::replace(&mut session.followed_turn, turn);
-        if previous == turn {
-            return;
-        }
-        // A new turn takes the place of a start that subagents in the background still need.
-        if previous.is_some() || session.thread.read(cx).keeps_turn_start() {
+        if previous.is_some() && previous != turn {
             self.read_checkout(id, Duration::ZERO, cx);
         }
-        let Some(session) = self.session(id) else {
-            return;
-        };
-        let Some(turn) = session.thread.read(cx).turn_to_compare() else {
-            return;
-        };
-        let directory = session.directory.clone();
-        let thread = session.thread.downgrade();
-        let fs = self.app_state.fs.clone();
-        let git_binary = self.services.git_binary.clone();
-        self.queue_git_work(id, cx, async move |_, cx| {
-            let start = cx
-                .background_spawn({
-                    let directory = directory.clone();
-                    async move {
-                        turn.read_checkouts(fs.as_ref(), &directory, git_binary.as_deref())
-                            .await
-                    }
-                })
-                .await;
-            match start {
-                Ok(start) => {
-                    thread
-                        .update(cx, |thread, _| thread.remember_turn_start(start))
-                        .ok();
-                }
-                Err(error) => log::warn!(
-                    "looking for changes in {} before a turn: {error:#}",
-                    directory.display()
-                ),
-            }
-        });
     }
 
-    /// Remembers how the folder of a subagent is before it changes something there.
-    fn read_subagent_checkouts(&mut self, id: ThreadId, cx: &mut Context<Self>) {
-        let Some(session) = self.session(id) else {
-            return;
-        };
-        let folders = session
-            .thread
-            .clone()
-            .update(cx, |thread, _| thread.take_subagent_folders());
-        if folders.is_empty() {
-            return;
-        }
-        let thread = session.thread.downgrade();
-        let fs = self.app_state.fs.clone();
-        let git_binary = self.services.git_binary.clone();
-        self.queue_git_work(id, cx, async move |_, cx| {
-            for folder in folders {
-                let checkout = cx
-                    .background_spawn({
-                        let fs = fs.clone();
-                        let git_binary = git_binary.clone();
-                        let folder = folder.clone();
-                        async move {
-                            Checkout::read_all(fs.as_ref(), &folder, git_binary.as_deref()).await
-                        }
-                    })
-                    .await;
-                match checkout {
-                    Ok(checkouts) => {
-                        thread
-                            .update(cx, |thread, _| {
-                                thread.remember_subagent_checkouts(checkouts)
-                            })
-                            .ok();
-                    }
-                    Err(error) => log::warn!(
-                        "looking for changes in {} before a subagent's work: {error:#}",
-                        folder.display()
-                    ),
-                }
-            }
-        });
-    }
-
-    fn set_branch(&mut self, id: ThreadId, branch: Option<SharedString>, cx: &mut Context<Self>) {
+    fn set_checkout(
+        &mut self,
+        id: ThreadId,
+        branch: Option<SharedString>,
+        is_linked_worktree: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(session) = self.session_mut(id) else {
             return;
         };
-        if session.branch == branch {
+        if session.branch == branch && session.worktree.is_some() == is_linked_worktree {
             return;
         }
         session.branch = branch.clone();
-        if session.worktree.is_some() {
-            session.worktree = Some(session_worktree(&session.directory, branch.as_ref()));
-        }
-        let composer_area = session.view.read(cx).composer_area.clone();
-        composer_area.update(cx, |composer_area, cx| {
-            composer_area.set_branch(branch.clone(), cx)
+        session.worktree =
+            is_linked_worktree.then(|| session_worktree(&session.directory, branch.as_ref()));
+        let view = session.view.clone();
+        view.update(cx, |view, cx| {
+            view.set_checkout(branch.clone(), is_linked_worktree, cx);
         });
-        self.store
-            .update(cx, |store, cx| store.set_branch(id, branch, cx));
+        self.store.update(cx, |store, cx| {
+            store.set_checkout(id, branch, is_linked_worktree, cx);
+        });
         self.sync_changed_session(id, cx);
         cx.notify();
     }
@@ -5750,8 +5475,11 @@ impl AgentsWindow {
     /// Names where the agent works now. Unlike [`Self::read_checkout`] it asks Git for no status,
     /// so that it can follow every move during a turn.
     fn locate_working_folder(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        self.note_folder_search(id);
         self.queue_git_work(id, cx, async move |this, cx| {
             Self::find_working_folder(&this, id, cx).await;
+            this.update(cx, |this, cx| this.finish_folder_search(id, cx))
+                .ok();
         });
     }
 
@@ -5839,23 +5567,14 @@ impl AgentsWindow {
         if session.working == working {
             return;
         }
-        let folder = working.as_ref().map(|working| working.folder.clone());
-        let is_other_folder =
-            session.working.as_ref().map(|working| &working.folder) != folder.as_ref();
         let composer_area = session.view.read(cx).composer_area.clone();
         composer_area.update(cx, |composer_area, cx| {
             composer_area.set_working_folder(working.clone(), cx)
         });
-        let checkout_watch = is_other_folder.then(|| match folder {
-            Some(folder) => self.watch_checkout(id, folder, cx),
-            None => Task::ready(()),
-        });
         if let Some(session) = self.session_mut(id) {
             session.working = working;
-            if let Some(checkout_watch) = checkout_watch {
-                session._working_checkout_watch = checkout_watch;
-            }
         }
+        self.follow_folders(id, cx);
         self.sync_changed_session(id, cx);
         cx.notify();
     }
@@ -6784,8 +6503,6 @@ pub mod bench_support;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-mod command_changes_tests;
 #[cfg(test)]
 mod flicker_tests;
 #[cfg(test)]

@@ -1317,7 +1317,7 @@ async fn a_scrolled_project_keeps_its_header_in_view(cx: &mut TestAppContext) {
 }
 
 /// How often the sidebar, the content, the transcript, the composer and the title row were drawn.
-fn render_counts(window: &TestWindow) -> [usize; 5] {
+pub(super) fn render_counts(window: &TestWindow) -> [usize; 5] {
     window.view.read_with(&window.cx, |this, cx| {
         let session = this.active_session().expect("a session is shown");
         let view = session.view.read(cx);
@@ -1390,44 +1390,17 @@ async fn a_session_out_of_sight_draws_only_its_row(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_session_out_of_sight_editing_files_draws_only_its_row(cx: &mut TestAppContext) {
-    let mut window = TestWindow::new(cx);
-    keep_caret_still(&mut window);
-    window.cx.update(|_, cx| cx.set_reduce_motion(true));
-    window.add("/code/app", "works");
-    window.add("/code/app", "is shown");
-    window.finish_turn(1);
-    let_time_pass(&mut window, 5);
-    let agent = window.launcher.agents.lock()[0].clone();
-    let shown = |window: &TestWindow| {
-        // What is around the conversation is laid out again with the sidebar, which has news.
-        let [_, _, timeline, composer, title] = render_counts(window);
-        (timeline, composer, title)
-    };
-    let before = shown(&window);
-    for index in 0..20 {
-        agent.update(
-            "s",
-            json!({"sessionUpdate": "tool_call",
-                "toolCallId": format!("edit-{index}"), "title": "Edit", "kind": "edit",
-                "status": "completed",
-                "content": [{"type": "diff", "path": "/code/app/a.rs",
-                    "oldText": "a\n", "newText": format!("b{index}\n")}]}),
-        );
-        window.cx.run_until_parked();
-    }
-    assert_eq!(
-        shown(&window),
-        before,
-        "an out-of-sight session's edits do not redraw the shown window"
-    );
-}
-
-#[gpui::test]
 async fn the_title_row_is_drawn_again_only_when_it_changes(cx: &mut TestAppContext) {
     let mut window = TestWindow::new(cx);
     keep_caret_still(&mut window);
     window.cx.update(|_, cx| cx.set_reduce_motion(true));
+    let fs = window.app_state.fs.as_fake();
+    fs.insert_tree("/code/app", json!({".git": {}, "a.rs": "a\n"}))
+        .await;
+    fs.set_head_and_index_for_repo(
+        &PathBuf::from("/code/app/.git"),
+        &[("a.rs", "a\n".to_string())],
+    );
     window.add("/code/app", "is shown");
     let agent = window.launcher.agents.lock()[0].clone();
     let write = |text: &str| {
@@ -1454,13 +1427,12 @@ async fn the_title_row_is_drawn_again_only_when_it_changes(cx: &mut TestAppConte
     assert_eq!(title_after, title);
 
     let review = window.expect_bounds("toggle-review");
-    agent.update(
-        "s",
-        json!({"sessionUpdate": "tool_call", "toolCallId": "edit", "title": "Edit",
-            "kind": "edit", "status": "completed",
-            "content": [{"type": "diff", "path": "/code/app/a.rs",
-                "oldText": "a", "newText": "b"}]}),
-    );
+    fs.insert_file("/code/app/a.rs", b"b\n".to_vec()).await;
+    window
+        .cx
+        .executor()
+        .advance_clock(crate::folder_changes::WATCH_PAUSE);
+    window.cx.run_until_parked();
     window.cx.run_until_parked();
     let [_, _, _, _, title_changed] = render_counts(&window);
     assert!(title_changed > title);

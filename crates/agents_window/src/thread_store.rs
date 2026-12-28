@@ -807,13 +807,17 @@ impl ThreadStore {
         });
     }
 
-    pub(crate) fn set_branch(
+    pub(crate) fn set_checkout(
         &mut self,
         id: ThreadId,
         branch: Option<SharedString>,
+        is_linked_worktree: bool,
         cx: &mut Context<Self>,
     ) {
-        self.edit(id, cx, |thread| thread.branch = branch);
+        self.edit(id, cx, |thread| {
+            thread.branch = branch;
+            thread.is_linked_worktree = is_linked_worktree;
+        });
     }
 
     pub(crate) fn set_title(&mut self, id: ThreadId, title: SharedString, cx: &mut Context<Self>) {

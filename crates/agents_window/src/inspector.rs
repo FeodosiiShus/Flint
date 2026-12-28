@@ -211,8 +211,7 @@ struct ChangedFile {
     place: Option<SourcePlace>,
     added: usize,
     removed: usize,
-    /// How often the agent has written the file; the tool that will write it is announced before.
-    writes: usize,
+    version: usize,
     state: DiffState,
 }
 

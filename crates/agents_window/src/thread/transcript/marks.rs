@@ -255,7 +255,7 @@ impl AgentThread {
         } else {
             let replayed = self.entries.take();
             self.entries.extend(tail.iter().cloned().chain(replayed));
-            self.changed_files_are_stale = true;
+            self.tool_diffs_may_wait = true;
         }
         self.entries.tell_again();
     }

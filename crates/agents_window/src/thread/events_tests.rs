@@ -115,6 +115,13 @@ pub(super) fn update(launcher: &FakeLauncher, update: Value, cx: &mut TestAppCon
     cx.run_until_parked();
 }
 
+fn tool_diff(thread: &AgentThread, tool: &str) -> ComputedDiff {
+    thread
+        .tool(tool)
+        .and_then(|tool| tool.diffs.first().cloned())
+        .expect("the tool's diff")
+}
+
 fn answer(
     thread: &Entity<AgentThread>,
     cx: &mut TestAppContext,
@@ -1069,7 +1076,7 @@ async fn a_tool_is_read_once_for_each_update(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn an_edit_leaves_the_diffs_of_other_files_alone(cx: &mut TestAppContext) {
+async fn an_edit_leaves_the_diffs_of_other_steps_alone(cx: &mut TestAppContext) {
     let excerpt = |id: &str, old_text: &str, new_text: &str| {
         json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "Edit", "kind": "edit",
             "status": "completed", "content": [{"type": "diff", "path": "/code/app/main.rs",
@@ -1080,24 +1087,29 @@ async fn an_edit_leaves_the_diffs_of_other_files_alone(cx: &mut TestAppContext) 
     send(&thread, "hello", cx);
     update(&launcher, excerpt("1", "one\n", "1\n"), cx);
     update(&launcher, excerpt("2", "two\n", "2\nnew\n"), cx);
-    let main = thread.read_with(cx, |thread, _| thread.changed_diffs()[0].clone());
-    assert_eq!((main.added, main.removed), (3, 2));
+    let first = thread.read_with(cx, |thread, _| tool_diff(thread, "1"));
+    let second = thread.read_with(cx, |thread, _| tool_diff(thread, "2"));
+    assert_eq!((first.added, first.removed), (1, 1));
+    assert_eq!((second.added, second.removed), (2, 1));
 
     update(&launcher, edit("other", "completed", "b\n"), cx);
     thread.read_with(cx, |thread, _| {
-        let [kept, other] = thread.changed_diffs() else {
-            panic!("two files changed: {:?}", thread.changed_diffs());
-        };
-        assert!(Arc::ptr_eq(&kept.file, &main.file));
-        assert!(Arc::ptr_eq(&kept.lines, &main.lines));
+        let kept = tool_diff(thread, "1");
+        let kept_second = tool_diff(thread, "2");
+        let other = tool_diff(thread, "other");
+        assert!(Arc::ptr_eq(&kept.file, &first.file));
+        assert!(Arc::ptr_eq(&kept.lines, &first.lines));
+        assert!(Arc::ptr_eq(&kept_second.lines, &second.lines));
         assert_eq!((other.added, other.removed), (1, 1));
     });
 
     update(&launcher, excerpt("3", "1\n", "first\n1\n"), cx);
     thread.read_with(cx, |thread, _| {
-        let main = &thread.changed_diffs()[0];
-        assert_eq!((main.added, main.removed), (4, 2));
-        assert_eq!(main.state, DiffState::Ready);
+        let kept = tool_diff(thread, "1");
+        let third = tool_diff(thread, "3");
+        assert!(Arc::ptr_eq(&kept.lines, &first.lines));
+        assert_eq!((third.added, third.removed), (1, 0));
+        assert_eq!(third.state, DiffState::Ready);
     });
 }
 
@@ -1126,7 +1138,7 @@ async fn a_long_session_is_replayed_in_batches(cx: &mut TestAppContext) {
     let launcher = agent_with_long_session();
     let thread = start(&launcher, cx);
     let listener = Listener::new(&thread, cx);
-    let refreshes = thread.read_with(cx, |thread, _| thread.changed_file_refreshes);
+    let diff_jobs = thread.read_with(cx, |thread, _| thread.next_diff_job);
     thread.update(cx, |thread, cx| {
         thread.resume_session(past_session("earlier"), cx)
     });
@@ -1136,16 +1148,25 @@ async fn a_long_session_is_replayed_in_batches(cx: &mut TestAppContext) {
     thread.read_with(cx, |thread, _| {
         assert_eq!(thread.entries.len(), REPLAYED);
         assert_eq!(thread.status, ThreadStatus::Idle);
-        assert_eq!(thread.changed_diffs().len(), REPLAYED);
+        let tools = thread
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                ThreadEntry::Tool(tool) => Some(tool),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(tools.len(), REPLAYED);
+        assert!(tools.iter().all(|tool| tool.diffs.len() == 1));
+        let diffs = tools.iter().map(|tool| &tool.diffs[0]).collect::<Vec<_>>();
         assert!(
-            thread
-                .changed_diffs()
+            diffs
                 .iter()
                 .all(|diff| (diff.added, diff.removed) == (2, 1)),
             "every diff is worked out in the end"
         );
-        let refreshes = thread.changed_file_refreshes - refreshes;
-        assert!(refreshes <= batches + 10, "{refreshes} refreshes");
+        let jobs = thread.next_diff_job - diff_jobs;
+        assert!(jobs <= batches + 10, "{jobs} diff jobs");
     });
     let lengths = listener.lengths.borrow();
     assert!(
@@ -1177,12 +1198,13 @@ async fn a_long_session_is_replayed_in_batches(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn output_that_changes_no_file_does_not_compare_changed_files(cx: &mut TestAppContext) {
+async fn output_that_changes_no_file_does_not_diff_again(cx: &mut TestAppContext) {
     let launcher = agent(|_, _| false);
     let thread = start(&launcher, cx);
     send(&thread, "edit", cx);
     update(&launcher, edit("a", "completed", "b\n"), cx);
-    let refreshes = thread.read_with(cx, |thread, _| thread.changed_file_refreshes);
+    let diff_jobs = thread.read_with(cx, |thread, _| thread.next_diff_job);
+    let lines = thread.read_with(cx, |thread, _| tool_diff(thread, "a").lines);
     for index in 0..20 {
         launcher.agent().update(
             "session-1",
@@ -1195,9 +1217,10 @@ async fn output_that_changes_no_file_does_not_compare_changed_files(cx: &mut Tes
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
         assert_eq!(
-            thread.changed_file_refreshes, refreshes,
-            "an update that streams output does not compare changed files"
+            thread.next_diff_job, diff_jobs,
+            "an update that streams output does not diff again"
         );
+        assert!(Arc::ptr_eq(&tool_diff(thread, "a").lines, &lines));
         assert!(
             thread
                 .tool("a")
@@ -1225,7 +1248,7 @@ async fn a_long_answer_costs_little(cx: &mut TestAppContext) {
         .detach();
     });
     let listener = Listener::new(&thread, cx);
-    let refreshes = thread.read_with(cx, |thread, _| thread.changed_file_refreshes);
+    let diff_jobs = thread.read_with(cx, |thread, _| thread.next_diff_job);
     for _ in 0..CHUNKS {
         launcher.agent().update("session-1", chunk("word "));
     }
@@ -1246,8 +1269,8 @@ async fn a_long_answer_costs_little(cx: &mut TestAppContext) {
     assert_eq!(listener.notifications.get(), 0);
     let steps = markdown_changes.get();
     assert!(steps <= 60, "{steps} changes of the markdown");
-    let refreshed = thread.read_with(cx, |thread, _| thread.changed_file_refreshes);
-    assert_eq!(refreshed, refreshes, "no file changed");
+    let jobs = thread.read_with(cx, |thread, _| thread.next_diff_job);
+    assert_eq!(jobs, diff_jobs, "no diff was worked on again");
 }
 
 fn wait(seconds: u64, cx: &mut TestAppContext) {

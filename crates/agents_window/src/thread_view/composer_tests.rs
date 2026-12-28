@@ -4,7 +4,7 @@
 )]
 mod narrow;
 use super::{
-    format::{format_rate, subagent_stats, total_counts},
+    format::{format_rate, subagent_stats},
     kiro_tools::{KiroToolKind, KiroToolView, kiro_fallback_label, kiro_tool_view},
     model_picker::ModelPickerDelegate,
     session_controls::history_entry_label,
@@ -693,7 +693,7 @@ async fn a_long_session_draws_only_the_rows_on_screen(cx: &mut TestAppContext) {
             Arc::ptr_eq(&diff.lines, &diff_lines),
             "drawing the open diff again and again never diffs the file"
         );
-        assert_eq!(total_counts(thread.changed_diffs()), (1, 1));
+        assert_eq!((diff.added, diff.removed), (1, 1));
     });
 
     // Sending a message goes back to the end and follows it again.

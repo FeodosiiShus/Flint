@@ -1,20 +1,120 @@
 //! What a session shows when its agent works in another worktree or folder than it started in.
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
-use fs::{Fs as _, RemoveOptions};
-use gpui::TestAppContext;
+use fs::{FakeFs, Fs as _, RemoveOptions};
+use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
 use crate::{
-    CloseSession,
-    command_changes_tests::Checkout,
+    AgentsWindow, CloseSession,
+    acp::tests::{FakeAgentHandle, FakeLauncher},
     harness::Harness,
+    sidebar::tests::silent_agent,
+    tests::window::{add_session, init, open},
     thread::working_folder::{WorkEvidence, WorkingFolder, locate},
     thread_store::ThreadId,
 };
 
 const WORKTREE: &str = "/code/trees/fix-login";
+const FOLDER: &str = "/code/app";
+
+type Change = (&'static str, Option<&'static str>, &'static str);
+
+pub(crate) struct Checkout {
+    pub(crate) fs: Arc<FakeFs>,
+    launcher: Arc<FakeLauncher>,
+    pub(crate) view: Entity<AgentsWindow>,
+    pub(crate) cx: VisualTestContext,
+}
+
+impl Checkout {
+    pub(crate) async fn new(committed: &[(&str, &str)], cx: &mut TestAppContext) -> Self {
+        let app_state = init(cx);
+        let fs = app_state.fs.as_fake();
+        fs.insert_tree(FOLDER, json!({".git": {}})).await;
+        let launcher = silent_agent();
+        let (view, cx) = open(app_state, Vec::new(), launcher.clone(), cx);
+        let this = Self {
+            fs,
+            launcher,
+            view,
+            cx,
+        };
+        this.commit(committed, "first");
+        for (path, text) in committed {
+            this.write(path, text).await;
+        }
+        this
+    }
+
+    fn commit(&self, files: &[(&str, &str)], sha: &str) {
+        let dot_git = Path::new(FOLDER).join(".git");
+        let files = files
+            .iter()
+            .map(|(path, text)| (*path, text.to_string()))
+            .collect::<Vec<_>>();
+        self.fs.set_head_and_index_for_repo(&dot_git, &files);
+        self.fs.set_head_for_repo(&dot_git, &files, sha);
+    }
+
+    async fn write(&self, path: &str, text: &str) {
+        let path = Path::new(FOLDER).join(path);
+        self.fs.insert_file(path, text.as_bytes().to_vec()).await;
+    }
+
+    pub(crate) fn start(&mut self, harness: Harness) -> ThreadId {
+        add_session(&self.view, harness, "go on", &mut self.cx)
+    }
+
+    pub(crate) fn agent(&self) -> FakeAgentHandle {
+        self.launcher.agent()
+    }
+
+    pub(crate) fn edit(&mut self, call: &str, path: &str, old_text: &str, new_text: &str) {
+        self.agent().update(
+            "s",
+            json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Edit",
+                "kind": "edit", "status": "completed",
+                "content": [{"type": "diff", "path": Path::new(FOLDER).join(path),
+                    "oldText": old_text, "newText": new_text}]}),
+        );
+        self.cx.run_until_parked();
+    }
+
+    pub(crate) fn settle(&mut self) {
+        self.cx.run_until_parked();
+        self.cx.executor().advance_clock(Duration::from_secs(4));
+        self.cx.run_until_parked();
+        self.cx.run_until_parked();
+    }
+
+    #[track_caller]
+    pub(crate) fn assert_changes(&mut self, id: ThreadId, expected: &[Change]) {
+        self.settle();
+        let mut shown = self.view.read_with(&self.cx, |this, cx| {
+            let session = this.session(id).expect("the session is there");
+            session.thread.read(cx).changed_diffs().to_vec()
+        });
+        shown.sort_by(|one, other| one.path().cmp(other.path()));
+        let shown = shown
+            .iter()
+            .map(|file| {
+                let path = file.path().strip_prefix(FOLDER).unwrap_or(file.path());
+                (
+                    path.to_str().expect("the path is text"),
+                    file.file.old_text.as_deref(),
+                    file.file.new_text.as_str(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(shown, expected);
+    }
+}
 
 /// A session folder on `main` with a linked worktree on `topic` beside it.
 async fn repository(cx: &mut TestAppContext) -> Checkout {
@@ -290,7 +390,7 @@ async fn a_command_after_an_edit_in_the_session_folder_is_followed(cx: &mut Test
 }
 
 #[gpui::test]
-async fn an_edit_during_a_turn_asks_git_for_no_status(cx: &mut TestAppContext) {
+async fn edits_in_quick_succession_read_the_checkout_at_most_twice(cx: &mut TestAppContext) {
     let mut checkout = repository(cx).await;
     let id = checkout.start(Harness::KiroCli);
     checkout.settle();
@@ -303,11 +403,15 @@ async fn an_edit_during_a_turn_asks_git_for_no_status(cx: &mut TestAppContext) {
     };
     let before = reads(&checkout);
 
-    checkout.edit("there", "/code/trees/fix-login/a.rs", "one\n", "two\n");
+    for call in 0..10 {
+        let call = format!("there-{call}");
+        checkout.edit(&call, "/code/trees/fix-login/a.rs", "one\n", "two\n");
+    }
     checkout.settle();
 
     assert_shown(&checkout, id, "fix-login", "topic", true);
-    assert_eq!(reads(&checkout), before);
+    let reads = reads(&checkout) - before;
+    assert!((1..=2).contains(&reads), "Git was asked {reads} times");
 }
 
 #[gpui::test]

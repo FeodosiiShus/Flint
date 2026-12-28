@@ -5,10 +5,8 @@
 use diff_place::placed_diffs;
 use std::{
     any::{Any, TypeId},
-    borrow::Cow,
     cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},
-    hash::{DefaultHasher, Hash as _, Hasher as _},
     ops::{Deref, Range},
     path::{Path, PathBuf},
     rc::Rc,
@@ -29,7 +27,6 @@ use futures::future::LocalBoxFuture;
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Image, SharedString, Task};
 use language::LanguageRegistry;
 use markdown::Markdown;
-use memchr::memmem;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use util::ResultExt as _;
@@ -44,12 +41,13 @@ use crate::{
 mod activity;
 mod agent_file;
 mod agent_image;
+mod changed_files;
 pub mod child_sessions;
 pub mod claude;
-pub(crate) mod command_changes;
 pub(crate) mod command_summary;
 pub(crate) mod diff_place;
 pub mod elicitation;
+pub(crate) mod git_diff;
 pub mod keywords;
 pub mod kiro;
 pub mod mentions;
@@ -66,6 +64,7 @@ mod text_search;
 mod transcript;
 pub(crate) mod transcript_tail;
 pub(crate) mod working_folder;
+pub(crate) use changed_files::{ChangesState, FolderChangeSet};
 pub use notice::NoticeKind;
 
 use activity::{
@@ -84,9 +83,7 @@ use printed_text::PrintedText;
 pub(crate) use printed_text::printed;
 use sessions::{AgentFeatures, PastSession};
 use streaming_text::StreamingText;
-use text_search::{
-    as_claude_shows, common_end, common_start, finder_of, only_place, only_place_of, shared_lines,
-};
+use text_search::{as_claude_shows, only_place};
 use transcript::{MIN_ESTIMATED_TOKENS, MIN_GENERATING, Transcript};
 use transcript_tail::TranscriptTail;
 
@@ -150,8 +147,8 @@ pub enum ThreadEntry {
 }
 
 impl ThreadEntry {
-    pub(crate) fn may_have_run_a_command(&self) -> bool {
-        matches!(self, ThreadEntry::Tool(tool) if tool.may_have_run_a_command())
+    pub(crate) fn may_have_changed_files(&self) -> bool {
+        matches!(self, ThreadEntry::Tool(tool) if tool.may_have_changed_files())
     }
 
     pub(crate) fn holds_subagents(&self) -> bool {
@@ -494,12 +491,18 @@ impl ToolEntry {
         }
     }
 
-    fn may_have_run_a_command(&self) -> bool {
-        matches!(self.kind, ToolKind::Execute | ToolKind::Other)
-            && matches!(
-                self.status,
-                ToolCallStatus::Completed | ToolCallStatus::Failed
-            )
+    fn may_have_changed_files(&self) -> bool {
+        matches!(
+            self.kind,
+            ToolKind::Execute
+                | ToolKind::Edit
+                | ToolKind::Delete
+                | ToolKind::Move
+                | ToolKind::Other
+        ) && matches!(
+            self.status,
+            ToolCallStatus::Completed | ToolCallStatus::Failed
+        )
     }
 
     pub fn subagents(&self) -> Vec<Subagent> {
@@ -813,24 +816,6 @@ impl FileDiff {
         self.old_text.as_ref().map_or(0, String::len) + self.new_text.len()
     }
 
-    /// Whether the text is the one it was. An empty one may be of a file that was moved here.
-    fn is_as_before(&self) -> bool {
-        !self.new_text.is_empty() && self.old_text.as_ref() == Some(&self.new_text)
-    }
-
-    fn as_claude_shows(&self) -> Option<Self> {
-        let old_text = self.old_text.as_deref().map(as_claude_shows);
-        let new_text = as_claude_shows(&self.new_text);
-        if !matches!(old_text, Some(Cow::Owned(_))) && matches!(new_text, Cow::Borrowed(_)) {
-            return None;
-        }
-        Some(Self {
-            path: self.path.clone(),
-            old_text: old_text.map(Cow::into_owned),
-            new_text: new_text.into_owned(),
-        })
-    }
-
     /// The unified diff, one entry per line, with a header before each hunk.
     pub fn lines(&self) -> Vec<DiffLine> {
         self.lines_after(Some(0))
@@ -848,28 +833,7 @@ impl FileDiff {
             .map_or((old_text, new_text), |(old_text, new_text)| {
                 (old_text.as_str(), new_text.as_str())
             });
-        let patch = diffy::create_patch(old_text, new_text);
-        let mut lines = Vec::new();
-        for hunk in patch.hunks() {
-            lines.push(DiffLine::Hunk(match lines_before {
-                Some(lines_before) => format!(
-                    "@@ -{},{} +{},{} @@",
-                    hunk.old_range().start() + lines_before,
-                    hunk.old_range().len(),
-                    hunk.new_range().start() + lines_before,
-                    hunk.new_range().len()
-                ),
-                None => UNPLACED_HUNK.to_string(),
-            }));
-            for line in hunk.lines() {
-                lines.push(match line {
-                    diffy::Line::Insert(text) => DiffLine::Added(trim_newline(text)),
-                    diffy::Line::Delete(text) => DiffLine::Removed(trim_newline(text)),
-                    diffy::Line::Context(text) => DiffLine::Context(trim_newline(text)),
-                });
-            }
-        }
-        lines
+        git_diff::unified_lines(old_text, new_text, lines_before)
     }
 
     #[cfg(test)]
@@ -989,75 +953,6 @@ impl ComputedDiff {
             self.removed = previous.removed;
         }
         self
-    }
-
-    /// A file that moved to the diff's path. One whose text is the same has no lines to
-    /// compare, however large it is.
-    fn renamed(file: FileDiff, renamed_from: Option<PathBuf>) -> Self {
-        let mut diff = if file.old_text.as_ref() == Some(&file.new_text) {
-            Self {
-                file: Arc::new(file),
-                lines: Arc::from([]),
-                added: 0,
-                removed: 0,
-                state: DiffState::Ready,
-                place: None,
-                line: None,
-                renamed_from: None,
-            }
-        } else {
-            Self::deferred(file)
-        };
-        diff.renamed_from = renamed_from;
-        diff
-    }
-
-    fn joined(edits: &[&Self]) -> Self {
-        let texts = |text: fn(&FileDiff) -> &str| {
-            edits
-                .iter()
-                .map(|edit| text(&edit.file))
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        let is_new = edits
-            .first()
-            .is_none_or(|edit| edit.file.old_text.is_none());
-        let is_pending = edits.iter().any(|edit| edit.state == DiffState::Pending);
-        let mut hunks = edits
-            .iter()
-            .flat_map(|edit| {
-                edit.lines
-                    .chunk_by(|_, next| !matches!(next, DiffLine::Hunk(_)))
-            })
-            .collect::<Vec<_>>();
-        hunks.sort_by_key(|hunk| hunk_place(hunk));
-        Self {
-            file: Arc::new(FileDiff {
-                path: edits
-                    .first()
-                    .map(|edit| edit.file.path.clone())
-                    .unwrap_or_default(),
-                old_text: (!is_new)
-                    .then(|| texts(|file| file.old_text.as_deref().unwrap_or_default())),
-                new_text: texts(|file| &file.new_text),
-            }),
-            // The texts of several edits follow one another, so no hunk after the first fits.
-            place: match edits {
-                [edit] => edit.place,
-                _ => None,
-            },
-            lines: hunks.into_iter().flatten().cloned().collect(),
-            added: edits.iter().map(|edit| edit.added).sum(),
-            removed: edits.iter().map(|edit| edit.removed).sum(),
-            state: if is_pending {
-                DiffState::Pending
-            } else {
-                DiffState::Ready
-            },
-            line: None,
-            renamed_from: None,
-        }
     }
 
     pub fn path(&self) -> &Path {
@@ -1640,12 +1535,6 @@ pub(in crate::thread) struct TranscriptState {
     permissions: Vec<PendingPermission>,
     elicitations: Vec<elicitation::Elicitation>,
     children: ChildSessions,
-    changed_files: Vec<ComputedDiff>,
-    changed_file_sources: Vec<ChangedFileSource>,
-    renamed_sources: Vec<(PathBuf, ChangedFileSource)>,
-    recorded_changes: omp::change_log::RecordedChanges,
-    command_changes: command_changes::CommandChanges,
-    committed_edits: HashMap<PathBuf, CommittedFile>,
     context: Option<ContextUsage>,
     context_percent: Option<f64>,
     last_turn: Option<TurnStats>,
@@ -1656,180 +1545,6 @@ pub(in crate::thread) struct TranscriptState {
     reported_message: Option<(usize, Option<String>)>,
     turn_credits: Option<f64>,
     kiro: Option<kiro::KiroSessionSnapshot>,
-}
-
-pub(crate) struct UncommittedFile {
-    pub(crate) path: PathBuf,
-    edits: Vec<Arc<FileDiff>>,
-    /// The hashes of the texts omp has written, whose one edit goes from the first to the last.
-    written: Vec<u64>,
-    /// How many times omp had written the file when git took its last text back.
-    taken_back_after: Option<usize>,
-}
-
-/// What of a file's edits the last commit has.
-#[derive(Default)]
-struct CommittedFile {
-    edits: Vec<Arc<FileDiff>>,
-    /// See [`UncommittedFile::taken_back_after`].
-    taken_back_after: Option<usize>,
-}
-
-impl UncommittedFile {
-    /// The file as it is when nothing in it differs from the last commit, which has `text`. That
-    /// is another text than omp wrote after git took the change back.
-    pub(crate) fn as_committed(mut self, text: Option<&str>) -> Self {
-        if !self.written.is_empty()
-            && let Some(text) = text
-            && let Some(edit) = self.edits.first()
-            && edit.new_text != text
-        {
-            self.taken_back_after = Some(self.written.len());
-            self.edits = vec![Arc::new(FileDiff {
-                path: edit.path.clone(),
-                old_text: edit.old_text.clone(),
-                new_text: text.to_string(),
-            })];
-        }
-        self
-    }
-
-    /// The file with only those of its edits that are in `text`, the one of the last commit.
-    pub(crate) fn committed_in(mut self, text: &str) -> Option<Self> {
-        if !self.written.is_empty() {
-            let edit = self.edits.first()?;
-            let committed = FileDiff {
-                path: edit.path.clone(),
-                old_text: edit.old_text.clone(),
-                new_text: text.to_string(),
-            };
-            self.edits = vec![Arc::new(committed)];
-            return self.written.contains(&hash_of(text)).then_some(self);
-        }
-        let shown_text = as_claude_shows(text);
-        let mut excerpts = Vec::new();
-        // Kept with the excerpts, so that none of the pointers is used again.
-        let mut known: HashMap<*const FileDiff, (Arc<FileDiff>, bool)> = HashMap::default();
-        let mut committed = 0;
-        for (index, edit) in self.edits.iter().enumerate() {
-            add_excerpt(&mut excerpts, index, edit);
-            let is_committed = excerpts.iter().all(|excerpt| {
-                let (_, is_committed) =
-                    known.entry(Arc::as_ptr(&excerpt.file)).or_insert_with(|| {
-                        let is_committed = excerpt.is_written_in(text, &shown_text);
-                        (excerpt.file.clone(), is_committed)
-                    });
-                *is_committed
-            });
-            if is_committed {
-                committed = index + 1;
-            }
-        }
-        self.edits.truncate(committed);
-        (committed > 0).then_some(self)
-    }
-}
-
-/// A file some of whose edits are committed, which therefore are not listed.
-pub(crate) struct HiddenFile {
-    committed: UncommittedFile,
-    /// The edits made since, which are listed.
-    later: Vec<Arc<FileDiff>>,
-}
-
-impl HiddenFile {
-    pub(crate) fn path(&self) -> &Path {
-        &self.committed.path
-    }
-
-    /// For a file that is not as in the last commit: what of its hidden edits that commit still
-    /// has, if the disk has more of them, as after `git stash pop` or `git reset --soft`.
-    /// `head` is the commit's text and `disk` the file's, `None` where there is no file.
-    pub(crate) fn uncommitted_again(
-        self,
-        head: Option<&str>,
-        disk: Option<&str>,
-    ) -> Option<UncommittedFile> {
-        let Self {
-            mut committed,
-            later,
-        } = self;
-        if !committed.written.is_empty() {
-            let disk = disk.unwrap_or_default();
-            if head == Some(disk) || !committed.written.contains(&hash_of(disk)) {
-                return None;
-            }
-            let first = committed.edits.first()?;
-            committed.edits = head
-                .filter(|head| committed.written.contains(&hash_of(head)))
-                .map(|head| {
-                    Arc::new(FileDiff {
-                        path: first.path.clone(),
-                        old_text: first.old_text.clone(),
-                        new_text: head.to_string(),
-                    })
-                })
-                .into_iter()
-                .collect();
-            return Some(committed);
-        }
-        let mut edits = committed.edits.clone();
-        edits.extend(later);
-        let last_text = &edits.last()?.new_text;
-        // How many of the edits, from the first one on, are written in the text.
-        let written_in = |text: &str| {
-            if last_text == text {
-                return edits.len();
-            }
-            let file = UncommittedFile {
-                path: committed.path.clone(),
-                edits: edits.clone(),
-                written: Vec::new(),
-                taken_back_after: None,
-            };
-            file.committed_in(text).map_or(0, |file| file.edits.len())
-        };
-        let in_head = head.map_or(0, written_in);
-        if in_head >= committed.edits.len() {
-            return None;
-        }
-        let on_disk = match disk {
-            // Someone has made a new file where the agent's was deleted.
-            Some(disk) if head.is_none() && last_text.is_empty() && !disk.is_empty() => 0,
-            Some(disk) => written_in(disk),
-            None if last_text.is_empty() => edits.len(),
-            None => 0,
-        };
-        (on_disk > in_head).then(|| {
-            committed.edits.truncate(in_head);
-            committed
-        })
-    }
-}
-
-fn hash_of(text: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
-}
-
-/// The first and the latest diff of a changed file, which its own goes across.
-struct ChangedFileSource {
-    edits: Vec<Arc<FileDiff>>,
-    writes: usize,
-    waits_for_edits: bool,
-    /// What the edits come to if they are excerpts of the file; empty if they are whole files.
-    excerpts: Vec<SourceExcerpt>,
-}
-
-/// An excerpt as the agent sent it, or what became of it when later edits touched it.
-#[derive(Clone)]
-struct SourceExcerpt {
-    /// The index of the edit that sent it.
-    edit: usize,
-    combined: Option<ComputedDiff>,
-    /// `combined`'s or the edit's file as Claude Code shows it, once it was asked for.
-    shown: Option<Option<Arc<FileDiff>>>,
 }
 
 /// A message on its way into the running turn, which shows already.
@@ -1952,24 +1667,13 @@ pub struct AgentThread {
     accepts_embedded_context: bool,
     /// Whether a message sent during a turn can join it.
     pub supports_steering: bool,
-    changed_files: Vec<ComputedDiff>,
-    /// What each of the changed files was worked out from.
-    changed_file_sources: Vec<ChangedFileSource>,
-    /// The old paths of renamed files, which are not listed on their own.
-    renamed_sources: Vec<(PathBuf, ChangedFileSource)>,
+    folder_changes: FolderChangeSet,
     changes_revision: u64,
-    /// Whether a tool changed so that the changed files may be others now.
-    changed_files_are_stale: bool,
+    tool_diffs_may_wait: bool,
     subagents_changed: bool,
     /// How many commands of subagents, and how many subagents, had finished when last told.
     finished_subagent_work: (usize, usize),
-    recorded_changes: omp::change_log::RecordedChanges,
-    command_changes: command_changes::CommandChanges,
-    committed_edits: HashMap<PathBuf, CommittedFile>,
     work_trail: working_folder::WorkTrail,
-    followed_changes: omp::change_log::FollowedChanges,
-    #[cfg(test)]
-    changed_file_refreshes: usize,
     diff_jobs: Vec<DiffJob>,
     next_diff_job: usize,
     /// Whether a thought was opened since the open ones were last closed.
@@ -2227,20 +1931,12 @@ impl AgentThread {
             accepts_images: false,
             accepts_embedded_context: false,
             supports_steering: false,
-            changed_files: Vec::new(),
-            changed_file_sources: Vec::new(),
-            renamed_sources: Vec::new(),
+            folder_changes: FolderChangeSet::default(),
             changes_revision: 0,
-            changed_files_are_stale: false,
+            tool_diffs_may_wait: false,
             subagents_changed: false,
             finished_subagent_work: (0, 0),
-            recorded_changes: Default::default(),
-            command_changes: Default::default(),
-            committed_edits: HashMap::default(),
             work_trail: working_folder::WorkTrail::new(options.harness),
-            followed_changes: Default::default(),
-            #[cfg(test)]
-            changed_file_refreshes: 0,
             diff_jobs: Vec::new(),
             next_diff_job: 0,
             thoughts_may_be_open: false,
@@ -2828,7 +2524,6 @@ impl AgentThread {
         }
         let failed = response.is_err();
         self.end_compacting_notices();
-        self.followed_changes.fall_behind();
         self.last_turn_failed = failed;
         let prompt_entry = self.sent_messages.first().and_then(|sent| sent.entry);
         self.sent_messages.clear();
@@ -3662,10 +3357,9 @@ impl AgentThread {
     /// tells the listeners of them. Runs after each notification as well.
     pub(crate) fn publish(&mut self, cx: &mut Context<Self>) {
         self.settle_streamed_text(cx);
-        if std::mem::take(&mut self.changed_files_are_stale) {
-            self.refresh_changed_files(cx);
+        if std::mem::take(&mut self.tool_diffs_may_wait) {
+            self.compare_tool_diffs(cx);
         }
-        self.follow_change_log(cx);
         if std::mem::take(&mut self.subagents_changed) {
             self.tell_of_finished_subagent_work(cx);
         }
@@ -3690,7 +3384,7 @@ impl AgentThread {
             .children
             .iter()
             .flat_map(|child| child.tools())
-            .filter(|tool| tool.may_have_run_a_command())
+            .filter(|tool| tool.may_have_changed_files())
             .count();
         let subagents = self
             .children
@@ -3868,7 +3562,7 @@ impl AgentThread {
                 match &child_session {
                     Some(child) => {
                         self.children.apply_tool_update(child, &request.tool_call);
-                        self.changed_files_are_stale = true;
+                        self.tool_diffs_may_wait = true;
                     }
                     None => {
                         let is_new_call = self.tool(&request.tool_call.tool_call_id.0).is_none();
@@ -4058,16 +3752,11 @@ impl AgentThread {
                 if !self.apply_kiro_tool_call(&tool_call, cx) {
                     let id = tool_call.tool_call_id.0.to_string();
                     let entry = tool_from_call(tool_call, self.tool(&id));
-                    let changes_files = !entry.diffs.is_empty();
-                    let changed_files = match self.entries.tool_mut(&id) {
-                        Some(existing) => !std::mem::replace(existing, entry).diffs.is_empty(),
-                        None => {
-                            self.entries.push(ThreadEntry::Tool(entry));
-                            false
-                        }
-                    };
-                    self.changed_files_are_stale |= changes_files || changed_files;
-                    self.followed_changes.fall_behind();
+                    self.tool_diffs_may_wait |= !entry.diffs.is_empty();
+                    match self.entries.tool_mut(&id) {
+                        Some(existing) => *existing = entry,
+                        None => self.entries.push(ThreadEntry::Tool(entry)),
+                    }
                 }
                 if !is_child_tool {
                     self.note_working_folder(&call_id.0, meta.as_ref(), cx);
@@ -4532,18 +4221,14 @@ impl AgentThread {
         }
         let goes_on = self.stopped_on_restore.remove(id.as_str());
         if let Some(tool) = self.entries.tool_mut(&id) {
-            let before_status = tool.status;
             if goes_on && tool.failure == Some(ToolFailure::Cancelled) {
                 tool.failure = None;
                 if update.fields.status.is_none() {
                     tool.status = ToolCallStatus::InProgress;
                 }
             }
-            let raw_changed = update_tool(tool, update);
-            let files_may_change =
-                update.fields.content.is_some() || tool.status != before_status || raw_changed;
-            self.changed_files_are_stale |= files_may_change;
-            self.followed_changes.fall_behind();
+            update_tool(tool, update);
+            self.tool_diffs_may_wait |= !tool.diffs.is_empty();
         }
         if self.harness == Harness::Omp
             && let Some(raw_output) = &update.fields.raw_output
@@ -4565,7 +4250,7 @@ impl AgentThread {
         let mut changed = vec![SharedString::from(session.to_string())];
         match &update {
             SessionUpdate::ToolCall(_) | SessionUpdate::ToolCallUpdate(_) => {
-                self.changed_files_are_stale = true;
+                self.tool_diffs_may_wait = true;
             }
             SessionUpdate::SessionMessage(message) => {
                 changed.extend(child_sessions::ends_of(message));
@@ -4586,505 +4271,19 @@ impl AgentThread {
         self.entries.tool(id)
     }
 
-    /// Every file the agent changed in this thread, with its latest text.
-    #[cfg(test)]
-    pub fn changed_files(&self) -> Vec<FileDiff> {
-        self.changed_files
-            .iter()
-            .map(|diff| FileDiff::clone(&diff.file))
-            .collect()
-    }
-
-    /// [`Self::changed_files`], diffed from each file's first text to its
-    /// latest, without copying any text.
-    pub fn changed_diffs(&self) -> &[ComputedDiff] {
-        &self.changed_files
-    }
-
-    /// How many finished tools changed each of [`Self::changed_diffs`]. A tool tells what it is
-    /// to change before it does, so only this says when a file is another one on disk.
-    pub fn changed_file_writes(&self) -> impl Iterator<Item = usize> + '_ {
-        self.changed_file_sources.iter().map(|source| source.writes)
-    }
-
-    pub fn changed_file_count(&self) -> usize {
-        self.changed_files.len()
-    }
-
-    pub(crate) fn changes_revision(&self) -> u64 {
-        self.changes_revision
-    }
-
-    #[cfg(test)]
-    pub(crate) fn command_change_count(&self) -> usize {
-        self.command_changes.files.len()
-    }
-
-    pub(crate) fn uncommitted_files(&self) -> Vec<UncommittedFile> {
-        self.changed_files
-            .iter()
-            .map(|diff| diff.path())
-            .zip(&self.changed_file_sources)
-            .chain(
-                self.renamed_sources
-                    .iter()
-                    .map(|(path, source)| (path.as_path(), source)),
-            )
-            .map(|(path, source)| UncommittedFile {
-                path: path.to_path_buf(),
-                edits: source.edits.clone(),
-                written: self.written_by_omp(path),
-                taken_back_after: None,
-            })
-            .collect()
-    }
-
-    pub(crate) fn hidden_files(&self) -> Vec<HiddenFile> {
-        let listed = self.uncommitted_files();
-        self.committed_edits
-            .iter()
-            .map(|(path, committed)| HiddenFile {
-                committed: UncommittedFile {
-                    path: path.clone(),
-                    edits: committed.edits.clone(),
-                    written: self.written_by_omp(path),
-                    taken_back_after: None,
-                },
-                later: listed
-                    .iter()
-                    .find(|file| &file.path == path)
-                    .map(|file| file.edits.clone())
-                    .unwrap_or_default(),
-            })
-            .collect()
-    }
-
-    fn written_by_omp(&self, path: &Path) -> Vec<u64> {
-        self.recorded_changes
-            .files
-            .iter()
-            .find(|recorded| recorded.diff.path == path)
-            .map(|recorded| recorded.written.clone())
-            .unwrap_or_default()
-    }
-
-    /// Lists again what [`HiddenFile::uncommitted_again`] found to be no longer committed.
-    pub(crate) fn note_uncommitted(&mut self, files: Vec<UncommittedFile>, cx: &mut Context<Self>) {
-        for file in files {
-            if file.edits.is_empty() {
-                self.committed_edits.remove(&file.path);
-            } else if let Some(committed) = self.committed_edits.get_mut(&file.path) {
-                committed.edits = file.edits;
-                committed.taken_back_after = None;
-            }
-        }
-        self.restore_command_changes();
-        self.refresh_changed_files(cx);
-    }
-
-    pub(crate) fn note_committed(&mut self, files: Vec<UncommittedFile>, cx: &mut Context<Self>) {
-        for file in files {
-            let committed = self.committed_edits.entry(file.path).or_default();
-            committed.taken_back_after = file.taken_back_after;
-            for edit in file.edits {
-                if committed.edits.last() != Some(&edit) || file.written.is_empty() {
-                    committed.edits.push(edit);
-                }
-            }
-        }
-        self.refresh_changed_files(cx);
-    }
-
-    fn committed_edit_pointers(&self) -> HashSet<*const FileDiff> {
-        self.committed_edits
-            .values()
-            .flat_map(|committed| &committed.edits)
-            .map(Arc::as_ptr)
-            .collect()
-    }
-
-    fn recorded_files(
-        &self,
-        pending: &mut Vec<ComputedDiff>,
-    ) -> Vec<(ComputedDiff, ChangedFileSource)> {
-        let known = self
-            .changed_files
-            .iter()
-            .map(|diff| (diff.path(), diff))
-            .collect::<HashMap<_, _>>();
-        self.recorded_changes
-            .files
-            .iter()
-            .filter_map(|recorded| {
-                let committed = self.committed_edits.get(&recorded.diff.path);
-                if committed.is_some_and(|committed| {
-                    committed.taken_back_after == Some(recorded.written.len())
-                }) {
-                    return None;
-                }
-                let committed = committed.and_then(|committed| committed.edits.last());
-                if committed.is_some_and(|committed| {
-                    Arc::ptr_eq(committed, &recorded.diff)
-                        || committed.new_text == recorded.diff.new_text
-                }) {
-                    return None;
-                }
-                let known = known.get(recorded.diff.path.as_path()).copied();
-                let diff = known
-                    .filter(|known| match committed {
-                        Some(committed) => {
-                            known.file.old_text.as_ref() == Some(&committed.new_text)
-                                && known.file.new_text == recorded.diff.new_text
-                        }
-                        None => Arc::ptr_eq(&known.file, &recorded.diff),
-                    })
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        let file = match committed {
-                            Some(committed) => Arc::new(FileDiff {
-                                path: recorded.diff.path.clone(),
-                                old_text: Some(committed.new_text.clone()),
-                                new_text: recorded.diff.new_text.clone(),
-                            }),
-                            None => recorded.diff.clone(),
-                        };
-                        ComputedDiff::deferred(file).replacing(known)
-                    });
-                if diff.state == DiffState::Pending {
-                    pending.push(diff.clone());
-                }
-                let source = ChangedFileSource {
-                    edits: vec![recorded.diff.clone()],
-                    writes: recorded.writes,
-                    waits_for_edits: false,
-                    excerpts: Vec::new(),
-                };
-                Some((diff, source))
-            })
-            .collect()
-    }
-
-    /// A file one tool changed keeps that tool's diff, and a file changed again
-    /// only gets a new diff when one of its texts did.
-    #[expect(clippy::too_many_lines, reason = "Has to be split")]
-    fn refresh_changed_files(&mut self, cx: &mut Context<Self>) {
-        #[cfg(test)]
-        {
-            self.changed_file_refreshes += 1;
-        }
+    fn compare_tool_diffs(&mut self, cx: &mut Context<Self>) {
         let own_tools = self.entries.iter().filter_map(|entry| match entry {
             ThreadEntry::Tool(tool) => Some(tool),
             _ => None,
         });
         let child_tools = self.children.iter().flat_map(|child| child.tools());
-        let mut files: Vec<(Vec<&ComputedDiff>, usize)> = Vec::new();
-        let mut indices: HashMap<&Path, usize> = HashMap::new();
-        let mut pending: Vec<ComputedDiff> = Vec::new();
-        let recorded_files = self.recorded_files(&mut pending);
-        let committed = self.committed_edit_pointers();
-        for tool in own_tools.chain(child_tools) {
-            for diff in &tool.diffs {
-                if diff.state == DiffState::Pending {
-                    pending.push(diff.clone());
-                }
-                let is_applied = match tool.status {
-                    ToolCallStatus::Pending => false,
-                    ToolCallStatus::Failed => omp::applied_in_part(tool),
-                    ToolCallStatus::InProgress | ToolCallStatus::Completed => true,
-                    _ => false,
-                };
-                if !is_applied
-                    || is_claude_plan(diff.path())
-                    || self.recorded_changes.knows(diff.path())
-                    || committed.contains(&Arc::as_ptr(&diff.file))
-                {
-                    continue;
-                }
-                let writes = usize::from(tool.status != ToolCallStatus::InProgress);
-                match indices
-                    .get(diff.path())
-                    .and_then(|index| files.get_mut(*index))
-                {
-                    Some((edits, known_writes)) => {
-                        edits.push(diff);
-                        *known_writes += writes;
-                    }
-                    None => {
-                        indices.insert(diff.path(), files.len());
-                        files.push((vec![diff], writes));
-                    }
-                }
-            }
-        }
-        let command_changes = &self.command_changes.files;
-        for change in command_changes {
-            if committed.contains(&Arc::as_ptr(&change.diff.file)) {
-                continue;
-            }
-            let index = *indices.entry(change.diff.path()).or_insert_with(|| {
-                files.push((Vec::new(), 0));
-                files.len() - 1
-            });
-            let Some((edits, writes)) = files.get_mut(index) else {
-                continue;
-            };
-            let comes_before = |edit: &&ComputedDiff| {
-                let is = |file: &Arc<FileDiff>| Arc::ptr_eq(file, &edit.file);
-                change.after.as_ref().is_some_and(is)
-                    || command_changes.iter().any(|change| is(&change.diff.file))
-            };
-            let position = edits.iter().rposition(comes_before);
-            edits.insert(position.map_or(0, |position| position + 1), &change.diff);
-            *writes += change.writes;
-        }
-        let covered = command_changes
-            .iter()
-            .chain(&self.command_changes.committed)
-            .flat_map(|change| &change.covers)
-            .chain(&self.command_changes.undone)
-            .map(Arc::as_ptr)
-            .collect::<HashSet<_>>();
-        for (edits, _) in &mut files {
-            edits.retain(|edit| !covered.contains(&Arc::as_ptr(&edit.file)));
-        }
-        let known = self
-            .changed_files
-            .iter()
-            .zip(&self.changed_file_sources)
-            // Its texts are those of two files.
-            .filter(|(diff, _)| diff.renamed_from.is_none())
-            .map(|(diff, source)| (diff.path(), (diff, source)))
-            .collect::<HashMap<_, _>>();
-        let files_of_tools = files
-            .into_iter()
-            .filter_map(|(edits, writes)| {
-                let (first, latest) = (*edits.first()?, *edits.last()?);
-                let mut source = ChangedFileSource {
-                    edits: edits.iter().map(|edit| edit.file.clone()).collect(),
-                    writes,
-                    waits_for_edits: false,
-                    excerpts: Vec::new(),
-                };
-                if Arc::ptr_eq(&first.file, &latest.file) {
-                    return (!first.file.is_as_before()).then(|| (first.clone(), source));
-                }
-                let known = known.get(first.path());
-                // Combining excerpts searches all their texts, too slow to repeat for every
-                // file each time the agent touches one, or for the edits already combined.
-                let continued = known.filter(|(_, known)| {
-                    known.edits.len() <= source.edits.len()
-                        && known
-                            .edits
-                            .iter()
-                            .zip(&source.edits)
-                            .all(|(known, edit)| Arc::ptr_eq(known, edit))
-                });
-                if let Some((diff, known)) = continued
-                    && !known.waits_for_edits
-                    && known.edits.len() == source.edits.len()
-                {
-                    if diff.state == DiffState::Pending {
-                        pending.push(ComputedDiff::clone(diff));
-                    }
-                    source.excerpts = known.excerpts.clone();
-                    return Some((ComputedDiff::clone(diff), source));
-                }
-                if !are_whole_files(&edits) {
-                    let combined =
-                        combined_excerpt_results(&edits, continued.map(|(_, known)| *known));
-                    let is_as_before = combined.iter().all(|excerpt| {
-                        excerpt.file.old_text.as_ref() == Some(&excerpt.file.new_text)
-                    });
-                    if is_as_before {
-                        return None;
-                    }
-                    let mut excerpts = Vec::new();
-                    for excerpt in combined {
-                        let edit = excerpt.edit;
-                        let shown = excerpt.shown.into_inner();
-                        if !excerpt.is_combined {
-                            excerpts.push(ComputedDiff::clone(edits.get(edit)?));
-                            source.excerpts.push(SourceExcerpt {
-                                edit,
-                                combined: None,
-                                shown,
-                            });
-                            continue;
-                        }
-                        let file = excerpt.file;
-                        let computed = known
-                            .and_then(|(_, source)| {
-                                source
-                                    .excerpts
-                                    .iter()
-                                    .filter_map(|excerpt| excerpt.combined.as_ref())
-                                    .find(|previous| previous.file == file)
-                            })
-                            .cloned()
-                            .unwrap_or_else(|| ComputedDiff::deferred(Arc::unwrap_or_clone(file)));
-                        if computed.state == DiffState::Pending {
-                            pending.push(computed.clone());
-                        }
-                        source.excerpts.push(SourceExcerpt {
-                            edit,
-                            combined: Some(computed.clone()),
-                            shown,
-                        });
-                        excerpts.push(computed);
-                    }
-                    let joined = match excerpts.as_slice() {
-                        [only] => only.clone(),
-                        _ => ComputedDiff::joined(&excerpts.iter().collect::<Vec<_>>()),
-                    }
-                    .replacing(known.map(|(diff, _)| *diff));
-                    source.waits_for_edits = joined.state == DiffState::Pending;
-                    return Some((joined, source));
-                }
-                let file = FileDiff {
-                    path: first.file.path.clone(),
-                    old_text: first.file.old_text.clone(),
-                    new_text: latest.file.new_text.clone(),
-                };
-                if file.is_as_before() {
-                    return None;
-                }
-                let diff = ComputedDiff::deferred(file).replacing(known.map(|(diff, _)| *diff));
-                if diff.state == DiffState::Pending {
-                    pending.push(diff.clone());
-                }
-                Some((diff, source))
-            })
-            .collect::<Vec<_>>();
-        let mut listed = recorded_files
-            .into_iter()
-            .chain(files_of_tools)
-            .collect::<Vec<_>>();
-        self.renamed_sources = self.join_renames(&mut listed, &mut pending);
-        let (changed_files, sources): (Vec<_>, Vec<_>) = listed.into_iter().unzip();
-        let has_new_writes = !self
-            .changed_file_writes()
-            .eq(sources.iter().map(|source| source.writes));
-        let diffs_changed = self.changed_files != changed_files;
-        if diffs_changed {
-            self.changed_files = changed_files;
-        }
-        self.changed_file_sources = sources;
-        if has_new_writes || diffs_changed {
-            self.changes_revision += 1;
-            cx.notify();
-        }
-        self.schedule_diffs(pending, cx);
-    }
-
-    /// Makes one entry of a file that a command renamed, out of the one of its old path and the
-    /// one of its new path, and returns what the old paths were listed for.
-    fn join_renames(
-        &self,
-        listed: &mut Vec<(ComputedDiff, ChangedFileSource)>,
-        pending: &mut Vec<ComputedDiff>,
-    ) -> Vec<(PathBuf, ChangedFileSource)> {
-        let changes = &self.command_changes.files;
-        if changes.iter().all(|change| change.renamed_from.is_none()) {
-            return Vec::new();
-        }
-        // A folder of hundreds of files can be renamed, and this runs for every streamed chunk.
-        let removals = changes
-            .iter()
-            .filter(|change| change.is_removal)
-            .map(|change| ((change.turn, change.diff.path()), change))
-            .collect::<HashMap<_, _>>();
-        let indices = listed
-            .iter()
-            .enumerate()
-            .map(|(index, (diff, _))| (diff.path().to_path_buf(), index))
-            .collect::<HashMap<_, _>>();
-        let previous_renames = self
-            .changed_files
-            .iter()
-            .filter(|diff| diff.renamed_from.is_some())
-            .map(|diff| (diff.path(), diff))
-            .collect::<HashMap<_, _>>();
-        let mut merged = HashSet::new();
-        for change in changes {
-            let Some(old_path) = change.renamed_from.as_deref() else {
-                continue;
-            };
-            let Some(removal) = removals.get(&(change.turn, old_path)) else {
-                continue;
-            };
-            let (Some(&old_index), Some(&new_index)) =
-                (indices.get(old_path), indices.get(change.diff.path()))
-            else {
-                continue;
-            };
-            if merged.contains(&old_index) || merged.contains(&new_index) {
-                continue;
-            }
-            let (Some((old, old_source)), Some((new, new_source))) =
-                (listed.get(old_index), listed.get(new_index))
-            else {
-                continue;
-            };
-            // Neither a file made again at the old path, nor one whose new path holds only parts
-            // of its text, is a rename any more.
-            let is_rename = old_source
-                .edits
-                .last()
-                .is_some_and(|edit| Arc::ptr_eq(edit, &removal.diff.file))
-                && new.file.old_text.is_none()
-                && new_source.excerpts.len() <= 1;
-            if !is_rename {
-                continue;
-            }
-            let renamed_from = match (&old.renamed_from, &old.file.old_text) {
-                (Some(first_path), _) => Some(first_path.clone()),
-                (None, Some(_)) => Some(old_path.to_path_buf()),
-                // The file is new, wherever it is now.
-                (None, None) => None,
-            };
-            if renamed_from.is_some() {
-                let previous = previous_renames.get(change.diff.path()).filter(|previous| {
-                    previous.renamed_from == renamed_from
-                        && previous.file.old_text == old.file.old_text
-                        && previous.file.new_text == new.file.new_text
-                });
-                let diff = match previous {
-                    Some(previous) => ComputedDiff::clone(previous),
-                    None => ComputedDiff::renamed(
-                        FileDiff {
-                            path: new.file.path.clone(),
-                            old_text: old.file.old_text.clone(),
-                            new_text: new.file.new_text.clone(),
-                        },
-                        renamed_from,
-                    ),
-                };
-                if diff.state == DiffState::Pending {
-                    pending.push(diff.clone());
-                }
-                if let Some((new, _)) = listed.get_mut(new_index) {
-                    *new = diff;
-                }
-            }
-            merged.insert(old_index);
-        }
-        let mut renamed_sources = Vec::new();
-        let mut index = 0;
-        listed.retain_mut(|(diff, source)| {
-            let keep = !merged.contains(&index);
-            if !keep {
-                let source = ChangedFileSource {
-                    edits: std::mem::take(&mut source.edits),
-                    writes: source.writes,
-                    waits_for_edits: false,
-                    excerpts: Vec::new(),
-                };
-                renamed_sources.push((diff.path().to_path_buf(), source));
-            }
-            index += 1;
-            keep
-        });
-        renamed_sources
+        let waiting = own_tools
+            .chain(child_tools)
+            .flat_map(|tool| &tool.diffs)
+            .filter(|diff| diff.state == DiffState::Pending)
+            .cloned()
+            .collect();
+        self.schedule_diffs(waiting, cx);
     }
 
     /// Works `files` out in the background, except for those that already are.
@@ -5116,13 +4315,6 @@ impl AgentThread {
                 this.update(cx, |this, cx| {
                     this.diff_jobs.retain(|job| job.id != id);
                     this.apply_computed_diffs(computed);
-                    if this
-                        .changed_file_sources
-                        .iter()
-                        .any(|source| source.waits_for_edits)
-                    {
-                        this.refresh_changed_files(cx);
-                    }
                     cx.notify();
                 })
                 .ok();
@@ -5165,27 +4357,6 @@ impl AgentThread {
         });
         let children = self.children.update_tools(apply_to_tool);
         self.note_child_updates(children);
-        let mut changed_files_changed = false;
-        for diff in &mut self.changed_files {
-            let Some(computed) = computed.get(&Arc::as_ptr(&diff.file)) else {
-                continue;
-            };
-            changed_files_changed |= diff.changes_with(computed);
-            let renamed_from = diff.renamed_from.take();
-            *diff = computed.clone();
-            diff.renamed_from = renamed_from;
-        }
-        if changed_files_changed {
-            self.changes_revision += 1;
-        }
-        let combined = self
-            .changed_file_sources
-            .iter_mut()
-            .flat_map(|source| &mut source.excerpts)
-            .filter_map(|excerpt| excerpt.combined.as_mut());
-        for diff in combined {
-            apply(diff);
-        }
     }
 
     pub fn option(&self, category: OptionCategory) -> Option<&ThreadOption> {
@@ -5638,363 +4809,6 @@ fn name_lines(diffs: &mut [ComputedDiff], locations: &[schema::ToolCallLocation]
             diff.line = location.line;
         }
     }
-}
-
-fn are_whole_files(edits: &[&ComputedDiff]) -> bool {
-    edits.windows(2).all(|pair| {
-        let [earlier, later] = pair else {
-            return false;
-        };
-        later.file.old_text.as_deref() == Some(earlier.file.new_text.as_str())
-            || earlier.file == later.file
-    })
-}
-
-/// What `edits` of excerpts come to: the index of the edit that sent each excerpt and, if other
-/// edits touched the same place, what became of it. Goes on from `known`, whose edits are the
-/// first of `edits`.
-#[cfg(test)]
-fn combined_excerpts(
-    edits: &[&ComputedDiff],
-    known: Option<&ChangedFileSource>,
-) -> Vec<(usize, Option<Arc<FileDiff>>)> {
-    combined_excerpt_results(edits, known)
-        .into_iter()
-        .map(|excerpt| (excerpt.edit, excerpt.is_combined.then_some(excerpt.file)))
-        .collect()
-}
-
-fn combined_excerpt_results(
-    edits: &[&ComputedDiff],
-    known: Option<&ChangedFileSource>,
-) -> Vec<CombinedExcerpt> {
-    let known = known.filter(|known| !known.excerpts.is_empty());
-    let mut excerpts = known
-        .into_iter()
-        .flat_map(|known| &known.excerpts)
-        .filter_map(|excerpt| {
-            let file = match &excerpt.combined {
-                Some(combined) => &combined.file,
-                None => &edits.get(excerpt.edit)?.file,
-            };
-            Some(CombinedExcerpt::with_shown(
-                excerpt.edit,
-                file.clone(),
-                excerpt.combined.is_some(),
-                excerpt.shown.clone(),
-            ))
-        })
-        .collect::<Vec<_>>();
-    let known_edits = known.map_or(0, |known| known.edits.len());
-    for (index, edit) in edits.iter().enumerate().skip(known_edits) {
-        add_excerpt(&mut excerpts, index, &edit.file);
-    }
-    excerpts
-}
-
-#[derive(Debug)]
-struct CombinedExcerpt {
-    edit: usize,
-    file: Arc<FileDiff>,
-    is_combined: bool,
-    /// `file` as Claude Code shows it, if that is something else.
-    shown: OnceCell<Option<Arc<FileDiff>>>,
-}
-
-impl PartialEq for CombinedExcerpt {
-    fn eq(&self, other: &Self) -> bool {
-        self.edit == other.edit && self.is_combined == other.is_combined && self.file == other.file
-    }
-}
-
-impl CombinedExcerpt {
-    fn new(edit: usize, file: Arc<FileDiff>, is_combined: bool) -> Self {
-        Self {
-            edit,
-            file,
-            is_combined,
-            shown: OnceCell::new(),
-        }
-    }
-
-    fn with_shown(
-        edit: usize,
-        file: Arc<FileDiff>,
-        is_combined: bool,
-        shown: Option<Option<Arc<FileDiff>>>,
-    ) -> Self {
-        Self {
-            edit,
-            file,
-            is_combined,
-            shown: shown.map_or_else(OnceCell::new, OnceCell::from),
-        }
-    }
-
-    fn shown(&self) -> Option<&Arc<FileDiff>> {
-        self.shown
-            .get_or_init(|| self.file.as_claude_shows().map(Arc::new))
-            .as_ref()
-    }
-
-    fn has_shown(&self) -> bool {
-        self.shown().is_some()
-    }
-
-    fn text(&self, as_shown: bool) -> &Arc<FileDiff> {
-        if as_shown {
-            self.shown().unwrap_or(&self.file)
-        } else {
-            &self.file
-        }
-    }
-
-    /// Whether `text`, which Claude Code shows as `shown_text`, has what was written here.
-    fn is_written_in(&self, text: &str, shown_text: &str) -> bool {
-        if self.file.old_text.is_none() {
-            let shown = self.text(true);
-            return text == self.file.new_text || shown_text == shown.new_text;
-        }
-        if self.file.old_text.as_deref() == Some("") {
-            return false;
-        }
-        fn old_text(file: &FileDiff) -> &str {
-            file.old_text.as_deref().unwrap_or_default()
-        }
-        let has = |text: &str, part: &str| memmem::find(text.as_bytes(), part.as_bytes()).is_some();
-        let shown = self.text(true);
-        has(shown_text, &shown.new_text)
-            && (has(&shown.new_text, old_text(shown))
-                || !has(shown_text, old_text(shown)) && !has(text, old_text(&self.file)))
-    }
-}
-
-/// Adds the edit with this index to what became of the excerpts before it.
-fn add_excerpt(excerpts: &mut Vec<CombinedExcerpt>, index: usize, edit: &Arc<FileDiff>) {
-    let added = CombinedExcerpt::new(index, edit.clone(), false);
-    if edit.old_text.is_none() {
-        // The whole file is written, so nothing is left of the edits before.
-        let replaces = !excerpts.is_empty();
-        excerpts.clear();
-        excerpts.push(CombinedExcerpt {
-            is_combined: replaces,
-            ..added
-        });
-        return;
-    }
-    // Claude Code sends what it writes as it is, but what it edits as it shows it.
-    if !combine_excerpt(excerpts, &added, false) {
-        let has_shown_texts = added.has_shown() || excerpts.iter().any(CombinedExcerpt::has_shown);
-        if !(has_shown_texts && combine_excerpt(excerpts, &added, true)) {
-            excerpts.push(added);
-        }
-    }
-}
-
-/// Combines the edit with the excerpts it touches. Returns whether there are any.
-fn combine_excerpt(
-    excerpts: &mut Vec<CombinedExcerpt>,
-    added: &CombinedExcerpt,
-    as_shown: bool,
-) -> bool {
-    let edit = added.text(as_shown);
-    let old_text = edit.old_text.as_deref().unwrap_or_default();
-    // Made once, as that costs more than a search and a file can have hundreds of edits.
-    let finder = finder_of(old_text);
-    let mut holders = excerpts.iter_mut().enumerate().filter(|(_, earlier)| {
-        !old_text.is_empty() && only_place_of(&finder, &earlier.text(as_shown).new_text).is_some()
-    });
-    if let (Some((held, holder)), None) = (holders.next(), holders.next()) {
-        let earlier = holder.text(as_shown);
-        let file = FileDiff {
-            path: earlier.path.clone(),
-            old_text: earlier.old_text.clone(),
-            new_text: earlier.new_text.replacen(old_text, &edit.new_text, 1),
-        };
-        *holder = CombinedExcerpt::new(holder.edit, Arc::new(file), true);
-        drop_changed_context(excerpts, edit, as_shown, Some(held));
-        return true;
-    }
-    let mut touched = excerpts
-        .iter()
-        .enumerate()
-        .filter_map(|(index, earlier)| Some((place_in_edit(earlier.text(as_shown), edit)?, index)))
-        .collect::<Vec<_>>();
-    touched.sort_unstable();
-    let Some(file) = with_touched_excerpts(edit, &mut touched, |index| {
-        excerpts
-            .get(index)
-            .map(|excerpt| excerpt.text(as_shown).as_ref())
-    }) else {
-        return false;
-    };
-    let mut index = 0;
-    excerpts.retain(|_| {
-        let is_touched = touched.iter().any(|(_, touched)| *touched == index);
-        index += 1;
-        !is_touched
-    });
-    drop_changed_context(excerpts, edit, as_shown, None);
-    excerpts.push(CombinedExcerpt::new(added.edit, Arc::new(file), true));
-    true
-}
-
-/// Takes the lines that `edit` changes out of the context of the excerpts it was not combined with.
-fn drop_changed_context(
-    excerpts: &mut [CombinedExcerpt],
-    edit: &FileDiff,
-    as_shown: bool,
-    combined: Option<usize>,
-) {
-    for (index, excerpt) in excerpts.iter_mut().enumerate() {
-        if combined != Some(index)
-            && let Some(file) = without_changed_context(excerpt.text(as_shown), edit)
-        {
-            *excerpt = CombinedExcerpt::new(excerpt.edit, Arc::new(file), true);
-        }
-    }
-}
-
-/// `earlier` without the context lines that `edit` removed or rewrote. Excerpts that share only
-/// context stay apart, so one of them would go on showing such lines after the other got the edit.
-fn without_changed_context(earlier: &FileDiff, edit: &FileDiff) -> Option<FileDiff> {
-    let edited = edit.old_text.as_deref()?;
-    let place = only_place(edited, &earlier.new_text)?;
-    let before = edited.split('\n').collect::<Vec<_>>();
-    let after = edit.new_text.split('\n').collect::<Vec<_>>();
-    let same = |(one, other): &(&&str, &&str)| one == other;
-    let start = before.iter().zip(&after).take_while(same).count();
-    let kept_at_end = before.iter().rev().zip(after.iter().rev());
-    let kept_at_end = kept_at_end
-        .take_while(same)
-        .count()
-        .min(before.len().min(after.len()) - start);
-    let end = before.len() - kept_at_end;
-
-    let mut written = earlier.new_text.split('\n').collect::<Vec<_>>();
-    let mut replaced = earlier.old_text.as_deref()?.split('\n').collect::<Vec<_>>();
-    let first = edited.get(..place)?.matches('\n').count();
-    // The lines of `earlier` that the edit changes, none of them if it only inserts between two.
-    let from = start.saturating_sub(first).min(written.len());
-    let to = end.saturating_sub(first).min(written.len());
-    let leading = written.iter().zip(&replaced).take_while(same).count();
-    let trailing = written.iter().rev().zip(replaced.iter().rev());
-    let trailing = trailing.take_while(same).count();
-    // Everything from there to the edge goes, so that what is left stays in one piece.
-    if to <= leading && to > 0 {
-        written.drain(..to);
-        replaced.drain(..to);
-    } else if from >= written.len() - trailing && from < written.len() {
-        let cut = written.len() - from;
-        written.truncate(from);
-        replaced.truncate(replaced.len().checked_sub(cut)?);
-    } else {
-        return None;
-    }
-    Some(FileDiff {
-        path: earlier.path.clone(),
-        old_text: Some(replaced.join("\n")),
-        new_text: written.join("\n"),
-    })
-}
-
-/// Where the text of `earlier` starts in the old text of `edit`, negative if it starts above that.
-/// It may be there as a whole, or reach over one of its ends.
-fn place_in_edit(earlier: &FileDiff, edit: &FileDiff) -> Option<isize> {
-    let old_text = edit.old_text.as_deref()?;
-    let written = earlier.new_text.as_str();
-    if written.is_empty() {
-        return None;
-    }
-    if let Some(place) = only_place(old_text, written) {
-        return isize::try_from(place).ok();
-    }
-    let replaced = earlier.old_text.as_deref().unwrap_or_default();
-    // Lines around a change say little: there are many blank ones and brackets in a file.
-    let is_told = |shared: &str, unchanged: usize| {
-        shared.len() > unchanged && shared.contains(char::is_alphanumeric)
-    };
-    let above = shared_lines(written, old_text).filter_map(|shared| {
-        let unchanged = common_end(replaced, written).min(common_start(old_text, &edit.new_text));
-        is_told(old_text.get(..shared)?, unchanged).then(|| {
-            isize::try_from(written.len() - shared)
-                .ok()
-                .map(|start| -start)
-        })?
-    });
-    let below = shared_lines(old_text, written).filter_map(|shared| {
-        let unchanged = common_start(replaced, written).min(common_end(old_text, &edit.new_text));
-        is_told(written.get(..shared)?, unchanged)
-            .then(|| isize::try_from(old_text.len() - shared).ok())?
-    });
-    let mut places = above.chain(below);
-    let place = places.next()?;
-    places.next().is_none().then_some(place)
-}
-
-/// `edit` together with the excerpts it touches, which are in the order of their places in its old
-/// text. Those that don't fit beside the others are taken out of `touched`.
-fn with_touched_excerpts<'a>(
-    edit: &FileDiff,
-    touched: &mut Vec<(isize, usize)>,
-    excerpt: impl Fn(usize) -> Option<&'a FileDiff>,
-) -> Option<FileDiff> {
-    let edited = edit.old_text.as_deref()?;
-    let length = isize::try_from(edited.len()).ok()?;
-    let part = |from: isize, to: isize| {
-        let range = usize::try_from(from).ok()?..usize::try_from(to).ok()?;
-        edited.get(range)
-    };
-    let mut above = "";
-    let mut below = "";
-    let mut old_text = String::new();
-    let mut done = touched.first()?.0.min(0);
-    let mut creates = false;
-    touched.retain(|(start, index)| {
-        let Some(earlier) = excerpt(*index) else {
-            return false;
-        };
-        let replaced = earlier.old_text.as_deref().unwrap_or_default();
-        // The unchanged lines after one change may be those before the next one as well.
-        let repeated = usize::try_from(done - start).unwrap_or_default();
-        if repeated > common_start(replaced, &earlier.new_text) {
-            return false;
-        }
-        let Ok(end) = isize::try_from(earlier.new_text.len()).map(|length| start + length) else {
-            return false;
-        };
-        if *start < 0 && above.is_empty() {
-            above = earlier
-                .new_text
-                .get(..start.unsigned_abs())
-                .unwrap_or_default();
-        }
-        if end > length.max(done) {
-            below = usize::try_from(length - start)
-                .ok()
-                .and_then(|inside| earlier.new_text.get(inside..))
-                .unwrap_or_default();
-        }
-        old_text.push_str(part(done, *start).unwrap_or_default());
-        old_text.push_str(replaced.get(repeated..).unwrap_or_default());
-        done = done.max(end);
-        creates |= earlier.old_text.is_none();
-        true
-    });
-    if touched.is_empty() {
-        return None;
-    }
-    old_text.push_str(part(done, length).unwrap_or_default());
-    Some(FileDiff {
-        path: edit.path.clone(),
-        old_text: (!(creates && old_text.is_empty())).then_some(old_text),
-        new_text: [above, edit.new_text.as_str(), below].concat(),
-    })
-}
-
-fn is_claude_plan(path: &Path) -> bool {
-    path.parent()
-        .is_some_and(|folder| folder.ends_with(".claude/plans"))
 }
 
 fn without_code_fence(text: &str) -> &str {

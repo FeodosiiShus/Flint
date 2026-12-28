@@ -856,6 +856,15 @@ pub(crate) mod window {
     #[gpui::test]
     async fn every_kind_of_step_renders(cx: &mut TestAppContext) {
         let app_state = init(cx);
+        let fs = app_state.fs.clone();
+        let fake_fs = fs.as_fake();
+        fake_fs
+            .insert_tree("/code/app", json!({".git": {}, "a.rs": "b\n"}))
+            .await;
+        fake_fs.set_head_and_index_for_repo(
+            Path::new("/code/app/.git"),
+            &[("a.rs", "a\n".to_string())],
+        );
         let launcher = Arc::new(FakeLauncher::new(
             |message: &Value, agent: &FakeAgentHandle| {
                 let id = &message["id"];
@@ -957,7 +966,7 @@ pub(crate) mod window {
         view.read_with(&cx, |this, cx| {
             let thread = this.sessions[0].thread.read(cx);
             assert_eq!(thread.status, ThreadStatus::NeedsApproval);
-            assert_eq!(thread.changed_files().len(), 1);
+            assert_eq!(thread.changed_file_count(), 1);
             assert_eq!(
                 thread.context.as_ref().map(|context| context.percent()),
                 Some(9)
@@ -1176,23 +1185,15 @@ pub(crate) mod window {
                     "a.rs": "one\ntwo\n", "new.rs": "new\n", "log.txt": "log\n"}),
             )
             .await;
-        fake_fs.set_head_and_index_for_repo(dot_git, &[("a.rs", "one\n".to_string())]);
-        fake_fs
-            .insert_tree("/elsewhere", json!({"c.rs": "c\n"}))
-            .await;
+        let commit = |text: &str| {
+            let ignored = (".gitignore", "log.txt\n".to_string());
+            fake_fs.set_head_and_index_for_repo(dot_git, &[ignored, ("a.rs", text.to_string())]);
+        };
+        commit("one\n");
         let launcher = crate::sidebar::tests::silent_agent();
         let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
         let id = add_session(&view, Harness::ClaudeCode, "edit", &mut cx);
         let agent = launcher.agent();
-        let edit = |call: &str, path: &str, old_text: &str, new_text: &str| {
-            agent.update(
-                "s",
-                json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Edit",
-                    "kind": "edit", "status": "completed",
-                    "content": [{"type": "diff", "path": path,
-                        "oldText": old_text, "newText": new_text}]}),
-            )
-        };
         let run_command = |call: &str| {
             agent.update(
                 "s",
@@ -1209,48 +1210,50 @@ pub(crate) mod window {
             cx.run_until_parked();
             cx.executor().advance_clock(Duration::from_secs(4));
             cx.run_until_parked();
-            view.read_with(cx, |this, cx| {
+            let mut files = view.read_with(cx, |this, cx| {
                 let session = this.session(id).expect("the session is there");
                 session
                     .thread
                     .read(cx)
-                    .changed_files()
-                    .into_iter()
-                    .map(|file| (file.path.display().to_string(), file.old_text))
+                    .changed_diffs()
+                    .iter()
+                    .map(|diff| {
+                        (
+                            diff.path().display().to_string(),
+                            diff.file.old_text.clone(),
+                        )
+                    })
                     .collect::<Vec<_>>()
-            })
+            });
+            files.sort();
+            files
         };
-        let file = |path: &str, old_text: &str| (path.to_string(), Some(old_text.to_string()));
+        let file = |path: &str, old_text: Option<&str>| {
+            (path.to_string(), old_text.map(ToString::to_string))
+        };
 
-        edit("a", "/code/app/a.rs", "one\n", "one\ntwo\n");
-        edit("new", "/code/app/new.rs", "", "new\n");
-        edit("log", "/code/app/log.txt", "", "log\n");
-        edit("outside", "/elsewhere/c.rs", "", "c\n");
         run_command("test");
-        let others = [
-            file("/code/app/new.rs", ""),
-            file("/code/app/log.txt", ""),
-            file("/elsewhere/c.rs", ""),
+        let mut all = vec![
+            file("/code/app/a.rs", Some("one\n")),
+            file("/code/app/new.rs", None),
         ];
-        let mut all = vec![file("/code/app/a.rs", "one\n")];
-        all.extend(others.clone());
+        all.sort();
         assert_eq!(changed(&mut cx), all);
 
-        fake_fs.set_head_and_index_for_repo(dot_git, &[("a.rs", "one\ntwo\n".to_string())]);
+        commit("one\ntwo\n");
         run_command("commit");
-        assert_eq!(changed(&mut cx), others);
+        assert_eq!(changed(&mut cx), [file("/code/app/new.rs", None)]);
 
         fake_fs
             .insert_file("/code/app/a.rs", b"one\ntwo\nthree\n".to_vec())
             .await;
-        edit("again", "/code/app/a.rs", "one\ntwo\n", "one\ntwo\nthree\n");
         crate::sidebar::tests::end_turn(&agent);
-        let mut left = others.to_vec();
-        left.push(file("/code/app/a.rs", "one\ntwo\n"));
-        let mut shown = changed(&mut cx);
-        shown.sort();
+        let mut left = vec![
+            file("/code/app/a.rs", Some("one\ntwo\n")),
+            file("/code/app/new.rs", None),
+        ];
         left.sort();
-        assert_eq!(shown, left);
+        assert_eq!(changed(&mut cx), left);
     }
 
     #[gpui::test]
@@ -1313,18 +1316,25 @@ pub(crate) mod window {
                 let mut files = session
                     .thread
                     .read(cx)
-                    .changed_files()
-                    .into_iter()
-                    .map(|file| (file.path.display().to_string(), file.old_text))
+                    .changed_diffs()
+                    .iter()
+                    .map(|diff| {
+                        (
+                            diff.path().display().to_string(),
+                            diff.file.old_text.clone(),
+                        )
+                    })
                     .collect::<Vec<_>>();
                 files.sort();
                 files
             })
         };
-        let file = |path: &str, old_text: &str| (path.to_string(), Some(old_text.to_string()));
+        let file = |path: &str, old_text: Option<&str>| {
+            (path.to_string(), old_text.map(ToString::to_string))
+        };
         let both = [
-            file("/code/app/a.rs", "one\n"),
-            file("/code/app/new.rs", ""),
+            file("/code/app/a.rs", Some("one\n")),
+            file("/code/app/new.rs", None),
         ];
         assert_eq!(changed(&mut cx), both);
 
@@ -1341,7 +1351,7 @@ pub(crate) mod window {
         fake_fs
             .insert_file("/code/app/a.rs", b"mine\n".to_vec())
             .await;
-        assert_eq!(changed(&mut cx), []);
+        assert_eq!(changed(&mut cx), [file("/code/app/a.rs", Some("one\n"))]);
 
         // `git stash pop`
         fake_fs
@@ -1358,7 +1368,10 @@ pub(crate) mod window {
         fake_fs
             .insert_file("/code/app/a.rs", b"one\ntwo\nmine\n".to_vec())
             .await;
-        assert_eq!(changed(&mut cx), []);
+        assert_eq!(
+            changed(&mut cx),
+            [file("/code/app/a.rs", Some("one\ntwo\n"))]
+        );
 
         // `git reset --soft HEAD~1`
         set_head(&[("a.rs", "one\n")]);
@@ -1366,91 +1379,41 @@ pub(crate) mod window {
     }
 
     #[gpui::test]
-    async fn committed_files_in_another_repository_leave_changes(cx: &mut TestAppContext) {
+    async fn files_of_a_removed_worktree_leave_the_changes(cx: &mut TestAppContext) {
         let app_state = init(cx);
         let fs = app_state.fs.clone();
         let fake_fs = fs.as_fake();
-        fake_fs.insert_tree("/code/app", json!({".git": {}})).await;
+        let worktree = "/code/app-other";
         fake_fs
-            .insert_tree("/code/other", json!({".git": {}, "a.rs": "new\n"}))
+            .insert_tree("/code/app", json!({".git": {}, "main.rs": "one\n"}))
             .await;
         fake_fs.set_head_and_index_for_repo(
-            Path::new("/code/other/.git"),
-            &[("a.rs", "old\n".to_string())],
+            Path::new("/code/app/.git"),
+            &[("main.rs", "one\n".to_string())],
         );
-        let launcher = crate::sidebar::tests::silent_agent();
-        let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
-        let id = add_session(&view, Harness::ClaudeCode, "edit", &mut cx);
-        let agent = launcher.agent();
-        agent.update(
-            "s",
-            json!({"sessionUpdate": "tool_call", "toolCallId": "edit", "title": "Edit",
-                "kind": "edit", "status": "completed", "content": [{"type": "diff",
-                    "path": "/code/other/a.rs", "oldText": "old\n", "newText": "new\n"}]}),
-        );
-        cx.run_until_parked();
-        fake_fs.set_head_and_index_for_repo(
-            Path::new("/code/other/.git"),
-            &[("a.rs", "new\n".to_string())],
-        );
-        agent.update(
-            "s",
-            json!({"sessionUpdate": "tool_call", "toolCallId": "commit", "title": "git commit",
-                "kind": "execute", "status": "in_progress"}),
-        );
-        agent.update(
-            "s",
-            json!({"sessionUpdate": "tool_call_update", "toolCallId": "commit", "status": "completed"}),
-        );
-        cx.run_until_parked();
-        cx.executor().advance_clock(Duration::from_secs(4));
-        cx.run_until_parked();
-        view.read_with(&cx, |this, cx| {
-            assert!(
-                this.session(id)
-                    .unwrap()
-                    .thread
-                    .read(cx)
-                    .changed_files()
-                    .is_empty()
-            );
-        });
-    }
-
-    #[gpui::test]
-    async fn files_of_a_removed_worktree_leave_changes(cx: &mut TestAppContext) {
-        removed_worktree_leaves_changes("/code/app-other", json!({".git": {}}), cx).await;
-    }
-
-    #[gpui::test]
-    async fn files_of_a_worktree_removed_inside_a_plain_folder_leave_changes(
-        cx: &mut TestAppContext,
-    ) {
-        removed_worktree_leaves_changes("/code/app/other", json!({}), cx).await;
-    }
-
-    async fn removed_worktree_leaves_changes(
-        worktree: &str,
-        session_folder: Value,
-        cx: &mut TestAppContext,
-    ) {
-        let app_state = init(cx);
-        let fs = app_state.fs.clone();
-        let fake_fs = fs.as_fake();
-        fake_fs.insert_tree("/code/app", session_folder).await;
         fake_fs
-            .insert_tree(
-                worktree,
-                json!({".git": {}, "a.rs": "new\n", "src": {"b.rs": "new\n"}}),
+            .insert_tree(worktree, json!({"a.rs": "new\n", "src": {"b.rs": "new\n"}}))
+            .await;
+        fake_fs
+            .add_linked_worktree_for_repo(
+                Path::new("/code/app/.git"),
+                true,
+                git::repository::Worktree {
+                    path: PathBuf::from(worktree),
+                    ref_name: Some("refs/heads/topic".into()),
+                    sha: "deadbeef".into(),
+                    is_main: false,
+                    is_bare: false,
+                },
             )
             .await;
-        fake_fs.set_head_and_index_for_repo(
-            &Path::new(worktree).join(".git"),
-            &[
-                ("a.rs", "old\n".to_string()),
-                ("src/b.rs", "old\n".to_string()),
-            ],
-        );
+        let dot_git = Path::new(worktree).join(".git");
+        let committed = [
+            ("a.rs", "old\n".to_string()),
+            ("src/b.rs", "old\n".to_string()),
+        ];
+        fake_fs.set_head_and_index_for_repo(&dot_git, &committed);
+        fake_fs.set_head_for_repo(&dot_git, &committed, "first");
         let launcher = crate::sidebar::tests::silent_agent();
         let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
         let id = add_session(&view, Harness::Codex, "edit", &mut cx);
@@ -1468,6 +1431,7 @@ pub(crate) mod window {
             crate::sidebar::tests::end_turn(&agent);
             cx.run_until_parked();
             cx.executor().advance_clock(Duration::from_secs(4));
+            cx.run_until_parked();
             cx.run_until_parked();
             view.read_with(cx, |this, cx| {
                 let session = this.session(id).expect("the session is there");
@@ -1785,6 +1749,8 @@ pub(crate) mod window {
         fs.as_fake()
             .insert_tree("/code/app", json!({".git": {}, "a.rs": ""}))
             .await;
+        fs.as_fake()
+            .insert_branches(Path::new("/code/app/.git"), &["main"]);
         let launcher = crate::sidebar::tests::silent_agent();
         let (view, mut cx) = open(app_state, Vec::new(), launcher.clone(), cx);
         let id = add_session(&view, Harness::ClaudeCode, "refactor", &mut cx);
@@ -6620,7 +6586,15 @@ mod keyboard {
 
     #[gpui::test]
     async fn files_changed_rows_have_the_file_menu(cx: &mut TestAppContext) {
-        let Setup { code_window, .. } = setup(cx).await;
+        let Setup {
+            app_state,
+            code_window,
+            ..
+        } = setup_with_files(json!({".git": {}, "a.rs": "b\n"}), cx).await;
+        app_state.fs.as_fake().set_head_and_index_for_repo(
+            Path::new("/code/app/.git"),
+            &[("a.rs", "a\n".to_string())],
+        );
         press(code_window, "cmd-i", cx);
         let agents = agents_window(cx);
         VisualTestContext::from_window(agents.into(), cx)
