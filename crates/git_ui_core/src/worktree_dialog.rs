@@ -6082,6 +6082,32 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn field_pairs_stack_when_the_form_is_too_narrow_for_them(cx: &mut TestAppContext) {
+        let (_backend, _form, cx) = manual_form(&["/work/repository"], cx);
+        for (width, stacked) in [(360., true), (1512., false)] {
+            cx.simulate_resize(gpui::size(px(width), px(900.)));
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            for (first, second) in [
+                ("new-worktree-repository-field", "new-worktree-mode-field"),
+                ("new-worktree-folder", "new-worktree-location"),
+            ] {
+                let first = cx.debug_bounds(first).expect("the first field is painted");
+                let second = cx
+                    .debug_bounds(second)
+                    .expect("the second field is painted");
+                assert_eq!(
+                    second.top() >= first.bottom(),
+                    stacked,
+                    "{first:?} and {second:?} at {width}"
+                );
+                assert!(second.right() <= px(width), "{second:?} at {width}");
+            }
+        }
+    }
+
+    #[gpui::test]
     async fn a_long_load_error_wraps_instead_of_being_cut_to_one_line(cx: &mut TestAppContext) {
         let (backend, _form, cx) = manual_form(&["/work/broken"], cx);
         cx.simulate_resize(gpui::size(px(560.), px(900.)));
