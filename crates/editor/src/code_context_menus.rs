@@ -1253,12 +1253,24 @@ impl CompletionsMenu {
                                                     })
                                                     .child(
                                                         div()
-                                                            .flex_none()
-                                                            .whitespace_nowrap()
+                                                            .debug_selector(|| {
+                                                                "completion-label".into()
+                                                            })
+                                                            .min_w_0()
+                                                            .truncate()
                                                             .child(main_label),
                                                     )
                                                     .when_some(suffix_label, |this, suffix| {
-                                                        this.child(div().truncate().child(suffix))
+                                                        this.child(
+                                                            div()
+                                                                .debug_selector(|| {
+                                                                    "completion-suffix".into()
+                                                                })
+                                                                .min_w_0()
+                                                                .flex_shrink(1000.)
+                                                                .truncate()
+                                                                .child(suffix),
+                                                        )
                                                     }),
                                             )
                                             .when_some(documentation_label, |this, doc| {
