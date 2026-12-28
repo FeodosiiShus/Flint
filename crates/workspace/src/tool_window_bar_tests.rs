@@ -597,6 +597,50 @@ async fn a_narrow_row_keeps_its_content_and_puts_nothing_under_the_more_button(
 }
 
 #[gpui::test]
+async fn the_more_button_takes_room_only_while_the_words_do_not_fit(cx: &mut TestAppContext) {
+    let panels = [
+        (DockPosition::Left, "Project Panel"),
+        (DockPosition::Left, "Changes"),
+    ];
+    let (setup, cx) = setup(&panels, cx).await;
+    open(&setup, DockPosition::Left, cx);
+    cx.simulate_resize(size(px(1512.), px(800.)));
+
+    for count in [2, 12] {
+        setup.panels[1].update(cx, |panel, cx| {
+            panel.count = count;
+            cx.notify();
+        });
+        for width in [200., 260., 320., 560., 260.] {
+            setup.workspace.update_in(cx, |workspace, window, cx| {
+                workspace.resize_left_dock(px(width), window, cx);
+            });
+            cx.run_until_parked();
+            let case = format!("width {width}, count {count}");
+
+            let header = bounds(cx, "tool_window_header_left");
+            let words = bounds(cx, "tool_window_words_left");
+            let last_word = bounds(cx, "tool_window_tab_left_1");
+            let more = cx.debug_bounds("tool_window_more_left");
+            assert_eq!(more.is_some(), width < 260., "{case}: {words:?}");
+            match more {
+                Some(more) => assert!(words.right() <= more.left(), "{case}: {more:?}"),
+                None => assert!(
+                    last_word.right() <= words.right() + px(4.),
+                    "{case}: the count is whole: {last_word:?} {words:?}"
+                ),
+            }
+
+            cx.simulate_mouse_move(header.center(), None, Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(bounds(cx, "tool_window_words_left"), words, "{case}");
+            assert_eq!(bounds(cx, "tool_window_tab_left_1"), last_word, "{case}");
+            assert_eq!(cx.debug_bounds("tool_window_more_left"), more, "{case}");
+        }
+    }
+}
+
+#[gpui::test]
 async fn the_row_menu_has_what_the_header_buttons_did(cx: &mut TestAppContext) {
     let (setup, cx) = setup(&DESIGN_PANELS, cx).await;
     open(&setup, DockPosition::Bottom, cx);

@@ -1,8 +1,9 @@
 use crate::ToggleZoom;
 use crate::dock::{Dock, DockPosition, PanelHandle, PanelHeaderAction, add_panel_context_entries};
-use crate::tool_window_bar::{more_tool_windows_button, tool_window_tabs};
+use crate::tool_window_bar::{ShownIf, more_tool_windows_button, tool_window_tabs};
+use crate::tool_window_words::ToolWindowWords;
 use gpui::{Action as _, Anchor, ElementId, Entity, ScrollHandle, canvas};
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 use ui::{
     ChromeRegion, ContextMenu, IconButtonShape, IconPosition, PopoverMenu, Tooltip, prelude::*,
     right_click_menu,
@@ -23,7 +24,7 @@ const HEADER_ACTION_ICON_SIZE: Pixels = px(16.);
 const HEADER_ACTION_ICON_MARGIN: Pixels = px(3.);
 /// What the shown window puts into the row keeps at least this, and scrolls beyond it.
 const HEADER_CONTENT_MIN_WIDTH: Pixels = px(120.);
-/// The room of `⋯`, which it has also while it isn't drawn, so that nothing lies under it.
+/// The room `⋯` takes while it is drawn.
 const MORE_SLOT_WIDTH: Pixels = px(22.);
 const CONTENT_SEPARATOR_HEIGHT: Pixels = px(16.);
 const CONTENT_SEPARATOR_LEFT_GAP: Pixels = px(16.);
@@ -305,6 +306,22 @@ pub(crate) fn render_tool_window_header(
         cx,
     );
 
+    let cut = Rc::new(Cell::new(false));
+    let lone_options = (position != DockPosition::Bottom
+        && panel.header_actions(window, cx).is_empty())
+    .then(|| panel.clone());
+    let actions = actions.map(|actions| {
+        if lone_options.is_none() {
+            return actions;
+        }
+        let cut = cut.clone();
+        ShownIf {
+            shown: Box::new(move || !cut.get()),
+            child: actions,
+        }
+        .into_any_element()
+    });
+
     // A height the user set for tool window headers is the height of this row.
     let configured_height = ui::chrome_height(ChromeRegion::Panel, cx);
     let row_height = configured_height.unwrap_or(if position == DockPosition::Left {
@@ -340,42 +357,30 @@ pub(crate) fn render_tool_window_header(
         .pl(ROW_LEFT_INSET - TAB_OUTLINE_ROOM)
         .pr(ROW_RIGHT_INSET)
         .h(row_height)
-        .child(
+        .child(ToolWindowWords::new(
             h_flex()
-                .relative()
-                .flex_initial()
-                .min_w(MORE_SLOT_WIDTH)
+                .id(("tool-window-tabs", position as usize))
+                .debug_selector(move || format!("tool_window_words_{position_key}"))
+                .min_w_0()
                 .h_full()
                 .items_center()
-                .child(
-                    h_flex()
-                        .id(("tool-window-tabs", position as usize))
-                        .debug_selector(move || format!("tool_window_words_{position_key}"))
-                        .flex_initial()
-                        .min_w_0()
-                        .h_full()
-                        .items_center()
-                        .px(TAB_OUTLINE_ROOM)
-                        .gap(ui::SIDE_TAB_GAP)
-                        .overflow_x_scroll()
-                        .track_scroll(&scroll_handle)
-                        .children(tabs),
-                )
-                .children(shown_tab.map(|tab| reveal_tab(tab, scroll_handle.clone(), cx)))
-                .child(more_tool_windows_button(
-                    dock_entity.clone(),
-                    position_key,
-                    has_hidden,
-                    scroll_handle,
-                )),
-        )
+                .px(TAB_OUTLINE_ROOM)
+                .gap(ui::SIDE_TAB_GAP)
+                .overflow_x_scroll()
+                .track_scroll(&scroll_handle)
+                .children(tabs),
+            more_tool_windows_button(dock_entity.clone(), position_key, lone_options, cut.clone()),
+            MORE_SLOT_WIDTH,
+            has_hidden,
+            cut,
+        ))
+        .children(shown_tab.map(|tab| reveal_tab(tab, scroll_handle.clone(), cx)))
         .map(|this| match header_content {
             Some(content) => this
                 .child(
                     div()
                         .flex_none()
-                        // Without a hidden window the room of `⋯` is already the gap.
-                        .when(has_hidden, |this| this.ml(CONTENT_SEPARATOR_LEFT_GAP))
+                        .ml(CONTENT_SEPARATOR_LEFT_GAP)
                         .mr(CONTENT_SEPARATOR_RIGHT_GAP)
                         .w(px(1.))
                         .h(CONTENT_SEPARATOR_HEIGHT)
