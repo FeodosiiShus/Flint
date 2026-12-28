@@ -6,7 +6,8 @@ use std::{
 
 use collections::HashMap;
 use gpui::{
-    Div, EntityId, IntoElement, ParentElement, Pixels, ScrollHandle, SharedString, Styled, div, px,
+    Div, EntityId, IntoElement, ParentElement, Pixels, ScrollHandle, SharedString, Styled, div,
+    prelude::FluentBuilder, px,
 };
 use language::Capability;
 use ui::{ActivityIndicatorKind, LabelSize};
@@ -15,13 +16,18 @@ const TAB_SHRUNK_MIN_WIDTH: Pixels = px(120.);
 
 /// The flex item of the tab row. The wrapper of the tab's context menu would otherwise stay as
 /// wide as the whole name, whatever floor the tab itself has.
-pub(super) fn tab_slot(tab: impl IntoElement, shrink_floor: Option<Pixels>) -> Div {
+pub(super) fn tab_slot(
+    tab: impl IntoElement,
+    shrink_floor: Option<Pixels>,
+    has_the_row_to_itself: bool,
+) -> Div {
     match shrink_floor {
         Some(floor) => div().min_w(floor),
         None => div().flex_none(),
     }
-    // A name longer than the whole row is cut off, so that the cross stays in view.
-    .max_w_full()
+    // A name longer than the whole row is cut off, so that the cross stays in view. Beside pinned
+    // tabs the rest of the row can be a sliver, so there the tab keeps its width and scrolls.
+    .when(has_the_row_to_itself, |slot| slot.max_w_full())
     .child(tab)
 }
 

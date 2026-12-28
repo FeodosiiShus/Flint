@@ -3388,7 +3388,7 @@ impl Pane {
                     cx,
                 )
             });
-        tab_widths::tab_slot(menu, shrink_floor)
+        tab_widths::tab_slot(menu, shrink_floor, self.pinned_tab_count == 0)
     }
 
     fn render_tab_bar(&mut self, window: &mut Window, cx: &mut Context<Pane>) -> AnyElement {
