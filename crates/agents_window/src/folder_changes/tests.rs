@@ -111,6 +111,12 @@ impl BothWindows {
     fn assert_lines_add_up(&self, cx: &mut TestAppContext) {
         self.changes.read_with(cx, |changes, _| {
             for file in changes.files() {
+                if matches!(
+                    file.diff.lines.as_ref(),
+                    [DiffLine::Hunk(note)] if !note.starts_with("@@")
+                ) {
+                    continue;
+                }
                 let count = |is_counted: fn(&DiffLine) -> bool| {
                     file.diff
                         .lines
@@ -436,6 +442,33 @@ async fn a_removed_worktree_has_no_changes(cx: &mut TestAppContext) {
     );
     refreshed(&changes, Refresh::Files, cx).await;
     assert!(listed(&changes, cx).is_empty());
+}
+
+#[gpui::test]
+async fn an_error_while_loading_committed_texts_is_kept(cx: &mut TestAppContext) {
+    let checkout = Checkout::new(&[("a.txt", b"one\n")]);
+    let blob = git(&checkout.root, &["rev-parse", "HEAD:a.txt"]);
+    let object = checkout
+        .root
+        .join(".git/objects")
+        .join(&blob[..2])
+        .join(&blob[2..]);
+    std::fs::remove_file(&object).expect("the object exists");
+    std::fs::write(&object, b"corrupt").expect("the object is written");
+    checkout.write("a.txt", b"two changed\n");
+    cx.executor().allow_parking();
+    let changes = open_changes(&checkout.root, cx).await;
+    changes.read_with(cx, |changes, _| {
+        assert_eq!(
+            changes.files().len(),
+            1,
+            "Git status still lists the changed file"
+        );
+        assert!(
+            changes.error().is_some(),
+            "the error while loading the committed text is kept"
+        );
+    });
 }
 
 #[gpui::test]

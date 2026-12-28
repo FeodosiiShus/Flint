@@ -425,3 +425,242 @@ async fn dragging_the_tree_edge_changes_and_remembers_its_width(cx: &mut TestApp
     let reset = assert_bounds(second_cx, "inspector-tree").size.width;
     assert!((reset.as_f32() - before.as_f32()).abs() < 2.);
 }
+
+#[gpui::test]
+async fn a_deleted_file_in_a_folder_with_one_subfolder_keeps_its_row(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = simple_tree(
+        cx,
+        json!({"src": {"old.rs": "old\n", "main": {"A.java": ""}}}),
+    )
+    .await;
+    let (inspector, cx) = open_inspector(fs.clone(), None, cx);
+    cx.simulate_resize(size(px(1400.), px(760.)));
+    request_tree(&inspector, cx);
+    click_at(cx, "inspector-tree-src");
+    assert_bounds(cx, "inspector-tree-old.rs");
+    fs.remove_file(&path("src/old.rs"), Default::default())
+        .await
+        .expect("the file is there");
+    inspector.update(cx, |inspector, cx| {
+        inspector.reload_directory(&path("src"), cx);
+    });
+    cx.run_until_parked();
+    set_inspector_changes(
+        &inspector,
+        vec![changed_file("src/old.rs", Some("old\n"), "")],
+        cx,
+    );
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.check_deleted_files(window, cx);
+    });
+    cx.run_until_parked();
+    draw(cx);
+    assert_bounds(cx, "inspector-tree-old.rs");
+    assert_bounds(cx, "inspector-tree-deleted");
+}
+
+#[gpui::test]
+async fn a_search_with_several_words_finds_the_file_and_marks_every_word(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(size(px(1400.), px(760.)));
+    request_tree(&inspector, cx);
+    click_at(cx, "inspector-find-file");
+    cx.simulate_input("widget deep");
+    cx.run_until_parked();
+    draw(cx);
+    let first = inspector.read_with(cx, |inspector, _| {
+        inspector.file_tree.filter_results.first().cloned()
+    });
+    let first = first.expect("the file is found");
+    assert_eq!(first.path, path("src/deep/widget.rs"));
+    assert!(
+        !first.name_highlights.is_empty(),
+        "the name is marked: {:?}",
+        first.name_highlights
+    );
+    assert!(
+        !first.parent_highlights.is_empty(),
+        "the folder is marked: {:?}",
+        first.parent_highlights
+    );
+}
+
+#[gpui::test]
+async fn a_narrow_tree_moves_its_header_buttons_into_a_menu(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(size(px(1400.), px(760.)));
+    request_tree(&inspector, cx);
+    let handle = assert_bounds(cx, "inspector-tree-resize-handle");
+    let start = handle.center();
+    let end = start + point(px(400.), px(0.));
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        start + point(px(40.), px(0.)),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    draw(cx);
+    let tree = assert_bounds(cx, "inspector-tree");
+    assert!(
+        tree.size.width.as_f32() <= 110.,
+        "the tree is narrow: {:?}",
+        tree.size
+    );
+    assert_bounds(cx, "inspector-tree-more");
+    assert!(!has_bounds(cx, "inspector-changed-only"));
+    assert!(!has_bounds(cx, "inspector-select-opened-file"));
+    assert!(!has_bounds(cx, "inspector-collapse-all-folders"));
+    let hide = assert_bounds(cx, "inspector-hide-tree");
+    assert!(
+        hide.right() <= tree.right() + px(1.),
+        "the hide button is cut off: {hide:?} in {tree:?}"
+    );
+    click_at(cx, "inspector-tree-more");
+    assert_bounds(cx, "MENU_ITEM-Changed Files Only");
+    assert_bounds(cx, "MENU_ITEM-Select Opened File");
+    assert_bounds(cx, "MENU_ITEM-Collapse All");
+    click_at(cx, "MENU_ITEM-Changed Files Only");
+    assert!(inspector.read_with(cx, |inspector, _| inspector.file_tree.changed_only));
+    click_at(cx, "inspector-tree-more");
+    let toggled = cx.update(|window, cx| {
+        window
+            .read_accessibility_tree(cx)
+            .into_iter()
+            .find(|node| node.label() == Some("Changed Files Only"))
+            .and_then(|node| node.toggled())
+    });
+    assert_eq!(toggled, Some(gpui::Toggled::True));
+}
+
+#[gpui::test]
+async fn select_opened_file_clears_a_search_that_hides_it(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(size(px(1400.), px(760.)));
+    request_tree(&inspector, cx);
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.open_file(path("src/deep/widget.rs"), window, cx);
+    });
+    cx.run_until_parked();
+    draw(cx);
+    click_at(cx, "inspector-find-file");
+    cx.simulate_input("guide");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(!has_bounds(cx, "inspector-tree-widget.rs"));
+    click_at(cx, "inspector-select-opened-file");
+    assert_eq!(
+        inspector.read_with(cx, |inspector, _| inspector.file_tree.filter_query.clone()),
+        ""
+    );
+    assert_bounds(cx, "inspector-tree-widget.rs");
+    assert_eq!(
+        inspector.read_with(cx, |inspector, _| inspector
+            .file_tree
+            .selection
+            .focused
+            .clone()),
+        Some(path("src/deep/widget.rs"))
+    );
+}
+
+#[gpui::test]
+async fn created_modified_and_deleted_files_show_a_m_d(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = simple_tree(cx, json!({"added.rs": "new\n", "modified.rs": "old\n"})).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(size(px(1400.), px(760.)));
+    request_tree(&inspector, cx);
+    set_inspector_changes(
+        &inspector,
+        vec![
+            changed_file("added.rs", None, "new\n"),
+            changed_file("modified.rs", Some("old\n"), "new\n"),
+            changed_file("deleted.rs", Some("gone\n"), ""),
+        ],
+        cx,
+    );
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.check_deleted_files(window, cx);
+    });
+    cx.run_until_parked();
+    draw(cx);
+    let letters = inspector.read_with(cx, |inspector, _| {
+        ["added.rs", "modified.rs", "deleted.rs"].map(|name| {
+            inspector
+                .change_status(&path(name))
+                .map(crate::inspector::messages::status_letter)
+        })
+    });
+    assert_eq!(letters, [Some("A"), Some("M"), Some("D")]);
+    assert_bounds(cx, "inspector-tree-status-added.rs");
+    assert_bounds(cx, "inspector-tree-status-modified.rs");
+    assert_bounds(cx, "inspector-tree-status-deleted.rs");
+}
+
+#[gpui::test]
+async fn the_tree_keys_move_select_open_and_fold(cx: &mut TestAppContext) {
+    init_with_keys(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(size(px(1400.), px(760.)));
+    request_tree(&inspector, cx);
+    click_at(cx, "inspector-tree-b.txt");
+    for (key, expected) in [
+        ("up", "A.md"),
+        ("down", "b.txt"),
+        ("home", "Docs"),
+        ("end", "b.txt"),
+        ("cmd-up", "Docs"),
+        ("cmd-down", "b.txt"),
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        draw(cx);
+        assert_eq!(
+            inspector.read_with(cx, |inspector, _| inspector
+                .file_tree
+                .selection
+                .focused
+                .clone()),
+            Some(path(expected)),
+            "after {key}"
+        );
+    }
+    cx.simulate_keystrokes("space");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        inspector.read_with(cx, |inspector, _| inspector
+            .active_file()
+            .map(Path::to_path_buf)),
+        Some(path("b.txt"))
+    );
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    draw(cx);
+    assert_eq!(
+        inspector.read_with(cx, |inspector, _| inspector
+            .file_tree
+            .selection
+            .focused
+            .clone()),
+        Some(path("A.md")),
+        "space leaves the keyboard in the tree"
+    );
+    click_at(cx, "inspector-tree-src");
+    assert_bounds(cx, "inspector-tree-main.rs");
+    cx.simulate_keystrokes("cmd-left");
+    cx.run_until_parked();
+    draw(cx);
+    assert!(!has_bounds(cx, "inspector-tree-main.rs"));
+}

@@ -425,3 +425,238 @@ async fn next_and_previous_change_move_between_two_changes(cx: &mut TestAppConte
     click_at(cx, "inspector-previous-change");
     assert_eq!(cursor_row(&editor, cx), hunk_rows[0]);
 }
+
+fn pending_file(relative: &str, old_text: &str, new_text: &str) -> ChangedFile {
+    let computed = ComputedDiff::new(crate::thread::FileDiff {
+        path: path(relative),
+        old_text: Some(old_text.to_string()),
+        new_text: new_text.to_string(),
+    });
+    ChangedFile {
+        diff: computed.file,
+        lines: Arc::from([crate::thread::DiffLine::Hunk("Comparing…".to_string())]),
+        added: 0,
+        removed: 0,
+        version: 1,
+        state: DiffState::Pending,
+    }
+}
+
+fn shown_text(inspector: &Entity<Inspector>, file: &str, cx: &mut VisualTestContext) -> String {
+    let content = inspector.read_with(cx, |inspector, _| {
+        inspector
+            .tabs
+            .iter()
+            .find(|tab| tab.path == path(file))
+            .map(|tab| match &tab.content {
+                FileContent::Loaded { editor, .. } => Ok(editor.clone()),
+                FileContent::Failed(error) => Err(error.to_string()),
+                FileContent::Loading => Err("<loading>".to_string()),
+                FileContent::Image(_) => Err("<image>".to_string()),
+                FileContent::Video(_) => Err("<video>".to_string()),
+            })
+            .expect("the tab is open")
+    });
+    match content {
+        Ok(editor) => display_text(&editor, cx),
+        Err(shown) => shown,
+    }
+}
+
+#[gpui::test]
+async fn a_file_opened_while_comparing_moves_to_its_first_change(cx: &mut TestAppContext) {
+    init(cx);
+    set_diff_view_style(cx, DiffViewStyle::Unified, 100.);
+    let fs = project_fs(cx).await;
+    let (old_main, new_main) = changed_main_file();
+    let mut old_scrolled = String::new();
+    let mut new_scrolled = String::new();
+    for row in 0..150 {
+        if row == 10 {
+            old_scrolled.push_str("old change\n");
+            new_scrolled.push_str("new change\n");
+        } else {
+            old_scrolled.push_str(&format!("line {row}\n"));
+            new_scrolled.push_str(&format!("line {row}\n"));
+        }
+    }
+    fs.insert_file(path("src/main.rs"), new_main.clone().into_bytes())
+        .await;
+    fs.insert_file(path("b.txt"), new_scrolled.clone().into_bytes())
+        .await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+
+    set_changes(
+        &inspector,
+        vec![pending_file("src/main.rs", &old_main, &new_main)],
+        cx,
+    );
+    open_file_in_panel(&inspector, "src/main.rs", cx);
+    let editor = loaded_editor(&inspector, &path("src/main.rs"), cx);
+    assert!(
+        diff_hunk_rows(&editor, cx).is_empty(),
+        "there are no marks while comparing"
+    );
+    set_changes(
+        &inspector,
+        vec![changed_file(
+            "src/main.rs",
+            Some(old_main.as_str()),
+            new_main.as_str(),
+        )],
+        cx,
+    );
+    let hunk_rows = diff_hunk_rows(&editor, cx);
+    assert!(!hunk_rows.is_empty(), "the marks appear");
+    assert_eq!(
+        cursor_row(&editor, cx),
+        hunk_rows[0],
+        "the file moves to its first change"
+    );
+
+    set_changes(
+        &inspector,
+        vec![pending_file("b.txt", &old_scrolled, &new_scrolled)],
+        cx,
+    );
+    open_file_in_panel(&inspector, "b.txt", cx);
+    let scrolled_editor = loaded_editor(&inspector, &path("b.txt"), cx);
+    draw(cx);
+    let body_center = assert_bounds(cx, "inspector-file-body").center();
+    scroll_wheel(cx, body_center, 0., -3000.);
+    draw(cx);
+    let before = scroll_y(&scrolled_editor, cx);
+    assert!(before > 0., "the user scrolled while comparing");
+    set_changes(
+        &inspector,
+        vec![changed_file(
+            "b.txt",
+            Some(old_scrolled.as_str()),
+            new_scrolled.as_str(),
+        )],
+        cx,
+    );
+    assert_eq!(
+        cursor_row(&scrolled_editor, cx),
+        0,
+        "the place the user scrolled to is kept"
+    );
+    let removed_lines_above = 1.;
+    assert_eq!(
+        scroll_y(&scrolled_editor, cx),
+        before + removed_lines_above,
+        "the same text stays on the screen"
+    );
+}
+
+#[gpui::test]
+async fn a_deleted_file_with_a_note_is_not_an_empty_page(cx: &mut TestAppContext) {
+    init(cx);
+    set_diff_view_style(cx, DiffViewStyle::Unified, 100.);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    let note = "Too large to compare line by line";
+    let diff = crate::thread::FileDiff {
+        path: path("removed.png"),
+        old_text: Some(String::new()),
+        new_text: String::new(),
+    };
+    let change = ChangedFile {
+        diff: Arc::new(diff),
+        lines: Arc::from([crate::thread::DiffLine::Hunk(note.to_string())]),
+        added: 0,
+        removed: 0,
+        version: 1,
+        state: DiffState::Ready,
+    };
+    set_changes(&inspector, vec![change], cx);
+    open_file_in_panel(&inspector, "removed.png", cx);
+    let shown = shown_text(&inspector, "removed.png", cx);
+    assert!(shown.contains(note), "{shown}");
+
+    set_changes(
+        &inspector,
+        vec![changed_file("gone.txt", Some("gone text\n"), "")],
+        cx,
+    );
+    open_file_in_panel(&inspector, "gone.txt", cx);
+    set_changes(&inspector, Vec::new(), cx);
+    let shown = shown_text(&inspector, "gone.txt", cx);
+    assert!(shown.contains("The file no longer exists."), "{shown}");
+}
+
+#[gpui::test]
+async fn a_utf16_file_opens_with_its_changes(cx: &mut TestAppContext) {
+    init(cx);
+    set_diff_view_style(cx, DiffViewStyle::Unified, 100.);
+    let fs = project_fs(cx).await;
+    let old_text = "café\n";
+    let new_text = "café\nnew line\n";
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend(new_text.encode_utf16().flat_map(u16::to_le_bytes));
+    fs.insert_file(path("src/encoded.txt"), bytes).await;
+    fs.insert_file(path("src/binary.dat"), b"\x00\x01\x02binary".to_vec())
+        .await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    set_changes(
+        &inspector,
+        vec![changed_file("src/encoded.txt", Some(old_text), new_text)],
+        cx,
+    );
+    open_file_in_panel(&inspector, "src/encoded.txt", cx);
+    let shown = inspector
+        .read_with(cx, |inspector, cx| {
+            tab_text(inspector, &path("src/encoded.txt"), cx)
+        })
+        .unwrap_or_default();
+    assert!(
+        shown.contains("café") && shown.contains("new line"),
+        "{shown}"
+    );
+    open_file_in_panel(&inspector, "src/binary.dat", cx);
+    let shown = inspector
+        .read_with(cx, |inspector, cx| {
+            tab_text(inspector, &path("src/binary.dat"), cx)
+        })
+        .unwrap_or_default();
+    assert!(shown.to_lowercase().contains("binary"), "{shown}");
+}
+
+#[gpui::test]
+async fn right_clicking_a_file_tab_opens_its_menu(cx: &mut TestAppContext) {
+    init_with_keymap(cx);
+    set_diff_view_style(cx, DiffViewStyle::Unified, 100.);
+    let fs = project_fs(cx).await;
+    let old_text = (0..100)
+        .map(|row| format!("old {row}\n"))
+        .collect::<String>();
+    let new_text = (0..100)
+        .map(|row| format!("new {row}\n"))
+        .collect::<String>();
+    fs.insert_file(path("src/main.rs"), new_text.clone().into_bytes())
+        .await;
+    let (inspector, cx) = open_inspector(fs, None, cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    set_changes(
+        &inspector,
+        vec![changed_file(
+            "src/main.rs",
+            Some(old_text.as_str()),
+            new_text.as_str(),
+        )],
+        cx,
+    );
+    open_file_in_panel(&inspector, "src/main.rs", cx);
+    click_at(cx, "inspector-file-body");
+    cx.simulate_keystrokes("cmd-a");
+    cx.run_until_parked();
+    right_click_at(cx, "inspector-file-body");
+    assert_bounds(cx, "MENU_ITEM-Copy");
+}

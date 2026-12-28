@@ -3,7 +3,7 @@ use editor::{
     actions::{FoldAll, GoToHunk, GoToPreviousHunk, UnfoldAll},
 };
 use gpui::EntityId;
-use language::Point;
+use language::{BufferId, Point};
 use search::{
     BufferSearchBar,
     buffer_search::{DivRegistrar, Event as BufferSearchEvent},
@@ -129,6 +129,14 @@ impl Inspector {
                 .selections
                 .newest::<Point>(&snapshot.display_snapshot)
                 .head();
+            if let Some(buffer_id) = hunk_buffer_in_direction(&snapshot, position, direction) {
+                rhs_editor.unfold_buffer(buffer_id, cx);
+            }
+            let snapshot = rhs_editor.snapshot(window, cx);
+            let position = rhs_editor
+                .selections
+                .newest::<Point>(&snapshot.display_snapshot)
+                .head();
             rhs_editor.go_to_hunk_before_or_after_position(
                 &snapshot, position, direction, true, window, cx,
             );
@@ -189,9 +197,6 @@ impl Inspector {
         editor: &Entity<SplittableEditor>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if self.toolbar.is_searching(cx) {
-            return gpui::Empty.into_any_element();
-        }
         let rhs_editor = editor.read(cx).rhs_editor().clone();
         let shows_headers = rhs_editor
             .read(cx)
@@ -199,7 +204,7 @@ impl Inspector {
             .read(cx)
             .snapshot(cx)
             .show_headers();
-        let toggle_all = shows_headers.then(|| {
+        let toggle_all = (shows_headers && !self.toolbar.is_searching(cx)).then(|| {
             let folded = rhs_editor.read(cx).has_any_buffer_folded(cx);
             let (icon, title) = if folded {
                 (IconName::ChevronUpDown, "Expand All")
@@ -233,5 +238,30 @@ impl Inspector {
             .when_some(toggle_all, |this, button| this.child(button))
             .child(DiffStyleControls::new(editor.clone()))
             .into_any_element()
+    }
+}
+
+fn hunk_buffer_in_direction(
+    snapshot: &editor::EditorSnapshot,
+    position: Point,
+    direction: Direction,
+) -> Option<BufferId> {
+    let buffer_snapshot = snapshot.buffer_snapshot();
+    match direction {
+        Direction::Next => buffer_snapshot
+            .diff_hunks_in_range(position..buffer_snapshot.max_point())
+            .find(|hunk| hunk.row_range.start.0 > position.row)
+            .or_else(|| {
+                buffer_snapshot
+                    .diff_hunks_in_range(Point::zero()..position)
+                    .find(|hunk| hunk.row_range.end.0 < position.row)
+            })
+            .map(|hunk| hunk.buffer_id),
+        Direction::Prev => buffer_snapshot
+            .diff_hunks()
+            .filter(|hunk| hunk.row_range.end.0 < position.row)
+            .last()
+            .or_else(|| buffer_snapshot.diff_hunks().last())
+            .map(|hunk| hunk.buffer_id),
     }
 }

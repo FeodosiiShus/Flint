@@ -300,3 +300,149 @@ async fn switching_from_the_changes_tab_to_a_file_searches_the_file(cx: &mut Tes
         "the search now selects a match in the file"
     );
 }
+
+#[gpui::test]
+async fn clicking_a_file_name_keeps_the_keyboard_in_the_panel(cx: &mut TestAppContext) {
+    let mut window = TestWindow::new(cx);
+    let app_state = window.app_state.clone();
+    window
+        .cx
+        .update(|_, cx| AppState::set_global(app_state.clone(), cx));
+    let old_text = "line 0\nline 1\nline 2\n";
+    let new_text = "line 0\nline one\nline 2\n";
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree("/code/app", json!({"src": {"main.rs": new_text}}))
+        .await;
+    let id = window.add("/code/app", "one");
+    window
+        .cx
+        .executor()
+        .advance_clock(Duration::from_millis(400));
+    window.draw();
+    let thread = window.view.read_with(&window.cx, |this, _| {
+        this.session(id)
+            .expect("the session is there")
+            .thread
+            .clone()
+    });
+    thread.update(&mut window.cx, |thread, cx| {
+        thread.set_folder_changes(
+            folder_changes(vec![computed_file("src/main.rs", Some(old_text), new_text)]),
+            cx,
+        );
+    });
+    window.click("toggle-review");
+    for _ in 0..3 {
+        window.cx.run_until_parked();
+        window.draw();
+    }
+    window.expect_bounds("file-head-file-name");
+    let document = window.expect_bounds("inspector-changes-document");
+    window
+        .cx
+        .simulate_click(document.center(), gpui::Modifiers::none());
+    window.draw();
+    let inspector = window.view.read_with(&window.cx, |this, cx| {
+        this.session(id)
+            .expect("the session is there")
+            .view
+            .read(cx)
+            .review_panel()
+            .expect("the review is open")
+            .clone()
+    });
+    let changes_editor = inspector.read_with(&window.cx, |inspector, cx| {
+        inspector.changes_view.read(cx).editor().clone()
+    });
+    assert!(
+        window.cx.update(|window, cx| {
+            changes_editor
+                .read(cx)
+                .rhs_editor()
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        }),
+        "the click puts the keyboard in the code"
+    );
+    window.click("file-head-file-name");
+    window.draw();
+    window.expect_bounds("inspector-file-tab-0");
+    window.press("cmd-w");
+    assert_eq!(window.active(), Some(id), "the session stays open");
+    assert!(
+        window.bounds("inspector-file-tab-0").is_none(),
+        "the file tab is closed"
+    );
+}
+
+#[gpui::test]
+async fn next_and_previous_change_unfold_the_file_they_go_to(cx: &mut TestAppContext) {
+    init_with_keymap(cx);
+    let fs = project_fs(cx).await;
+    let (inspector, cx) = open_changes(
+        fs,
+        vec![
+            computed_file("b.txt", Some("old text\n"), "new text\n"),
+            computed_file("src/main.rs", Some("old text\n"), "new text\n"),
+        ],
+        cx,
+    )
+    .await;
+    let editor = inspector.read_with(cx, |inspector, cx| {
+        inspector.changes_view.read(cx).editor().clone()
+    });
+    let folded = |cx: &mut VisualTestContext| {
+        inspector.read_with(cx, |_, cx| {
+            editor
+                .read(cx)
+                .rhs_editor()
+                .read(cx)
+                .folded_buffers(cx)
+                .len()
+        })
+    };
+    click_at(cx, "inspector-toggle-all-changes");
+    assert_eq!(folded(cx), 2);
+    click_at(cx, "inspector-next-change");
+    assert_eq!(folded(cx), 1, "Next Change unfolds the file it goes to");
+    click_at(cx, "inspector-previous-change");
+    assert_eq!(folded(cx), 0, "Previous Change unfolds the file it goes to");
+}
+
+#[gpui::test]
+async fn search_hides_only_the_multi_file_controls(cx: &mut TestAppContext) {
+    init_with_keymap(cx);
+    let fs = project_fs(cx).await;
+    let new_main = "fn main() {\n    let needle = 1;\n}\n";
+    fs.insert_file(path("src/main.rs"), new_main.as_bytes().to_vec())
+        .await;
+    let (inspector, cx) = open_changes(
+        fs,
+        vec![
+            computed_file("b.txt", Some("old\n"), "new\n"),
+            computed_file(
+                "src/main.rs",
+                Some("fn main() {\n    let old = 1;\n}\n"),
+                new_main,
+            ),
+        ],
+        cx,
+    )
+    .await;
+    inspector.update_in(cx, |inspector, window, cx| {
+        inspector.open_file(path("src/main.rs"), window, cx)
+    });
+    cx.run_until_parked();
+    draw(cx);
+    click_document(cx);
+    cx.simulate_keystrokes("cmd-f");
+    draw(cx);
+    assert!(inspector.read_with(cx, |inspector, cx| inspector.toolbar.is_searching(cx)));
+    assert_bounds(cx, "ICON-DiffUnified");
+    click_at(cx, "inspector-changes-tab");
+    assert_bounds(cx, "ICON-DiffUnified");
+    assert!(!has_bounds(cx, "inspector-toggle-all-changes"));
+}

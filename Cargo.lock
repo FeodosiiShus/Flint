@@ -137,6 +137,7 @@ dependencies = [
  "fs",
  "futures",
  "fuzzy",
+ "fuzzy_nucleo",
  "git",
  "git_ui_core",
  "gpui",
@@ -15164,7 +15165,7 @@ dependencies = [
 
 [[package]]
 name = "zed"
-version = "1.46.0"
+version = "1.46.1"
 dependencies = [
  "agents_window",
  "anyhow",

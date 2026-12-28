@@ -236,7 +236,13 @@ impl FolderChanges {
         let Some(waiting) = waiting else {
             return Ok(());
         };
-        let compared = compare(&repository, waiting, fs, cx).await?;
+        let compared = match compare(&repository, waiting, fs, cx).await {
+            Ok(compared) => compared,
+            Err(error) => {
+                this.update(cx, |this, cx| this.show_scan_error(&error, cx))?;
+                return Ok(());
+            }
+        };
         this.update(cx, |this, cx| this.show_texts(compared, cx))
     }
 

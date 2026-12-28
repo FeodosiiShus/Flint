@@ -1,8 +1,10 @@
+use super::changes_view::extend_inspector_path_menu;
 use super::messages::message;
 use super::*;
 use editor::{
     Bias, Direction, HiddenDiffHunkRenderer, SelectionEffects, ToPoint as _, scroll::Autoscroll,
 };
+use gpui::WeakEntity;
 use language::{Point, language_settings::SoftWrap};
 
 impl Inspector {
@@ -164,10 +166,48 @@ impl Inspector {
             let Some(tab) = self.tabs.get(index) else {
                 continue;
             };
+            let path = tab.path.clone();
+            if tab.is_deleted {
+                let change = self
+                    .changes
+                    .iter()
+                    .find(|change| change.diff.path.as_path() == path.as_path());
+                let note = change.and_then(deleted_note);
+                let has_change = change.is_some();
+                if let Some(note) = note {
+                    let note = SharedString::from(note);
+                    let already =
+                        matches!(&tab.content, FileContent::Failed(error) if error == &note);
+                    if !already {
+                        self.set_content(&path, FileContent::Failed(note), cx);
+                    }
+                    continue;
+                }
+                if !has_change {
+                    let missing = SharedString::new_static("The file no longer exists.");
+                    let already = matches!(
+                        &tab.content,
+                        FileContent::Failed(error) if error == &missing
+                    );
+                    if !already {
+                        self.set_content(&path, FileContent::Failed(missing), cx);
+                    }
+                    continue;
+                }
+                if !matches!(
+                    &tab.content,
+                    FileContent::Loaded { .. } | FileContent::Loading
+                ) {
+                    self.read_file_again(&path, window, cx);
+                    continue;
+                }
+            }
+            let Some(tab) = self.tabs.get(index) else {
+                continue;
+            };
             let FileContent::Loaded { text_diff, editor } = &tab.content else {
                 continue;
             };
-            let path = tab.path.clone();
             let base = desired_file_base(&self.changes, &path)
                 .or_else(|| tab.synced_base.clone())
                 .unwrap_or(FileTabBase::Text);
@@ -220,7 +260,8 @@ impl Inspector {
                         this.tabs[index].synced_text = revision;
                         if let Some(editor) = editor_handle.upgrade() {
                             editor.update(cx, |editor, cx| editor.update_split(window, cx));
-                            configure_file_editor_sides(&editor, cx);
+                            let inspector = cx.weak_entity();
+                            configure_file_editor_sides(&editor, &path, inspector, cx);
                         }
                         this.apply_file_place(&path, window, cx);
                     })
@@ -239,9 +280,20 @@ impl Inspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let pending = self
+            .changes
+            .iter()
+            .find(|change| change.diff.path.as_path() == path)
+            .is_some_and(|change| change.state == DiffState::Pending);
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.path == path) else {
             return;
         };
+        let Some(place) = tab.place else {
+            return;
+        };
+        if pending && matches!(place, FileTabPlace::FirstChange) {
+            return;
+        }
         let Some(place) = tab.place.take() else {
             return;
         };
@@ -258,6 +310,22 @@ pub(super) fn base_text(base: &FileTabBase, buffer: &Entity<Buffer>, cx: &App) -
     match base {
         FileTabBase::Text => Some(Arc::from(buffer.read(cx).text())),
         FileTabBase::Committed(diff) => diff.old_text.as_deref().map(Arc::from),
+    }
+}
+
+pub(super) fn deleted_note(change: &ChangedFile) -> Option<String> {
+    if let [DiffLine::Hunk(note)] = change.lines.as_ref()
+        && !note.starts_with("@@")
+    {
+        return Some(note.clone());
+    }
+    if !change.lines.is_empty() {
+        return None;
+    }
+    match change.state {
+        DiffState::Pending => Some("Comparing…".to_string()),
+        DiffState::TooLarge => Some("Too large to compare line by line".to_string()),
+        DiffState::Ready => None,
     }
 }
 
@@ -287,6 +355,13 @@ fn apply_place_to_editor(
         FileTabPlace::FirstChange => {
             rhs_editor.update(cx, |editor, cx| {
                 let snapshot = editor.snapshot(window, cx);
+                let position = editor
+                    .selections
+                    .newest::<Point>(&snapshot.display_snapshot)
+                    .head();
+                if position != Point::zero() || editor.scroll_position(cx).y != 0. {
+                    return;
+                }
                 if snapshot.buffer_snapshot().diff_hunks().next().is_none() {
                     return;
                 }
@@ -331,18 +406,29 @@ fn apply_place_to_editor(
     }
 }
 
-pub(super) fn configure_file_editor_sides(editor: &Entity<SplittableEditor>, cx: &mut App) {
+pub(super) fn configure_file_editor_sides(
+    editor: &Entity<SplittableEditor>,
+    path: &Path,
+    inspector: WeakEntity<Inspector>,
+    cx: &mut App,
+) {
     let (rhs_editor, lhs_editor) = {
         let editor = editor.read(cx);
         (editor.rhs_editor().clone(), editor.lhs_editor().cloned())
     };
-    configure_file_editor(&rhs_editor, cx);
+    configure_file_editor(&rhs_editor, path, inspector.clone(), cx);
     if let Some(lhs_editor) = lhs_editor {
-        configure_file_editor(&lhs_editor, cx);
+        configure_file_editor(&lhs_editor, path, inspector, cx);
     }
 }
 
-pub(super) fn configure_file_editor(editor: &Entity<Editor>, cx: &mut App) {
+pub(super) fn configure_file_editor(
+    editor: &Entity<Editor>,
+    path: &Path,
+    inspector: WeakEntity<Inspector>,
+    cx: &mut App,
+) {
+    let path = path.to_path_buf();
     editor.update(cx, |editor, cx| {
         editor.set_read_only(true);
         editor.set_input_enabled(false);
@@ -357,12 +443,33 @@ pub(super) fn configure_file_editor(editor: &Entity<Editor>, cx: &mut App) {
         editor.set_show_indent_guides(false, cx);
         editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
         editor.set_allow_git_diff_scrollbar_markers(true, cx);
+        let menu_path = path.clone();
+        let menu_inspector = inspector.clone();
+        editor.set_custom_context_menu(move |editor, _, window, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            let has_selection = editor.has_non_empty_selection(&snapshot);
+            let focus = editor.focus_handle(cx);
+            let path = menu_path.clone();
+            let inspector = menu_inspector.clone();
+            Some(ContextMenu::build(window, cx, move |menu, _, cx| {
+                let menu = menu
+                    .context(focus.clone())
+                    .action_disabled_when(!has_selection, "Copy", Box::new(editor::actions::Copy))
+                    .separator();
+                extend_inspector_path_menu(menu, &path, &inspector, true, cx)
+            }))
+        });
     });
 }
 
-pub(super) fn setup_file_editor(editor: &Entity<SplittableEditor>, cx: &mut App) {
+pub(super) fn setup_file_editor(
+    editor: &Entity<SplittableEditor>,
+    path: &Path,
+    inspector: WeakEntity<Inspector>,
+    cx: &mut App,
+) {
     let rhs_editor = editor.read(cx).rhs_editor().clone();
-    configure_file_editor(&rhs_editor, cx);
+    configure_file_editor(&rhs_editor, path, inspector, cx);
     editor.update(cx, |editor, cx| {
         editor.set_diff_hunk_renderer(Some(Arc::new(HiddenDiffHunkRenderer)), cx);
     });

@@ -45,6 +45,7 @@ use crate::{
 };
 mod condition;
 mod diff_style_controls;
+mod unsplit;
 use condition::SplitCondition;
 pub use diff_style_controls::DiffStyleControls;
 
@@ -1035,32 +1036,6 @@ impl SplittableEditor {
         } else {
             cx.propagate();
         }
-    }
-
-    fn unsplit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(lhs) = self.lhs.take() else {
-            return;
-        };
-
-        // Converting an anchor set by the other side relies on split state that the teardown below removes.
-        Self::unshare_scroll_anchors(&lhs.editor, &self.rhs_editor, cx);
-
-        lhs.editor.update(cx, |editor, _| {
-            editor.set_on_local_selections_changed(None);
-        });
-
-        self.rhs_editor.update(cx, |rhs, cx| {
-            rhs.set_on_local_selections_changed(None);
-            rhs.set_delegate_expand_excerpts(false);
-            rhs.buffer().update(cx, |buffer, cx| {
-                buffer.set_show_deleted_hunks(true, cx);
-                buffer.set_use_extended_diff_range(false, cx);
-            });
-            rhs.display_map.update(cx, |dm, cx| {
-                dm.set_companion(None, cx);
-            });
-        });
-        cx.notify();
     }
 
     fn unshare_scroll_anchors(

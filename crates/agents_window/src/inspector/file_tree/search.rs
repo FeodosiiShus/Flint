@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use fuzzy::StringMatch;
+use fuzzy_nucleo::{Case, LengthPenalty, StringMatch, StringMatchCandidate};
 use gpui::SharedString;
 use menu::Cancel;
 
@@ -32,6 +32,7 @@ impl Inspector {
 
     pub(crate) fn invalidate_filter_index(&mut self, cx: &mut Context<Self>) {
         self.file_tree.file_index = None;
+        self.file_tree.filter_candidates = None;
         if let Some(composer) = self
             .file_tree
             .composer
@@ -81,6 +82,13 @@ impl Inspector {
             .and_then(|composer| composer.upgrade())
             .and_then(|composer| composer.read(cx).completion().mention_index.clone());
         let index = self.file_tree.file_index.clone().or(shared);
+        let cached_candidates = index.as_ref().and_then(|index| {
+            self.file_tree
+                .filter_candidates
+                .as_ref()
+                .filter(|(cached, _)| Arc::ptr_eq(cached, index))
+                .map(|(_, candidates)| candidates.clone())
+        });
         let fs = self.fs.clone();
         let root = self.directory.clone();
         let executor = cx.background_executor().clone();
@@ -93,9 +101,31 @@ impl Inspector {
                     Arc::new(FileIndex::build(fs, root.clone(), mentions::MAX_INDEXED_FILES).await)
                 }
             };
-            let mut found = index
-                .search(&query, MAX_FILTER_RESULTS, &cancel, executor)
-                .await;
+            let candidates = match cached_candidates {
+                Some(candidates) => candidates,
+                None => {
+                    let all = index
+                        .search("", mentions::MAX_INDEXED_FILES, &cancel, executor.clone())
+                        .await;
+                    Arc::from(
+                        all.into_iter()
+                            .map(|found| {
+                                StringMatchCandidate::new(found.candidate_id, found.string)
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                }
+            };
+            let mut found = fuzzy_nucleo::match_strings_async(
+                &candidates[..],
+                &query,
+                Case::Ignore,
+                LengthPenalty::On,
+                MAX_FILTER_RESULTS,
+                &cancel,
+                executor,
+            )
+            .await;
             found.sort_by(|left, right| {
                 right
                     .score
@@ -111,6 +141,7 @@ impl Inspector {
                 .collect::<Vec<_>>();
             this.update(cx, |this, cx| {
                 results.retain(|result| !this.is_ignored(&result.path));
+                this.file_tree.filter_candidates = Some((index.clone(), candidates.clone()));
                 if building && this.file_tree.file_index.is_none() {
                     this.file_tree.file_index = Some(index.clone());
                 }
@@ -228,17 +259,20 @@ impl Inspector {
 }
 
 fn filter_match(found: StringMatch, root: &Path) -> Option<FilterMatch> {
-    if found.string.ends_with('/') {
+    let StringMatch {
+        positions, string, ..
+    } = found;
+    let relative: &str = string.as_ref();
+    if relative.ends_with('/') {
         return None;
     }
-    let relative = found.string;
-    let path = root.join(&relative);
+    let path = root.join(relative);
     let name_start = relative.rfind('/').map_or(0, |slash| slash + 1);
     let parent_end = name_start.saturating_sub(1);
     let parent = relative[..parent_end].to_string();
     let mut name_highlights = Vec::new();
     let mut parent_highlights = Vec::new();
-    for position in found.positions {
+    for position in positions {
         if position >= name_start {
             name_highlights.push(position - name_start);
         } else if position < parent_end {

@@ -943,3 +943,126 @@ fn the_empty_changes_list_says_why_it_is_empty() {
     );
     assert!(failed.contains("fatal: git status failed"), "{failed}");
 }
+
+async fn draw_old_changes_then_status_error(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let thread = start_thread(cx);
+    let (inspector, cx) = open_inspector_with_thread(fs, thread.clone(), cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    inspector.update(cx, |inspector, cx| inspector.show_changes(cx));
+    cx.run_until_parked();
+    let diff = crate::thread::ComputedDiff::new(crate::thread::FileDiff {
+        path: path("src/main.rs"),
+        old_text: Some("old line\n".to_string()),
+        new_text: "new line\n".to_string(),
+    });
+    thread.update(cx, |thread, cx| {
+        thread.set_folder_changes(
+            FolderChangeSet {
+                diffs: vec![diff.clone()],
+                versions: vec![1],
+                state: ChangesState::Read,
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+    thread.update(cx, |thread, cx| {
+        thread.set_folder_changes(
+            FolderChangeSet {
+                diffs: vec![diff],
+                versions: vec![1],
+                state: ChangesState::Failed("fatal: git status failed".into()),
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert!(
+        !inspector.read_with(cx, |inspector, _| inspector.changes.is_empty()),
+        "the old changes stay listed"
+    );
+    draw(cx);
+    draw(cx);
+}
+
+#[test]
+fn an_error_shows_above_the_old_changes() {
+    let dispatcher = TestDispatcher::new(0);
+    let text_system = RecordingTextSystem::default();
+    let recorded = text_system.recorded.clone();
+    let mut cx =
+        TestAppContext::build_with_text_system(dispatcher.clone(), None, Arc::new(text_system));
+    let executor = cx.foreground_executor().clone();
+    executor.block_test(draw_old_changes_then_status_error(&mut cx));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        cx.background_executor().forbid_parking();
+        cx.quit();
+    });
+    cx.run_until_parked();
+    drop(cx);
+    dispatcher.drain_tasks();
+
+    let drawn = recorded.lock().join("\n");
+    assert!(
+        drawn.contains("fatal: git status failed"),
+        "the error is shown with the old changes listed: {drawn}"
+    );
+    assert!(
+        drawn.contains("new line") || drawn.contains("old line"),
+        "the old changes are still shown: {drawn}"
+    );
+}
+
+async fn draw_while_git_reads(cx: &mut TestAppContext) {
+    init(cx);
+    let fs = project_fs(cx).await;
+    let thread = start_thread(cx);
+    let (inspector, cx) = open_inspector_with_thread(fs, thread.clone(), cx);
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+    inspector.update(cx, |inspector, cx| inspector.show_changes(cx));
+    thread.update(cx, |thread, cx| {
+        thread.set_folder_changes(
+            FolderChangeSet {
+                diffs: Vec::new(),
+                versions: Vec::new(),
+                state: ChangesState::Reading,
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    draw(cx);
+    draw(cx);
+}
+
+#[test]
+fn while_git_reads_the_header_does_not_say_zero_files_changed() {
+    let dispatcher = TestDispatcher::new(0);
+    let text_system = RecordingTextSystem::default();
+    let recorded = text_system.recorded.clone();
+    let mut cx =
+        TestAppContext::build_with_text_system(dispatcher.clone(), None, Arc::new(text_system));
+    let executor = cx.foreground_executor().clone();
+    executor.block_test(draw_while_git_reads(&mut cx));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        cx.background_executor().forbid_parking();
+        cx.quit();
+    });
+    cx.run_until_parked();
+    drop(cx);
+    dispatcher.drain_tasks();
+
+    let drawn = recorded.lock().join("\n");
+    assert!(
+        !drawn.contains("0 files changed"),
+        "no file count is shown while Git is reading: {drawn}"
+    );
+}
