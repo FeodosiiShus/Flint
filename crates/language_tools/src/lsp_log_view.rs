@@ -1229,19 +1229,27 @@ impl Render for LspLogToolbarItemView {
 
         h_flex()
             .w_full()
-            .h(px(32.))
+            .min_h(px(32.))
             .flex_none()
+            .flex_wrap()
             .items_center()
             .px(px(10.))
             .gap(px(4.))
             .justify_between()
             .child(
                 h_flex()
-                    .flex_1()
+                    .flex_grow_1()
                     .min_w_0()
+                    // In a narrow pane the menus stand under each other, none over another.
+                    .flex_wrap()
                     .gap(px(4.))
-                    .child(div().min_w_0().child(lsp_menu))
-                    .children(view_selector.map(|selector| div().flex_none().child(selector)))
+                    .child(div().min_w_0().max_w_full().overflow_hidden().child(lsp_menu))
+                    .children(view_selector.map(|selector| {
+                        div()
+                            .debug_selector(|| "lsp-log-view".into())
+                            .flex_none()
+                            .child(selector)
+                    }))
                     .child(
                         log_view.update(cx, |this, _cx| match this.active_entry_kind {
                             LogKind::Trace => {
@@ -1329,7 +1337,10 @@ impl Render for LspLogToolbarItemView {
                             }
                             LogKind::Logs => {
                                 let log_view = log_view.clone();
-                                div().flex_none().child(
+                                div()
+                                    .debug_selector(|| "lsp-log-level".into())
+                                    .flex_none()
+                                    .child(
                                     PopoverMenu::new("lsp-log-level-menu")
                                         .anchor(Anchor::TopLeft)
                                         .trigger(
@@ -1416,7 +1427,7 @@ impl Render for LspLogToolbarItemView {
                         }),
                     ),
             )
-            .child(div().flex_none().child(
+            .child(div().debug_selector(|| "lsp-log-clear".into()).flex_none().child(
                 Button::new("clear_log_button", "Clear")
                     .style(ButtonStyle::Ghost)
                     .on_click(cx.listener(|this, _, window, cx| {

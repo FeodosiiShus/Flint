@@ -497,10 +497,17 @@ impl Render for LanguageServicesPanel {
             h_flex()
                 .flex_none()
                 .w_full()
-                .h(px(32.))
+                .min_h(px(32.))
+                // In a narrow panel the second button goes below the first, not over the edge.
+                .flex_wrap()
+                .items_center()
                 .px(px(16.))
                 .gap(px(8.))
-                .children(toggle_all_buttons)
+                .children(toggle_all_buttons.into_iter().map(|button| {
+                    div()
+                        .debug_selector(|| "language-services-toggle-all".into())
+                        .child(button)
+                }))
         });
         let list = v_flex()
             .id("language-services-rows")

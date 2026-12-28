@@ -493,3 +493,16 @@ fn reading_table_columns_do_not_depend_on_the_bytes_of_a_letter(cx: &mut TestApp
     };
     assert_eq!(widths("abcdefghij", cx), widths("абвгдежзик", cx));
 }
+
+#[gpui::test]
+fn footnote_with_a_word_as_its_label_stays_on_one_line(cx: &mut TestAppContext) {
+    let source = "A note[^long].\n\n[^long]: The note.\n";
+    let (_, _, cx) = render_in_window(source, reading_style(), px(400.), cx);
+    let label = cx
+        .debug_bounds("markdown_footnote_label")
+        .expect("the label of the note is rendered");
+    assert!(
+        label.size.height < px(30.),
+        "the label of the note is broken: {label:?}"
+    );
+}

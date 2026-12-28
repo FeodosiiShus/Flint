@@ -552,6 +552,7 @@ impl Item for VideoView {
         };
         Label::new(text)
             .single_line()
+            .truncate()
             .color(params.text_color())
             .size(params.label_size.unwrap_or_default())
             .when(params.preview, |this| this.italic())
