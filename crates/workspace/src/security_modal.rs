@@ -29,8 +29,8 @@ use util::paths::PathStyle;
 
 use crate::{DismissDecision, ModalView, ToggleWorktreeSecurity};
 
-/// The header, the footer and the room under the dialog.
-const HEADER_AND_FOOTER_HEIGHT: Pixels = px(112.);
+/// The header, the footer and the outline of the dialog.
+const HEADER_AND_FOOTER_HEIGHT: Pixels = px(94.);
 const MIN_BODY_HEIGHT: Pixels = px(64.);
 
 pub struct SecurityModal {
@@ -310,7 +310,8 @@ impl SecurityModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let around = ui::DIALOG_TOP_OFFSET + HEADER_AND_FOOTER_HEIGHT;
+        let margin = ui::SurfaceKind::Dialog.standard().viewport_margin;
+        let around = ui::DIALOG_TOP_OFFSET + margin + HEADER_AND_FOOTER_HEIGHT;
         let height = (window.viewport_size().height - around).max(MIN_BODY_HEIGHT);
         div()
             .w_full()
@@ -746,8 +747,14 @@ mod tests {
         cx.run_until_parked();
 
         let body = cx.debug_bounds("security_body").expect("the body is drawn");
+        let dialog = cx
+            .debug_bounds(ui::SurfaceKind::Dialog.debug_selector())
+            .expect("the dialog is drawn");
         let footer = px(52.);
-        assert!(body.bottom() + footer <= height, "{body:?}");
+        assert!(
+            body.bottom() + footer <= dialog.bottom(),
+            "{body:?} {dialog:?}"
+        );
     }
 
     #[gpui::test]
