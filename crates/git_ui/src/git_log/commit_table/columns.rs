@@ -168,9 +168,17 @@ pub(super) fn resize_border(
     let (Some(left), Some(right)) = (bounds.get(index), bounds.get(index + 1)) else {
         return Vec::new();
     };
-    let mut left_width = (left.width + delta).max(MINIMUM_COLUMN_WIDTH);
+    // A subject narrower than its room would make `layout_columns` hide the column under the
+    // mouse, with no border left to drag it back.
+    let minimum = |column: &ColumnBounds| match column.column {
+        LogColumn::Commit => COMMIT_MINIMUM_WIDTH.min(column.width),
+        LogColumn::Root | LogColumn::Author | LogColumn::Date | LogColumn::Hash => {
+            MINIMUM_COLUMN_WIDTH
+        }
+    };
+    let mut left_width = (left.width + delta).max(minimum(left));
     let mut applied = left_width - left.width;
-    let right_width = (right.width - applied).max(MINIMUM_COLUMN_WIDTH);
+    let right_width = (right.width - applied).max(minimum(right));
     applied = right.width - right_width;
     left_width = left.width + applied;
     [(left.column, left_width), (right.column, right_width)]
