@@ -194,9 +194,11 @@ impl ConflictsDialog {
             .title(confirmation.title.clone())
             .child(confirmation.message.clone())
             .footer(
-                ModalFooter::new()
-                    .end_button(no_button)
-                    .end_button(yes_button),
+                ModalFooter::new().end_button(no_button).end_button(
+                    div()
+                        .debug_selector(|| "conflicts-confirm-yes".into())
+                        .child(yes_button),
+                ),
             )
             .into_any_element()
     }
