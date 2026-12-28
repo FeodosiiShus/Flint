@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use gpui::{Modifiers, TestAppContext, px};
-use serde_json::json;
 
 use super::tests::TestWindow;
 
@@ -78,20 +77,16 @@ async fn changes_and_worktree_are_in_the_tooltip_and_not_in_the_row(cx: &mut Tes
         Some("agent/login"),
         "Review repo updates",
     );
-    let agent = window
-        .launcher
-        .agents
-        .lock()
-        .first()
-        .cloned()
-        .expect("the agent launched");
-    agent.update(
-        "s",
-        json!({"sessionUpdate": "tool_call", "toolCallId": "edit", "title": "Edit",
-            "kind": "edit", "status": "completed",
-            "content": [{"type": "diff", "path": "/code/app/a.rs",
-                "oldText": "a\n", "newText": "b\nc\n"}]}),
-    );
+    window.view.update(&mut window.cx, |this, cx| {
+        let thread = this
+            .active_session()
+            .expect("the session is shown")
+            .thread
+            .clone();
+        thread.update(cx, |thread, cx| {
+            thread.set_changed_texts(&[("/trees/quiet-otter/a.rs", Some("a\n"), "b\nc\n")], cx);
+        });
+    });
     window.cx.run_until_parked();
     window.draw();
 

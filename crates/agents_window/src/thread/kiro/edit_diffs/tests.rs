@@ -42,9 +42,6 @@ async fn a_file_kiro_writes_from_nothing_is_new_and_a_changed_one_is_not(cx: &mu
     thread.read_with(cx, |thread, _| {
         let tool = thread.tool("write-1").expect("the write tool");
         assert_eq!(texts(tool), [(None, "one\n")]);
-        let changed = thread.changed_diffs();
-        assert_eq!(changed.len(), 1);
-        assert_eq!(changed[0].file.old_text, None);
     });
 
     agent.update(

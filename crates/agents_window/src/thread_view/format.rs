@@ -57,7 +57,11 @@ impl KnownCounts {
         match state {
             DiffState::Ready => Self::Lines(added, removed),
             // Without a diff to replace, there is only a note that says so.
-            DiffState::Pending if matches!(lines, [DiffLine::Hunk(_)]) => Self::NotYet,
+            DiffState::Pending
+                if matches!(lines, [DiffLine::Hunk(_)]) && (added, removed) == (0, 0) =>
+            {
+                Self::NotYet
+            }
             DiffState::Pending => Self::Lines(added, removed),
             DiffState::TooLarge => Self::TooLarge,
         }

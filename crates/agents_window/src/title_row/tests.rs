@@ -279,14 +279,16 @@ async fn the_number_of_changes_moves_no_other_button(cx: &mut TestAppContext) {
         .iter()
         .map(|part| window.expect_bounds(part))
         .collect();
-    let agent = window.launcher.agents.lock()[0].clone();
-    agent.update(
-        "s",
-        json!({"sessionUpdate": "tool_call", "toolCallId": "edit", "title": "Edit",
-            "kind": "edit", "status": "completed",
-            "content": [{"type": "diff", "path": "/code/app/a.rs",
-                "oldText": "a", "newText": "b"}]}),
-    );
+    window.view.update_in(&mut window.cx, |this, _window, cx| {
+        let thread = this
+            .active_session()
+            .expect("the session is shown")
+            .thread
+            .clone();
+        thread.update(cx, |thread, cx| {
+            thread.set_changed_texts(&[("/code/app/a.rs", Some("a"), "b")], cx);
+        });
+    });
     window.cx.run_until_parked();
     window.draw();
     assert!(window.expect_bounds("toggle-review").size.width > review.size.width);

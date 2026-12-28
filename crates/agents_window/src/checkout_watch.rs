@@ -1,16 +1,15 @@
 //! Watches a checkout's Git directory, so that a session follows what is done to it from outside.
 
-mod git_dir_watch;
+pub(crate) mod git_dir_watch;
 
 use std::path::PathBuf;
 
-use gpui::{AppContext as _, AsyncApp, Context, SharedString, Task, WeakEntity};
+use gpui::{AppContext as _, AsyncApp, Context, SharedString, WeakEntity};
 use util::ResultExt as _;
 
 use self::git_dir_watch::GitDirWatch;
 use crate::{
-    AgentsWindow, CHECKOUT_MAX_AGE, CheckoutMode,
-    thread_store::ThreadId,
+    AgentsWindow, CheckoutMode,
     worktree::{self, WorktreeEntry},
 };
 
@@ -43,46 +42,6 @@ impl FolderCheckouts {
 }
 
 impl AgentsWindow {
-    /// Reads the checkout again when Git changes it, whoever runs Git: a subagent, the user in a
-    /// terminal or an editor.
-    pub(crate) fn watch_checkout(
-        &self,
-        id: ThreadId,
-        directory: PathBuf,
-        cx: &mut Context<Self>,
-    ) -> Task<()> {
-        let fs = self.app_state.fs.clone();
-        let git_binary = self.services.git_binary.clone();
-        cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_spawn({
-                    let fs = fs.clone();
-                    async move {
-                        worktree::repository_for_folder(
-                            fs.as_ref(),
-                            &directory,
-                            git_binary.as_deref(),
-                        )
-                        .await
-                    }
-                })
-                .await;
-            let Some(found) = found.log_err().flatten() else {
-                return;
-            };
-            let mut watch = GitDirWatch::open(fs, found.repository.as_ref()).await;
-            while let Some(changes) = watch.next().await {
-                if changes.checkout
-                    && this
-                        .update(cx, |this, cx| this.read_checkout(id, CHECKOUT_MAX_AGE, cx))
-                        .is_err()
-                {
-                    break;
-                }
-            }
-        })
-    }
-
     /// Reads which worktrees the folder's repository has, for the start page, and reads them
     /// again when its worktrees or branches change.
     pub(crate) fn read_checkouts(&mut self, folder: PathBuf, cx: &mut Context<Self>) {

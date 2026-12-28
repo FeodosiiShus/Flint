@@ -1,4 +1,5 @@
 use super::*;
+use crate::thread::ChangesState;
 
 impl Inspector {
     /// The diff of a change, worked out again only once its lines are others.
@@ -230,6 +231,22 @@ impl Inspector {
         )
     }
 
+    fn empty_changes(&self, cx: &App) -> Option<EmptyState> {
+        let (title, detail) = match self.thread.read(cx).changes_state() {
+            ChangesState::Reading => return None,
+            ChangesState::NoRepository => (
+                "No Git repository",
+                "Changes are shown for folders in a Git repository.".into(),
+            ),
+            ChangesState::Failed(error) => ("Git could not read the changes", error.clone()),
+            ChangesState::Read => (
+                "No uncommitted changes",
+                "Changed files show here until they are committed.".into(),
+            ),
+        };
+        Some(EmptyState::new(IconName::FileDiff, title).detail(detail))
+    }
+
     pub(super) fn render_changes(&self, cx: &mut Context<Self>) -> AnyElement {
         let counts = self.total_line_counts();
         let directory = self.directory.clone();
@@ -263,10 +280,7 @@ impl Inspector {
             div()
                 .debug_selector(|| "inspector-changes-empty".into())
                 .size_full()
-                .child(
-                    EmptyState::new(IconName::FileDiff, "No changes in this session")
-                        .detail("Files changed by the agent show here until they are committed."),
-                )
+                .children(self.empty_changes(cx))
                 .into_any_element()
         } else {
             list(

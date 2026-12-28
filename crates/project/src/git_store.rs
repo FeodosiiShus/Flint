@@ -8,11 +8,13 @@ pub mod diff_buffer_list;
 mod forced_checkout;
 pub mod git_traversal;
 pub mod job_debug_queue;
+mod local_repository;
 mod parked_repositories;
 pub mod pending_op;
 mod recent_edits;
 mod remote_reset;
 use console_content_type::{console_content_type_from_proto, console_content_type_to_proto};
+use local_repository::RepositoryLocation;
 use remote_reset::{ensure_head_is_still_confirmed, send_remote_reset};
 
 use crate::{
@@ -311,7 +313,7 @@ fn matches_normalized_text(loaded: Option<&str>, current: Option<&str>) -> bool 
         == current
 }
 
-fn decode_git_text(bytes: Vec<u8>) -> Result<String> {
+pub fn decode_git_text(bytes: Vec<u8>) -> Result<String> {
     let text = decode_text(bytes)?.text;
     anyhow::ensure!(
         !is_binary_content(text.as_bytes()),
@@ -3515,10 +3517,12 @@ impl GitStore {
         let repo = cx.new(|cx| {
             let mut repo = Repository::local(
                 id,
-                repository.work_directory_abs_path.clone(),
-                repository.repository_dir_abs_path.clone(),
-                repository.common_dir_abs_path.clone(),
-                repository.dot_git_abs_path.clone(),
+                RepositoryLocation {
+                    work_directory_abs_path: repository.work_directory_abs_path.clone(),
+                    repository_dir_abs_path: repository.repository_dir_abs_path.clone(),
+                    common_dir_abs_path: repository.common_dir_abs_path.clone(),
+                    dot_git_abs_path: repository.dot_git_abs_path.clone(),
+                },
                 project_environment,
                 fs,
                 is_trusted,
@@ -7219,50 +7223,6 @@ impl Repository {
             .cloned()
     }
 
-    fn respawn_local_worker(
-        &mut self,
-        project_environment: WeakEntity<ProjectEnvironment>,
-        fs: Arc<dyn Fs>,
-        is_trusted: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let work_directory_abs_path = self.snapshot.work_directory_abs_path.clone();
-        let dot_git_abs_path = self.snapshot.dot_git_abs_path.clone();
-        let console = self.console.clone();
-
-        let state = cx
-            .spawn(async move |_, cx| {
-                LocalRepositoryState::new(
-                    work_directory_abs_path,
-                    dot_git_abs_path,
-                    project_environment,
-                    fs,
-                    is_trusted,
-                    console,
-                    cx,
-                )
-                .await
-                .map_err(|err| err.to_string())
-            })
-            .shared();
-        self.job_sender.close_channel();
-        self._worker_task = Task::ready(());
-        self.active_jobs.clear();
-        self.job_debug_queue
-            .mark_unfinished_complete(job_debug_queue::CompletedJobStatus::Skipped);
-        cx.notify();
-
-        let (job_sender, worker_task) = Repository::spawn_local_git_worker(state.clone(), cx);
-        self.job_sender = job_sender;
-        self._worker_task = worker_task;
-        self.repository_state = cx
-            .spawn(async move |_, _| {
-                let state = state.await?;
-                Ok(RepositoryState::Local(state))
-            })
-            .shared();
-    }
-
     fn reinitialize_local_backend(
         &mut self,
         work_directory_abs_path: Arc<Path>,
@@ -7279,59 +7239,6 @@ impl Repository {
         self.snapshot.repository_dir_abs_path = repository_dir_abs_path;
         self.snapshot.common_dir_abs_path = common_dir_abs_path;
         self.respawn_local_worker(project_environment, fs, is_trusted, cx);
-    }
-
-    fn local(
-        id: RepositoryId,
-        work_directory_abs_path: Arc<Path>,
-        repository_dir_abs_path: Arc<Path>,
-        common_dir_abs_path: Arc<Path>,
-        dot_git_abs_path: Arc<Path>,
-        project_environment: WeakEntity<ProjectEnvironment>,
-        fs: Arc<dyn Fs>,
-        is_trusted: bool,
-        console: GitConsoleSink,
-        git_store: WeakEntity<GitStore>,
-        object_read_limiter: Arc<Semaphore>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let snapshot = RepositorySnapshot::empty(
-            id,
-            work_directory_abs_path,
-            Some(repository_dir_abs_path),
-            Some(dot_git_abs_path),
-            Some(common_dir_abs_path),
-            PathStyle::local(),
-        );
-
-        let mut repo = Repository {
-            this: cx.weak_entity(),
-            git_store,
-            object_read_limiter,
-            console: Some(console),
-            snapshot,
-            unshallow_state: UnshallowState::default(),
-            pending_ops: Default::default(),
-            last_pending_op_ids: Default::default(),
-            repository_state: Task::ready(Err("not yet initialized".into())).shared(),
-            _worker_task: Task::ready(()),
-            commit_message_buffer: None,
-            askpass_delegates: Default::default(),
-            paths_needing_status_update: Default::default(),
-            latest_askpass_id: 0,
-            job_sender: mpsc::unbounded().0,
-            job_id: 0,
-            active_jobs: Default::default(),
-            job_debug_queue: job_debug_queue::GitJobDebugQueue::new(),
-            initial_graph_data: Default::default(),
-            scanned_tags: Vec::new(),
-            reported_scan_error: None,
-            commit_data: Default::default(),
-            commit_data_handler: CommitDataHandlerState::Closed,
-        };
-        repo.respawn_local_worker(project_environment, fs, is_trusted, cx);
-        cx.subscribe_self(Self::handle_subscribe_self).detach();
-        repo
     }
 
     fn remote(

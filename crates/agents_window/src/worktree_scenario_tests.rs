@@ -12,17 +12,17 @@ use serde_json::{Value, json};
 mod external_git_tests;
 use external_git_tests::session_with_changes_shown;
 
-struct Fixture {
+pub(crate) struct Fixture {
     _directory: tempfile::TempDir,
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     seed: PathBuf,
-    app: PathBuf,
+    pub(crate) app: PathBuf,
     default_branch: &'static str,
     first: String,
 }
 
 #[allow(clippy::disallowed_methods)]
-fn git(directory: &Path, arguments: &[&str]) -> String {
+pub(crate) fn git(directory: &Path, arguments: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .args(arguments)
         .current_dir(directory)
@@ -91,7 +91,7 @@ fn write_executable(path: &Path, script: &str) {
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with_default_branch("main")
     }
 
@@ -192,7 +192,7 @@ impl Fixture {
         write_executable(&self.app.join(".git/hooks/post-checkout"), script);
     }
 
-    fn linked_worktree(&self, name: &str) -> PathBuf {
+    pub(crate) fn linked_worktree(&self, name: &str) -> PathBuf {
         let path = self.root.join(name);
         git(&self.app, &["worktree", "add", "-b", name, text(&path)]);
         path
@@ -301,14 +301,14 @@ struct SessionSummary {
     subtitle: String,
 }
 
-struct AgentsTest {
-    view: Entity<AgentsWindow>,
-    cx: VisualTestContext,
-    launcher: Arc<FakeLauncher>,
+pub(crate) struct AgentsTest {
+    pub(crate) view: Entity<AgentsWindow>,
+    pub(crate) cx: VisualTestContext,
+    pub(crate) launcher: Arc<FakeLauncher>,
 }
 
 impl AgentsTest {
-    async fn open(folder: &Path, cx: &mut TestAppContext) -> Self {
+    pub(crate) async fn open(folder: &Path, cx: &mut TestAppContext) -> Self {
         cx.executor().allow_parking();
         let app_state = cx.update(|cx| {
             let app_state = AppState::test(cx);
@@ -360,7 +360,11 @@ impl AgentsTest {
         test
     }
 
-    async fn wait(&mut self, expectation: &str, done: impl Fn(&AgentsWindow, &App) -> bool) {
+    pub(crate) async fn wait(
+        &mut self,
+        expectation: &str,
+        done: impl Fn(&AgentsWindow, &App) -> bool,
+    ) {
         for _ in 0..1000 {
             self.cx.run_until_parked();
             if self.view.read_with(&self.cx, |this, cx| done(this, cx)) {
@@ -436,7 +440,7 @@ impl AgentsTest {
         self.wait_until_ready().await;
     }
 
-    async fn start(&mut self) {
+    pub(crate) async fn start(&mut self) {
         self.cx.dispatch_action(StartSession);
         self.wait_until_started_or_refused().await;
     }
@@ -509,7 +513,7 @@ impl AgentsTest {
         }
     }
 
-    fn bounds(&mut self, selector: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+    pub(crate) fn bounds(&mut self, selector: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
         self.draw();
         self.cx
             .debug_bounds_with_prefix(selector)
@@ -518,7 +522,7 @@ impl AgentsTest {
             .map(|(_, bounds)| bounds)
     }
 
-    fn expect_bounds(&mut self, selector: &str) -> gpui::Bounds<gpui::Pixels> {
+    pub(crate) fn expect_bounds(&mut self, selector: &str) -> gpui::Bounds<gpui::Pixels> {
         self.bounds(selector)
             .unwrap_or_else(|| panic!("{selector} is painted"))
     }
@@ -537,7 +541,7 @@ impl AgentsTest {
         self.draw();
     }
 
-    fn write_task(&mut self, task: &str) {
+    pub(crate) fn write_task(&mut self, task: &str) {
         self.view.update_in(&mut self.cx, |this, window, cx| {
             this.prompt_editor
                 .update(cx, |editor, cx| editor.set_text(task, window, cx));
@@ -613,7 +617,7 @@ impl AgentsTest {
 }
 
 impl AgentsTest {
-    async fn edit(&mut self, path: &Path, old_text: &str, new_text: &str) {
+    pub(crate) async fn edit(&mut self, path: &Path, old_text: &str, new_text: &str) {
         std::fs::write(path, new_text).expect("the file is written");
         self.launcher.agent().update(
             "session-1",
@@ -639,7 +643,7 @@ impl AgentsTest {
     }
 
     /// Waits until both the list above the message field and the Changes tab have these files.
-    async fn expect_changes(&mut self, expected: &[&Path]) {
+    pub(crate) async fn expect_changes(&mut self, expected: &[&Path]) {
         let mut expected = expected
             .iter()
             .map(|path| path.to_path_buf())
@@ -651,8 +655,11 @@ impl AgentsTest {
             self.cx.run_until_parked();
             shown = self.view.read_with(&self.cx, |this, cx| {
                 let session = this.active_session().expect("a session is active");
-                let files = session.thread.read(cx).changed_files();
-                files.into_iter().map(|file| file.path).collect::<Vec<_>>()
+                let files = session.thread.read(cx).changed_diffs();
+                files
+                    .iter()
+                    .map(|file| file.path().to_path_buf())
+                    .collect::<Vec<_>>()
             });
             shown.sort();
             rows = 0;
@@ -684,26 +691,23 @@ async fn files_of_another_worktree_leave_the_changes_once_committed_or_restored(
     let committed = other.join("packages/web/index.ts");
     let restored = other.join("restored.ts");
     let created = other.join("created.ts");
-    let unversioned = fixture.root.join("notes.txt");
     let mut test = session_with_changes_shown(&fixture.app, cx).await;
     test.edit(&committed, "export {}\n", "export const a = 1\n")
         .await;
     test.edit(&restored, "old\n", "new\n").await;
     test.edit(&created, "", "created\n").await;
-    test.edit(&unversioned, "", "notes\n").await;
-    test.expect_changes(&[&committed, &restored, &created, &unversioned])
+    test.expect_changes(&[&committed, &restored, &created])
         .await;
 
     git(&other, &["add", "packages/web/index.ts"]);
     git(&other, &["commit", "-m", "third"]);
     test.report_command("commit");
-    test.expect_changes(&[&restored, &created, &unversioned])
-        .await;
+    test.expect_changes(&[&restored, &created]).await;
 
     git(&other, &["checkout", "--", "restored.ts"]);
     std::fs::remove_file(&created).expect("the file is removed");
     test.report_command("restore");
-    test.expect_changes(&[&unversioned]).await;
+    test.expect_changes(&[]).await;
 }
 
 #[gpui::test]
@@ -717,25 +721,18 @@ async fn files_of_removed_worktrees_leave_the_changes(cx: &mut TestAppContext) {
         &fixture.app,
         &["worktree", "add", "-b", "inner", text(&inside)],
     );
-    let unversioned = fixture.root.join("notes.txt");
-    let edited = [&beside, &inside].map(|worktree| worktree.join("packages/web/index.ts"));
-    let created = [&beside, &inside].map(|worktree| worktree.join("created.ts"));
+    let edited = inside.join("packages/web/index.ts");
+    let created = inside.join("created.ts");
     let mut test = session_with_changes_shown(&fixture.app, cx).await;
-    for path in &edited {
-        test.edit(path, "export {}\n", "export const a = 1\n").await;
-    }
-    for path in &created {
-        test.edit(path, "", "created\n").await;
-    }
-    test.edit(&unversioned, "", "notes\n").await;
-    test.expect_changes(&[
-        &edited[0],
-        &edited[1],
-        &created[0],
-        &created[1],
-        &unversioned,
-    ])
-    .await;
+    test.edit(&edited, "export {}\n", "export const a = 1\n")
+        .await;
+    test.edit(&created, "", "created\n").await;
+    std::fs::write(
+        beside.join("packages/web/index.ts"),
+        "export const other = 1\n",
+    )
+    .expect("the other worktree is changed");
+    test.expect_changes(&[&edited, &created]).await;
 
     for worktree in [&beside, &inside] {
         git(
@@ -744,7 +741,7 @@ async fn files_of_removed_worktrees_leave_the_changes(cx: &mut TestAppContext) {
         );
     }
     test.report_command("remove");
-    test.expect_changes(&[&unversioned]).await;
+    test.expect_changes(&[]).await;
 }
 
 async fn started_on_default_base(folder: &Path, cx: &mut TestAppContext) -> SessionSummary {

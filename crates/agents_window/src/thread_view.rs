@@ -30,6 +30,7 @@ use crate::{
 
 mod activity_bar;
 pub(crate) mod attachments;
+mod checkout;
 mod child_session_view;
 mod code_blocks;
 pub(crate) mod composer;
@@ -475,10 +476,6 @@ impl ThreadView {
             .unwrap_or_else(|| self.composer.focus_handle(cx));
         window.focus(&focus, cx);
         cx.notify();
-    }
-
-    pub fn is_linked_worktree(&self) -> bool {
-        self.is_linked_worktree
     }
 
     /// Draws again the parts that show a running clock.

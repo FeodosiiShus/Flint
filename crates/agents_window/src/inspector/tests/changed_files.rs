@@ -1,5 +1,25 @@
 use super::*;
 
+pub(super) fn computed_file(
+    relative: &str,
+    old_text: Option<&str>,
+    new_text: &str,
+) -> ComputedDiff {
+    ComputedDiff::new(FileDiff {
+        path: path(relative),
+        old_text: old_text.map(str::to_string),
+        new_text: new_text.to_string(),
+    })
+}
+
+pub(super) fn folder_changes(diffs: Vec<ComputedDiff>) -> FolderChangeSet {
+    FolderChangeSet {
+        versions: vec![1; diffs.len()],
+        diffs,
+        state: ChangesState::Read,
+    }
+}
+
 pub(super) fn changed(
     path: &str,
     old_text: Option<&str>,
@@ -18,7 +38,7 @@ pub(super) fn changed(
         diff: Arc::new(diff),
         added,
         removed,
-        writes: 1,
+        version: 1,
         state: DiffState::Ready,
     }
 }
@@ -36,7 +56,7 @@ pub(super) fn changed_file(relative: &str, old_text: Option<&str>, new_text: &st
         place: computed.place,
         added: computed.added,
         removed: computed.removed,
-        writes: 1,
+        version: 1,
         state: computed.state,
     }
 }

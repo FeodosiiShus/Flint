@@ -57,39 +57,25 @@ impl Inspector {
         }
     }
 
-    /// A file whose lines are still the ones counted before keeps its counts.
     pub(super) fn read_changes(&mut self, cx: &App) -> Vec<ChangedFile> {
         #[cfg(test)]
         {
             self.changes_reads += 1;
         }
-        let mut counts = HashMap::with_capacity(self.changes.len());
-        for previous in &self.changes {
-            counts
-                .entry(Arc::as_ptr(&previous.lines))
-                .or_insert((previous.added, previous.removed));
-        }
         let thread = self.thread.read(cx);
         thread
             .changed_diffs()
             .iter()
-            .zip(thread.changed_file_writes())
-            .map(|(computed, writes)| {
-                let diff = computed.file.clone();
-                let (added, removed) = counts
-                    .get(&Arc::as_ptr(&computed.lines))
-                    .copied()
-                    .unwrap_or((computed.added, computed.removed));
-                ChangedFile {
-                    diff,
-                    renamed_from: computed.renamed_from.clone(),
-                    lines: computed.lines.clone(),
-                    place: computed.place,
-                    added,
-                    removed,
-                    writes,
-                    state: computed.state,
-                }
+            .zip(thread.changed_file_versions())
+            .map(|(computed, version)| ChangedFile {
+                diff: computed.file.clone(),
+                renamed_from: computed.renamed_from.clone(),
+                lines: computed.lines.clone(),
+                place: computed.place,
+                added: computed.added,
+                removed: computed.removed,
+                version: *version,
+                state: computed.state,
             })
             .collect()
     }
@@ -113,7 +99,7 @@ impl Inspector {
         for change in &changes {
             let previous = previous_by_path.get(change.diff.path.as_path()).copied();
             match previous {
-                Some(previous) if previous.writes == change.writes => {
+                Some(previous) if previous.version == change.version => {
                     if !Arc::ptr_eq(&previous.diff, &change.diff)
                         && previous.diff.new_text != change.diff.new_text
                     {

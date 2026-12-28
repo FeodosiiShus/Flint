@@ -1948,7 +1948,6 @@ impl AgentThread {
                 tool.status = schema::ToolCallStatus::Failed;
                 tool.failure = Some(ToolFailure::Denied);
             }
-            self.changed_files_are_stale = true;
         }
     }
 
@@ -2249,15 +2248,11 @@ impl AgentThread {
     fn apply_kiro_replayed_tool_call(&mut self, tool_call: schema::ToolCall) {
         let id = tool_call.tool_call_id.0.to_string();
         let entry = super::tool_from_call(tool_call, self.tool(&id));
-        let changes_files = !entry.diffs.is_empty();
-        let changed_files = match self.entries.tool_mut(&id) {
-            Some(existing) => !std::mem::replace(existing, entry).diffs.is_empty(),
-            None => {
-                self.entries.push(ThreadEntry::Tool(entry));
-                false
-            }
-        };
-        self.changed_files_are_stale |= changes_files || changed_files;
+        self.tool_diffs_may_wait |= !entry.diffs.is_empty();
+        match self.entries.tool_mut(&id) {
+            Some(existing) => *existing = entry,
+            None => self.entries.push(ThreadEntry::Tool(entry)),
+        }
     }
 
     fn apply_kiro_replayed_tool_update(
@@ -2271,9 +2266,8 @@ impl AgentThread {
                 .push(ThreadEntry::Tool(super::new_tool(&update)));
         }
         if let Some(tool) = self.entries.tool_mut(&id) {
-            let changed_files = !tool.diffs.is_empty();
             super::update_tool(tool, &update);
-            self.changed_files_are_stale |= changed_files || !tool.diffs.is_empty();
+            self.tool_diffs_may_wait |= !tool.diffs.is_empty();
         }
         self.note_kiro_tool(&id, cx);
     }

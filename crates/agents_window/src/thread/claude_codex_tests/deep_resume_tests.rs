@@ -9,7 +9,7 @@ async fn failed_resume_restores_plan_changes_and_context(cx: &mut TestAppContext
     });
     let thread = start(Harness::ClaudeCode, &launcher, Some("Hi"), cx);
     cx.run_until_parked();
-    thread.update(cx, |thread, _| {
+    thread.update(cx, |thread, cx| {
         thread.plan = vec![PlanItem {
             content: "Keep this plan".into(),
             status: PlanEntryStatus::InProgress,
@@ -19,11 +19,17 @@ async fn failed_resume_restores_plan_changes_and_context(cx: &mut TestAppContext
             size: 100,
         });
         thread.context_percent = Some(12.5);
-        thread.changed_files = vec![ComputedDiff::new(FileDiff {
-            path: PathBuf::from("/code/app/kept.rs"),
-            old_text: Some("old\n".into()),
-            new_text: "new\n".into(),
-        })];
+        thread.set_folder_changes(
+            FolderChangeSet {
+                diffs: vec![ComputedDiff::new(FileDiff {
+                    path: PathBuf::from("/code/app/kept.rs"),
+                    old_text: Some("old\n".into()),
+                    new_text: "new\n".into(),
+                })],
+                ..FolderChangeSet::default()
+            },
+            cx,
+        );
     });
     let sessions = thread
         .update(cx, |thread, cx| thread.list_sessions(cx))
@@ -52,7 +58,7 @@ async fn failed_resume_restores_plan_changes_and_context(cx: &mut TestAppContext
         assert_eq!(thread.context_percent, Some(12.5));
         assert_eq!(
             thread
-                .changed_files
+                .changed_diffs()
                 .iter()
                 .map(|diff| diff.path())
                 .collect::<Vec<_>>(),

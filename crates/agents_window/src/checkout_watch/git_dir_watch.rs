@@ -15,6 +15,7 @@ use project::git_dir_watches::{is_in_watched_tree, watch_dir_tree, watch_git_dir
 use util::ResultExt as _;
 
 const WATCH_LATENCY: Duration = Duration::from_millis(100);
+const MAX_WAITING_EVENTS: usize = 1024;
 const HEAD: &str = "HEAD";
 const INDEX: &str = "index";
 const PACKED_REFS: &str = "packed-refs";
@@ -137,7 +138,10 @@ impl GitDirWatch {
                 common,
                 branch: None,
             },
-            events,
+            events: events
+                .ready_chunks(MAX_WAITING_EVENTS)
+                .map(|waiting| waiting.concat())
+                .boxed(),
             watcher,
         };
         watch.read_branch().await;

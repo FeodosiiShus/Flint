@@ -12,7 +12,7 @@ use crate::{
         tests::{FakeAgentHandle, FakeLauncher, method},
     },
     harness::Harness,
-    thread::{ComputedDiff, DiffState, StartOptions},
+    thread::{ChangesState, ComputedDiff, DiffState, FolderChangeSet, StartOptions},
 };
 use fs::FakeFs;
 use gpui::{TestAppContext, VisualTestContext, px};
@@ -30,7 +30,7 @@ fn path(relative: &str) -> PathBuf {
 }
 
 mod changed_files;
-use changed_files::{changed, changed_file};
+use changed_files::{changed, changed_file, computed_file, folder_changes};
 mod change_file_menu;
 mod disk;
 mod media;
@@ -386,14 +386,17 @@ async fn changes_mark_files_and_refresh_what_is_shown(cx: &mut TestAppContext) {
     cx.run_until_parked();
 
     // The agent writes the files before it reports the edit.
-    fs.insert_file(
-        path("src/main.rs"),
-        b"fn main() {\n    run();\n}\n".to_vec(),
-    )
-    .await;
-    fs.insert_file(path("notes.md"), b"# Notes\n".to_vec())
+    let main_text = "fn main() {\n    run();\n}\n";
+    let notes_text = "# Notes\n";
+    fs.insert_file(path("src/main.rs"), main_text.as_bytes().to_vec())
         .await;
-    thread.update(cx, |thread, cx| thread.send("edit".to_string(), cx));
+    fs.insert_file(path("notes.md"), notes_text.as_bytes().to_vec())
+        .await;
+    let changes = folder_changes(vec![
+        computed_file("src/main.rs", Some("fn main() {}\n"), main_text),
+        computed_file("notes.md", None, notes_text),
+    ]);
+    thread.update(cx, |thread, cx| thread.set_folder_changes(changes, cx));
     cx.run_until_parked();
 
     inspector.read_with(cx, |inspector, cx| {
@@ -451,14 +454,27 @@ async fn changes_mark_files_and_refresh_what_is_shown(cx: &mut TestAppContext) {
 async fn thread_updates_do_not_diff_unchanged_files_again(cx: &mut TestAppContext) {
     init(cx);
     let fs = project_fs(cx).await;
+    let main_text = "fn main() {\n    run();\n}\n";
+    let notes_text = "# Notes\n";
+    fs.insert_file(path("src/main.rs"), main_text.as_bytes().to_vec())
+        .await;
+    fs.insert_file(path("notes.md"), notes_text.as_bytes().to_vec())
+        .await;
     let launcher = editing_agent();
     let thread = start_thread_with(launcher.clone(), cx);
+    let changes = folder_changes(vec![
+        computed_file("src/main.rs", Some("fn main() {}\n"), main_text),
+        computed_file("notes.md", None, notes_text),
+    ]);
+    thread.update(cx, |thread, cx| {
+        thread.send("edit".to_string(), cx);
+        thread.set_folder_changes(changes, cx);
+    });
+    cx.run_until_parked();
     let (inspector, cx) = cx.add_window_view({
         let thread = thread.clone();
         |window, cx| Inspector::new(root(), thread, fs, None, window, cx)
     });
-    thread.update(cx, |thread, cx| thread.send("edit".to_string(), cx));
-    cx.run_until_parked();
     let revision = thread.read_with(cx, |thread, _| thread.changes_revision());
     let reads = inspector.read_with(cx, |inspector, _| inspector.changes_reads);
 
@@ -498,12 +514,22 @@ async fn thread_updates_do_not_diff_unchanged_files_again(cx: &mut TestAppContex
 async fn thread_updates_share_the_threads_diffs_instead_of_copying_them(cx: &mut TestAppContext) {
     init(cx);
     let fs = project_fs(cx).await;
+    let main_text = "fn main() {\n    run();\n}\n";
+    let notes_text = "# Notes\n";
+    fs.insert_file(path("src/main.rs"), main_text.as_bytes().to_vec())
+        .await;
+    fs.insert_file(path("notes.md"), notes_text.as_bytes().to_vec())
+        .await;
     let thread = start_thread(cx);
     let (inspector, cx) = cx.add_window_view({
         let thread = thread.clone();
         |window, cx| Inspector::new(root(), thread, fs, None, window, cx)
     });
-    thread.update(cx, |thread, cx| thread.send("edit".to_string(), cx));
+    let changes = folder_changes(vec![
+        computed_file("src/main.rs", Some("fn main() {}\n"), main_text),
+        computed_file("notes.md", None, notes_text),
+    ]);
+    thread.update(cx, |thread, cx| thread.set_folder_changes(changes, cx));
     cx.run_until_parked();
     // Every streamed chunk notifies, so copying each changed file's texts per update would cost
     // as much as the files are long.
@@ -1020,7 +1046,7 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
                 place: too_large.place,
                 added: too_large.added,
                 removed: too_large.removed,
-                writes: 1,
+                version: 1,
                 state: too_large.state,
             },
             ChangedFile {
@@ -1030,7 +1056,7 @@ async fn empty_and_pending_changes_and_file_tabs_render_bounded(cx: &mut TestApp
                 place: pending.place,
                 added: pending.added,
                 removed: pending.removed,
-                writes: 1,
+                version: 1,
                 state: pending.state,
             },
         ];
@@ -1572,28 +1598,7 @@ async fn a_folder_that_takes_long_to_read_says_so_and_a_quick_one_does_not(
 async fn a_folder_the_agent_creates_appears_in_the_tree(cx: &mut TestAppContext) {
     init(cx);
     let fs = project_fs(cx).await;
-    let launcher = Arc::new(FakeLauncher::new(
-        |message: &Value, agent: &FakeAgentHandle| {
-            let id = &message["id"];
-            match method(message) {
-                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
-                Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
-                Some("session/prompt") => {
-                    agent.update(
-                        "session-1",
-                        json!({"sessionUpdate": "tool_call", "toolCallId": "edit-1",
-                            "title": "Edit", "kind": "edit", "status": "completed",
-                            "content": [{"type": "diff",
-                                "path": format!("{ROOT}/src/newmod/foo.rs"),
-                                "oldText": null, "newText": "fn foo() {}\n"}]}),
-                    );
-                    agent.respond(id, json!({"stopReason": "end_turn"}));
-                }
-                _ => {}
-            }
-        },
-    ));
-    let thread = start_thread_with(launcher, cx);
+    let thread = start_thread(cx);
     let (inspector, cx) = cx.add_window_view({
         let fs = fs.clone();
         let thread = thread.clone();
@@ -1610,7 +1615,12 @@ async fn a_folder_the_agent_creates_appears_in_the_tree(cx: &mut TestAppContext)
         .expect("the new folder");
     fs.insert_file(path("src/newmod/foo.rs"), b"fn foo() {}\n".to_vec())
         .await;
-    thread.update(cx, |thread, cx| thread.send("edit".to_string(), cx));
+    let changes = folder_changes(vec![computed_file(
+        "src/newmod/foo.rs",
+        None,
+        "fn foo() {}\n",
+    )]);
+    thread.update(cx, |thread, cx| thread.set_folder_changes(changes, cx));
     cx.run_until_parked();
 
     inspector.read_with(cx, |inspector, _| {
@@ -2244,35 +2254,16 @@ async fn a_deleted_file_is_marked_and_has_nothing_to_open(cx: &mut TestAppContex
         .await
         .expect("the file is there");
     fs.insert_file(path("A.md"), Vec::new()).await;
-    let launcher = Arc::new(FakeLauncher::new(
-        |message: &Value, agent: &FakeAgentHandle| {
-            let id = &message["id"];
-            match method(message) {
-                Some("initialize") => agent.respond(id, json!({"protocolVersion": 1})),
-                Some("session/new") => agent.respond(id, json!({"sessionId": "session-1"})),
-                Some("session/prompt") => {
-                    agent.update(
-                        "session-1",
-                        json!({"sessionUpdate": "tool_call", "toolCallId": "delete-1",
-                            "title": "Clean up", "kind": "delete", "status": "completed",
-                            "content": [
-                                {"type": "diff", "path": format!("{ROOT}/b.txt"),
-                                    "oldText": "b", "newText": ""},
-                                {"type": "diff", "path": format!("{ROOT}/A.md"),
-                                    "oldText": "a", "newText": ""},
-                                {"type": "diff", "path": format!("{ROOT}/new.md"),
-                                    "oldText": null, "newText": "new\n"}]}),
-                    );
-                    agent.respond(id, json!({"stopReason": "end_turn"}));
-                }
-                _ => {}
-            }
-        },
-    ));
-    let thread = start_thread_with(launcher, cx);
+    fs.insert_file(path("new.md"), b"new\n".to_vec()).await;
+    let thread = start_thread(cx);
     let (inspector, cx) = open_inspector_with_thread(fs, thread.clone(), cx);
     cx.simulate_resize(gpui::size(px(1400.), px(760.)));
-    thread.update(cx, |thread, cx| thread.send("clean up".to_string(), cx));
+    let changes = folder_changes(vec![
+        computed_file("b.txt", Some("b"), ""),
+        computed_file("A.md", Some("a"), ""),
+        computed_file("new.md", None, "new\n"),
+    ]);
+    thread.update(cx, |thread, cx| thread.set_folder_changes(changes, cx));
     cx.run_until_parked();
     draw(cx);
     assert_bounds(cx, "inspector-change-status-0-D");

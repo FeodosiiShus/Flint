@@ -17,6 +17,7 @@ use parking_lot::Mutex;
 use settings::{ThemeColorsContent, ThemeStyleContent};
 
 use super::{
+    strip_tests::change_files,
     view_tests::{
         answer, copied, edit_tool, open_popover, opened_editor, queued_messages, read_tool,
         sent_messages, show_inspector, two_running_subagents, user,
@@ -380,19 +381,6 @@ fn plan(items: &[(&str, PlanEntryStatus)]) -> Vec<PlanItem> {
         .collect()
 }
 
-/// The agent writes 60 lines to each of `names`.
-fn change_files(launcher: &Arc<FakeLauncher>, names: &[&str], cx: &mut VisualTestContext) {
-    for name in names {
-        launcher.agent().update(
-            "session-1",
-            json!({"sessionUpdate": "tool_call", "toolCallId": name, "title": format!("Edit {name}"),
-                "kind": "edit", "status": "completed", "content": [{"type": "diff",
-                    "path": format!("/code/app/{name}"), "oldText": null, "newText": "line\n".repeat(60)}]}),
-        );
-    }
-    cx.run_until_parked();
-}
-
 #[gpui::test]
 async fn the_activity_bar_opens_and_closes_its_parts(cx: &mut TestAppContext) {
     let app_state = init(cx);
@@ -412,7 +400,7 @@ async fn the_activity_bar_opens_and_closes_its_parts(cx: &mut TestAppContext) {
             ("Write", PlanEntryStatus::InProgress),
         ]),
     );
-    change_files(&launcher, &["a.rs", "b.rs"], cx);
+    change_files(&view, &["a.rs", "b.rs"], cx);
     cx.simulate_input("first");
     cx.simulate_keystrokes("enter");
     cx.simulate_input("then this");
@@ -1046,10 +1034,9 @@ fn shown_inspector(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Ent
 #[gpui::test]
 async fn changed_files_open_in_the_review_panel(cx: &mut TestAppContext) {
     let app_state = init(cx);
-    let launcher = idle_agent();
-    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let (view, cx) = open(Harness::ClaudeCode, &idle_agent(), &app_state, cx);
     cx.simulate_resize(gpui::size(px(1600.), px(900.)));
-    change_files(&launcher, &["a.rs", "b.rs"], cx);
+    change_files(&view, &["a.rs", "b.rs"], cx);
     click_at(cx, "review-changes");
     draw(cx);
     assert_bounds(cx, "inspector-change-card-0");
@@ -1130,6 +1117,12 @@ async fn the_review_panel_reads_files_again_once_an_allowed_edit_is_written(
         "session-1",
         json!({"sessionUpdate": "tool_call_update", "toolCallId": "edit", "status": "completed"}),
     );
+    let changes = [
+        ("/code/app/src/main.rs", Some("old\n"), "new\n"),
+        ("/code/app/src/new.rs", None, "created\n"),
+    ];
+    let thread = view.read_with(cx, |view, _| view.thread.clone());
+    thread.update(cx, |thread, cx| thread.set_changed_texts(&changes, cx));
     cx.run_until_parked();
     draw(cx);
     assert_bounds(cx, "inspector-tree-new.rs");
@@ -3007,9 +3000,9 @@ async fn a_narrow_composer_shrinks_its_drop_downs_and_keeps_the_footer_on_one_li
 async fn narrow_activity_rows_keep_their_buttons_and_cut_their_text(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let launcher = busy_agent();
-    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     cx.simulate_resize(gpui::size(px(280.), px(700.)));
-    change_files(&launcher, &["a.rs"], cx);
+    change_files(&view, &["a.rs"], cx);
     type_and_send(
         cx,
         &["first", "a queued message that is far too long for the row"],
@@ -3032,9 +3025,9 @@ async fn the_suggestions_cover_the_queued_messages_without_cutting_them(cx: &mut
         "one", "two", "three", "four", "five", "six", "seven", "eight",
     ]);
     let launcher = talking_agent(commands, json!([]));
-    let (_view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
+    let (view, cx) = open(Harness::ClaudeCode, &launcher, &app_state, cx);
     cx.simulate_resize(gpui::size(px(900.), px(600.)));
-    change_files(&launcher, &["a.rs"], cx);
+    change_files(&view, &["a.rs"], cx);
     type_and_send(cx, &["first", "second", "third"]);
     draw(cx);
     draw(cx);

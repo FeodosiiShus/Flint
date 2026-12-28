@@ -10,7 +10,7 @@ use crate::{
     harness::Harness,
     open_agents_window,
     tests::TestServices,
-    thread::StartOptions,
+    thread::{ChangesState, FolderChangeSet, StartOptions},
     usage::{UsageEnvironment, tests::FakeCommands},
 };
 use git::status::{FileStatus, StatusCode, TrackedStatus};
@@ -87,6 +87,36 @@ fn expected_main_statuses() -> Vec<(String, FileStatus)> {
     .collect()
 }
 
+fn expected_worktree_changes(editing: bool) -> Vec<(PathBuf, usize, usize)> {
+    let mut changes = vec![
+        ("modified.txt", 4, 2),
+        ("new-draft.txt", 8, 1),
+        ("new-staged.txt", 7, 0),
+        ("partial.txt", 5, 3),
+        ("staged.txt", 6, 4),
+        ("untracked.txt", 9, 0),
+    ];
+    if editing {
+        changes.push(("src/main.rs", 3, 1));
+    }
+    changes.sort_by(|left, right| left.0.cmp(right.0));
+    changes
+        .into_iter()
+        .map(|(path, added, removed)| (Path::new(WORKTREE).join(path), added, removed))
+        .collect()
+}
+
+fn expected_main_changes() -> Vec<(PathBuf, usize, usize)> {
+    [("main-only.txt", 1, 0), ("packages/app/notes.txt", 2, 0)]
+        .into_iter()
+        .map(|(path, added, removed)| (Path::new(MAIN).join(path), added, removed))
+        .collect()
+}
+
+fn expected_parked_changes() -> Vec<(PathBuf, usize, usize)> {
+    vec![(Path::new(PARKED_REPO).join("dirty.txt"), 1, 0)]
+}
+
 async fn populate_repositories(fs: &FakeFs, editing: bool) {
     fs.insert_tree(
         "/code",
@@ -140,12 +170,15 @@ async fn populate_repositories(fs: &FakeFs, editing: bool) {
             ("packages/app/notes.txt", FileStatus::Untracked),
         ],
     );
+    fs.set_diff_stat_for_repo(&main_dot_git, "main-only.txt", 1, 0);
+    fs.set_diff_stat_for_repo(&main_dot_git, "packages/app/notes.txt", 2, 0);
 
     let other_dot_git = Path::new(OTHER).join(".git");
     let other_committed = [("lib.rs", "pub fn other() {}\n".to_string())];
     fs.set_head_and_index_for_repo(&other_dot_git, &other_committed);
     fs.set_head_for_repo(&other_dot_git, &other_committed, "first");
     fs.set_status_for_repo(&other_dot_git, &[("other-only.txt", FileStatus::Untracked)]);
+    fs.set_diff_stat_for_repo(&other_dot_git, "other-only.txt", 3, 0);
 
     fs.add_linked_worktree_for_repo(
         &main_dot_git,
@@ -168,12 +201,26 @@ async fn populate_repositories(fs: &FakeFs, editing: bool) {
     fs.set_head_and_index_for_repo(&worktree_dot_git, &worktree_committed);
     fs.set_head_for_repo(&worktree_dot_git, &worktree_committed, "first");
     fs.set_status_for_repo(&worktree_dot_git, &worktree_statuses(editing));
+    for (path, added, removed) in [
+        ("modified.txt", 4, 2),
+        ("partial.txt", 5, 3),
+        ("staged.txt", 6, 4),
+        ("new-staged.txt", 7, 0),
+        ("new-draft.txt", 8, 1),
+        ("untracked.txt", 9, 0),
+    ] {
+        fs.set_diff_stat_for_repo(&worktree_dot_git, path, added, removed);
+    }
+    if editing {
+        fs.set_diff_stat_for_repo(&worktree_dot_git, "src/main.rs", 3, 1);
+    }
 
     let parked_dot_git = Path::new(PARKED_REPO).join(".git");
     let parked_committed = [("src/lib.rs", "pub fn parked() {}\n".to_string())];
     fs.set_head_and_index_for_repo(&parked_dot_git, &parked_committed);
     fs.set_head_for_repo(&parked_dot_git, &parked_committed, "first");
     fs.set_status_for_repo(&parked_dot_git, &[("dirty.txt", FileStatus::Untracked)]);
+    fs.set_diff_stat_for_repo(&parked_dot_git, "dirty.txt", 1, 0);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -489,14 +536,28 @@ fn session_inspector(session: &WorktreeSession) -> Entity<Inspector> {
         .expect("the agents window is open")
 }
 
-fn session_change_paths(session: &WorktreeSession) -> Vec<PathBuf> {
+fn change_entries(session: &WorktreeSession) -> Vec<(PathBuf, usize, usize)> {
     session_inspector(session).read_with(&session.cx, |inspector, _| {
         inspector
             .changes
             .iter()
-            .map(|change| change.diff.path.clone())
+            .map(|change| (change.diff.path.clone(), change.added, change.removed))
             .collect()
     })
+}
+
+fn session_changes_state(session: &WorktreeSession) -> ChangesState {
+    session
+        .agents
+        .read_with(&session.cx, |this, cx| {
+            this.active_session()
+                .expect("the session is active")
+                .thread
+                .read(cx)
+                .changes_state()
+                .clone()
+        })
+        .expect("the agents window is open")
 }
 
 fn click_uncommitted_changes(session: &mut WorktreeSession) {
@@ -585,7 +646,7 @@ fn assert_worktree_changes_dispatched(
 }
 
 #[gpui::test]
-async fn dirty_linked_worktree_opens_uncommitted_changes_without_mixing_them_into_session_changes(
+async fn dirty_linked_worktree_lists_all_uncommitted_files_with_git_numbers(
     cx: &mut TestAppContext,
 ) {
     let mut session = open_worktree_session(
@@ -598,23 +659,24 @@ async fn dirty_linked_worktree_opens_uncommitted_changes_without_mixing_them_int
         cx,
     )
     .await;
-    assert!(session_change_paths(&session).is_empty());
+    let expected = expected_worktree_changes(false);
+    assert_eq!(change_entries(&session), expected);
     draw(&mut session.cx);
-    assert_bounds(&mut session.cx, "inspector-changes-empty");
+    assert!(!has_bounds(&mut session.cx, "inspector-changes-empty"));
+    assert_bounds(&mut session.cx, "inspector-change-card-0");
     assert_bounds(&mut session.cx, "inspector-worktree-changes");
 
     click_uncommitted_changes(&mut session);
     assert_worktree_changes_dispatched(&session, Path::new(WORKTREE), expected_statuses(false));
-    assert!(
-        session_change_paths(&session).is_empty(),
-        "preexisting worktree files stay out of the session's Changes list"
+    assert_eq!(
+        change_entries(&session),
+        expected,
+        "the tab keeps listing the repository's files"
     );
 }
 
 #[gpui::test]
-async fn session_changes_keep_the_uncommitted_changes_button_and_open_the_worktree_changes(
-    cx: &mut TestAppContext,
-) {
+async fn the_uncommitted_changes_button_opens_every_file_in_the_editor(cx: &mut TestAppContext) {
     let mut session = open_worktree_session(
         WORKTREE,
         Some("topic"),
@@ -625,28 +687,22 @@ async fn session_changes_keep_the_uncommitted_changes_button_and_open_the_worktr
         cx,
     )
     .await;
-    let changed_path = PathBuf::from(format!("{WORKTREE}/src/main.rs"));
-    assert_eq!(
-        session_change_paths(&session),
-        std::slice::from_ref(&changed_path)
-    );
+    let expected = expected_worktree_changes(true);
+    assert_eq!(change_entries(&session), expected);
     draw(&mut session.cx);
     assert!(!has_bounds(&mut session.cx, "inspector-changes-empty"));
     assert_bounds(&mut session.cx, "inspector-worktree-changes");
 
     click_uncommitted_changes(&mut session);
     assert_worktree_changes_dispatched(&session, Path::new(WORKTREE), expected_statuses(true));
-    assert_eq!(
-        session_change_paths(&session),
-        [changed_path],
-        "only the session's own change remains in Changes"
-    );
+    assert_eq!(change_entries(&session), expected);
 }
 
 #[gpui::test]
-async fn unopened_linked_worktree_opens_and_shows_its_uncommitted_changes(cx: &mut TestAppContext) {
+async fn unopened_linked_worktree_lists_and_opens_its_uncommitted_changes(cx: &mut TestAppContext) {
     let mut session =
         open_worktree_session(WORKTREE, Some("topic"), true, &[MAIN], false, None, cx).await;
+    assert_eq!(change_entries(&session), expected_worktree_changes(false));
     draw(&mut session.cx);
     assert_bounds(&mut session.cx, "inspector-worktree-changes");
 
@@ -655,11 +711,12 @@ async fn unopened_linked_worktree_opens_and_shows_its_uncommitted_changes(cx: &m
 }
 
 #[gpui::test]
-async fn session_folder_inside_a_repository_subfolder_opens_that_repository(
+async fn session_folder_inside_a_repository_subfolder_lists_the_repository_files(
     cx: &mut TestAppContext,
 ) {
     let mut session =
         open_worktree_session(SUBFOLDER, None, false, &[OTHER], false, None, cx).await;
+    assert_eq!(change_entries(&session), expected_main_changes());
     draw(&mut session.cx);
     assert_bounds(&mut session.cx, "inspector-worktree-changes");
 
@@ -672,6 +729,11 @@ async fn session_folder_outside_a_repository_says_so_and_leaves_agents_in_front(
     cx: &mut TestAppContext,
 ) {
     let mut session = open_worktree_session(PLAIN, None, false, &[MAIN], false, None, cx).await;
+    assert_eq!(session_changes_state(&session), ChangesState::NoRepository);
+    assert!(change_entries(&session).is_empty());
+    draw(&mut session.cx);
+    assert_bounds(&mut session.cx, "inspector-changes-empty");
+    assert!(!has_bounds(&mut session.cx, "inspector-change-card-0"));
     click_uncommitted_changes(&mut session);
 
     assert!(
@@ -723,6 +785,7 @@ async fn parked_repository_under_an_open_parent_folder_is_activated_and_opens_ch
             "the deep repository is parked"
         );
     });
+    assert_eq!(change_entries(&session), expected_parked_changes());
     draw(&mut session.cx);
     assert_bounds(&mut session.cx, "inspector-worktree-changes");
 
@@ -797,27 +860,54 @@ impl PlatformTextSystem for RecordingTextSystem {
     }
 }
 
-async fn draw_empty_changes(cx: &mut TestAppContext) {
+async fn draw_empty_changes(
+    states: &[ChangesState],
+    recorded: Arc<Mutex<Vec<String>>>,
+    cx: &mut TestAppContext,
+) -> Vec<String> {
     init(cx);
     let fs = project_fs(cx).await;
-    let (inspector, cx) = open_inspector(fs, None, cx);
+    let thread = start_thread(cx);
+    let (inspector, cx) = open_inspector_with_thread(fs, thread.clone(), cx);
     cx.simulate_resize(gpui::size(px(1400.), px(760.)));
     cx.run_until_parked();
     inspector.update(cx, |inspector, cx| inspector.show_changes(cx));
     cx.run_until_parked();
-    draw(cx);
-    draw(cx);
+    let mut drawn = Vec::new();
+    for state in states {
+        thread.update(cx, |thread, cx| {
+            thread.set_folder_changes(
+                FolderChangeSet {
+                    diffs: Vec::new(),
+                    versions: Vec::new(),
+                    state: state.clone(),
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        draw(cx);
+        draw(cx);
+        drawn.push(recorded.lock().join("\n"));
+    }
+    drawn
 }
 
 #[test]
-fn empty_changes_title_names_the_session_and_the_button_names_uncommitted_changes() {
+fn the_empty_changes_list_says_why_it_is_empty() {
+    let states = [
+        ChangesState::Reading,
+        ChangesState::NoRepository,
+        ChangesState::Read,
+        ChangesState::Failed("fatal: git status failed".into()),
+    ];
     let dispatcher = TestDispatcher::new(0);
     let text_system = RecordingTextSystem::default();
     let recorded = text_system.recorded.clone();
     let mut cx =
         TestAppContext::build_with_text_system(dispatcher.clone(), None, Arc::new(text_system));
     let executor = cx.foreground_executor().clone();
-    executor.block_test(draw_empty_changes(&mut cx));
+    let drawn = executor.block_test(draw_empty_changes(&states, recorded, &mut cx));
     cx.run_until_parked();
     cx.update(|cx| {
         cx.background_executor().forbid_parking();
@@ -827,14 +917,29 @@ fn empty_changes_title_names_the_session_and_the_button_names_uncommitted_change
     drop(cx);
     dispatcher.drain_tasks();
 
-    let texts = recorded.lock().clone();
-    let joined = texts.join("\n");
+    let reading = &drawn[0];
+    for text in [
+        "No Git repository",
+        "No uncommitted changes",
+        "Git could not read the changes",
+    ] {
+        assert!(
+            !reading.contains(text),
+            "nothing is said while reading: {reading}"
+        );
+    }
+    let no_repository = &drawn[1];
     assert!(
-        joined.contains("No changes in this session"),
-        "the empty Changes view says it is session-scoped: {joined}"
+        no_repository.contains("No Git repository"),
+        "{no_repository}"
     );
+    let read = &drawn[2];
+    assert!(read.contains("No uncommitted changes"), "{read}");
+    let failed = &drawn[3];
     assert!(
-        joined.contains("Uncommitted Changes"),
-        "the empty Changes view labels the worktree action: {joined}"
+        failed.contains("Git could not read the changes"),
+        "{failed}"
     );
+    assert!(failed.contains("fatal: git status failed"), "{failed}");
+    assert!(failed.contains("Uncommitted Changes"), "{failed}");
 }

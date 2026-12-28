@@ -9825,70 +9825,16 @@ async fn an_omp_overwrite_counts_against_the_text_it_replaced(cx: &mut TestAppCo
     cx.run_until_parked();
 
     thread.read_with(cx, |thread, _| {
-        let changed = thread
-            .changed_files()
-            .iter()
-            .map(|file| (file.path.clone(), file.old_text.clone()))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            changed,
-            [(
-                PathBuf::from("/code/app/kept.rs"),
-                Some("a\nb\nc\n".to_string())
-            )],
+        let kept = thread.tool("kept").expect("the kept write");
+        assert_eq!(kept.diffs.len(), 1);
+        let diff = &kept.diffs[0];
+        assert_eq!(diff.file.old_text.as_deref(), Some("a\nb\nc\n"));
+        assert_eq!((diff.added, diff.removed), (1, 3));
+        let unknown = thread.tool("unknown").expect("the unknown write");
+        assert!(
+            unknown.diffs.is_empty(),
             "a write whose earlier text is unknown claims no new file"
         );
-        let diff = &thread.changed_diffs()[0];
-        assert_eq!((diff.added, diff.removed), (1, 3));
-    });
-}
-
-#[gpui::test]
-async fn an_omp_edit_that_failed_in_part_counts_what_it_applied(cx: &mut TestAppContext) {
-    let launcher = omp_agent(|message, agent| {
-        if method(message) != Some("session/prompt") {
-            return;
-        }
-        for (id, path, details) in [
-            (
-                "part",
-                "/code/app/part.rs",
-                json!({"rejected": "Operation 2 makes no change."}),
-            ),
-            (
-                "none",
-                "/code/app/none.rs",
-                json!({"errorKind": "no-match"}),
-            ),
-        ] {
-            agent.update(
-                &session_id(),
-                json!({"sessionUpdate": "tool_call", "toolCallId": id, "name": "edit",
-                    "title": "Edit", "kind": "edit", "status": "pending"}),
-            );
-            agent.update(
-                &session_id(),
-                json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "failed",
-                    "content": [{"type": "diff", "path": path, "oldText": "old\n", "newText": "new\n"}],
-                    "rawOutput": {"details": details}}),
-            );
-        }
-        agent.respond(&message["id"], json!({"stopReason": "end_turn"}));
-    });
-    let thread = start_omp(&launcher, cx);
-    thread.update(cx, |thread, cx| thread.send("edit".into(), cx));
-    cx.run_until_parked();
-
-    thread.read_with(cx, |thread, _| {
-        assert_eq!(
-            thread
-                .changed_files()
-                .iter()
-                .map(|file| file.path.clone())
-                .collect::<Vec<_>>(),
-            [PathBuf::from("/code/app/part.rs")]
-        );
-        assert_eq!(thread.changed_file_writes().collect::<Vec<_>>(), [1]);
     });
 }
 

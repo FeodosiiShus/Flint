@@ -1537,9 +1537,6 @@ async fn kiro_file_uris_become_filesystem_paths_for_locations_and_diffs(cx: &mut
             write.raw_output.as_ref().expect("raw output")["message"],
             json!("Created the file.")
         );
-        let changed = thread.changed_files();
-        assert_eq!(changed.len(), 1);
-        assert_eq!(changed[0].path, PathBuf::from("/code/app/src/main.rs"));
 
         let read = thread.tool("read-1").expect("the read tool");
         assert_eq!(read.paths, [PathBuf::from("/code/app/updated.rs")]);
@@ -2952,9 +2949,12 @@ async fn kiros_accepted_review_is_no_edit_of_its_own(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     thread.read_with(cx, |thread, _| {
-        let changed = thread.changed_diffs();
-        assert_eq!(changed.len(), 1);
-        assert_eq!((changed[0].added, changed[0].removed), (2, 2));
+        let review = thread.tool("turn_approval_1").expect("the review");
+        assert_eq!(review.status, schema::ToolCallStatus::Completed);
+        assert!(
+            review.diffs.is_empty(),
+            "an accepted review is no edit of its own"
+        );
     });
 }
 

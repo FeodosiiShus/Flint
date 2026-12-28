@@ -937,7 +937,6 @@ impl AgentThread {
                 false
             }
         });
-        self.changed_files_are_stale = true;
     }
 
     /// Marks what still runs of this turn as cancelled, leaving background work alone.
@@ -947,7 +946,6 @@ impl AgentThread {
             ThreadEntry::Tool(tool) if !tool.background => tool.cancel_if_open(),
             _ => false,
         });
-        self.changed_files_are_stale = true;
     }
 
     /// Whether Flint can stop the background work, which omp's `/jobs kill all` does.
@@ -1005,7 +1003,6 @@ impl AgentThread {
                                 ThreadEntry::Tool(tool) if tool.background => tool.cancel_if_open(),
                                 _ => false,
                             });
-                            this.changed_files_are_stale = true;
                         }
                         Err(error) => {
                             if this.is_agent_gone() {
@@ -1055,7 +1052,6 @@ impl AgentThread {
         self.stop_unfinished_subagents();
         let children = self.children.cancel_open_tools();
         self.note_child_updates(children);
-        self.changed_files_are_stale = true;
     }
 
     /// Answers the permissions and forms of `asked_by` as cancelled; it gets

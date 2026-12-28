@@ -45,6 +45,7 @@ mod forced_checkout;
 
 mod line_stats;
 mod tracked_commit;
+mod untracked_folders;
 mod worktree_entry;
 
 use line_stats::{gitignores, is_ignored};
@@ -1991,22 +1992,11 @@ impl GitRepository for FakeGitRepository {
     }
 
     fn untracked_repositories(&self, path_prefixes: &[RepoPath]) -> Task<Result<Vec<RepoPath>>> {
-        let Some(workdir_path) = self.dot_git_path.parent() else {
-            return Task::ready(Ok(Vec::new()));
-        };
-        let repositories = self
-            .fs
-            .directories(true)
-            .iter()
-            .filter(|path| path.file_name() == Some(std::ffi::OsStr::new(".git")))
-            .filter_map(|path| path.parent()?.strip_prefix(workdir_path).ok())
-            .filter_map(|path| RelPath::new(path, PathStyle::local()).ok())
-            .map(|path| RepoPath::from_rel_path(&path))
-            .filter(|path| {
-                !path.is_empty() && path_prefixes.iter().any(|prefix| path.starts_with(prefix))
-            })
-            .collect();
-        Task::ready(Ok(repositories))
+        Task::ready(Ok(self.fake_untracked_repositories(path_prefixes)))
+    }
+
+    fn ignored_folders(&self) -> Task<Result<Vec<RepoPath>>> {
+        Task::ready(Ok(self.fake_ignored_folders()))
     }
 
     #[expect(clippy::unwrap_used, reason = "Has to return an error")]

@@ -1809,7 +1809,6 @@ impl AgentThread {
         let kiro = self.kiro.as_ref().map(|kiro| kiro.session_snapshot());
         self.reset_kiro_session();
         self.joining_messages.clear();
-        self.followed_changes = Default::default();
         super::TranscriptState {
             user_images: self.entries.take_user_images(),
             user_image_numbers: self.entries.take_user_image_numbers(),
@@ -1819,16 +1818,10 @@ impl AgentThread {
             permissions: std::mem::take(&mut self.permissions),
             elicitations: std::mem::take(&mut self.elicitations),
             children: std::mem::take(&mut self.children),
-            changed_files: std::mem::take(&mut self.changed_files),
-            recorded_changes: std::mem::take(&mut self.recorded_changes),
-            command_changes: std::mem::take(&mut self.command_changes),
-            committed_edits: std::mem::take(&mut self.committed_edits),
             context: self.context.take(),
             context_percent: self.context_percent.take(),
             last_turn: self.last_turn.take(),
             last_turn_failed: std::mem::replace(&mut self.last_turn_failed, false),
-            changed_file_sources: std::mem::take(&mut self.changed_file_sources),
-            renamed_sources: std::mem::take(&mut self.renamed_sources),
             thoughts_may_be_open: std::mem::replace(&mut self.thoughts_may_be_open, false),
             streaming_text: self.streaming_text.take(),
             assistant_message_id: self.assistant_message_id.take(),
@@ -1849,17 +1842,10 @@ impl AgentThread {
         self.permissions = state.permissions;
         self.elicitations = state.elicitations;
         self.children = state.children;
-        self.changed_files = state.changed_files;
-        self.recorded_changes = state.recorded_changes;
-        self.command_changes = state.command_changes;
-        self.committed_edits = state.committed_edits;
-        self.followed_changes = Default::default();
         self.context = state.context;
         self.context_percent = state.context_percent;
         self.last_turn = state.last_turn;
         self.last_turn_failed = state.last_turn_failed;
-        self.changed_file_sources = state.changed_file_sources;
-        self.renamed_sources = state.renamed_sources;
         self.thoughts_may_be_open = state.thoughts_may_be_open;
         self.streaming_text = state.streaming_text;
         self.assistant_message_id = state.assistant_message_id;
