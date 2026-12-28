@@ -174,13 +174,23 @@ impl MergeViewer {
                 .filter_map(|segment| match segment {
                     RichSegment::Text { text, style } => {
                         let label = Label::new(text.clone());
-                        Some(match style {
-                            RichStyle::Plain => label,
+                        // The words stay whole; a long branch name or revision gives way.
+                        let name = match style {
+                            RichStyle::Plain => {
+                                return Some(div().flex_none().child(label).into_any_element());
+                            }
                             RichStyle::Bold => label
                                 .weight(FontWeight::SEMIBOLD)
                                 .color(Color::Custom(strong_text(cx))),
                             RichStyle::Code => label.buffer_font(cx),
-                        })
+                        };
+                        Some(
+                            div()
+                                .min_w_0()
+                                .debug_selector(move || format!("merge-title-name-{index}"))
+                                .child(name.truncate())
+                                .into_any_element(),
+                        )
                     }
                     RichSegment::LineBreak => None,
                 })

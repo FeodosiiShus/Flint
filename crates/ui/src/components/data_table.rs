@@ -721,7 +721,6 @@ pub fn render_table_header(
     let outer = h_flex()
         .h(LIST_ROW_HEIGHT)
         .w_full()
-        .px(table_context.header_side_padding)
         .text_color(cx.theme().colors().text_muted)
         .border_b_1()
         .border_color(separator_color(cx));
@@ -846,8 +845,6 @@ pub struct TableRenderContext {
     pub h_scroll_handle: Option<ScrollHandle>,
     /// Fractions of `RedistributableColumnsState` take what is left beside fixed widths.
     pub share_fraction_widths: bool,
-    /// How far the headings stand inside the line under them, for rows that are inset so.
-    pub header_side_padding: Pixels,
 }
 
 impl TableRenderContext {
@@ -865,7 +862,6 @@ impl TableRenderContext {
             pinned_cols: table.pinned_cols,
             column_filter: table.column_filter.clone(),
             h_scroll_handle,
-            header_side_padding: px(0.),
             share_fraction_widths: matches!(
                 &table.column_width_config,
                 ColumnWidthConfig::Redistributable { .. }
@@ -885,7 +881,6 @@ impl TableRenderContext {
             column_filter: None,
             h_scroll_handle: None,
             share_fraction_widths: true,
-            header_side_padding: px(0.),
         }
     }
 
