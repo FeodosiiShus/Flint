@@ -96,6 +96,8 @@ pub(crate) struct BranchesPane {
     search_input: Entity<InputField>,
     scroll_handle: UniformListScrollHandle,
     expanded: bool,
+    /// The log is too narrow for the tree; what the user chose is kept for when it fits.
+    squeezed: bool,
     single_click: BranchesSingleClickAction,
     toolbar_height: Pixels,
     data: PaneData,
@@ -157,6 +159,7 @@ impl BranchesPane {
             search_input,
             scroll_handle: UniformListScrollHandle::new(),
             expanded,
+            squeezed: false,
             single_click,
             toolbar_height: DEFAULT_TOOLBAR_HEIGHT,
             data: PaneData::default(),
@@ -262,7 +265,14 @@ impl BranchesPane {
     }
 
     pub(crate) fn is_expanded(&self) -> bool {
-        self.expanded
+        self.expanded && !self.squeezed
+    }
+
+    pub(crate) fn set_squeezed(&mut self, squeezed: bool, cx: &mut Context<Self>) {
+        if self.squeezed != squeezed {
+            self.squeezed = squeezed;
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_single_click_action(
@@ -2017,7 +2027,7 @@ impl Drop for BranchesPane {
 
 impl Render for BranchesPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.expanded {
+        if !self.is_expanded() {
             return self.render_stripe(cx);
         }
         h_flex()
