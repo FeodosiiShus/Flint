@@ -145,6 +145,44 @@ async fn completion_menu_shows_only_whole_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn long_completion_ends_before_the_edge_of_the_menu(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorLspTestContext::new_rust(completion_capabilities(), cx).await;
+    let _completion_requests =
+        cx.set_request_handler::<lsp::request::Completion, _, _>(|_, _, _| async move {
+            Ok(Some(lsp::CompletionResponse::Array(vec![
+                lsp::CompletionItem {
+                    label: format!("name({})", "a_very_long_parameter, ".repeat(8)),
+                    filter_text: Some("name".into()),
+                    ..Default::default()
+                },
+            ])))
+        });
+
+    cx.set_state("ˇ");
+    cx.dispatch_action(ShowCompletions);
+    cx.run_until_parked();
+    cx.condition(|editor, _| editor.context_menu_visible())
+        .await;
+    draw_window(&mut cx);
+
+    let list = cx
+        .debug_bounds("completion-list")
+        .expect("the completions are painted");
+    let label = cx
+        .debug_bounds("completion-label")
+        .expect("the completion is painted");
+    let suffix = cx
+        .debug_bounds("completion-suffix")
+        .expect("the rest of the signature is painted");
+    let right_gap = list.right() - suffix.right();
+    assert!(
+        right_gap >= px(8.),
+        "the name runs to the edge of the menu: {label:?} in {list:?}"
+    );
+}
+
+#[gpui::test]
 async fn no_suggestions_placeholder_renders_and_handles_keys(cx: &mut TestAppContext) {
     init_test(cx, |settings| {
         settings.defaults.show_completion_documentation = Some(true);
