@@ -607,7 +607,8 @@ mod tests {
                 selections.select_ranges([rope::Point::new(1, 4)..rope::Point::new(1, 4)]);
             });
         });
-        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
         editor.update_in(cx, |editor, window, cx| {
             editor.set_scroll_position(gpui::point(0., 20.), window, cx);

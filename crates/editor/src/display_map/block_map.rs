@@ -331,6 +331,8 @@ pub struct BlockContext<'a, 'b> {
     pub app: &'b mut App,
     pub anchor_x: Pixels,
     pub max_width: Pixels,
+    /// The width of the text that is visible, without what scrolls out of it.
+    pub text_width: Pixels,
     pub margins: &'b EditorMargins,
     pub em_width: Pixels,
     pub line_height: Pixels,
