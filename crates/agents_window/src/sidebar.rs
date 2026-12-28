@@ -1317,7 +1317,7 @@ impl AgentsSidebar {
                 .trigger(move |menu_open, _, _| {
                     div()
                         .debug_selector(move || format!("agent-session-row-{id}"))
-                        .child(item.hovered(is_hovered || menu_open))
+                        .child(item.hovered(is_hovered || menu_open).menu_open(menu_open))
                 })
                 .maybe_menu(move |window, cx| {
                     sidebar
