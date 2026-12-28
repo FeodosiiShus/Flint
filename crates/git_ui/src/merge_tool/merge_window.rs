@@ -378,6 +378,23 @@ impl MergeWindow {
         cx.notify();
     }
 
+    /// Enter never throws work away: on a red question it keeps the merge.
+    fn press_default_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self
+            .confirmation
+            .as_ref()
+            .map(|confirmation| &confirmation.pending)
+        {
+            Some(PendingFinish::UnprocessedChanges { .. }) => self.accept_confirmation(window, cx),
+            Some(
+                PendingFinish::Discard(_)
+                | PendingFinish::RevertResolution
+                | PendingFinish::RestartMerge(_),
+            )
+            | None => self.dismiss_confirmation(window, cx),
+        }
+    }
+
     fn accept_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(confirmation) = self.confirmation.take() else {
             return;
@@ -561,8 +578,8 @@ impl Render for MergeWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let button_row = self.render_button_row(cx).into_any_element();
         let confirmation = self.confirmation.as_ref().map(|confirmation| {
-            let accept_listener = cx.listener(|merge_window, _: &menu::Confirm, window, cx| {
-                merge_window.accept_confirmation(window, cx);
+            let confirm_listener = cx.listener(|merge_window, _: &menu::Confirm, window, cx| {
+                merge_window.press_default_answer(window, cx);
             });
             let dismiss_listener = cx.listener(|merge_window, _: &menu::Cancel, window, cx| {
                 merge_window.dismiss_confirmation(window, cx);
@@ -594,7 +611,7 @@ impl Render for MergeWindow {
                         .log_err();
                 },
             )
-            .on_action(accept_listener)
+            .on_action(confirm_listener)
             .on_action(dismiss_listener)
         });
         let island_radius = IslandMetrics::current(cx).corner_radius;
