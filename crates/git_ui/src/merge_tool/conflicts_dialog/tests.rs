@@ -1381,3 +1381,32 @@ async fn merge_tool_all_resolved_description_keeps_eight_pixels_between_the_icon
         "gap between the icon and the text",
     );
 }
+
+#[gpui::test]
+async fn merge_tool_a_long_file_name_ends_before_the_status_columns(cx: &mut TestAppContext) {
+    const LONG_NAME: &str =
+        "a-very-long-file-name-that-has-to-be-shortened-somewhere-in-the-table.txt";
+    let mut open = open_dialog(
+        &[conflict(
+            LONG_NAME,
+            CONFLICT_BASE,
+            CONFLICT_OURS,
+            CONFLICT_THEIRS,
+        )],
+        cx,
+    )
+    .await;
+
+    let header = open
+        .dialog
+        .debug_bounds(HEADER_DEBUG_SELECTOR)
+        .expect("the table header should be drawn");
+    let name = open
+        .dialog
+        .debug_bounds("merge-conflict-file-name")
+        .expect("the file name should be drawn");
+    assert!(
+        name.right() <= header.right() - px(200.),
+        "{name:?} in {header:?}"
+    );
+}

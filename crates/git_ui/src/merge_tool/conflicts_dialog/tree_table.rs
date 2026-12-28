@@ -299,16 +299,24 @@ impl ConflictsDialog {
                     .overflow_hidden()
                     .gap(px(8.))
                     .child(icon)
-                    .child(Label::new(file_name.clone()).single_line())
+                    .child(
+                        div()
+                            .debug_selector(|| "merge-conflict-file-name".into())
+                            .min_w_0()
+                            .child(Label::new(file_name.clone()).single_line().truncate()),
+                    )
                     .when_some(badge.as_ref(), |this, badge| {
                         this.child(badge_chip(badge, cx))
                     })
                     .when_some(parent_path.as_ref(), |this, parent| {
+                        // Takes only what the name leaves, so the path gives way first.
                         this.child(
-                            Label::new(parent.clone())
-                                .size(LabelSize::Small)
-                                .color(Color::Placeholder)
-                                .truncate(),
+                            div().flex_1().min_w_0().child(
+                                Label::new(parent.clone())
+                                    .size(LabelSize::Small)
+                                    .color(Color::Placeholder)
+                                    .truncate(),
+                            ),
                         )
                     })
                     .into_any_element()
