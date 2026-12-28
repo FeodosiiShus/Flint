@@ -1118,7 +1118,8 @@ impl ComposerArea {
         let full = model_button_label(&option.choices, &option.current).text();
         let shown = without_claude_prefix(full.clone());
         div()
-            .min_w_0()
+            .min_w(MIN_OPTION_WIDTH)
+            .flex_shrink(1000.)
             .debug_selector(|| "thread-model-picker".into())
             .child(
                 PopoverMenu::new(SharedString::from(format!("thread-option-{}", option.id)))

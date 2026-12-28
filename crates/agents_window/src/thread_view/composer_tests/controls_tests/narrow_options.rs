@@ -19,8 +19,12 @@ async fn a_narrow_composer_cuts_the_model_name_before_the_short_options(cx: &mut
     let widths = |cx: &mut VisualTestContext| {
         draw(cx);
         draw(cx);
-        ["thread-option-mode", "thread-option-tier"]
-            .map(|selector| assert_bounds(cx, selector).size.width)
+        [
+            "thread-option-mode",
+            "thread-option-tier",
+            "thread-option-effort",
+        ]
+        .map(|selector| assert_bounds(cx, selector).size.width)
     };
     cx.simulate_resize(gpui::size(px(1100.), px(700.)));
     let wide = widths(cx);
