@@ -511,3 +511,23 @@ async fn merge_tool_viewer_a_long_branch_name_ends_inside_its_title(cx: &mut Tes
         "the name ends inside the window: {name:?}"
     );
 }
+
+#[gpui::test]
+async fn merge_tool_viewer_the_status_covers_no_button_in_the_narrowest_window(
+    cx: &mut TestAppContext,
+) {
+    let (_viewer, cx) = settled_viewer(cx, LEFT_ONLY_CHANGE, BASE, BASE);
+    cx.simulate_resize(size(px(700.), px(450.)));
+    cx.run_until_parked();
+
+    let buttons = cx
+        .debug_bounds("merge-resolve-buttons")
+        .expect("the toolbar shows the resolve buttons");
+    let status = cx
+        .debug_bounds("merge-status")
+        .expect("the toolbar shows the status");
+    assert!(
+        buttons.right() <= status.left(),
+        "{buttons:?} is under {status:?}"
+    );
+}
