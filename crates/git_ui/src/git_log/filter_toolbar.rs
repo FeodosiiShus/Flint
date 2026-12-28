@@ -2002,6 +2002,7 @@ impl Render for LogFilterToolbar {
             .child(
                 h_flex()
                     .min_w_0()
+                    .overflow_hidden()
                     .items_center()
                     .gap(px(2.))
                     .children(chips),
