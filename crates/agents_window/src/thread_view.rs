@@ -817,8 +817,18 @@ impl Render for ThreadView {
             .when(!covered, |this| {
                 this.child(attachments::accept_file_drops(
                     self.with_scroll_actions(div())
-                        .on_action(|_: &menu::SelectNext, window, cx| window.focus_next(cx))
-                        .on_action(|_: &menu::SelectPrevious, window, cx| window.focus_prev(cx))
+                        // "down" and "up" also come here from the message field, where the cursor
+                        // has no line left to go to. The keyboard stays there.
+                        .on_action(cx.listener(|this, _: &menu::SelectNext, window, cx| {
+                            if !this.composer.focus_handle(cx).is_focused(window) {
+                                window.focus_next(cx);
+                            }
+                        }))
+                        .on_action(cx.listener(|this, _: &menu::SelectPrevious, window, cx| {
+                            if !this.composer.focus_handle(cx).is_focused(window) {
+                                window.focus_prev(cx);
+                            }
+                        }))
                         .key_context("AgentThread")
                         .track_focus(&self.transcript_focus)
                         .on_key_down(cx.listener(Self::transcript_key_down))
