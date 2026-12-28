@@ -17,9 +17,11 @@ What it does depends on a word in the message:
   crash       ends the process
   proposal    asks to start on a long plan
   login       refuses the message until the user signed in
+  send        hands over a picture and a document with long names
   anything else: thinks, reads a file, and answers
 """
 
+import base64
 import json
 import os
 import sys
@@ -265,6 +267,18 @@ def answer_proposal(session):
     say(session, "I start on it.")
 
 
+def answer_with_files(session, folder):
+    names = [
+        "a_picture_of_the_forecast_of_every_day_of_a_very_long_week_of_the_whole_year.png",
+        "a_report_about_the_forecast_of_every_day_of_a_very_long_week_of_the_whole_year.pdf",
+    ]
+    pixel = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+    (Path(folder) / names[0]).write_bytes(pixel)
+    (Path(folder) / names[1]).write_bytes(b"%PDF-1.7")
+    call(session, "sent", "Send", "other", _meta={"claudeCode": {"toolName": "SendUserFile"}}, rawInput={"files": names})
+    say(session, "Both are yours.")
+
+
 def prompt(request_id, params, folders):
     session = params["sessionId"]
     cancelled.discard(session)
@@ -277,7 +291,9 @@ def prompt(request_id, params, folders):
         return
     if "crash" in text:
         os._exit(3)
-    if "proposal" in text:
+    if "send" in text:
+        answer_with_files(session, folders.get(session, "."))
+    elif "proposal" in text:
         answer_proposal(session)
     elif "approval" in text:
         ask_approval(session)
