@@ -202,6 +202,10 @@ impl MarkdownElementBuilder {
     /// text style and a font lookup in each frame. Only a run that draws something behind or
     /// through a space gets an invisible neighbor instead.
     fn extend_runs_over_padding(&mut self, first_run: usize, length: usize) {
+        if self.pending_line.runs.len() == first_run {
+            let run = self.text_style().to_run(0);
+            self.pending_line.runs.push(run);
+        }
         let runs = &mut self.pending_line.runs;
         if let Some(run) = runs.get_mut(first_run) {
             if marks_spaces(run) {
@@ -335,4 +339,76 @@ pub(crate) fn inline_code_padding(
         *cache.borrow_mut() = Some((font_id, font_size, target, padding.clone()));
     });
     padding
+}
+
+#[cfg(test)]
+mod padding_tests {
+    use super::*;
+    use crate::MarkdownHighlights;
+    use gpui::{HighlightStyle, StyleRefinement, TextStyle, UnderlineStyle};
+    use std::{rc::Rc, sync::Arc};
+
+    fn builder(highlights: Vec<(Range<usize>, HighlightStyle)>) -> MarkdownElementBuilder {
+        let mut builder = MarkdownElementBuilder::new(
+            &StyleRefinement::default(),
+            TextStyle::default(),
+            Arc::default(),
+            MarkdownHighlights {
+                search_highlights: Rc::default(),
+                active_search_highlight: None,
+                search_match_color: gpui::transparent_black(),
+                active_search_match_color: gpui::transparent_black(),
+                selection: None,
+                next_search_highlight_ix: 0,
+            },
+            Arc::default(),
+            highlights,
+        );
+        builder.reading_inline_code_padding = Some("\u{2009}".into());
+        builder
+    }
+
+    /// The run lengths, after checking that they cover the text exactly.
+    fn run_lengths(builder: &MarkdownElementBuilder) -> Vec<usize> {
+        let lengths: Vec<_> = builder
+            .pending_line
+            .runs
+            .iter()
+            .map(|run| run.len)
+            .collect();
+        assert_eq!(
+            lengths.iter().sum::<usize>(),
+            builder.pending_line.text.len()
+        );
+        lengths
+    }
+
+    #[test]
+    fn padding_joins_the_run_of_the_code() {
+        for code in ["", "add"] {
+            let mut builder = builder(Vec::new());
+            let chip = builder.push_padded_code_text(code, 0..code.len());
+            assert_eq!(chip, 3..3 + code.len());
+            assert_eq!(run_lengths(&builder), [6 + code.len()]);
+        }
+    }
+
+    #[test]
+    fn underlined_or_highlighted_code_keeps_invisible_padding() {
+        let mut linked = builder(Vec::new());
+        linked.push_text_style(TextStyleRefinement {
+            underline: Some(UnderlineStyle::default()),
+            ..Default::default()
+        });
+        linked.push_padded_code_text("add", 0..3);
+        assert_eq!(run_lengths(&linked), [3, 3, 3]);
+
+        let background = HighlightStyle {
+            background_color: Some(gpui::red()),
+            ..Default::default()
+        };
+        let mut found = builder(vec![(0..1, background)]);
+        found.push_padded_code_text("add", 0..3);
+        assert_eq!(run_lengths(&found), [3, 1, 5]);
+    }
 }

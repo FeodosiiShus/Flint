@@ -293,7 +293,10 @@ def prompt(request_id, params, folders):
         return
     if "crash" in text:
         os._exit(3)
-    if "media" in text:
+    if "chips" in text:
+        say(session, "## Heading with `code` in it\n\nA paragraph with `src/main.rs` and `add` code, "
+            "**bold `strong` text** and a [link with `code` inside](https://example.com).\n\n- item `one`\n- item `two`")
+    elif "media" in text:
         steps = " --> ".join(f"S{number}[the forecast of day {number}]" for number in range(1, 9))
         say(session, f"Here it is.\n\n```mermaid\nflowchart LR\n  {steps}\n```\n\nAnd that is all.")
     elif "page" in text:
