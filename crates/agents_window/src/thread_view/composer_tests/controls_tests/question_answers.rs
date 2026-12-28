@@ -22,7 +22,7 @@ async fn choices_are_tabbed_to_and_chosen_with_enter(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn send_with_an_empty_field_goes_to_the_open_question(cx: &mut TestAppContext) {
+async fn enter_in_an_empty_field_goes_to_the_open_question(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (launcher, view, cx) = open_asking(
         form(json!({"name": {"type": "string", "title": "Name"}})),
@@ -30,7 +30,12 @@ async fn send_with_an_empty_field_goes_to_the_open_question(cx: &mut TestAppCont
         cx,
     );
     draw(cx);
-    click_at(cx, "send-message");
+    assert!(
+        !has_bounds(cx, "send-message"),
+        "a running turn with nothing typed only offers to stop"
+    );
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
     cx.simulate_input("one");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();

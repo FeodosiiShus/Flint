@@ -3381,7 +3381,7 @@ impl Pane {
         let menu_context = item.item_focus_handle(cx);
         let item_handle = item.boxed_clone();
 
-        right_click_menu(ix)
+        let menu = right_click_menu(ix)
             .trigger(|_, _, _| tab)
             .menu(move |window, cx| {
                 let extra_actions = item_handle.tab_extra_context_menu_actions(window, cx);
@@ -3393,7 +3393,8 @@ impl Pane {
                     window,
                     cx,
                 )
-            })
+            });
+        tab_widths::tab_slot(menu, shrink_floor)
     }
 
     fn render_tab_bar(&mut self, window: &mut Window, cx: &mut Context<Pane>) -> AnyElement {
